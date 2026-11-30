@@ -20,9 +20,10 @@ S3_REGION=us-east-1
 S3_ACCESS_KEY_ID=your-access-key
 S3_SECRET_ACCESS_KEY=your-secret-key
 
-# JWT 安全配置 (必需)
-JWT_SECRET=your-secure-random-secret-key
+# JWT 安全配置 (必需；生产环境长度均须 >= 32 字符且彼此不同)
+JWT_SECRET=your-jwt-secret-placeholder-value-here
 JWT_ALGORITHM=HS256
+MCP_TOKEN_SECRET=your-mcp-token-secret-placeholder-value
 
 # Redis (必需 - 从 Railway Redis 获取 Internal URL)
 ETL_REDIS_URL=redis://default:xxx@redis.railway.internal:6379
@@ -37,10 +38,50 @@ ALLOWED_HOSTS=https://your-frontend.com
 PUBLIC_URL=https://your-api.railway.app
 FRONTEND_URL=https://your-frontend.com
 SUPABASE_PUBLIC_URL=https://your-project.supabase.co
-INTERNAL_API_SECRET=your-shared-internal-secret
-ACCESS_CREDENTIAL_HASH_SECRET=your-stable-random-access-credential-hmac-secret
+# 内部服务鉴权密钥 (必需；生产环境长度须 >= 32 字符，且不能与 PUPPYPAY_INTERNAL_API_SECRET 相同)
+INTERNAL_API_SECRET=your-internal-api-secret-placeholder-value
+ACCESS_CREDENTIAL_HASH_SECRET=your-access-credential-hash-secret-placeholder
+
+# ==================== 计费与 Managed AI 配置 (托管生产必需) ====================
+# 启用 ENTITLEMENTS_MODE=db 或任何计费开关时，必须同时配置 HTTPS 的 PUPPYPAY_BASE_URL
+# 与长度 >= 32 字符且不同于 INTERNAL_API_SECRET 的 PUPPYPAY_INTERNAL_API_SECRET。
+# 注：支付商 Webhook 密钥配置在 PuppyPay 服务侧，不由本后端持有。
 ENTITLEMENTS_MODE=db
 BILLING_ENFORCEMENT=required
+PUPPYPAY_BASE_URL=https://your-puppypay-service.up.railway.app
+PUPPYPAY_INTERNAL_API_SECRET=your-puppypay-internal-api-secret-placeholder
+PUPPYPAY_TIMEOUT_SECONDS=10
+# 桌面端计费入口与写入开关；开启 BILLING_WRITES_ENABLED=true 必须保持 BILLING_UI_ENABLED=true
+BILLING_UI_ENABLED=true
+BILLING_WRITES_ENABLED=false
+# 购买灰度白名单：留空拒绝全部，逗号分隔为灰度组织 ID，* 为全量开放（需与 PuppyPay 保持一致）
+BILLING_PURCHASE_ORG_IDS=*
+# 席位、运行时长与存储计费模式：disabled | shadow | required（建议先 shadow 验收后再切 required）
+SEAT_BILLING_MODE=shadow
+RUNTIME_METERING_MODE=shadow
+STORAGE_ENFORCEMENT_MODE=shadow
+# 个人 AI Credits / Managed AI 网关（开启 true 前确保 SKIP_AUTH=false 并配置下方至少一个模型提供方 Key）
+MANAGED_AI_ENABLED=false
+# MANAGED_AI_OPENROUTER_KEY=your-openrouter-api-key
+# MANAGED_AI_PROVIDERS=[{"provider":"example","base_url":"https://api.example.com/v1","api_key_env":"MANAGED_AI_EXAMPLE_KEY"}]
+# MANAGED_AI_EXAMPLE_KEY=your-provider-api-key
+
+# ==================== 托管沙箱配置 (API / Agent Worker 必需) ====================
+# 生产环境禁止回退到共享内核 Docker 沙箱
+SANDBOX_TYPE=e2b
+SANDBOX_REAPER_ENABLED=true
+CLOUD_AGENT_SANDBOX_PROVIDER=sprites
+CLOUD_AGENT_SPRITES_TOKEN=your-sprites-org-token-placeholder
+CLOUD_AGENT_SPRITES_BUNDLE=/opt/runtime/worker.tar.gz
+# 替换为 agent-worker/build_sprites_bundle.py 输出的 64 位小写 hex SHA256
+CLOUD_AGENT_SPRITES_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+# 如改为 E2B 或 Fly 沙箱，请取消对应注释并填写凭据：
+# CLOUD_AGENT_SANDBOX_PROVIDER=e2b
+# E2B_API_KEY=your-e2b-api-key
+# CLOUD_AGENT_SANDBOX_PROVIDER=fly
+# CLOUD_AGENT_FLY_APP=your-fly-app
+# CLOUD_AGENT_FLY_TOKEN=your-fly-token
+# CLOUD_AGENT_FLY_IMAGE=registry.fly.io/your-fly-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 # ==================== API 服务专用 ====================
 # SERVICE_ROLE=api  (或不设置，默认值)

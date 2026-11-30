@@ -788,3 +788,42 @@ def test_the_service_and_its_repository_are_created_once(monkeypatch) -> None:
     assert runtime.get_runtime_metering_service() is first
     assert first._repo is first._repo
     assert isinstance(first._repo, _Repository)
+
+
+def test_recoverable_filters_future_backoff_rows_in_query() -> None:
+    or_filters: list[str] = []
+
+    class Query:
+        def select(self, *_args):
+            return self
+
+        def in_(self, *_args):
+            return self
+
+        def lte(self, *_args):
+            return self
+
+        def or_(self, expr: str):
+            or_filters.append(expr)
+            return self
+
+        def order(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def execute(self):
+            return type("Resp", (), {"data": []})()
+
+    class Client:
+        def get_client(self):
+            return self
+
+        def table(self, _name: str):
+            return Query()
+
+    repo = runtime.RuntimeRunRepository(Client())
+    assert repo.recoverable(retry_before=datetime.now(UTC), limit=50) == []
+    assert len(or_filters) == 1
+    assert or_filters[0].startswith("metadata->>next_retry_at.is.null,metadata->>next_retry_at.lte.")

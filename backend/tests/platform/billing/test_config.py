@@ -147,3 +147,46 @@ def test_hosted_replica_local_derived_storage_must_be_ephemeral() -> None:
 
     value.HOST_DERIVED_STORAGE_MODE = "ephemeral"
     assert value.enforce_host_derived_storage_ephemerality() is value
+
+
+def test_railway_env_template_passes_production_startup_validation(monkeypatch) -> None:
+    from pathlib import Path
+
+    template = Path(__file__).resolve().parents[3] / "scripts" / "railway-env-template.txt"
+    for name in (
+        "APP_ENV",
+        "ENVIRONMENT",
+        "SKIP_AUTH",
+        "JWT_SECRET",
+        "MCP_TOKEN_SECRET",
+        "INTERNAL_API_SECRET",
+        "ACCESS_CREDENTIAL_HASH_SECRET",
+        "PUPPYPAY_BASE_URL",
+        "PUPPYPAY_INTERNAL_API_SECRET",
+        "BILLING_UI_ENABLED",
+        "BILLING_WRITES_ENABLED",
+        "MANAGED_AI_ENABLED",
+        "ENTITLEMENTS_MODE",
+        "BILLING_ENFORCEMENT",
+        "SEAT_BILLING_MODE",
+        "RUNTIME_METERING_MODE",
+        "STORAGE_ENFORCEMENT_MODE",
+        "SANDBOX_TYPE",
+        "CLOUD_AGENT_SANDBOX_PROVIDER",
+        "CLOUD_AGENT_SPRITES_TOKEN",
+        "CLOUD_AGENT_SPRITES_BUNDLE",
+        "CLOUD_AGENT_SPRITES_SHA256",
+        "NOTIFICATIONS_REDIS_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    loaded = Settings(_env_file=template)
+    assert loaded.APP_ENV == "production"
+    assert loaded.PUPPYPAY_BASE_URL.startswith("https://")
+    assert len(loaded.PUPPYPAY_INTERNAL_API_SECRET) >= 32
+    assert loaded.PUPPYPAY_INTERNAL_API_SECRET != loaded.INTERNAL_API_SECRET
+    assert loaded.BILLING_UI_ENABLED is True
+
+    enabled = Settings(_env_file=template, BILLING_WRITES_ENABLED=True, MANAGED_AI_ENABLED=True)
+    assert enabled.BILLING_WRITES_ENABLED is True
+    assert enabled.MANAGED_AI_ENABLED is True
