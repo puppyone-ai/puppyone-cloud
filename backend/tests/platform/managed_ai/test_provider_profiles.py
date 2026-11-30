@@ -195,7 +195,8 @@ async def test_route_without_usage_lookup_keeps_the_hold_without_calling_out():
 
 
 @pytest.mark.parametrize(
-    ("status", "error"), [(402, ProviderRejected), (429, ProviderRejected), (500, InferenceError)]
+    ("status", "error"),
+    [(402, ProviderRejected), (429, ProviderRejected), (500, ProviderRejected), (503, ProviderRejected)],
 )
 async def test_upstream_status_is_logged_without_body_or_key(status, error, caplog):
     provider = OpenAICompatibleProvider(
@@ -229,6 +230,118 @@ async def test_upstream_status_is_logged_without_body_or_key(status, error, capl
     assert "customer prompt" not in str(records)
     assert "secret-key" not in caplog.text
     assert "customer prompt" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport",
+    [
+        pytest.param(httpx.MockTransport(lambda _: httpx.Response(500)), id="http-500"),
+        pytest.param(httpx.MockTransport(lambda _: httpx.Response(502)), id="http-502"),
+        pytest.param(httpx.MockTransport(lambda _: httpx.Response(503)), id="http-503"),
+        pytest.param(
+            httpx.MockTransport(lambda _: (_ for _ in ()).throw(httpx.ConnectError("refused"))),
+            id="connect-error",
+        ),
+        pytest.param(
+            httpx.MockTransport(lambda _: (_ for _ in ()).throw(httpx.ConnectTimeout("timeout"))),
+            id="connect-timeout",
+        ),
+    ],
+)
+async def test_non_openrouter_pre_stream_failure_releases_reservation_immediately(transport):
+    ledger = RoutedLedger(
+        {
+            "provider": "example",
+            "provider_account_ref": "managed-default",
+            "provider_model_id": "upstream/model",
+        }
+    )
+    adapter = OpenAICompatibleProvider(profile(), key="key", transport=transport)
+    service = ManagedAIService(
+        ledger, providers=ProviderRegistry({("example", "managed-default"): adapter})
+    )
+
+    with pytest.raises(InferenceError) as failure:
+        await service.completion("user-one", "pre-stream-failure-0001", body())
+
+    assert failure.value.code == "ai_provider_unavailable"
+    assert [path.rsplit("/", 1)[-1] for path, _ in ledger.calls] == [
+        "catalog",
+        "reservations",
+        "start",
+        "release",
+    ]
+    assert ledger.calls[-1][1]["body"]["reason"] == "provider_rejected"
+
+
+@pytest.mark.asyncio
+async def test_non_openrouter_504_gateway_timeout_keeps_reservation_held():
+    ledger = RoutedLedger(
+        {
+            "provider": "example",
+            "provider_account_ref": "managed-default",
+            "provider_model_id": "upstream/model",
+        }
+    )
+    adapter = OpenAICompatibleProvider(
+        profile(),
+        key="key",
+        transport=httpx.MockTransport(lambda _: httpx.Response(504)),
+    )
+    service = ManagedAIService(
+        ledger, providers=ProviderRegistry({("example", "managed-default"): adapter})
+    )
+
+    with pytest.raises(InferenceError) as failure:
+        await service.completion("user-one", "pre-stream-504-0001", body())
+
+    assert failure.value.code == "ai_provider_unavailable"
+    assert [path.rsplit("/", 1)[-1] for path, _ in ledger.calls] == [
+        "catalog",
+        "reservations",
+        "start",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_non_openrouter_mid_stream_failure_preserves_recovery_semantics():
+    class DroppingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield event(choices=[{"delta": {"content": "partial"}}]).encode()
+            raise httpx.ReadError("connection reset mid-stream")
+
+        async def aclose(self):
+            pass
+
+    ledger = RoutedLedger(
+        {
+            "provider": "example",
+            "provider_account_ref": "managed-default",
+            "provider_model_id": "upstream/model",
+        }
+    )
+    adapter = OpenAICompatibleProvider(
+        profile(),
+        key="key",
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=DroppingStream())),
+    )
+    service = ManagedAIService(
+        ledger, providers=ProviderRegistry({("example", "managed-default"): adapter})
+    )
+
+    run = await service.completion("user-one", "mid-stream-failure-0001", body())
+    outcomes = [item async for item in run.events]
+
+    assert type(outcomes[-1]).__name__ == "InferenceFailed"
+    assert outcomes[-1].code == "ai_usage_pending"
+    assert [path.rsplit("/", 1)[-1] for path, _ in ledger.calls] == [
+        "catalog",
+        "reservations",
+        "start",
+        "provider",
+    ]
+    assert ledger.calls[-1][1]["body"]["provider_request_id"] == "gen-test"
 
 
 @pytest.mark.parametrize(

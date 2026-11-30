@@ -15,6 +15,16 @@ from src.platform.managed_ai.schemas import CompletionRequest
 from src.shared_types.managed_ai_provider import ManagedAIProviderProfile
 
 GENERATION_ID = re.compile(r"^[a-zA-Z0-9_.:-]{1,200}$")
+# Transport failures that prove no request reached upstream execution.
+# Ambiguous post-send errors (ReadTimeout, ReadError, WriteTimeout, WriteError,
+# RemoteProtocolError) intentionally remain un-released for billing safety.
+PRE_STREAM_CONNECT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.LocalProtocolError,
+    httpx.UnsupportedProtocol,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +104,9 @@ class OpenAICompatibleProvider:
             if response.status_code != 200:
                 await response.aclose()
                 self._log_failure(status_code=response.status_code)
-                if response.status_code in {400, 401, 402, 403, 404, 413, 422, 429}:
+                # 504 Gateway Timeout is ambiguous because an upstream proxy may
+                # time out after the model already started executing.
+                if 400 <= response.status_code < 600 and response.status_code != 504:
                     raise ProviderRejected()
                 raise InferenceError(
                     503, "ai_provider_unavailable", "Agent model is temporarily unavailable"
@@ -107,6 +119,8 @@ class OpenAICompatibleProvider:
                 await client.aclose()
             if isinstance(error, httpx.HTTPError):
                 self._log_failure(error_type=type(error).__name__)
+                if isinstance(error, PRE_STREAM_CONNECT_ERRORS):
+                    raise ProviderRejected() from None
                 raise InferenceError(
                     503, "ai_provider_unavailable", "Agent model is temporarily unavailable"
                 ) from None

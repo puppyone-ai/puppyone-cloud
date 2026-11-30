@@ -27,6 +27,11 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const client = request.nextUrl.searchParams.get('client');
   const delegated = pathname === '/login' && (client === 'desktop' || client === 'website');
+  const publicBillingReturn =
+    pathname === '/billing/return' ||
+    pathname === '/billing/return/' ||
+    pathname === '/agent/billing/return' ||
+    pathname === '/agent/billing/return/';
   let response = NextResponse.next({ request: { headers: request.headers } });
   const finish = (destination?: URL) => {
     if (destination) {
@@ -41,11 +46,16 @@ export async function middleware(request: NextRequest) {
     // cross-origin form POST; ordinary Web login sends no referrer.
     if (pathname === '/login') response.headers.set('Referrer-Policy',
       delegated ? 'origin' : 'no-referrer');
+    if (publicBillingReturn) response.headers.set('Referrer-Policy', 'no-referrer');
     return response;
   };
 
   // The existing login UI owns a temporary Desktop/website session, independent of Web cookies.
   if (delegated) return finish();
+
+  // Checkout and customer-portal return pages open from Desktop in the system browser
+  // and must stay publicly reachable without redirecting to Web /login.
+  if (publicBillingReturn) return finish();
 
   const supabase = createAuthServerClient({
     cookies: {

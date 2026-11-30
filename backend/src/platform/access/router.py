@@ -580,11 +580,12 @@ def create_connection(
                 },
             )
 
-    entitlement_service.require_allowed(
-        project.org_id,
-        "access_surface_kinds",
-        provider,
-    )
+    if provider != "agent":
+        entitlement_service.require_allowed(
+            project.org_id,
+            "access_surface_kinds",
+            provider,
+        )
     entitlement_service.require_feature(project.org_id, f"access_surface.{provider}")
     entitlement_service.require_capacity(
         project.org_id,
