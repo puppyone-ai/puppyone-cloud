@@ -310,7 +310,7 @@ async def test_insufficient_funds_and_replayed_start_never_invoke_provider():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,released", [(429, True), (400, True), (500, False)])
+@pytest.mark.parametrize("status,released", [(429, True), (400, True), (500, True), (503, True)])
 async def test_only_confirmed_provider_rejections_release_reservation(status, released):
     ledger = Ledger()
     service = openrouter_service(
@@ -323,6 +323,31 @@ async def test_only_confirmed_provider_rejections_release_reservation(status, re
     with pytest.raises(InferenceError) as failure:
         await service.completion("user", "unique-request-0001", body())
     assert "private" not in str(failure.value.payload)
+    assert any(path.endswith("release") for path, _ in ledger.calls) is released
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "released"),
+    [
+        (httpx.ConnectError("connection refused"), True),
+        (httpx.ConnectTimeout("connect timed out"), True),
+        (httpx.ReadTimeout("upstream slow"), False),
+        (httpx.ReadError("socket reset after send"), False),
+    ],
+)
+async def test_pre_stream_connect_failures_release_while_ambiguous_read_errors_hold(
+    error, released
+):
+    ledger = Ledger()
+
+    def failing(_request):
+        raise error
+
+    service = openrouter_service(ledger, key="key", transport=httpx.MockTransport(failing))
+    with pytest.raises(InferenceError) as failure:
+        await service.completion("user", "unique-request-0001", body())
+    assert failure.value.code == "ai_provider_unavailable"
     assert any(path.endswith("release") for path, _ in ledger.calls) is released
 
 

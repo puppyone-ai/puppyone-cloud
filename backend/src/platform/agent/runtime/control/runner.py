@@ -962,11 +962,23 @@ class RunSupervisor:
                             await self.worker_lifecycle.cleanup(execution["resource"])
                 if not completed_execution:
                     await run_blocking(self.repo.cleaned, execution["id"])
+        billing_ids_to_finish: list[str] = []
         if self.run["billing_run_id"] and not retain_resource:
-            await self.billing.finish_session(self.run["billing_run_id"])
+            billing_ids_to_finish.append(self.run["billing_run_id"])
         if self.activity_meter:
             # The run is over whatever happens to its workspace.
-            await self.billing.finish_session(self.activity_meter)
+            billing_ids_to_finish.append(self.activity_meter)
+        seal = getattr(self.billing, "seal_session", None)
+        if callable(seal):
+            for meter in billing_ids_to_finish:
+                try:
+                    await seal(meter)
+                except Exception:
+                    logger.warning(
+                        "agent_billing_seal_failed",
+                        extra={"run_id": self.run["id"], "billing_run_id": meter},
+                        exc_info=True,
+                    )
         if self.workspace and self.workspace.row is None and not retain_resource:
             await run_blocking(self.repo.workspace_recovered, self.run)
         snapshot = {**self.run["snapshot"], "code": code, "resource_retained": retain_resource}
@@ -979,4 +991,14 @@ class RunSupervisor:
                 snapshot=snapshot,
                 cleaned=bool(completed_execution or workspace_released),
             )
+        for meter in billing_ids_to_finish:
+            try:
+                async with asyncio.timeout(5.0):
+                    await self.billing.finish_session(meter)
+            except Exception:
+                logger.warning(
+                    "agent_billing_settlement_deferred",
+                    extra={"run_id": self.run["id"], "billing_run_id": meter},
+                    exc_info=True,
+                )
         self.outcome = {"state": state, "code": code}
