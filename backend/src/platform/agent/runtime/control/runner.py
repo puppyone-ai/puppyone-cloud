@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import suppress
 from uuid import uuid4
@@ -39,6 +40,29 @@ from src.platform.workspace.execution.worker_port import WorkerLifecycle, Worker
 from src.platform.workspace.filesystem.port import FilesystemPort
 
 logger = logging.getLogger(__name__)
+
+_SPEAKER_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def model_prompt(run: dict) -> str:
+    """Format the model-facing prompt for a Run.
+
+    For project-shared team chats, prepend the sanitized speaker label so the
+    model can distinguish teammates across turns without mutating the stored
+    user-visible prompt text.
+    """
+    raw = run["prompt"]
+    if run.get("session_visibility") != "project":
+        return raw
+    speaker = (
+        _SPEAKER_CONTROL.sub(" ", run.get("sender_name") or "")
+        .replace("[", "(")
+        .replace("]", ")")
+        .strip()[:64]
+    )
+    if not speaker:
+        return raw
+    return f"[{speaker}]\n{raw}"
 
 
 class RunSupervisor:
@@ -604,7 +628,7 @@ class RunSupervisor:
             **self.loop.checkpoint(self.value),
             "workspace": self.value["workspace"],
             "resume_workspace": resume and bool(self.value.get("recovery")),
-            "prompt": self.run["prompt"],
+            "prompt": model_prompt(self.run),
             "finalize_only": self.value.get("agent_settled", False),
             "resume": resume and self.value["reason"] != "prepared",
             "tools": definitions,

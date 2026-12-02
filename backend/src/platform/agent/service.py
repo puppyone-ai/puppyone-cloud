@@ -15,10 +15,12 @@ from src.shared_types.grants import ProjectAction
 
 def submission_digest(request):
     value = request.model_dump(mode="json")
-    # Adding a default-null field must not invalidate already accepted legacy
-    # receipts. Preserve all original defaults; omit only this new selector.
+    # Adding default-null selectors must not invalidate already accepted legacy
+    # receipts. Preserve all original defaults; omit only unset new selectors.
     if value.get("workbench_id") is None:
         value.pop("workbench_id", None)
+    if value.get("session_visibility") is None:
+        value.pop("session_visibility", None)
     return digest(value)
 
 
@@ -66,6 +68,8 @@ class AgentService:
             raise HTTPException(409, {"code": "agent_model_unconfigured"})
         # SQL moves the route into dedicated columns and strips it from the policy.
         policy = {**policy, "dispatch": run_dispatch()}
+        if request.session_visibility is not None:
+            policy["session_visibility"] = request.session_visibility
         run = self.repository.submit_run(
             user=user_id,
             project=request.project_id,

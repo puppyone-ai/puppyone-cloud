@@ -63,6 +63,7 @@ class RunQueries:
                 "agent_approval_unavailable",
                 "agent_approval_conflict",
                 "agent_session_mismatch",
+                "agent_session_visibility_invalid",
                 "agent_unavailable",
             }:
                 raise HTTPException(409, {"code": exc.message}) from exc

@@ -589,6 +589,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for category in ("paths", "schemas"):
         assert not expected["contract"][category].keys() & chat_apps["added"][category].keys()
         expected["contract"][category].update(chat_apps["added"][category])
+    # Shared project group chat adds only optional session_visibility to SubmitRun.
+    shared_chat = json.loads(
+        Path(__file__).with_name("shared_project_chat_contract_delta.json").read_text()
+    )
+    assert shared_chat["paths"] == {} and set(shared_chat["schemas"]) == {"SubmitRun"}
+    for name, change in shared_chat["schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

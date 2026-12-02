@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,7 @@ class SubmitRun(BaseModel):
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     scope_id: str | None = Field(default=None, min_length=1, max_length=128)
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_visibility: Literal["private", "project"] | None = None
     workbench_id: UUID | None = None
     request_id: UUID
     prompt: str = Field(min_length=1, max_length=100000)
@@ -23,6 +25,12 @@ class Approval(BaseModel):
 
 
 def public_run(run: dict, tools=()):
+    optional = {}
+    if run.get("workbench_id"):
+        optional["workbench_id"] = run["workbench_id"]
+    for key in ("user_id", "sender_name", "sender_avatar_url", "session_visibility"):
+        if run.get(key) is not None:
+            optional[key] = run[key]
     return (
         {
             key: run[key]
@@ -44,7 +52,7 @@ def public_run(run: dict, tools=()):
                 "deadline",
             )
         }
-        | ({"workbench_id": run["workbench_id"]} if run.get("workbench_id") else {})
+        | optional
         | {
             "tools": [
                 {key: tool.get(key) for key in ("call_id", "name", "input", "state")}
