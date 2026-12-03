@@ -15,10 +15,12 @@ from src.shared_types.grants import ProjectAction
 
 def submission_digest(request):
     value = request.model_dump(mode="json")
-    # Adding a default-null field must not invalidate already accepted legacy
-    # receipts. Preserve all original defaults; omit only this new selector.
+    # Adding default-null selectors must not invalidate already accepted legacy
+    # receipts. Preserve all original defaults; omit only unset new selectors.
     if value.get("workbench_id") is None:
         value.pop("workbench_id", None)
+    if value.get("session_visibility") is None:
+        value.pop("session_visibility", None)
     return digest(value)
 
 
@@ -66,6 +68,8 @@ class AgentService:
             raise HTTPException(409, {"code": "agent_model_unconfigured"})
         # SQL moves the route into dedicated columns and strips it from the policy.
         policy = {**policy, "dispatch": run_dispatch()}
+        if request.session_visibility is not None:
+            policy["session_visibility"] = request.session_visibility
         run = self.repository.submit_run(
             user=user_id,
             project=request.project_id,
@@ -132,6 +136,32 @@ class AgentService:
                 run=run_id, user=user_id, command=command, revision=value["revision"], **values
             )
         )
+
+    def update_session_visibility(self, user_id, session_id, visibility):
+        value = self.repository.update_session_visibility(
+            session=session_id, user=user_id, visibility=visibility
+        )
+        if not value:
+            raise HTTPException(404, "Session not found")
+        surface = value["surface"]
+        project_id = surface["project_id"]
+        self.admission.authorization.authorize_facts(
+            value["facts"], project_id, user_id, ProjectAction.AGENT_RUN
+        )
+        self.admission.visible(surface, user_id, project_id)
+        return value["session"]
+
+    def takeover_session(self, user_id, session_id):
+        value = self.repository.takeover_session(session=session_id, user=user_id)
+        if not value:
+            raise HTTPException(404, "Session not found")
+        surface = value["surface"]
+        project_id = surface["project_id"]
+        self.admission.authorization.authorize_facts(
+            value["facts"], project_id, user_id, ProjectAction.AGENT_RUN
+        )
+        self.admission.visible(surface, user_id, project_id)
+        return value["session"]
 
     async def events(self, user_id, run_id, after):
         from src.platform.agent.runtime.control.models import TERMINAL

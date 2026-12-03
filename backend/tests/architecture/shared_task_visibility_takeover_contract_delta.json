@@ -1,0 +1,10 @@
+{
+  "scope": "Shared task visibility toggling (PATCH /agents/sessions/{session_id}/visibility) and task ownership takeover (POST /agents/sessions/{session_id}/takeover). Additive only; no existing paths or schemas changed.",
+  "paths": {
+    "/api/v1/agents/sessions/{session_id}/visibility": "7b09d2bd3299c4250a0b5279baa8e1d9505ecd64dbaf4b8ef5b25f0e8f0d5810",
+    "/api/v1/agents/sessions/{session_id}/takeover": "50309a40f6c333c67b721548d7685c0c4cde621bbcbc1afc350ea223dc44b091"
+  },
+  "schemas": {
+    "UpdateSessionVisibility": "e2884697055f17cc71e3f6bc01a9bd2578fc68dc956a944b4a09e5bbb1ec3dfa"
+  }
+}

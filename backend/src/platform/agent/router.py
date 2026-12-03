@@ -7,7 +7,11 @@ from fastapi.responses import StreamingResponse
 
 from src.infra.execution.runner import run_blocking
 from src.platform.agent.dependencies import get_agent_service
-from src.platform.agent.runtime.control.models import Approval, SubmitRun
+from src.platform.agent.runtime.control.models import (
+    Approval,
+    SubmitRun,
+    UpdateSessionVisibility,
+)
 from src.platform.auth.dependencies import get_current_user
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -48,6 +52,25 @@ def history(
     service=Depends(get_agent_service),
 ):
     return service.history(user.user_id, project_id, agent_id, limit)
+
+
+@router.patch("/sessions/{session_id}/visibility")
+def update_session_visibility(
+    session_id: UUID,
+    body: UpdateSessionVisibility,
+    user=Depends(get_current_user),
+    service=Depends(get_agent_service),
+):
+    return service.update_session_visibility(user.user_id, str(session_id), body.visibility)
+
+
+@router.post("/sessions/{session_id}/takeover")
+def takeover_session(
+    session_id: UUID,
+    user=Depends(get_current_user),
+    service=Depends(get_agent_service),
+):
+    return service.takeover_session(user.user_id, str(session_id))
 
 
 @router.get("/runs/{run_id}")
