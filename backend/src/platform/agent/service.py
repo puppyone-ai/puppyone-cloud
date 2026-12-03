@@ -137,6 +137,32 @@ class AgentService:
             )
         )
 
+    def update_session_visibility(self, user_id, session_id, visibility):
+        value = self.repository.update_session_visibility(
+            session=session_id, user=user_id, visibility=visibility
+        )
+        if not value:
+            raise HTTPException(404, "Session not found")
+        surface = value["surface"]
+        project_id = surface["project_id"]
+        self.admission.authorization.authorize_facts(
+            value["facts"], project_id, user_id, ProjectAction.AGENT_RUN
+        )
+        self.admission.visible(surface, user_id, project_id)
+        return value["session"]
+
+    def takeover_session(self, user_id, session_id):
+        value = self.repository.takeover_session(session=session_id, user=user_id)
+        if not value:
+            raise HTTPException(404, "Session not found")
+        surface = value["surface"]
+        project_id = surface["project_id"]
+        self.admission.authorization.authorize_facts(
+            value["facts"], project_id, user_id, ProjectAction.AGENT_RUN
+        )
+        self.admission.visible(surface, user_id, project_id)
+        return value["session"]
+
     async def events(self, user_id, run_id, after):
         from src.platform.agent.runtime.control.models import TERMINAL
 

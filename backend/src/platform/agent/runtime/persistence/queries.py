@@ -54,6 +54,8 @@ class RunQueries:
                 raise DatabaseSchemaOutdatedException() from exc
             if exc.message == "workbench_unavailable":
                 raise HTTPException(404, {"code": exc.message}) from exc
+            if exc.message == "agent_session_not_owner":
+                raise HTTPException(403, {"code": exc.message}) from exc
             if exc.message in {
                 "agent_workbench_required",
                 "agent_workbench_session_mismatch",

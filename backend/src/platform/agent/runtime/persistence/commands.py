@@ -178,6 +178,12 @@ class RunRepository(RunQueries):
     def command_run(self, *, run, user, command, **values):
         return self.rpc("command_context", run=run, user=user, command=command, **values)
 
+    def update_session_visibility(self, *, session, user, visibility):
+        return self.rpc("session_visibility", user=user, session=session, visibility=visibility)
+
+    def takeover_session(self, *, session, user):
+        return self.rpc("session_takeover", user=user, session=session)
+
     def append_events_batch(self, run, events, *, batch_id):
         return self.rpc(
             "append_batch",

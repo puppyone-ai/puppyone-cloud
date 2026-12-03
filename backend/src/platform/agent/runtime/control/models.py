@@ -24,11 +24,23 @@ class Approval(BaseModel):
     allow: bool
 
 
+class UpdateSessionVisibility(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    visibility: Literal["private", "project"]
+
+
 def public_run(run: dict, tools=()):
     optional = {}
     if run.get("workbench_id"):
         optional["workbench_id"] = run["workbench_id"]
-    for key in ("user_id", "sender_name", "sender_avatar_url", "session_visibility"):
+    for key in (
+        "user_id",
+        "sender_name",
+        "sender_avatar_url",
+        "session_visibility",
+        "session_owner_user_id",
+        "session_owner_name",
+    ):
         if run.get(key) is not None:
             optional[key] = run[key]
     return (

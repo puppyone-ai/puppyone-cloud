@@ -597,6 +597,19 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in shared_chat["schemas"].items():
         assert expected["contract"]["schemas"][name] == change["before"]
         expected["contract"]["schemas"][name] = change["after"]
+    # Shared task visibility toggling & ownership takeover add two new session
+    # endpoints and one request schema without modifying existing contracts.
+    task_controls = json.loads(
+        Path(__file__).with_name("shared_task_visibility_takeover_contract_delta.json").read_text()
+    )
+    assert set(task_controls["paths"]) == {
+        "/api/v1/agents/sessions/{session_id}/visibility",
+        "/api/v1/agents/sessions/{session_id}/takeover",
+    }
+    assert set(task_controls["schemas"]) == {"UpdateSessionVisibility"}
+    for category in ("paths", "schemas"):
+        assert not expected["contract"][category].keys() & task_controls[category].keys()
+        expected["contract"][category].update(task_controls[category])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

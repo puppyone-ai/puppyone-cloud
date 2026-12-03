@@ -11,13 +11,18 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from src.platform.agent.runtime.control.models import SubmitRun, public_run
+from src.platform.agent.runtime.control.models import (
+    SubmitRun,
+    UpdateSessionVisibility,
+    public_run,
+)
 from src.platform.agent.runtime.control.runner import model_prompt
 from src.platform.agent.service import AgentService, submission_digest
 from src.shared_types.grants import ProjectAction
 
 ROOT = Path(__file__).resolve().parents[5]
 MIGRATION = ROOT / "supabase/migrations/20261202010000_expand_shared_project_chat.sql"
+TASK_MIGRATION = ROOT / "supabase/migrations/20261204010000_expand_shared_task_visibility_takeover.sql"
 
 
 def _sample_run(**overrides):
@@ -174,6 +179,81 @@ def test_shared_project_chat_migration_enforces_additive_and_security_invariants
     assert "CREATE FUNCTION public._agent_run_enrich(" in sql
     assert "p_policy - 'session_visibility'" in sql
     assert "REVOKE ALL ON FUNCTION public._chat_session_user_admitted" in sql
+    assert "REVOKE ALL ON FUNCTION public._agent_run_enrich" in sql
+    assert "GRANT EXECUTE ON FUNCTION %s TO service_role" in sql
+    assert "NOTIFY pgrst, 'reload schema';" in sql
+
+
+def test_public_run_preserves_session_owner_fields():
+    run = _sample_run(
+        sender_name="Alice",
+        session_visibility="project",
+        session_owner_user_id="user-bob",
+        session_owner_name="Bob",
+    )
+    out = public_run(run)
+    assert out["session_owner_user_id"] == "user-bob"
+    assert out["session_owner_name"] == "Bob"
+
+
+def test_update_session_visibility_and_takeover_service_authz():
+    with pytest.raises(ValidationError):
+        UpdateSessionVisibility(visibility="public")  # type: ignore[arg-type]
+    assert UpdateSessionVisibility(visibility="private").visibility == "private"
+    assert UpdateSessionVisibility(visibility="project").visibility == "project"
+
+    repo = Mock()
+    admission = Mock()
+    session_row = {
+        "id": "sess-1",
+        "agent_id": "agent-1",
+        "title": "Fix callback 401",
+        "mode": "cloud_pi",
+        "visibility": "private",
+        "owner_user_id": "user-alice",
+        "owner_name": "Alice",
+        "updated_at": "2026-12-04T01:00:00Z",
+    }
+    repo.update_session_visibility.return_value = {
+        "facts": {"role": "editor"},
+        "surface": {"id": "agent-1", "project_id": "proj-1", "config": {"visibility": "org"}},
+        "session": session_row,
+    }
+    service = AgentService(repo, admission=admission)
+    out = service.update_session_visibility("user-alice", "sess-1", "private")
+    assert out["visibility"] == "private"
+    admission.authorization.authorize_facts.assert_called_with(
+        {"role": "editor"}, "proj-1", "user-alice", ProjectAction.AGENT_RUN
+    )
+    admission.visible.assert_called_once()
+
+    taken = {**session_row, "visibility": "project", "owner_user_id": "user-bob", "owner_name": "Bob"}
+    repo.takeover_session.return_value = {
+        "facts": {"role": "editor"},
+        "surface": {"id": "agent-1", "project_id": "proj-1", "config": {"visibility": "org"}},
+        "previous_owner_user_id": "user-alice",
+        "previous_owner_name": "Alice",
+        "session": taken,
+    }
+    res = service.takeover_session("user-bob", "sess-1")
+    assert res["owner_user_id"] == "user-bob"
+    assert res["owner_name"] == "Bob"
+
+    repo.takeover_session.return_value = None
+    with pytest.raises(HTTPException) as exc:
+        service.takeover_session("user-bob", "missing")
+    assert exc.value.status_code == 404
+
+
+def test_task_visibility_takeover_migration_enforces_owner_and_security_invariants():
+    sql = TASK_MIGRATION.read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE FUNCTION public._agent_run_enrich(" in sql
+    assert "'session_owner_user_id'" in sql
+    assert "'session_owner_name'" in sql
+    assert "CREATE OR REPLACE FUNCTION public.agent_run_session_visibility(" in sql
+    assert "agent_session_not_owner" in sql
+    assert "CREATE OR REPLACE FUNCTION public.agent_run_session_takeover(" in sql
+    assert "SET user_id = p_user" in sql
     assert "REVOKE ALL ON FUNCTION public._agent_run_enrich" in sql
     assert "GRANT EXECUTE ON FUNCTION %s TO service_role" in sql
     assert "NOTIFY pgrst, 'reload schema';" in sql
