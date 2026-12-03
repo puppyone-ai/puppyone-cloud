@@ -127,11 +127,13 @@ class RuntimeRunRepository:
         limit: int = 50,
     ) -> list[RuntimeBillingRun]:
         bounded_limit = max(1, min(limit, 200))
+        now_iso = datetime.now(UTC).isoformat()
         retry_response = (
             self._client.table(self.TABLE)
             .select("*")
             .in_("status", ["settling", "failed"])
             .lte("updated_at", retry_before.isoformat())
+            .or_(f"metadata->>next_retry_at.is.null,metadata->>next_retry_at.lte.{now_iso}")
             .order("updated_at")
             .limit(bounded_limit)
             .execute()
@@ -146,7 +148,7 @@ class RuntimeRunRepository:
                 self._client.table(self.TABLE)
                 .select("*")
                 .in_("status", ["reserved", "running"])
-                .lte("expires_at", datetime.now(UTC).isoformat())
+                .lte("expires_at", now_iso)
                 .order("updated_at")
                 .limit(remaining)
                 .execute()
