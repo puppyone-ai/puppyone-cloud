@@ -1,6 +1,6 @@
 import { headers } from 'next/headers';
 import Link from 'next/link';
-import { desktopSchemeForHost } from '@/features/chat-apps/desktop-link';
+import { desktopSchemeForHost } from '@/features/billing/desktop-link';
 
 type ReturnSearchParams = {
   success?: string | string[];

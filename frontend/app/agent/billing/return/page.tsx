@@ -1,5 +1,5 @@
 import { headers } from 'next/headers';
-import { desktopSchemeForHost } from '@/features/chat-apps/desktop-link';
+import { desktopSchemeForHost } from '@/features/billing/desktop-link';
 
 type AgentReturnSearchParams = {
   cancelled?: string | string[];
