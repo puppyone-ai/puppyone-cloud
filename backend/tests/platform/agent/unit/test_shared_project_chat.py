@@ -257,3 +257,23 @@ def test_task_visibility_takeover_migration_enforces_owner_and_security_invarian
     assert "REVOKE ALL ON FUNCTION public._agent_run_enrich" in sql
     assert "GRANT EXECUTE ON FUNCTION %s TO service_role" in sql
     assert "NOTIFY pgrst, 'reload schema';" in sql
+
+
+def test_grant_service_role_helpers_migration_allows_invoker_rpcs():
+    grant_migration = (
+        TASK_MIGRATION.parent
+        / "20261204020000_grant_service_role_shared_chat_helpers.sql"
+    )
+    sql = grant_migration.read_text(encoding="utf-8")
+    assert (
+        "GRANT EXECUTE ON FUNCTION public._chat_session_user_admitted("
+        "public.chat_sessions, uuid, text, boolean)\n    TO service_role;"
+        in sql
+    )
+    assert (
+        "GRANT EXECUTE ON FUNCTION public._agent_run_enrich(public.agent_runs)\n    TO service_role;"
+        in sql
+    )
+    assert "FROM PUBLIC, anon, authenticated;" in sql
+    assert "FROM PUBLIC, anon, authenticated, service_role" not in sql
+    assert "NOTIFY pgrst, 'reload schema';" in sql
