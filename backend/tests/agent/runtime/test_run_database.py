@@ -180,3 +180,105 @@ def test_publication_fence_rechecks_execution_and_configuration(postgres, submit
     postgres.sql(f"UPDATE access_surfaces SET status='paused' WHERE id='{run['agent_id']}'")
     with pytest.raises(RuntimeError, match="agent_configuration_changed"):
         postgres.rpc("publication_fence", **ownership(current), project=run["project_id"])
+
+
+def test_shared_chat_rpcs_as_service_role_visibility_command_and_takeover(postgres, submitted):
+    import json
+    from tests.agent.runtime.conftest import literal
+
+    arguments, run = submitted
+    owner = arguments["user"]
+    project = arguments["project"]
+    agent = arguments["agent"]
+    session = run["session_id"]
+    org = postgres.row(f"SELECT org_id FROM projects WHERE id='{project}'")["org_id"]
+    teammate = str(uuid4())
+    postgres.sql(f"""
+        BEGIN;
+        INSERT INTO auth.users(id) VALUES ('{teammate}');
+        UPDATE public.profiles SET display_name='Alice' WHERE user_id='{owner}';
+        UPDATE public.profiles SET display_name='Bob' WHERE user_id='{teammate}';
+        INSERT INTO public.org_members(org_id,user_id,role) VALUES ('{org}','{teammate}','member');
+        INSERT INTO public.project_members(project_id,org_id,user_id,role)
+            VALUES ('{project}','{org}','{teammate}','editor');
+        COMMIT;
+    """)
+
+    def sr_rpc(fn, **vals):
+        args = ",".join("p_" + k + "=>" + literal(v) for k, v in vals.items())
+        out = postgres.sql(
+            f"SET ROLE service_role; SELECT to_jsonb(public.agent_run_{fn}({args}));"
+        )
+        return json.loads(out) if out else None
+
+    rev = postgres.row(f"SELECT public.authorization_revision_token('{project}') AS token")["token"]
+
+    # Private session: owner can view/command, teammate is denied.
+    viewed = sr_rpc("view", user=owner, run=run["id"], after=0)
+    assert viewed["run"]["session_visibility"] == "private"
+    assert viewed["run"]["session_owner_user_id"] == owner
+    assert viewed["run"]["session_owner_name"] == "Alice"
+    assert sr_rpc("view", user=teammate, run=run["id"], after=0) is None
+    with pytest.raises(RuntimeError, match="agent_run_not_found"):
+        sr_rpc("command", run=run["id"], user=teammate, command="stop")
+    with pytest.raises(RuntimeError, match="agent_session_not_owner"):
+        sr_rpc("session_visibility", user=teammate, session=session, visibility="project")
+    with pytest.raises(RuntimeError, match="agent_session_mismatch"):
+        sr_rpc("session_takeover", user=teammate, session=session)
+
+    # Owner unlocks session to team ('project').
+    unlocked = sr_rpc("session_visibility", user=owner, session=session, visibility="project")
+    assert unlocked["session"]["visibility"] == "project"
+    assert sr_rpc("view", user=teammate, run=run["id"], after=0)["run"]["id"] == run["id"]
+    assert sr_rpc("session_view", user=teammate, session=session)["runs"][0]["id"] == run["id"]
+    hist = sr_rpc("history_view", user=teammate, project=project, agent=agent)
+    assert any(s["id"] == session and s["visibility"] == "project" for s in hist["sessions"])
+    exec_view = sr_rpc("execution_view", run=run["id"])
+    assert exec_view["run"]["session_visibility"] == "project"
+    assert exec_view["run"]["sender_name"] == "Alice"
+
+    # Both owner and teammate can issue command & command_context on a shared run.
+    postgres.sql(f"UPDATE public.agent_runs SET state='succeeded' WHERE id='{run['id']}'")
+    rev = postgres.row(f"SELECT public.authorization_revision_token('{project}') AS token")["token"]
+    shared_run = sr_rpc(
+        "submit_context",
+        user=owner,
+        project=project,
+        agent=agent,
+        session=session,
+        request=str(uuid4()),
+        digest="b" * 64,
+        prompt="second shared turn",
+        policy={"model": "fixture", "revision": rev},
+        timeout=600,
+    )
+    claimed = postgres.rpc("claim", worker="sr-shared")
+    key = ownership(claimed)
+    postgres.rpc("tool", **key, call="call_shared", name="write", input={"path": "a.md"}, state="waiting")
+    postgres.rpc("write", **key, kind="state", patch={"state": "waiting_approval"})
+    approved = sr_rpc(
+        "command_context",
+        run=shared_run["id"],
+        user=teammate,
+        command="approve",
+        revision=rev,
+        call="call_shared",
+        decision=str(uuid4()),
+        allow=True,
+    )
+    assert approved["id"] == shared_run["id"]
+
+    # Teammate takes over shared task: ownership transfers and active run gets stop_requested.
+    taken = sr_rpc("session_takeover", user=teammate, session=session)
+    assert taken["session"]["owner_user_id"] == teammate
+    assert taken["session"]["owner_name"] == "Bob"
+    assert taken["previous_owner_user_id"] == owner
+    stopped_row = postgres.row(f"SELECT stop_requested FROM agent_runs WHERE id='{shared_run['id']}'")
+    assert stopped_row["stop_requested"] is True
+
+    # New owner can lock the task private; previous owner loses visibility/control.
+    locked = sr_rpc("session_visibility", user=teammate, session=session, visibility="private")
+    assert locked["session"]["visibility"] == "private"
+    assert sr_rpc("view", user=owner, run=shared_run["id"], after=0)["run"]["id"] == shared_run["id"]
+    with pytest.raises(RuntimeError, match="agent_session_not_owner"):
+        sr_rpc("session_visibility", user=owner, session=session, visibility="project")

@@ -277,3 +277,19 @@ def test_grant_service_role_helpers_migration_allows_invoker_rpcs():
     assert "FROM PUBLIC, anon, authenticated;" in sql
     assert "FROM PUBLIC, anon, authenticated, service_role" not in sql
     assert "NOTIFY pgrst, 'reload schema';" in sql
+
+
+def test_command_alias_fix_migration_avoids_plpgsql_variable_collision():
+    fix_migration = (
+        TASK_MIGRATION.parent
+        / "20261204030000_fix_agent_run_command_alias_ambiguity.sql"
+    )
+    sql = fix_migration.read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE FUNCTION public.agent_run_command(" in sql
+    assert "CREATE OR REPLACE FUNCTION public.agent_run_command_context(" in sql
+    assert "FROM public.agent_runs ar" in sql
+    assert "FOR UPDATE OF ar;" in sql
+    assert "FROM public.agent_runs r" not in sql
+    assert "GRANT EXECUTE ON FUNCTION public.agent_run_command(" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.agent_run_command_context(" in sql
+    assert "NOTIFY pgrst, 'reload schema';" in sql

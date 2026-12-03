@@ -56,7 +56,8 @@ def test_tool_completion_replay_is_atomic_and_does_not_duplicate_events(postgres
     assert first["run"]["checkpoint"] == first["tool"]["result"]["checkpoint"]
     with pytest.raises(RuntimeError, match="agent_tool_result_conflict"):
         complete_tool(postgres, identity, result={"changed": True})
-    assert postgres.rpc("execution_view", run=identity["run"])["run"] == first["run"]
+    viewed = postgres.rpc("execution_view", run=identity["run"])["run"]
+    assert {key: viewed[key] for key in first["run"]} == first["run"]
 
 
 def test_tool_completion_concurrency_has_one_durable_result(postgres, execution):

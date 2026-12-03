@@ -623,12 +623,21 @@ class RunSupervisor:
             await run_blocking(self.bound_tools.definitions, self.run) if self.bound_tools else []
         )
         self.worker_started_at = time.monotonic()
+        enriched_run = (self.execution or {}).get("run") or {}
+        prompt_run = {
+            **self.run,
+            **{
+                key: enriched_run[key]
+                for key in ("session_visibility", "sender_name")
+                if enriched_run.get(key) is not None
+            },
+        }
         config = {
             **self.run["policy"],
             **self.loop.checkpoint(self.value),
             "workspace": self.value["workspace"],
             "resume_workspace": resume and bool(self.value.get("recovery")),
-            "prompt": model_prompt(self.run),
+            "prompt": model_prompt(prompt_run),
             "finalize_only": self.value.get("agent_settled", False),
             "resume": resume and self.value["reason"] != "prepared",
             "tools": definitions,
