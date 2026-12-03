@@ -1,6 +1,7 @@
 """Expand / pre-activation rollback / reapply on an owned scratch database."""
 
 import importlib.util
+import json
 from uuid import uuid4
 
 import pytest
@@ -185,7 +186,15 @@ def test_additive_migration_preserves_existing_agents_and_pre_activation_rollbac
             assert (
                 scratch.row(f"SELECT config FROM access_surfaces WHERE id='{agent_id}'") == before
             )
-            assert scratch.sql("SELECT jsonb_agg(m ORDER BY id) FROM chat_messages m") == messages
+            upgraded_messages = json.loads(
+                scratch.sql("SELECT jsonb_agg(m ORDER BY id) FROM chat_messages m")
+            )
+            expected_messages = json.loads(messages)
+            assert [
+                {key: row[key] for key in expected}
+                for row, expected in zip(upgraded_messages, expected_messages, strict=True)
+            ] == expected_messages
+            assert all(row.get("sender_user_id") is None for row in upgraded_messages)
             if migration.name == "20261009020000_expand_agent_session_workspaces.sql":
                 # Include both a retained unique copy and a cleanup receipt whose
                 # Session no longer exists. Neither may be silently adopted/lost.
