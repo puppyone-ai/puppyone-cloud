@@ -17,6 +17,7 @@ from src.infra.execution.runner import run_blocking
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     WorkspaceDiskLost,
+    binding_profile,
     profile_artifact,
     profile_provider,
     settings_profile,
@@ -25,7 +26,7 @@ from src.platform.sandbox import (
 )
 from src.shared_types.grants import ProjectAction
 
-from .errors import access_failure, context_changed
+from .errors import WorkspaceError, access_failure, context_changed
 from .execution.runtime_contract import WorkspaceUnavailable, validate_runtime
 from .execution.worker_port import WorkerDisconnected, WorkerLost
 from .opening import awaiting_files
@@ -691,6 +692,123 @@ class WorkbenchLifecycle:
             raise WorkspaceUnavailable("workbench_disk_lost", retryable=True) from None
         logger.warning("workbench_compute_recreated", extra={"workbench_id": row["id"]})
         return await run_blocking(self.repository.transition, row, "resuming", host.resource)
+
+    async def apply_profile(self, row, *, user=None):
+        """Upgrade an existing Cloud Computer's sandbox profile in place while
+        preserving its persistent workspace disk (zero file loss).
+
+        Refuses to interrupt active Agent runs/tasks (`409 workbench_busy`).
+        """
+        provider = self.providers(None)
+        try:
+            target_binding = new_binding(provider, row)
+        except ValueError as exc:
+            raise WorkspaceError(
+                503,
+                {
+                    "code": "workbench_desktop_image_unavailable",
+                    "message": str(exc),
+                },
+            ) from exc
+        finally:
+            await provider.aclose()
+
+        if row.get("state") == "retired" or row.get("resource") is None:
+            return row
+        current_binding = row.get("binding") or {}
+        if binding_profile(current_binding).id == target_binding["profile"]:
+            return row
+        if row["state"] not in {"running", "paused"}:
+            raise WorkspaceError(
+                409,
+                {
+                    "code": "workbench_transition_in_progress",
+                    "message": "Wait for the Cloud Computer to finish starting or pausing",
+                    "retryable": True,
+                },
+            )
+        busy_check = getattr(self.repository, "has_active_occupants", None) or getattr(
+            self.repository, "has_active_runs", None
+        )
+        if callable(busy_check) and await run_blocking(busy_check, row):
+            raise WorkspaceError(
+                409,
+                {
+                    "code": "workbench_busy",
+                    "message": "Active tasks are running on this Cloud Computer",
+                },
+            )
+        current_provider = current_binding.get("provider")
+        if current_provider != target_binding["provider"]:
+            raise WorkspaceError(
+                409,
+                {
+                    "code": "workbench_provider_upgrade_unsupported",
+                    "message": "This Cloud Computer cannot be upgraded in place across providers",
+                },
+            )
+
+        target_provider = self.providers(target_binding["provider"])
+        try:
+            if not callable(getattr(target_provider, "replace_compute", None)):
+                raise WorkspaceError(
+                    409,
+                    {
+                        "code": "workbench_provider_upgrade_unsupported",
+                        "message": "This provider does not support in-place profile upgrades",
+                    },
+                )
+            await target_provider.preflight(target_binding["artifact"])
+        except ValueError as exc:
+            raise WorkspaceError(
+                503,
+                {"code": "workbench_desktop_image_unavailable", "message": str(exc)},
+            ) from exc
+        finally:
+            await target_provider.aclose()
+
+        if row["state"] == "running":
+            with suppress(Exception):
+                await self._save_work(row, on_pause=False)
+        await self.channels.invalidate(row["id"])
+
+        upgraded_resource = {
+            **row["resource"],
+            "image_id": target_binding["artifact"],
+        }
+        upgraded_resource.pop("template", None)
+        upgraded_row = {
+            **row,
+            "binding": target_binding,
+            "resource": upgraded_resource,
+        }
+        host = self.channel_factory(upgraded_row)
+        try:
+            await host.runtime.replace_compute(host)
+            updated = await run_blocking(
+                self.repository.update_binding_and_resource,
+                row,
+                target_binding,
+                host.resource,
+            )
+        finally:
+            await host.runtime.aclose()
+
+        if updated.get("state") == "running":
+            await self.ready(updated)
+        elif updated.get("state") == "paused":
+            updated = await self.service.request_open(
+                user or updated["user_id"], updated["project_id"], updated
+            )
+        logger.info(
+            "workbench_profile_upgraded",
+            extra={
+                "workbench_id": row["id"],
+                "from_profile": binding_profile(current_binding).id,
+                "to_profile": target_binding["profile"],
+            },
+        )
+        return updated
 
     async def _seal_billing(self, row) -> None:
         """Freeze usage durably in local PostgreSQL before releasing the control plane."""

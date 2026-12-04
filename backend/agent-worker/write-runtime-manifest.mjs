@@ -4,13 +4,20 @@ import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 const root = new URL('.', import.meta.url).pathname;
 const hash = createHash('sha256');
+const profile = process.env.PUPPYONE_SANDBOX_PROFILE || 'base';
 async function visit(directory) {
   for (const entry of (await readdir(directory, {withFileTypes: true})).sort((a,b) => a.name.localeCompare(b.name, 'en'))) {
     if (entry.name === 'node_modules' || entry.name === 'runtime-manifest.json') continue;
     const file = join(directory, entry.name);
-    if (entry.isDirectory()) await visit(file);
-    else if (/\.(mjs|py|json)$/.test(entry.name)) {
-      hash.update(relative(root, file)); hash.update('\0'); hash.update(await readFile(file)); hash.update('\0');
+    const rel = relative(root, file);
+    if (entry.isDirectory()) {
+      if (rel === 'desktop' && profile !== 'desktop') continue;
+      await visit(file);
+    } else if (
+      /\.(mjs|py|json)$/.test(entry.name) ||
+      (profile === 'desktop' && rel.startsWith('desktop/'))
+    ) {
+      hash.update(rel); hash.update('\0'); hash.update(await readFile(file)); hash.update('\0');
     }
   }
 }
@@ -18,7 +25,6 @@ await visit(root);
 // Profile Features come from sandbox-profiles.json, kept equal to the backend
 // catalog (platform/sandbox/catalog.py) by a backend test.
 const profiles = JSON.parse(await readFile(new URL('./sandbox-profiles.json', import.meta.url), 'utf8'));
-const profile = process.env.PUPPYONE_SANDBOX_PROFILE || 'base';
 if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile: ${profile}`);
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({

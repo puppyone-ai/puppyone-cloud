@@ -32,14 +32,38 @@ WORKDIR /workspace
 ENV HOME=/home/node NODE_ENV=production
 ENTRYPOINT ["sleep", "infinity"]
 
-# Desktop: TigerVNC display, a lean XFCE session and Chromium. System files
-# come from the image; user state lives in /home/node on the workspace disk.
+# Desktop: TigerVNC display, PuppyOne's dark minimal XFCE4 session (Grokbot-style
+# single bottom panel, Arc-Dark + Papirus-Dark, dark silk wallpaper), container-safe
+# Chromium, and GUI automation utilities. System files come from the image; user
+# state lives in /home/node on the workspace disk.
 FROM base AS desktop
 RUN apt-get update && apt-get install -y --no-install-recommends \
       tigervnc-standalone-server dbus-x11 x11-xserver-utils xauth \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar \
-      adwaita-icon-theme chromium fonts-noto-core fonts-noto-cjk \
+      xfce4-whiskermenu-plugin arc-theme papirus-icon-theme librsvg2-common \
+      chromium xdotool scrot xclip \
+      fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
+COPY desktop/ /opt/puppyone-agent/desktop/
+RUN set -eu; \
+    install -d /usr/share/backgrounds/puppyone /etc/chromium/policies/managed \
+      /usr/share/xfce4/helpers /etc/xdg/gtk-3.0 /etc/xdg/xfce4/panel \
+      /etc/xdg/xfce4/terminal /etc/xdg/xfce4/xfconf/xfce-perchannel-xml; \
+    install -m 644 /opt/puppyone-agent/desktop/wallpaper-dark.png /usr/share/backgrounds/puppyone/wallpaper-dark.png; \
+    if [ -d /usr/share/backgrounds/xfce ]; then \
+      for bg in /usr/share/backgrounds/xfce/*; do \
+        [ -e "$bg" ] && ln -sf /usr/share/backgrounds/puppyone/wallpaper-dark.png "$bg"; \
+      done; \
+    fi; \
+    install -m 755 /opt/puppyone-agent/desktop/bin/puppyone-chromium /usr/local/bin/puppyone-chromium; \
+    install -m 644 /opt/puppyone-agent/desktop/chromium/policy.json /etc/chromium/policies/managed/puppyone.json; \
+    install -m 644 /opt/puppyone-agent/desktop/xfce4/helpers/puppyone-chromium.desktop /usr/share/xfce4/helpers/puppyone-chromium.desktop; \
+    install -m 644 /opt/puppyone-agent/desktop/gtk-3.0/settings.ini /etc/xdg/gtk-3.0/settings.ini; \
+    install -m 644 /opt/puppyone-agent/desktop/xfce4/helpers.rc /etc/xdg/xfce4/helpers.rc; \
+    install -m 644 /opt/puppyone-agent/desktop/xfce4/terminal/terminalrc /etc/xdg/xfce4/terminal/terminalrc; \
+    install -m 644 /opt/puppyone-agent/desktop/xfce4/xfconf/xfce-perchannel-xml/*.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/; \
+    install -m 644 /opt/puppyone-agent/desktop/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml /etc/xdg/xfce4/panel/default.xml; \
+    chmod 755 /opt/puppyone-agent/desktop/xfce4/panel/launcher-*/*.desktop
 RUN cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs
 
 # The last stage is the default build target.

@@ -31,7 +31,7 @@ from src.utils.request_context import request_id_var
 logger = logging.getLogger(__name__)
 
 
-def public_workbench(row, *, collab_mode=None):
+def public_workbench(row, *, collab_mode=None, desktop_entitled: bool | None = None):
     if row is None:
         return None
     expired = bool(
@@ -49,17 +49,19 @@ def public_workbench(row, *, collab_mode=None):
             "error": "workbench_start_timeout" if expired else row.get("operation_error"),
             "retryable": expired or row.get("operation_retryable", False),
         },
-        "sandbox": public_sandbox(row, collab_mode=collab_mode),
+        "sandbox": public_sandbox(
+            row, collab_mode=collab_mode, desktop_entitled=desktop_entitled
+        ),
     }
 
 
-def public_sandbox(row, *, collab_mode=None):
+def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = None):
     """Profile, owner settings and Feature policy for client entry points.
 
     ``profile`` is the bound computer's; a workspace without a live binding is
     shown with the Profile its next computer receives. ``next_profile`` differs
     from ``profile`` when the owner changed the install choice, which applies
-    only when the next computer is created.
+    only when the next computer is created (unless applied immediately).
     """
     choices = dict(row.get("sandbox_settings") or {})
     override = collab_mode if collab_mode is not None else row.get("agent_collab_mode")
@@ -71,18 +73,24 @@ def public_sandbox(row, *, collab_mode=None):
         current = binding_profile(binding) if binding else upcoming
     except ValueError:
         # A Profile unknown to this deployment offers no Feature entry points.
-        return {
+        out = {
             "profile": (binding or {}).get("profile"),
             "next_profile": None,
             "settings": choices,
             "features": [],
         }
-    return {
+        if desktop_entitled is not None:
+            out["desktop_entitled"] = bool(desktop_entitled)
+        return out
+    out = {
         "profile": current.id,
         "next_profile": upcoming.id,
         "settings": choices,
         "features": resolve_features(current, choices),
     }
+    if desktop_entitled is not None:
+        out["desktop_entitled"] = bool(desktop_entitled)
+    return out
 
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/workbench", tags=["workbench"])
@@ -134,6 +142,13 @@ async def _project_collab_mode(service, project_id):
     return await getter(project_id)
 
 
+async def _desktop_entitled(service, user_id, project_id):
+    getter = getattr(service, "desktop_entitled_for_project", None)
+    if not callable(getter):
+        return None
+    return await getter(user_id, project_id)
+
+
 @router.get("")
 async def status(
     project_id: str,
@@ -148,7 +163,15 @@ async def status(
             user.user_id, project_id, wait_seconds=wait_seconds
         )
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
-    return {"workspace": public_workbench(row, collab_mode=collab_mode), **(root or {})}
+    desktop_entitled = (
+        await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
+    )
+    return {
+        "workspace": public_workbench(
+            row, collab_mode=collab_mode, desktop_entitled=desktop_entitled
+        ),
+        **(root or {}),
+    }
 
 
 @router.post("")
@@ -324,6 +347,7 @@ class SandboxSettings(BaseModel):
     desktop: bool | None = None
     screen_stream: bool | None = None
     isolated_agent_sandboxes: bool | None = None
+    apply_now: bool | None = None
 
 
 @router.put("/sandbox")
@@ -334,10 +358,16 @@ async def set_sandbox_settings(
     service=Depends(get_workbench_service),
 ):
     """The owner's choices for this project's Cloud Computer."""
-    row = await service.set_sandbox_settings(
-        user.user_id, project_id, request.model_dump(exclude_none=True)
-    )
-    return public_sandbox(row)
+    payload = request.model_dump(exclude_none=True)
+    apply_now = bool(payload.pop("apply_now", False))
+    if apply_now:
+        row = await service.set_sandbox_settings(
+            user.user_id, project_id, payload, apply_now=True
+        )
+    else:
+        row = await service.set_sandbox_settings(user.user_id, project_id, payload)
+    desktop_entitled = await _desktop_entitled(service, user.user_id, project_id)
+    return public_sandbox(row, desktop_entitled=desktop_entitled)
 
 
 def _screen(app, service):

@@ -16,6 +16,7 @@ from src.shared_types.grants import ProjectAction
 
 from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
+from .desktop_access import check_desktop_entitled
 from .errors import WorkspaceError
 from .lifecycle import WorkbenchLifecycle, meter_id
 from .opening import WorkspaceOpening, same_runtime
@@ -170,9 +171,23 @@ class WorkbenchService(WorkbenchAdmission):
             return None
         return await run_blocking(getter, project)
 
-    async def set_sandbox_settings(self, user, project, value):
-        """Merge the owner's choices. ``desktop`` takes effect when the next
-        computer is created; runtime toggles apply immediately.
+    async def desktop_entitled(self, user: str, org_id: str | None) -> tuple[bool, str]:
+        return await check_desktop_entitled(user_id=user, org_id=org_id)
+
+    async def desktop_entitled_for_project(self, user: str, project: str) -> bool | None:
+        try:
+            _, grant = await run_blocking(
+                self.context, user, project, ProjectAction.CONTENT_READ
+            )
+            entitled, _ = await self.desktop_entitled(user, getattr(grant, "org_id", None))
+            return entitled
+        except Exception:
+            return None
+
+    async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
+        """Merge the owner's choices. ``desktop`` requires a paid plan or paid
+        credit top-up; when ``apply_now`` is true, an existing Cloud Computer is
+        upgraded in place while preserving its persistent workspace disk.
         ``isolated_agent_sandboxes`` updates the project's collaboration mode
         between ``fly_host_export`` (Tier 2) and ``shared_machine`` (Tier 1)
         and requires project management authority."""
@@ -191,7 +206,20 @@ class WorkbenchService(WorkbenchAdmission):
             workbench_choices = validate_settings(value)
         except ValueError as exc:
             raise WorkspaceError(422, {"code": "sandbox_settings_invalid"}) from exc
-        context, _ = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        context, grant = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        if workbench_choices.get("desktop") is True:
+            entitled, reason = await self.desktop_entitled(
+                user, getattr(grant, "org_id", None)
+            )
+            if not entitled:
+                raise WorkspaceError(
+                    402,
+                    {
+                        "code": "desktop_plan_required",
+                        "reason": reason,
+                        "message": "Upgrade your plan or top up credits to enable Cloud Computer Screen",
+                    },
+                )
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -223,6 +251,8 @@ class WorkbenchService(WorkbenchAdmission):
                 context["revision"],
                 **_user_override(row, user),
             )
+        if apply_now:
+            row = await self.lifecycle.apply_profile(row, user=user)
         if isinstance(row, dict) and collab_mode is not None:
             row = {**row, "agent_collab_mode": collab_mode}
         return row

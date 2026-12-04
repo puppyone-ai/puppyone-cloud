@@ -416,6 +416,33 @@ class FlyRuntimeProvider:
             raise WorkerDisconnected("Fly workspace disk is still attached; retry")
         await self._create_machine(host, volume)
 
+    async def replace_compute(self, host):
+        """Replace the Fly Machine in place with ``host``'s new image/guest while
+        preserving and re-attaching the exact same persistent ``/data`` Fly Volume."""
+        resource = host.resource
+        old_machine_id = resource.get("resource_id")
+        if old_machine_id:
+            try:
+                await self._delete(
+                    resource,
+                    "/machines/" + quote(old_machine_id, safe=""),
+                    params={"force": "true"},
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+        volume = None
+        for _ in range(25):
+            volume = await self._require_disk(resource)
+            if not volume.get("attached_machine_id"):
+                break
+            await asyncio.sleep(0.8)
+        if not volume or volume.get("attached_machine_id"):
+            raise WorkerDisconnected("Fly workspace disk is still detaching; retry")
+        resource["volume_id"] = volume["id"]
+        resource.pop("resource_id", None)
+        await self._create_machine(host, volume)
+
     async def destroy_workspace(self, resource):
         """Destroy all compute and the disk of one generation whose owner was deleted."""
         if dedicated(resource):
