@@ -263,6 +263,26 @@ operation counts, stage durations, elapsed time and first text. The ASGI
 `cloud_agent_api_performance` measurement includes the entire SSE lifetime.
 Neither logs database query parameters, credentials or prompt/response content.
 
+## Two-Channel Unified Contract (Multimodal Input & Media Output)
+
+Cloud Agent serves **Channel 1 (`AgentSessionPort`)** for hosted Cloud Machines
+(while Cloud File API serves **Channel 2 (`Workspace / ResourcePort`)**). To keep
+desktop Local, Remote Host, and Cloud Machine chat behavior identical:
+
+- **Multimodal turn submission (`attachments`)**: `POST /agents/runs` accepts an
+  optional `attachments` array of validated inline image attachments
+  (`{ kind: "image", name, mime_type, data_base64 }`, size/MIME bounded). The
+  control plane validates and forwards them to the sandbox worker in the turn
+  payload; `loop.mjs` advertises `input: ['text', 'image']` on the managed model
+  descriptor and forwards `ImageContent` items to Pi `session.prompt(prompt, { images })`.
+- **Tool output media preservation**: Tool results carrying `{ type: "image", mimeType, data }`
+  blocks are preserved verbatim in run snapshots so desktop clients render tool
+  screenshots inline and surface viewed workspace images via Channel 2
+  (`Workspace::markdown_asset_bytes`).
+- **Policy boundary**: No provider API keys enter the sandbox; only PuppyOne's
+  pinned managed worker runs inside the hosted container, expressed to clients
+  as `MachineCapabilities` data rather than separate client UI code.
+
 ## Verification
 
 From `backend/`:

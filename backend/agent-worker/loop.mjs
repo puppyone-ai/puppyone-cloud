@@ -2,6 +2,11 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { approvalDenied, wrapTool, toolErrorObserver } from './tool-execution.mjs';
+import {
+  MODEL_INPUT_MODALITIES,
+  MAX_MODEL_REQUEST_BYTES,
+  normalizePromptImages,
+} from './attachments.mjs';
 import { workspaceTools } from './tools.mjs';
 import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager,
@@ -56,7 +61,7 @@ export function createPiLoop({ root, agentDir, send, filesystem, execution }) {
         let body = '';
         for await (const chunk of req) {
           body += chunk;
-          if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new Error('Model request limit exceeded');
+          if (Buffer.byteLength(body) > MAX_MODEL_REQUEST_BYTES) throw new Error('Model request limit exceeded');
         }
         const completion = JSON.parse(body);
         if (completion.model !== config.model) throw new Error('Model outside run policy');
@@ -73,7 +78,7 @@ export function createPiLoop({ root, agentDir, send, filesystem, execution }) {
         write: async () => { throw new Error('Persistent credentials disabled'); }, delete: async () => {} } });
     modelRuntime.registerProvider('puppyone-cloud', {
       api: 'openai-completions', baseUrl: `http://127.0.0.1:${server.address().port}/v1`, authHeader: true,
-      models: [{ id: config.model, name: config.model, reasoning: false, input: ['text'],
+      models: [{ id: config.model, name: config.model, reasoning: false, input: MODEL_INPUT_MODALITIES,
         contextWindow: config.context_window, maxTokens: config.max_tokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         compat: { supportsDeveloperRole: false, supportsStore: false, supportsReasoningEffort: false,
@@ -138,7 +143,13 @@ export function createPiLoop({ root, agentDir, send, filesystem, execution }) {
         session.agent.state.messages = manager.buildSessionContext().messages;
         await session.agent.continue();
       }
-      else await session.prompt(config.prompt, { expandPromptTemplates: false });
+      else {
+        const images = normalizePromptImages(config.attachments);
+        await session.prompt(config.prompt, {
+          expandPromptTemplates: false,
+          ...(images.length ? { images } : {}),
+        });
+      }
       const last = [...session.agent.state.messages].reverse().find(m => m.role === 'assistant');
       await checkpoint(last?.stopReason === 'error' ? 'model_failed' : 'settled');
       send({ type: 'finished', stopped, error: last?.stopReason === 'error' ? last.errorMessage || 'Model failed' : null });
