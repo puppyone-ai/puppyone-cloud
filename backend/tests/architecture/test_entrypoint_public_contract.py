@@ -610,6 +610,20 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for category in ("paths", "schemas"):
         assert not expected["contract"][category].keys() & task_controls[category].keys()
         expected["contract"][category].update(task_controls[category])
+    # Cloud Agent multimodal image attachments add ImageAttachment and optional
+    # SubmitRun.attachments without changing any paths or unrelated schemas.
+    multimodal = json.loads(
+        Path(__file__).with_name("cloud_agent_multimodal_attachments_contract_delta.json").read_text()
+    )
+    assert multimodal["paths"] == {}
+    assert set(multimodal["added_schemas"]) == {"ImageAttachment"}
+    assert set(multimodal["schemas"]) == {"SubmitRun"}
+    for name, digest in multimodal["added_schemas"].items():
+        assert name not in expected["contract"]["schemas"]
+        expected["contract"]["schemas"][name] = digest
+    for name, change in multimodal["schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

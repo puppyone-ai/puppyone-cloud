@@ -21,6 +21,8 @@ def submission_digest(request):
         value.pop("workbench_id", None)
     if value.get("session_visibility") is None:
         value.pop("session_visibility", None)
+    if not value.get("attachments"):
+        value.pop("attachments", None)
     return digest(value)
 
 
@@ -70,6 +72,8 @@ class AgentService:
         policy = {**policy, "dispatch": run_dispatch()}
         if request.session_visibility is not None:
             policy["session_visibility"] = request.session_visibility
+        if request.attachments:
+            policy["attachments"] = [att.model_dump(mode="json") for att in request.attachments]
         run = self.repository.submit_run(
             user=user_id,
             project=request.project_id,
