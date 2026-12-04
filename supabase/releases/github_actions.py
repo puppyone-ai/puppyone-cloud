@@ -11,7 +11,12 @@ ROLES = {
     "api", "frontend", "agent_worker", "upload_worker", "import_worker",
     "synchronize_worker", "mcp_server",
 }
-OPTIONAL_ROLES = {"ssh_gateway", "device_gateway"}
+OPTIONAL_ROLES = {"ssh_gateway", "device_gateway", "chat_gateway"}
+# Gateways bound from an environment variable holding their Railway service UUID.
+GATEWAY_BINDINGS = {
+    "ssh_gateway": ("RAILWAY_SSH_GATEWAY_SERVICE_ID", "SSH gateway"),
+    "chat_gateway": ("RAILWAY_CHAT_GATEWAY_SERVICE_ID", "Chat gateway"),
+}
 
 
 def release_images(source: dict[str, str]) -> dict[str, str] | None:
@@ -74,20 +79,21 @@ def prepare(source: dict[str, str]) -> Path:
     railway = config.get("railway", {})
     # Gateways can be activated after the original protected JSON was issued.
     # Bind their explicit environment-scoped service instead of silently leaving
-    # a public SSH entrypoint on an older backend image. Never override a
-    # conflicting inventory or bind one service to two process roles.
-    ssh_service = source.get("RAILWAY_SSH_GATEWAY_SERVICE_ID", "").strip()
-    if ssh_service:
-        if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ssh_service):
-            raise ValueError("SSH gateway service binding must be a UUID")
-        services = railway.get("services", {})
-        existing = services.get("ssh_gateway")
-        if existing is not None and existing.get("id") != ssh_service:
-            raise ValueError("SSH gateway service binding conflicts with the protected inventory")
-        if any(role != "ssh_gateway" and item.get("id") == ssh_service
-               for role, item in services.items()):
-            raise ValueError("SSH gateway service binding duplicates another role")
-        services.setdefault("ssh_gateway", {"id": ssh_service})
+    # a public SSH entrypoint (or a chat gateway) on an older backend image.
+    # Never override a conflicting inventory or bind one service to two roles.
+    for gateway, (variable, label) in GATEWAY_BINDINGS.items():
+        service = source.get(variable, "").strip()
+        if not service:
+            continue
+        if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", service):
+            raise ValueError(f"{label} service binding must be a UUID")
+        services = railway.setdefault("services", {})
+        existing = services.get(gateway)
+        if existing is not None and existing.get("id") != service:
+            raise ValueError(f"{label} service binding conflicts with the protected inventory")
+        if any(role != gateway and item.get("id") == service for role, item in services.items()):
+            raise ValueError(f"{label} service binding duplicates another role")
+        services.setdefault(gateway, {"id": service})
     roles = set(railway.get("services", {}))
     if not all(railway.get(key) for key in ("project_id", "environment_id")) or not (
         ROLES <= roles <= ROLES | OPTIONAL_ROLES
