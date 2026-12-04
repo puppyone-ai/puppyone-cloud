@@ -70,7 +70,7 @@ function PostAuthRedirectingScreen({ message }: { message: string }) {
       }}
     >
       <img
-        src="/puppyone-logo.svg"
+        src="/puppyone-logo-folder.svg"
         alt="Puppyone"
         width={48}
         height={48}
@@ -412,7 +412,7 @@ function LoginPageInner() {
           {/* Global Logo */}
           <div className="flex justify-center mb-4">
             <img
-              src="/puppyone-logo.svg"
+              src="/puppyone-logo-folder.svg"
               alt="Puppyone"
               width={48}
               height={48}
