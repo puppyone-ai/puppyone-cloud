@@ -693,11 +693,13 @@ class WorkbenchLifecycle:
         logger.warning("workbench_compute_recreated", extra={"workbench_id": row["id"]})
         return await run_blocking(self.repository.transition, row, "resuming", host.resource)
 
-    async def apply_profile(self, row, *, user=None):
-        """Upgrade an existing Cloud Computer's sandbox profile in place while
-        preserving its persistent workspace disk (zero file loss).
+    async def apply_profile(self, row, *, user=None, refresh_artifact: bool = False):
+        """Upgrade an existing Cloud Computer's sandbox image/profile in place
+        while preserving its persistent workspace disk (zero file loss).
 
         Refuses to interrupt active Agent runs/tasks (`409 workbench_busy`).
+        When ``refresh_artifact`` is True, also refreshes legacy pre-unified
+        bindings whose pinned digest differs from the current unified image.
         """
         provider = self.providers(None)
         try:
@@ -716,7 +718,9 @@ class WorkbenchLifecycle:
         if row.get("state") == "retired" or row.get("resource") is None:
             return row
         current_binding = row.get("binding") or {}
-        if binding_profile(current_binding).id == target_binding["profile"]:
+        same_profile = binding_profile(current_binding).id == target_binding["profile"]
+        same_artifact = current_binding.get("artifact") == target_binding["artifact"]
+        if same_profile and (not refresh_artifact or same_artifact):
             return row
         if row["state"] not in {"running", "paused"}:
             raise WorkspaceError(

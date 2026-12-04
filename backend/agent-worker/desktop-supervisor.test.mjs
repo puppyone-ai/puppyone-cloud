@@ -6,16 +6,63 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   DEFAULT_DESKTOP_ASSETS,
+  desktopAutostart,
   desktopEnabled,
   ensureDesktopDefaults,
+  ensureDesktopRunning,
 } from './desktop-supervisor.mjs';
 
-test('desktopEnabled parses comma-separated feature flags cleanly', () => {
+test('desktopEnabled and desktopAutostart parse feature/env flags cleanly', () => {
   assert.equal(desktopEnabled('desktop,screen_stream,browser'), true);
   assert.equal(desktopEnabled(' screen_stream , desktop '), true);
   assert.equal(desktopEnabled('screen_stream,browser'), false);
   assert.equal(desktopEnabled(''), false);
   assert.equal(desktopEnabled(undefined), false);
+  assert.equal(desktopAutostart({}), false);
+  assert.equal(desktopAutostart({ PUPPYONE_DESKTOP_AUTOSTART: '0' }), false);
+  assert.equal(desktopAutostart({ PUPPYONE_DESKTOP_AUTOSTART: '1' }), true);
+  assert.equal(desktopAutostart({ PUPPYONE_DESKTOP_AUTOSTART: 'true' }), true);
+});
+
+test('ensureDesktopRunning lazy-starts once and fast-paths once running', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'puppyone-desktop-lazy-'));
+  const socketPath = join(dir, 'vnc.sock');
+  const pidFile = join(dir, 'supervisor.pid');
+  const lockDir = join(dir, 'start.lock');
+  try {
+    let spawns = 0;
+    const spawnSupervisor = async () => {
+      spawns += 1;
+      await writeFile(pidFile, `${process.pid}\n`, 'utf8');
+      setTimeout(() => {
+        void writeFile(socketPath, '', 'utf8');
+      }, 30);
+    };
+
+    // Concurrent first callers must spawn at most one supervisor and both succeed.
+    const [a, b] = await Promise.all([
+      ensureDesktopRunning({ socketPath, pidFile, lockDir, timeoutMs: 2000, pollMs: 15, spawnSupervisor }),
+      ensureDesktopRunning({ socketPath, pidFile, lockDir, timeoutMs: 2000, pollMs: 15, spawnSupervisor }),
+    ]);
+    assert.equal(spawns, 1);
+    assert.equal(a.socketPath, socketPath);
+    assert.equal(b.socketPath, socketPath);
+    assert.equal(a.started || b.started, true);
+
+    // Subsequent call takes the instant already-running fast path with zero spawns.
+    const third = await ensureDesktopRunning({
+      socketPath,
+      pidFile,
+      lockDir,
+      timeoutMs: 2000,
+      pollMs: 15,
+      spawnSupervisor,
+    });
+    assert.equal(third.started, false);
+    assert.equal(spawns, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('curated Grokbot-style XFCE defaults seed cleanly and stay idempotent', async () => {
@@ -94,7 +141,7 @@ test('desktop assets include valid PNG wallpaper and executable chromium wrapper
   assert.match(chromiumWrapper, /--no-first-run/);
 });
 
-test('runtime manifest hashes desktop assets only for desktop profile', async () => {
+test('runtime manifest declares unified desktop capabilities for base and desktop profiles', async () => {
   const workerDir = new URL('.', import.meta.url).pathname;
   const manifestPath = join(workerDir, 'runtime-manifest.json');
   const hadOriginal = await readFile(manifestPath, 'utf8').catch(() => null);
@@ -105,6 +152,9 @@ test('runtime manifest hashes desktop assets only for desktop profile', async ()
     });
     const baseManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     assert.equal(baseManifest.profile, 'base');
+    assert.ok(baseManifest.capabilities.includes('desktop'));
+    assert.ok(baseManifest.capabilities.includes('screen_stream'));
+    assert.ok(baseManifest.capabilities.includes('browser'));
 
     execFileSync(process.execPath, ['write-runtime-manifest.mjs'], {
       cwd: workerDir,

@@ -8,18 +8,39 @@
  * machine or its file service; each process restarts with backoff.
  */
 import { execFile, spawn } from 'node:child_process';
-import { access, chmod, chown, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { access, chmod, chown, copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const DESKTOP_RUN = '/run/puppyone-desktop';
 export const VNC_SOCKET = `${DESKTOP_RUN}/vnc.sock`;
+export const SUPERVISOR_PID = `${DESKTOP_RUN}/supervisor.pid`;
+export const START_LOCK = '/run/puppyone-desktop.start.lock';
 export const DEFAULT_DESKTOP_ASSETS = new URL('./desktop', import.meta.url).pathname;
+const SUPERVISOR_SCRIPT = fileURLToPath(import.meta.url);
 const USER = {uid: 1000, gid: 1000};
 const DISPLAY = ':1';
 
 export function desktopEnabled(features = process.env.PUPPYONE_SANDBOX_FEATURES) {
   return (features || '').split(',').map(item => item.trim()).includes('desktop');
+}
+
+/** Eager boot autostart is opt-in; by default the desktop stays idle (0 MB RAM)
+ * until the first entitled Screen viewer or GUI task triggers lazy-start. */
+export function desktopAutostart(env = process.env) {
+  const flag = (env?.PUPPYONE_DESKTOP_AUTOSTART || '').trim().toLowerCase();
+  return flag === '1' || flag === 'true' || flag === 'yes';
+}
+
+export async function isSupervisorRunning(pidFile = SUPERVISOR_PID) {
+  try {
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function environment() {
@@ -139,10 +160,11 @@ function keep(name, command, args, {after, beforeStart, cwd = '/home/node'} = {}
 
 /** Start the desktop and return without waiting: boot readiness never depends on it. */
 export async function superviseDesktop() {
-  await rm(DESKTOP_RUN, {recursive: true, force: true});
   await mkdir(`${DESKTOP_RUN}/xdg`, {recursive: true, mode: 0o700});
+  await rm(VNC_SOCKET, {force: true});
   await chown(DESKTOP_RUN, USER.uid, USER.gid);
   await chown(`${DESKTOP_RUN}/xdg`, USER.uid, USER.gid);
+  await writeFile(SUPERVISOR_PID, `${process.pid}\n`, {mode: 0o600});
   await ensureDesktopDefaults();
   const sessionCwd = (await exists('/workspace')) ? '/workspace' : '/home/node';
   const stops = [
@@ -153,12 +175,86 @@ export async function superviseDesktop() {
     keep('session', 'dbus-launch', ['--exit-with-session', 'startxfce4'],
       {after: () => exists(VNC_SOCKET), beforeStart: disableScreenBlanking, cwd: sessionCwd}),
   ];
-  const stop = () => stops.forEach(item => item());
+  const stop = () => {
+    stops.forEach(item => item());
+    void rm(SUPERVISOR_PID, {force: true}).catch(() => {});
+  };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   return stop;
 }
 
+async function acquireStartLock(lockDir, staleMs = 30000) {
+  await mkdir(dirname(lockDir), {recursive: true});
+  try {
+    await mkdir(lockDir, {mode: 0o700});
+    return true;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    try {
+      const info = await stat(lockDir);
+      if (Date.now() - info.mtimeMs > staleMs) {
+        await rm(lockDir, {recursive: true, force: true});
+        await mkdir(lockDir, {mode: 0o700});
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+}
+
+function spawnDetachedSupervisor() {
+  const child = spawn(process.execPath, [SUPERVISOR_SCRIPT], {
+    detached: true,
+    stdio: 'ignore',
+    env: process.env,
+  });
+  child.unref();
+  return child;
+}
+
+/** Lazily start the desktop supervisor if it is not running yet, then wait
+ * until the private VNC socket is accepting connections. Safe under concurrent
+ * callers and idempotent once running (~0ms fast path). */
+export async function ensureDesktopRunning({
+  socketPath = VNC_SOCKET,
+  pidFile = SUPERVISOR_PID,
+  lockDir = START_LOCK,
+  timeoutMs = 20000,
+  pollMs = 150,
+  spawnSupervisor = spawnDetachedSupervisor,
+} = {}) {
+  if ((await exists(socketPath)) && (await isSupervisorRunning(pidFile))) {
+    return {started: false, socketPath};
+  }
+  const deadline = Date.now() + timeoutMs;
+  let started = false;
+  if (!(await isSupervisorRunning(pidFile))) {
+    const locked = await acquireStartLock(lockDir);
+    if (locked) {
+      try {
+        if (!(await isSupervisorRunning(pidFile))) {
+          await spawnSupervisor();
+          started = true;
+        }
+      } finally {
+        await rm(lockDir, {recursive: true, force: true}).catch(() => {});
+      }
+    }
+  }
+  while (Date.now() <= deadline) {
+    if (await exists(socketPath)) {
+      return {started, socketPath};
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
+  throw new Error('Desktop failed to become ready before timeout');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await superviseDesktop();
+  if (process.argv.includes('--ensure')) {
+    await ensureDesktopRunning();
+  } else {
+    await superviseDesktop();
+  }
 }

@@ -252,7 +252,7 @@ class WorkbenchService(WorkbenchAdmission):
                 **_user_override(row, user),
             )
         if apply_now:
-            row = await self.lifecycle.apply_profile(row, user=user)
+            row = await self.lifecycle.apply_profile(row, user=user, refresh_artifact=True)
         if isinstance(row, dict) and collab_mode is not None:
             row = {**row, "agent_collab_mode": collab_mode}
         return row

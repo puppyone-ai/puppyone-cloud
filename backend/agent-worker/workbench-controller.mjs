@@ -59,12 +59,19 @@ function start(value) {
     await writeFile(flag('started'), '', { flag: 'wx', mode: 0o600 });
     // Drop UID/GID before exec. The task GID is inherited by detached children;
     // the shared file UID preserves ordinary native file ownership.
+    const workerEnv = {
+      PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, NODE_ENV: 'production',
+      PUPPYONE_AGENT_DIR: `${home}/pi`,
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
+    };
+    if (value?.desktop_enabled === true) {
+      workerEnv.DISPLAY = ':1';
+      workerEnv.PUPPYONE_DESKTOP_ENABLED = '1';
+    }
     worker = spawn('setpriv', ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all',
       'node', '/opt/puppyone-agent/worker.mjs'], {
       cwd: ROOT, uid: 1000, gid: task.uid, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, NODE_ENV: 'production',
-        PUPPYONE_AGENT_DIR: `${home}/pi`,
-        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT },
+      env: workerEnv,
     });
     worker.stderr.on('data', () => {});
     worker.on('error', () => control.send({ type: 'failed', error: 'Task process unavailable' }));

@@ -62,10 +62,12 @@ class SandboxProfile:
     images: Mapping[str, str] = field(default_factory=dict)
 
 
+UNIFIED_GUEST = MachineGuest(cpus=2, memory_mb=2048)
+
 FEATURES: Mapping[str, SandboxFeature] = {
     feature.id: feature
     for feature in (
-        SandboxFeature("desktop", "desktop"),
+        SandboxFeature("desktop", "desktop", entitlement="desktop"),
         SandboxFeature(
             "screen_stream",
             "screen_stream",
@@ -81,11 +83,22 @@ FEATURES: Mapping[str, SandboxFeature] = {
 PROFILES: Mapping[str, SandboxProfile] = {
     profile.id: profile
     for profile in (
-        SandboxProfile(BASE_PROFILE, (), MachineGuest(cpus=1, memory_mb=1024)),
+        # Unified Cloud Computer shape: every machine ships the same dark XFCE4
+        # + Chromium image and 2C2G compute; desktop processes lazy-start on
+        # demand so idle/unpaid machines pay 0 MB desktop RAM, and paid
+        # entitlement gates Screen viewing and AI desktop/browser usage.
+        SandboxProfile(
+            BASE_PROFILE,
+            ("desktop", "screen_stream", "browser"),
+            UNIFIED_GUEST,
+            persist_paths=("/home/node",),
+        ),
+        # Backward-compatible alias for existing bindings created under the
+        # legacy "desktop" profile name.
         SandboxProfile(
             "desktop",
             ("desktop", "screen_stream", "browser"),
-            MachineGuest(cpus=2, memory_mb=4096),
+            UNIFIED_GUEST,
             persist_paths=("/home/node",),
             images={"fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "docker": "CLOUD_AGENT_DESKTOP_IMAGE"},
         ),
@@ -122,11 +135,11 @@ def validate_settings(value: Mapping) -> dict:
 
 
 def settings_profile(value: Mapping | None) -> SandboxProfile:
-    """Profile a new computer receives: the owner's install choice, else the default."""
-    choice = (value or {}).get("desktop")
-    if choice is None:
-        return default_profile()
-    return PROFILES["desktop"] if choice else PROFILES[BASE_PROFILE]
+    """Profile a new computer receives: every Cloud Computer uses the unified
+    default shape (same image, same 2C2G compute); paid entitlement gates
+    Screen viewing and AI desktop/browser access rather than switching OS."""
+    _ = value
+    return default_profile()
 
 
 def profile_provider(selected: SandboxProfile, default: str, configured) -> str:

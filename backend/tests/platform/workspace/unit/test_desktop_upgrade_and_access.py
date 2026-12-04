@@ -159,7 +159,7 @@ def _make_service(row, *, busy=False, entitled=True):
         name = "fly"
 
         def artifact(self, image):
-            return BASE_DIGEST
+            return DESKTOP_DIGEST
 
         async def preflight(self, artifact):
             return None
@@ -249,7 +249,7 @@ async def test_apply_now_upgrades_idle_running_workbench_preserving_volume(monke
     )
     assert updated["binding"] == {
         "provider": "fly",
-        "profile": "desktop",
+        "profile": "base",
         "artifact": DESKTOP_DIGEST,
     }
     assert updated["resource"]["volume_id"] == "vol-keep"
