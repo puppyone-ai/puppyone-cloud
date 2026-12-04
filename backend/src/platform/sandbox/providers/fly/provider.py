@@ -41,8 +41,8 @@ from .transport import acquire_transport, close_transports
 # A deleted app frees its name asynchronously, and two owners can race to create it.
 APP_CREATE_ATTEMPTS = 15
 APP_CREATE_RETRY_SECONDS = 2
-# Compute when the channel carries no resolved Profile (the "base" shape).
-DEFAULT_GUEST = {"cpus": 1, "memory_mb": 1024}
+# Unified default compute shape for Cloud Computers (`catalog.UNIFIED_GUEST`).
+DEFAULT_GUEST = {"cpus": 2, "memory_mb": 2048}
 
 
 def _after_boot(command):

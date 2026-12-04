@@ -1,7 +1,7 @@
 /** Entry of a workspace container without a provider init (local Docker):
- * the file service, plus the desktop when the sandbox Profile ships one. */
+ * the file service; the desktop lazy-starts on first entitled Screen/GUI use. */
 import { superviseFiles } from './workbench-files-supervisor.mjs';
-import { desktopEnabled, superviseDesktop } from './desktop-supervisor.mjs';
+import { desktopAutostart, superviseDesktop } from './desktop-supervisor.mjs';
 
 await superviseFiles();
-if (desktopEnabled()) await superviseDesktop();
+if (desktopAutostart()) await superviseDesktop();

@@ -70,13 +70,13 @@ def test_bindings_without_a_profile_are_base():
         binding_profile({"profile": "unknown"})
 
 
-def test_the_install_choice_selects_the_next_profile(monkeypatch):
+def test_unified_profile_applies_to_all_new_computers(monkeypatch):
     assert settings_profile({}).id == "base"
-    assert settings_profile({"desktop": True}).id == "desktop"
+    assert settings_profile({"desktop": True}).id == "base"
     assert settings_profile({"desktop": False}).id == "base"
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     assert settings_profile(None).id == "desktop"
-    assert settings_profile({"desktop": False}).id == "base"
+    assert settings_profile({"desktop": False}).id == "desktop"
 
 
 def test_settings_are_a_closed_set_of_booleans():
@@ -89,29 +89,44 @@ def test_settings_are_a_closed_set_of_booleans():
             validate_settings(invalid)
 
 
-def test_new_binding_follows_the_owner_choice(monkeypatch):
+def test_new_binding_uses_the_unified_profile(monkeypatch):
     assert new_binding(provider()) == {"provider": "fly", "profile": "base", "artifact": "base-image"}
+    assert new_binding(provider(), {"sandbox_settings": {"desktop": True}}) == {
+        "provider": "fly",
+        "profile": "base",
+        "artifact": "base-image",
+    }
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
     chosen = new_binding(provider(), {"sandbox_settings": {"desktop": True}})
     assert chosen == {"provider": "fly", "profile": "desktop", "artifact": DIGEST}
 
 
 def test_desktop_profile_fails_closed_without_its_image(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "")
     with pytest.raises(ValueError):
         new_binding(provider(), {"sandbox_settings": {"desktop": True}})
     with pytest.raises(ValueError):
         profile_artifact(PROFILES["desktop"], provider("sprites"))
-    assert PROFILES["desktop"].guest.as_dict() == {"cpus": 2, "memory_mb": 4096}
+    assert PROFILES["base"].guest.as_dict() == {"cpus": 2, "memory_mb": 2048}
+    assert PROFILES["desktop"].guest.as_dict() == {"cpus": 2, "memory_mb": 2048}
 
 
-def test_base_reports_every_feature_as_not_installed():
+def test_unified_base_ships_desktop_features_and_gates_by_entitlement():
     assert reasons(resolve_features(PROFILES["base"])) == {
-        "desktop": "not_installed",
-        "screen_stream": "not_installed",
-        "browser": "not_installed",
+        "desktop": None,
+        "screen_stream": None,
+        "browser": None,
     }
-    assert enabled_features(PROFILES["base"]) == ()
+    assert enabled_features(PROFILES["base"]) == ("desktop", "screen_stream", "browser")
+    denied = resolve_features(PROFILES["base"], entitled=lambda key: False)
+    assert reasons(denied) == {
+        "desktop": "not_entitled",
+        "screen_stream": "requires",
+        "browser": "requires",
+    }
+    assert enabled_features(PROFILES["base"], entitled=lambda key: False) == ()
 
 
 def test_owner_toggle_withdraws_the_stream_but_not_the_machine_service():
@@ -147,7 +162,7 @@ def test_entitlement_policy_is_supplied_by_the_caller(monkeypatch):
     assert reasons(denied)["screen_stream"] == "requires"
 
 
-def test_client_view_reports_current_and_next_profile(monkeypatch):
+def test_client_view_reports_unified_profile_and_entitlement(monkeypatch):
     unbound = public_sandbox({"state": "retired", "binding": {"profile": "desktop"}})
     assert unbound["profile"] == "base" and unbound["next_profile"] == "base"
     bound = public_sandbox(
@@ -159,20 +174,34 @@ def test_client_view_reports_current_and_next_profile(monkeypatch):
     )
     assert bound["profile"] == "desktop" and bound["next_profile"] == "base"
     assert reasons(bound["features"])["screen_stream"] is None
+    unpaid = public_sandbox(
+        {
+            "state": "running",
+            "binding": {"provider": "fly", "profile": "base", "artifact": "x"},
+            "sandbox_settings": {},
+        },
+        desktop_entitled=False,
+    )
+    assert unpaid["desktop_entitled"] is False
+    assert reasons(unpaid["features"]) == {
+        "desktop": "not_entitled",
+        "screen_stream": "requires",
+        "browser": "requires",
+    }
     unknown = public_sandbox({"state": "running", "binding": {"profile": "from-newer-release"}})
     assert unknown["profile"] == "from-newer-release" and unknown["features"] == []
 
 
 def test_preview_features_reach_the_client_but_never_the_machine(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES", "screen_stream")
-    base = PROFILES["base"]
-    stream = next(item for item in resolve_features(base) if item["id"] == "screen_stream")
+    minimal = PROFILES["base"].__class__("minimal", (), PROFILES["base"].guest)
+    stream = next(item for item in resolve_features(minimal) if item["id"] == "screen_stream")
     # A preview stands in for its dependencies too: layout only, nothing behind it.
     assert stream["preview"] and stream["enabled"] and not stream["installed"]
-    assert enabled_features(base) == ()
+    assert enabled_features(minimal) == ()
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES", "unknown")
     with pytest.raises(ValueError):
-        resolve_features(base)
+        resolve_features(minimal)
 
 
 def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
@@ -181,6 +210,7 @@ def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
     sprites = provider("sprites")
     assert new_binding(sprites)["provider"] == "sprites"
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     desktop = new_binding(sprites, {"sandbox_settings": {"desktop": True}})
     assert desktop == {"provider": "fly", "profile": "desktop", "artifact": DIGEST}
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "")

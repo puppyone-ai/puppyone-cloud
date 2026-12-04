@@ -135,7 +135,6 @@ def test_the_ticket_travels_as_a_subprotocol():
     ("row", "code", "reason"),
     [
         (workspace(state="paused"), "workbench_not_running", None),
-        (workspace(binding={"provider": "docker", "artifact": "x"}), "screen_unavailable", "not_installed"),
         (workspace(sandbox_settings={"screen_stream": False}), "screen_unavailable", "user_disabled"),
     ],
 )
@@ -145,6 +144,37 @@ async def test_session_refuses_before_issuing(row, code, reason):
         await screen.session("u1", "p1")
     assert error.value.detail["code"] == code
     assert error.value.detail.get("reason") == reason
+
+
+@pytest.mark.asyncio
+async def test_session_requires_paid_desktop_entitlement():
+    svc = service_for(workspace(binding={"provider": "docker", "profile": "base", "artifact": "x"}))
+    svc.desktop_entitled = AsyncMock(return_value=(False, "desktop_plan_required"))
+    screen = WorkspaceScreen(svc, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as error:
+        await screen.session("u1", "p1")
+    assert error.value.status_code == 402
+    assert error.value.detail["code"] == "desktop_plan_required"
+
+
+@pytest.mark.asyncio
+async def test_session_self_heals_legacy_workspace_missing_screen_capability():
+    row = workspace(binding={"provider": "fly", "profile": "base", "artifact": "old"})
+    upgraded = workspace(binding={"provider": "fly", "profile": "base", "artifact": "new"})
+    svc = service_for(row)
+    svc.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
+    svc.connection = AsyncMock(
+        side_effect=[
+            WorkspaceError(409, {"code": "workspace_capability_missing"}),
+            "connection",
+        ]
+    )
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock(return_value=upgraded))
+    screen = WorkspaceScreen(svc, ScreenTickets("secret"))
+    issued = await screen.session("u1", "p1")
+    assert issued["transport"] == "vnc"
+    svc.lifecycle.apply_profile.assert_awaited_once_with(row, user="u1", refresh_artifact=True)
+    assert svc.connection.await_count == 2
 
 
 @pytest.mark.asyncio

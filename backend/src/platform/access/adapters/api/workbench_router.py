@@ -82,11 +82,12 @@ def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = Non
         if desktop_entitled is not None:
             out["desktop_entitled"] = bool(desktop_entitled)
         return out
+    entitled = (lambda _key: bool(desktop_entitled)) if desktop_entitled is not None else None
     out = {
         "profile": current.id,
         "next_profile": upcoming.id,
         "settings": choices,
-        "features": resolve_features(current, choices),
+        "features": resolve_features(current, choices, entitled=entitled),
     }
     if desktop_entitled is not None:
         out["desktop_entitled"] = bool(desktop_entitled)
@@ -184,8 +185,11 @@ async def open_workspace(
     async with _opening("open", project_id):
         row = await service.request_open(user.user_id, project_id)
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
+    desktop_entitled = (
+        await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
+    )
     response.status_code = 200 if row["state"] == "running" else 202
-    return public_workbench(row, collab_mode=collab_mode)
+    return public_workbench(row, collab_mode=collab_mode, desktop_entitled=desktop_entitled)
 
 
 @router.get("/files")

@@ -36,6 +36,7 @@ from src.platform.agent.runtime.loop.port import LoopPort, LoopProtocolError
 from src.platform.managed_ai.contracts import InferenceFailed, ModelChunk
 from src.platform.managed_ai.schemas import CompletionRequest
 from src.platform.sandbox import WorkspaceUnavailable
+from src.platform.workspace.desktop_access import check_desktop_entitled
 from src.platform.workspace.execution.worker_port import WorkerLifecycle, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemPort
 
@@ -632,6 +633,10 @@ class RunSupervisor:
                 if enriched_run.get(key) is not None
             },
         }
+        desktop_enabled, _ = await check_desktop_entitled(
+            user_id=self.run["user_id"],
+            org_id=getattr(self.context.grant, "org_id", None),
+        )
         config = {
             **self.run["policy"],
             **self.loop.checkpoint(self.value),
@@ -642,6 +647,7 @@ class RunSupervisor:
             "resume": resume and self.value["reason"] != "prepared",
             "tools": definitions,
             "receipts": tools,
+            "desktop_enabled": desktop_enabled,
         }
         self.value["recovery"] = await self.filesystem.prepare(
             self.worker, self.value["workspace"], resume=config["resume_workspace"]

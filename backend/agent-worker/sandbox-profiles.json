@@ -1,4 +1,4 @@
 {
-  "base": {"capabilities": []},
+  "base": {"capabilities": ["desktop", "screen_stream", "browser"]},
   "desktop": {"capabilities": ["desktop", "screen_stream", "browser"]}
 }

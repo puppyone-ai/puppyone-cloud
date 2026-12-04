@@ -15,7 +15,15 @@ DIGEST = "sha256:" + "b" * 64
 MANIFEST = {
     "runtime_protocol": 1,
     "file_protocol": 1,
-    "capabilities": ["workspace_lifecycle", "native_files", "file_watch", "workspace_shell"],
+    "capabilities": [
+        "workspace_lifecycle",
+        "native_files",
+        "file_watch",
+        "workspace_shell",
+        "desktop",
+        "screen_stream",
+        "browser",
+    ],
     "build_id": BUILD_ID,
 }
 
@@ -216,7 +224,10 @@ def test_desktop_images_must_declare_their_profile_and_capabilities():
     assert release.check_manifest(desktop, release.expected_contract(), "desktop") == BUILD_ID
     with pytest.raises(release.ReleaseError, match="another sandbox profile"):
         release.check_manifest(desktop, release.expected_contract())
-    lacking = {**desktop, "capabilities": MANIFEST["capabilities"]}
+    lacking = {
+        **desktop,
+        "capabilities": ["workspace_lifecycle", "native_files", "file_watch", "workspace_shell"],
+    }
     with pytest.raises(release.ReleaseError, match="profile capabilities"):
         release.check_manifest(lacking, release.expected_contract(), "desktop")
 

@@ -101,9 +101,13 @@ class ScreenTickets:
         return claims
 
 
-def screen_feature(row: dict) -> dict:
+def screen_feature(row: dict, *, entitled=None) -> dict:
     """The resolved ``screen_stream`` Feature of a workspace row."""
-    resolved = resolve_features(binding_profile(row.get("binding")), row.get("sandbox_settings"))
+    resolved = resolve_features(
+        binding_profile(row.get("binding")),
+        row.get("sandbox_settings"),
+        entitled=entitled,
+    )
     return next(item for item in resolved if item["id"] == "screen_stream")
 
 
@@ -120,14 +124,29 @@ class WorkspaceScreen:
         self.service = service
         self.tickets = tickets or ScreenTickets()
 
-    async def _admitted(self, user: str, project: str) -> tuple[dict, dict]:
-        context, _ = await run_blocking(
+    async def _admitted(self, user: str, project: str) -> tuple[dict, dict, object]:
+        context, grant = await run_blocking(
             self.service.context, user, project, ProjectAction.AGENT_RUN
         )
         row = context["workbench"]
         if row is None:
             raise WorkspaceError(404, {"code": "workbench_not_found"})
-        return row, context
+        return row, context, grant
+
+    async def _require_desktop_entitled(self, user: str, grant) -> None:
+        checker = getattr(self.service, "desktop_entitled", None)
+        if not callable(checker):
+            return
+        entitled, reason = await checker(user, getattr(grant, "org_id", None))
+        if not entitled:
+            raise WorkspaceError(
+                402,
+                {
+                    "code": "desktop_plan_required",
+                    "reason": reason,
+                    "message": "Upgrade your plan or top up credits to use Cloud Computer Screen",
+                },
+            )
 
     @staticmethod
     def _require_stream(row: dict) -> None:
@@ -143,10 +162,26 @@ class WorkspaceScreen:
             raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "unsupported"})
 
     async def session(self, user: str, project: str) -> dict:
-        row, _ = await self._admitted(user, project)
+        row, _, grant = await self._admitted(user, project)
+        await self._require_desktop_entitled(user, grant)
         self._require_stream(row)
         # The running image must declare the capability, not only the Profile.
-        await self.service.connection(row, capabilities={"screen_stream"})
+        # Legacy pre-unified workspaces missing `screen_stream` self-heal once in
+        # place while preserving their persistent workspace disk.
+        try:
+            await self.service.connection(row, capabilities={"screen_stream"})
+        except WorkspaceError as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            lifecycle = getattr(self.service, "lifecycle", None)
+            if (
+                detail.get("code") == "workspace_capability_missing"
+                and lifecycle is not None
+                and callable(getattr(lifecycle, "apply_profile", None))
+            ):
+                row = await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
+                await self.service.connection(row, capabilities={"screen_stream"})
+            else:
+                raise
         ticket, expires = self.tickets.issue(row, user=user)
         return {
             "ticket": ticket,
@@ -159,9 +194,10 @@ class WorkspaceScreen:
     async def admit(self, project: str, ticket: str) -> tuple[dict, dict]:
         """Redeem a ticket and re-establish authority for the bridge."""
         claims = self.tickets.redeem(ticket, project)
-        row, context = await self._admitted(claims["sub"], project)
+        row, context, grant = await self._admitted(claims["sub"], project)
         if row["id"] != claims["workbench"] or row["generation"] != claims["generation"]:
             raise WorkspaceError(409, {"code": "workbench_generation_changed"})
+        await self._require_desktop_entitled(claims["sub"], grant)
         self._require_stream(row)
         return row, {**context, "user_id": claims["sub"]}
 
@@ -201,9 +237,10 @@ class WorkspaceScreen:
         async def heartbeat():
             while True:
                 await asyncio.sleep(HEARTBEAT_SECONDS)
-                current, context = await self._admitted(active_user, row["project_id"])
+                current, context, grant = await self._admitted(active_user, row["project_id"])
                 if current["id"] != row["id"] or current["generation"] != row["generation"]:
                     return
+                await self._require_desktop_entitled(active_user, grant)
                 self._require_stream(current)
                 user_kw = {"user": active_user} if active_user != current["user_id"] else {}
                 await run_blocking(
