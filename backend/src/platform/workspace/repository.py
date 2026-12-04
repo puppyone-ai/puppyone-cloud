@@ -226,6 +226,61 @@ class WorkbenchRepository:
         )
         return bool(rows)
 
+    def has_active_occupants(self, row):
+        """True when active Agent runs, tasks, or external connections occupy this machine."""
+        if self.has_active_runs(row):
+            return True
+        try:
+            tasks = (
+                self.client.table("cloud_workbench_tasks")
+                .select("id")
+                .eq("workbench_id", row["id"])
+                .eq("generation", row["generation"])
+                .eq("state", "active")
+                .limit(1)
+                .execute()
+                .data
+            )
+            if tasks:
+                return True
+            connections = (
+                self.client.table("cloud_workbench_connections")
+                .select("id")
+                .eq("workbench_id", row["id"])
+                .eq("generation", row["generation"])
+                .neq("state", "released")
+                .limit(1)
+                .execute()
+                .data
+            )
+            return bool(connections)
+        except Exception:
+            return False
+
+    def update_binding_and_resource(self, row, binding, resource):
+        """Persist an in-place profile upgrade (same generation & state, bumped version)."""
+        from datetime import UTC, datetime
+
+        rows = (
+            self.client.table("cloud_workbenches")
+            .update(
+                {
+                    "binding": binding,
+                    "resource": resource,
+                    "version": int(row["version"]) + 1,
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            .eq("id", row["id"])
+            .eq("generation", row["generation"])
+            .eq("version", row["version"])
+            .execute()
+            .data
+        )
+        if not rows:
+            raise WorkspaceError(409, {"code": "workbench_transition_in_progress", "retryable": True})
+        return rows[0]
+
     def expire_open(self, row):
         return self.command("expire_open", workbench=row["id"], deadline=row["open_deadline"])
 

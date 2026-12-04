@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Files
+Comment=Browse workspace files
+Exec=thunar /workspace
+Icon=system-file-manager
+Path=/workspace
+Terminal=false
+StartupNotify=true
+Categories=System;FileManager;

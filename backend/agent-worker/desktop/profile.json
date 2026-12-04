@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "puppyone-dark-xfce",
+  "desktop_environment": "xfce4",
+  "gtk_theme": "Arc-Dark",
+  "wm_theme": "Arc-Dark",
+  "icon_theme": "Papirus-Dark",
+  "ui_font": "Inter 10",
+  "mono_font": "JetBrains Mono 11",
+  "wallpaper": "/usr/share/backgrounds/puppyone/wallpaper-dark.png",
+  "panel_layout": "bottom-centered-minimal"
+}

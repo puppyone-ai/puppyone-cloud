@@ -301,6 +301,12 @@ class DockerRuntimeProvider:
         # No durable disk outlives this provider's compute.
         raise WorkspaceDiskLost("Provider compute is gone and holds the only copy")
 
+    async def replace_compute(self, host):
+        """Replace only the Docker container in place while keeping named
+        workspace/control volumes mounted on the upgraded image & resources."""
+        await self.cleanup(host.resource)
+        await self.allocate(host)
+
     async def destroy_workspace(self, resource):
         await self.cleanup(resource)
 

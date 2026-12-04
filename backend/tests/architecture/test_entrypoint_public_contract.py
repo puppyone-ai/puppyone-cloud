@@ -581,6 +581,16 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in isolated_sandboxes["schemas"].items():
         assert expected["contract"]["schemas"][name] == change["before"]
         expected["contract"]["schemas"][name] = change["after"]
+    # Cloud Computer live profile upgrade adds optional apply_now on SandboxSettings only.
+    desktop_upgrade = json.loads(
+        Path(__file__).with_name("desktop_live_upgrade_contract_delta.json").read_text()
+    )
+    assert desktop_upgrade["paths"] == {} and set(desktop_upgrade["schemas"]) == {
+        "SandboxSettings"
+    }
+    for name, change in desktop_upgrade["schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     # Chat apps: Desktop project routes and signed platform callbacks are new;
     # no existing path or schema changes.
     chat_apps = json.loads(Path(__file__).with_name("chat_apps_contract_delta.json").read_text())

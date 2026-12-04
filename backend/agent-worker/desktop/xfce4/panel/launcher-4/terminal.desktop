@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Terminal
+Comment=Open workspace terminal
+Exec=xfce4-terminal --working-directory=/workspace
+Icon=utilities-terminal
+Path=/workspace
+Terminal=false
+StartupNotify=true
+Categories=System;TerminalEmulator;

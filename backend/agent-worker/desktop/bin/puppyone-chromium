@@ -1,0 +1,10 @@
+#!/bin/sh
+# Container-safe Chromium launcher for PuppyOne Cloud Computer desktops.
+exec /usr/bin/chromium \
+  --no-sandbox \
+  --disable-dev-shm-usage \
+  --disable-gpu \
+  --no-first-run \
+  --no-default-browser-check \
+  --password-store=basic \
+  "$@"
