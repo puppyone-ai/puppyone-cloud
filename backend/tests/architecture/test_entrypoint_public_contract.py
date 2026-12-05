@@ -651,6 +651,16 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for category in ("paths", "schemas"):
         assert not expected["contract"][category].keys() & personal_agent[category].keys()
         expected["contract"][category].update(personal_agent[category])
+    # Optional `since_phase` query parameter on GET /workbench enables immediate
+    # wake-up on `operation_phase` transitions without altering any other route.
+    phase_stream = json.loads(
+        Path(__file__).with_name("workspace_open_phase_stream_contract_delta.json").read_text()
+    )
+    assert set(phase_stream["paths"]) == {"/api/v1/projects/{project_id}/workbench"}
+    assert phase_stream["schemas"] == {}
+    for name, change in phase_stream["paths"].items():
+        assert expected["contract"]["paths"][name] == change["before"]
+        expected["contract"]["paths"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }
