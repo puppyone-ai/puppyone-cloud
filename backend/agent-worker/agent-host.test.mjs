@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -10,6 +10,7 @@ import {
   discoverAgents,
   extractAuthChallenge,
   inspectAgent,
+  installAgent,
   resolveAgentEnv,
   resolveSafeCwd,
   runAgentTurn,
@@ -192,3 +193,45 @@ console.log(JSON.stringify({ type: 'result', result: 'Hello from personal VM' })
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('installAgent installs only the requested CLI into ~/.local, clears npm cache, and prunes duplicate opencode baseline', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-install-'));
+  try {
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const npmCalls = [];
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'npm') {
+        npmCalls.push(args);
+        const prefix = args[args.indexOf('--prefix') + 1];
+        const binPath = path.join(prefix, 'bin', 'opencode');
+        await mkdir(path.dirname(binPath), { recursive: true });
+        await writeFile(binPath, '#!/bin/sh\necho "opencode 1.19.6"\n');
+        await chmod(binPath, 0o755);
+        const mods = path.join(prefix, 'lib', 'node_modules', 'opencode-ai', 'node_modules');
+        await mkdir(path.join(mods, 'opencode-linux-x64'), { recursive: true });
+        await mkdir(path.join(mods, 'opencode-linux-x64-baseline'), { recursive: true });
+        await mkdir(env.npm_config_cache, { recursive: true });
+        await writeFile(path.join(env.npm_config_cache, 'tarball.tgz'), 'cached');
+        return { stdout: 'added 3 packages', stderr: '' };
+      }
+      return { stdout: 'opencode 1.19.6\n', stderr: '' };
+    };
+
+    const result = await installAgent('opencode', { env, execImpl: fakeExec });
+    assert.equal(npmCalls.length, 1);
+    assert.deepEqual(npmCalls[0], [
+      'install', '--global', '--no-audit', '--no-fund',
+      '--prefix', path.join(tmp, '.local'), 'opencode-ai',
+    ]);
+    assert.equal(result.id, 'opencode');
+    assert.equal(result.installed, true);
+
+    const mods = path.join(tmp, '.local', 'lib', 'node_modules', 'opencode-ai', 'node_modules');
+    await assert.doesNotReject(() => stat(path.join(mods, 'opencode-linux-x64')));
+    await assert.rejects(() => stat(path.join(mods, 'opencode-linux-x64-baseline')));
+    await assert.rejects(() => stat(env.npm_config_cache));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+

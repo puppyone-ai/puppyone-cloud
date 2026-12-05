@@ -171,3 +171,12 @@ test('boot entrypoints (fly-init.mjs, desktop-relay.mjs, screen/relay.mjs) pass 
   }
 });
 
+test('Dockerfile keeps BYO Agent CLIs on-demand instead of pre-installing them into base image', async () => {
+  const dockerfile = await readFile(join(DEFAULT_SCREEN_ASSETS, '../../Dockerfile'), 'utf8');
+  assert.doesNotMatch(dockerfile, /@anthropic-ai\/claude-code/);
+  assert.doesNotMatch(dockerfile, /@openai\/codex/);
+  assert.doesNotMatch(dockerfile, /\bopencode-ai\b/);
+  assert.doesNotMatch(dockerfile, /fonts-noto-cjk/);
+});
+
+

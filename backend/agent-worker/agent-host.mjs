@@ -11,7 +11,7 @@
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, constants as fsConstants, mkdir, stat } from 'node:fs/promises';
+import { access, constants as fsConstants, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
@@ -222,16 +222,36 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
   const homeDir = env.HOME || '/home/node';
   const prefixDir = path.join(homeDir, '.local');
   await mkdir(path.join(prefixDir, 'bin'), { recursive: true });
-  await execImpl(
-    'npm',
-    ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
-    {
-      env,
-      timeout: 5 * 60 * 1000,
-      maxBuffer: 2 * 1024 * 1024,
-      ...childIdentity(),
-    },
-  );
+  try {
+    await execImpl(
+      'npm',
+      ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
+      {
+        env,
+        timeout: 5 * 60 * 1000,
+        maxBuffer: 2 * 1024 * 1024,
+        ...childIdentity(),
+      },
+    );
+    if (agentId === 'opencode') {
+      // npm installs both opencode-linux-x64 and opencode-linux-x64-baseline
+      // (~216 MB duplicate binary) because neither declares a libc/avx filter.
+      const modulesDir = path.join(prefixDir, 'lib', 'node_modules', 'opencode-ai', 'node_modules');
+      const flatDir = path.join(prefixDir, 'lib', 'node_modules');
+      for (const dir of [modulesDir, flatDir]) {
+        const primary = path.join(dir, 'opencode-linux-x64');
+        const baseline = path.join(dir, 'opencode-linux-x64-baseline');
+        const hasPrimary = await stat(primary).then(() => true).catch(() => false);
+        if (hasPrimary) {
+          await rm(baseline, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
+  } finally {
+    if (env.npm_config_cache) {
+      await rm(env.npm_config_cache, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   return inspectAgent(agentId, { env, execImpl });
 }
 
