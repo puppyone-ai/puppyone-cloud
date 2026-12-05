@@ -12,11 +12,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar \
       xfce4-whiskermenu-plugin arc-theme papirus-icon-theme librsvg2-common \
       chromium xdotool scrot xclip \
-      fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-noto-cjk \
+      fonts-inter fonts-jetbrains-mono fonts-wqy-microhei \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && usermod -p '*' node \
     && useradd --system --no-create-home --home-dir /nonexistent --shell /bin/sh puppyone-export \
     && usermod -p '*' puppyone-export \
+    && rm -rf /usr/share/icons/Papirus-Light /usr/share/icons/ePapirus /usr/share/icons/ePapirus-Dark \
+    && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
+    && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/puppyone-agent
 COPY package.json ./
@@ -29,12 +32,11 @@ COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
 COPY desktop-relay.mjs agent-host.mjs ./
-# Pre-install Tier-1 BYO Agent CLIs under read-only /opt/puppyone/agents while
-# letting each user's /home/node/.local/bin override or install Tier-2 CLIs.
-RUN mkdir -p /opt/puppyone/agents && \
-    npm install --prefix /opt/puppyone/agents --no-audit --no-fund \
-      @anthropic-ai/claude-code @openai/codex opencode-ai && \
-    npm cache clean --force
+# BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand
+# per user into persistent /home/node/.local via agent-host.mjs (`installAgent`)
+# instead of bloating the base image by ~1.27 GB. Keep the optional system bin
+# directory so PATH resolution stays backward-compatible.
+RUN mkdir -p /opt/puppyone/agents/bin
 COPY sprites-init.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
@@ -53,7 +55,7 @@ ENV HOME=/home/node NODE_ENV=production \
     NPM_CONFIG_CACHE=/home/node/.cache/npm \
     UV_TOOL_DIR=/home/node/.local/share/uv/tools \
     UV_TOOL_BIN_DIR=/home/node/.local/bin \
-    PATH=/home/node/.local/bin:/opt/puppyone/agents/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/home/node/.local/bin:/opt/puppyone/agents/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["sleep", "infinity"]
 
 # Backward-compatible `--target desktop` alias over the identical unified image.
