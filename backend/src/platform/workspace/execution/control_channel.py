@@ -155,21 +155,21 @@ class ControlChannel:
                 future.set_exception(WorkerDisconnected("Sandbox control connection closed"))
         await self._event({"type": "disconnected"})
 
-    async def control(self, action, value=None):
+    async def control(self, action, value=None, *, timeout=180):
         phase = {"prepare": "git_prepare", "finalize": "git_commit", "push": "git_push"}.get(
             action, "sandbox_control"
         )
         with database_stage(phase):
-            return await self._control(action, value)
+            return await self._control(action, value, timeout=timeout)
 
-    async def _control(self, action, value):
+    async def _control(self, action, value, *, timeout=180):
         if self.reader and self.reader.done() and not self.reconnecting:
             raise WorkerDisconnected("Sandbox control connection closed")
         identity = str(uuid4())
         future = asyncio.get_running_loop().create_future()
         self.controls[identity] = future
         try:
-            async with asyncio.timeout(180):
+            async with asyncio.timeout(timeout):
                 await self.send(
                     {"type": "control", "id": identity, "action": action, "value": value}
                 )
