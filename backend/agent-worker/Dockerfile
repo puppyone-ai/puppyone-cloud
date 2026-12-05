@@ -28,7 +28,7 @@ COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-supervisor.mjs desktop-relay.mjs agent-host.mjs ./
+COPY desktop-relay.mjs agent-host.mjs ./
 # Pre-install Tier-1 BYO Agent CLIs under read-only /opt/puppyone/agents while
 # letting each user's /home/node/.local/bin override or install Tier-2 CLIs.
 RUN mkdir -p /opt/puppyone/agents && \
@@ -38,26 +38,10 @@ RUN mkdir -p /opt/puppyone/agents && \
 COPY sprites-init.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
-COPY desktop/ /opt/puppyone-agent/desktop/
-RUN set -eu; \
-    install -d /usr/share/backgrounds/puppyone /etc/chromium/policies/managed \
-      /usr/share/xfce4/helpers /etc/xdg/gtk-3.0 /etc/xdg/xfce4/panel \
-      /etc/xdg/xfce4/terminal /etc/xdg/xfce4/xfconf/xfce-perchannel-xml; \
-    install -m 644 /opt/puppyone-agent/desktop/wallpaper-dark.png /usr/share/backgrounds/puppyone/wallpaper-dark.png; \
-    if [ -d /usr/share/backgrounds/xfce ]; then \
-      for bg in /usr/share/backgrounds/xfce/*; do \
-        [ -e "$bg" ] && ln -sf /usr/share/backgrounds/puppyone/wallpaper-dark.png "$bg"; \
-      done; \
-    fi; \
-    install -m 755 /opt/puppyone-agent/desktop/bin/puppyone-chromium /usr/local/bin/puppyone-chromium; \
-    install -m 644 /opt/puppyone-agent/desktop/chromium/policy.json /etc/chromium/policies/managed/puppyone.json; \
-    install -m 644 /opt/puppyone-agent/desktop/xfce4/helpers/puppyone-chromium.desktop /usr/share/xfce4/helpers/puppyone-chromium.desktop; \
-    install -m 644 /opt/puppyone-agent/desktop/gtk-3.0/settings.ini /etc/xdg/gtk-3.0/settings.ini; \
-    install -m 644 /opt/puppyone-agent/desktop/xfce4/helpers.rc /etc/xdg/xfce4/helpers.rc; \
-    install -m 644 /opt/puppyone-agent/desktop/xfce4/terminal/terminalrc /etc/xdg/xfce4/terminal/terminalrc; \
-    install -m 644 /opt/puppyone-agent/desktop/xfce4/xfconf/xfce-perchannel-xml/*.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/; \
-    install -m 644 /opt/puppyone-agent/desktop/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml /etc/xdg/xfce4/panel/default.xml; \
-    chmod 755 /opt/puppyone-agent/desktop/xfce4/panel/launcher-*/*.desktop
+COPY screen/ /opt/puppyone-agent/screen/
+RUN chmod 755 /opt/puppyone-agent/screen/install.sh \
+    && /opt/puppyone-agent/screen/install.sh \
+    && node /opt/puppyone-agent/screen/verify.mjs --installed
 COPY git-gate.sh /usr/local/bin/git
 RUN chmod 755 /usr/local/bin/git
 RUN node write-runtime-manifest.mjs

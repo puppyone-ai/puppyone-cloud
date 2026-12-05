@@ -11,8 +11,9 @@ async function visit(directory) {
     const file = join(directory, entry.name);
     const rel = relative(root, file);
     if (entry.isDirectory()) {
+      if (rel === 'screen/tests') continue;
       await visit(file);
-    } else if (/\.(mjs|py|json)$/.test(entry.name) || rel.startsWith('desktop/')) {
+    } else if (/\.(mjs|py|json)$/.test(entry.name) || rel.startsWith('screen/')) {
       hash.update(rel); hash.update('\0'); hash.update(await readFile(file)); hash.update('\0');
     }
   }

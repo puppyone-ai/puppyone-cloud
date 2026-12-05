@@ -56,6 +56,7 @@ jobs:
           agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs
           agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs
           agent-worker/workspace-merge.test.mjs agent-worker/workbench-state.test.mjs
+          agent-worker/screen/tests/profile.test.mjs
 
   hosts-native:
     name: Hosts on real PostgreSQL 17 + PostgREST

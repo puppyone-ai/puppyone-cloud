@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { egressRules, PUBLIC_DNS } from './fly-egress.mjs';
 import { mountWorkspace } from './fly-mount.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
-import { desktopAutostart, superviseDesktop } from './desktop-supervisor.mjs';
+import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 // Fly supports native nftables but not the iptables xt_owner kernel match.
 // Install both IP families atomically, before admitting any task. SSH/provider
 // control runs as root; UID 1000 reaches local model and Git relays, and the
@@ -35,5 +35,5 @@ execFileSync('mount', ['--bind', '/data/home', '/home/node']);
 // prevents SSH channels from racing disk mounts or trusting an earlier boot.
 await superviseFiles();
 await writeFile('/run/puppyone-fly-ready', await readFile('/proc/sys/kernel/random/boot_id'), {mode: 0o600});
-// Desktop lazy-starts on first entitled Screen/GUI access (0 MB RAM when idle).
-if (desktopAutostart()) await superviseDesktop();
+// Screen lazy-starts on first entitled viewer/GUI access (0 MB RAM when idle).
+if (screenAutostart()) await superviseScreen();

@@ -82,7 +82,7 @@ jobs:
           node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs agent-worker/tool-execution.test.mjs agent-worker/tools.test.mjs \
             agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs \
             agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs agent-worker/workspace-merge.test.mjs \
-            agent-worker/workbench-state.test.mjs
+            agent-worker/workbench-state.test.mjs agent-worker/screen/tests/profile.test.mjs
           docker build --network=none --no-cache --progress=plain \
             --build-arg WORKBENCH_AGENT_IMAGE=puppyone-cloud-agent:workspace-v3 \
             -t puppyone-workbench-acceptance:local \
@@ -94,6 +94,10 @@ jobs:
               --entrypoint node puppyone-workbench-acceptance:local \
               --test "/opt/puppyone-agent/$suite"
           done
+          # Boot the real virtual display (Xvnc + XFCE4) and verify zero failsafe dialogs + RFB handshake.
+          docker run --rm --network=none --entrypoint node \
+            -e PUPPYONE_SCREEN_DOCKER_TEST=1 \
+            puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/screen/tests/boot.docker.test.mjs
           # Execute the actual harness with its pinned Node and Pi artifact.
           docker run --rm --network=none --entrypoint node \
             --mount "type=bind,src=$PWD/agent-worker/worker.integration.test.mjs,dst=/opt/puppyone-agent/worker.integration.test.mjs,readonly" \
