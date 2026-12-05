@@ -154,3 +154,20 @@ test('runtime manifest hashes screen assets and excludes screen/tests', async ()
     }
   }
 });
+
+test('boot entrypoints (fly-init.mjs, desktop-relay.mjs, screen/relay.mjs) pass syntax check and wire screen/', async () => {
+  const workerDir = join(DEFAULT_SCREEN_ASSETS, '../..');
+  const checks = [
+    ['fly-init.mjs', /from '\.\/screen\/supervisor\.mjs'/],
+    ['desktop-relay.mjs', /import '\.\/screen\/relay\.mjs'/],
+    ['screen/relay.mjs', /from '\.\/supervisor\.mjs'/],
+  ];
+  for (const [entry, expectedImport] of checks) {
+    const entryPath = join(workerDir, entry);
+    execFileSync(process.execPath, ['--check', entryPath], { cwd: workerDir });
+    const src = await readFile(entryPath, 'utf8');
+    assert.match(src, expectedImport);
+    assert.doesNotMatch(src, /desktop-supervisor\.mjs/);
+  }
+});
+

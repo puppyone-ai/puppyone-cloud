@@ -577,3 +577,145 @@ async def test_fly_channel_uses_only_its_app_token_and_releases_tunnel(monkeypat
     transport.directory.cleanup()
     assert host.connection is None
     lease.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_fly_allocate_retries_wait_408_during_cold_image_pull(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "backend-only")
+    binding = dedicated_binding()
+    app = binding["app"]
+    wait_calls = []
+
+    def handle(request):
+        if request.method == "GET" and request.url.path == f"/v1/apps/{app}":
+            return httpx.Response(200, json={"network": app})
+        if request.method == "GET" and request.url.path == f"/v1/apps/{app}/machines":
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and request.url.path == f"/v1/apps/{app}/volumes":
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == f"/v1/apps/{app}/volumes":
+            return httpx.Response(200, json={"id": "disk-one", "region": "sin"})
+        if request.method == "POST" and request.url.path == f"/v1/apps/{app}/machines":
+            return httpx.Response(200, json={"id": "machine-cold"})
+        if (
+            request.method == "GET"
+            and request.url.path == f"/v1/apps/{app}/machines/machine-cold/wait"
+        ):
+            wait_calls.append(
+                (dict(request.url.params), request.extensions.get("timeout"))
+            )
+            if len(wait_calls) < 3:
+                return httpx.Response(408, json={"error": "wait timeout"})
+            return httpx.Response(200, json={"state": "started"})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(
+        base_url="https://api.machines.dev", transport=httpx.MockTransport(handle)
+    ) as client:
+        host = SimpleNamespace(resource=binding, artifact=binding["image_id"], restore_point=None)
+        await FlyRuntimeProvider(client=client).allocate(host)
+
+    assert len(wait_calls) == 3
+    for params, timeout in wait_calls:
+        assert params == {
+            "state": "started",
+            "timeout": str(fly_provider.MACHINE_WAIT_POLL_SECONDS),
+        }
+        assert int(params["timeout"]) < 60
+        assert timeout["read"] > fly_provider.MACHINE_WAIT_POLL_SECONDS
+    assert host.attached is True
+    assert host.resource["resource_id"] == "machine-cold"
+
+
+@pytest.mark.asyncio
+async def test_fly_allocate_raises_timeout_error_when_wait_408_exhausts_windows(monkeypatch):
+    from src.platform.workspace.lifecycle import failure as lifecycle_failure
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "backend-only")
+    monkeypatch.setattr(fly_provider, "MACHINE_CREATE_WAIT_ATTEMPTS", 2)
+    binding = dedicated_binding()
+    app = binding["app"]
+    routes = {
+        **allocation_routes(app),
+        f"GET /v1/apps/{app}": (200, {"network": app}),
+        f"GET /v1/apps/{app}/machines/machine-created/wait": [
+            (408, {"error": "wait timeout"}),
+            (408, {"error": "wait timeout"}),
+        ],
+    }
+    client, calls = fly_api(routes)
+    host = SimpleNamespace(resource=binding, artifact=binding["image_id"], restore_point=None)
+    async with client:
+        with pytest.raises(TimeoutError) as exc_info:
+            await FlyRuntimeProvider(client=client).allocate(host)
+    assert [key for key, _ in calls].count(
+        f"GET /v1/apps/{app}/machines/machine-created/wait"
+    ) == 2
+    assert lifecycle_failure(exc_info.value) == ("workbench_start_timeout", True)
+
+
+@pytest.mark.asyncio
+async def test_fly_wait_does_not_retry_non_408_http_errors(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "backend-only")
+    binding = dedicated_binding()
+    app = binding["app"]
+    routes = {
+        **allocation_routes(app),
+        f"GET /v1/apps/{app}": (200, {"network": app}),
+        f"GET /v1/apps/{app}/machines/machine-created/wait": (
+            400,
+            {"error": "machine failed to start"},
+        ),
+    }
+    client, calls = fly_api(routes)
+    host = SimpleNamespace(resource=binding, artifact=binding["image_id"], restore_point=None)
+    async with client:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await FlyRuntimeProvider(client=client).allocate(host)
+    assert exc_info.value.response.status_code == 400
+    assert [key for key, _ in calls].count(
+        f"GET /v1/apps/{app}/machines/machine-created/wait"
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_fly_resume_and_pause_retry_wait_408_and_resume_waits_for_starting_machine(
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "backend-only")
+    binding = resource()
+    app = binding["app"]
+    machine_row = {
+        "id": binding["resource_id"],
+        "state": "starting",
+        "config": {
+            "image": binding["image_id"],
+            "metadata": {
+                "workbench_id": binding["workbench_id"],
+                "workbench_generation": binding["workbench_generation"],
+                "project_id": binding["project_id"],
+            },
+            "mounts": [{"volume": binding["volume_id"], "path": "/data"}],
+        },
+    }
+    root = f"/v1/apps/{app}/machines/{binding['resource_id']}"
+    routes = {
+        f"GET {root}": [(200, machine_row), (200, {**machine_row, "state": "started"})],
+        f"POST {root}/stop": (200, {"ok": True}),
+        f"GET {root}/wait": [
+            (408, {"error": "wait timeout"}),
+            (200, {"state": "started"}),
+            (408, {"error": "wait timeout"}),
+            (200, {"state": "stopped"}),
+        ],
+    }
+    client, calls = fly_api(routes)
+    host = SimpleNamespace(resource=binding, artifact=binding["image_id"], attached=False)
+    async with client:
+        provider = FlyRuntimeProvider(client=client)
+        await provider.resume(host)
+        assert host.attached is True
+        assert f"POST {root}/start" not in [key for key, _ in calls]
+        await provider.pause(host)
+    assert [key for key, _ in calls].count(f"GET {root}/wait") == 4
+
