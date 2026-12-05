@@ -632,8 +632,8 @@ class WorkbenchLifecycle:
 
         if row["state"] == "allocating":
             host.git_handler = exchange
-            await host._open_control()
             await self.progress(row, "connecting")
+            await host._open_control()
             capability = await host.control("capabilities")
             validate_runtime(capability.get("runtime"))
             if capability.get("workbench_lifecycle") != 1:
