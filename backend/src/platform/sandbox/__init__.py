@@ -26,6 +26,7 @@ capabilities); Providers receive resolved values and never import it.
 from .bindings import require_binding
 from .catalog import (
     FEATURES,
+    PERSONAL_AGENT_PROFILE,
     PROFILES,
     SETTING_KEYS,
     SandboxFeature,

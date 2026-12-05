@@ -21,6 +21,9 @@ Read in this order:
 14. [Project-Owned Repository Targets](architecture/15-project-owned-repository-targets.md)
 15. [Payment, Billing, Entitlements, and Usage](architecture/15-payment-billing-entitlements.md)
 16. [Project Publish Control Plane](architecture/16-project-publish-control-plane.md)
+17. [Native Git Object Transport](architecture/17-native-git-object-transport.md)
+18. [Concurrency Boundary](architecture/18-concurrency-boundary.md)
+19. [Cloud Workspace, Shared Agents, and Personal BYO Agent Topology](architecture/19-cloud-workspace-and-agent-topology.md) — Project Host VM, shared team chats, Tier 1–3 collaboration topologies, and isolated Personal BYO Agent VMs.
 
 - [Desktop Agent inference and personal credits](../backend/src/platform/managed_ai/README.md) maps the implemented module and links the canonical architecture/data/sandbox runbook in `puppy-issues`.
 

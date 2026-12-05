@@ -4,7 +4,7 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -425,6 +425,189 @@ async def screen_stream(websocket: WebSocket, project_id: str):
         return
     with suppress(Exception):
         await websocket.close(code=1000)
+
+
+def public_personal_agent(row):
+    if row is None:
+        return None
+    base = public_workbench(row)
+    return {
+        **base,
+        "user_id": row.get("user_id"),
+        "workbench_kind": row.get("workbench_kind", "personal_agent"),
+        "host_workbench_id": row.get("host_workbench_id"),
+        "collaboration_mode": row.get("collaboration_mode"),
+        "internet_access": bool(row.get("internet_access", False)),
+    }
+
+
+class PersonalAgentAuthCallbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=128)
+    callback_url: str | None = Field(default=None, max_length=4096)
+    code: str | None = Field(default=None, max_length=1024)
+
+
+class PersonalAgentRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: Literal["claude", "codex", "opencode", "pi"]
+    prompt: str = Field(min_length=1, max_length=200_000)
+    model: str | None = Field(default=None, max_length=128)
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    cwd: str | None = Field(default=None, max_length=4096)
+    session_id: str | None = Field(default=None, max_length=128)
+    run_id: str | None = Field(default=None, max_length=128)
+
+
+@router.get("/personal-agent")
+def personal_agent_status(
+    project_id: str,
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Zero-allocation status of the caller's own Personal BYO Agent VM in this Project."""
+    response.headers["Cache-Control"] = "no-store"
+    row = service.personal_agent_status(user.user_id, project_id)
+    return {"personal_agent": public_personal_agent(row)}
+
+
+@router.post("/personal-agent/open")
+async def open_personal_agent(
+    project_id: str,
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Lazily provision and wake the caller's own Personal BYO Agent VM mounted onto /workspace/repo."""
+    response.headers["Cache-Control"] = "no-store"
+    async with _opening("personal_agent_open", project_id):
+        row = await service.open_personal_agent(user.user_id, project_id)
+    response.status_code = 200 if row.get("state") == "running" else 202
+    return {"personal_agent": public_personal_agent(row)}
+
+
+@router.get("/personal-agent/agents")
+async def discover_personal_agents(
+    project_id: str,
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Discover installed BYO CLIs and auth state strictly inside the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.personal_agent_control(user.user_id, project_id, "agent-discover")
+
+
+@router.get("/personal-agent/agents/{agent_id}")
+async def inspect_personal_agent(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Inspect models, modes, and auth state of one CLI inside the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.personal_agent_control(
+        user.user_id, project_id, "agent-inspect", {"agent_id": agent_id}
+    )
+
+
+@router.post("/personal-agent/agents/{agent_id}/install")
+async def install_personal_agent_cli(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Install or upgrade an allowlisted BYO CLI into the caller's persistent /home/node/.local."""
+    return await service.personal_agent_control(
+        user.user_id,
+        project_id,
+        "agent-install",
+        {"agent_id": agent_id},
+        timeout_seconds=360.0,
+    )
+
+
+@router.post("/personal-agent/agents/{agent_id}/auth/start")
+async def start_personal_agent_auth(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Start a headless PKCE OAuth login inside the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.personal_agent_control(
+        user.user_id, project_id, "agent-auth-start", {"agent_id": agent_id}
+    )
+
+
+@router.post("/personal-agent/agents/{agent_id}/auth/callback")
+async def complete_personal_agent_auth(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    body: PersonalAgentAuthCallbackRequest,
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Relay loopback OAuth callback or paste code into the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.personal_agent_control(
+        user.user_id,
+        project_id,
+        "agent-auth-callback",
+        {"agent_id": agent_id, **body.model_dump(exclude_none=True)},
+    )
+
+
+@router.post("/personal-agent/runs")
+async def run_personal_agent_turn(
+    project_id: str,
+    body: PersonalAgentRunRequest,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Execute one BYO CLI turn strictly inside the caller's own Personal Agent VM.
+
+    Even when continuing a project-shared chat thread (session_id), execution
+    always routes to the sender's own Personal Agent VM — never another member's.
+    """
+    payload = {
+        "agent_id": body.agent_id,
+        "prompt": body.prompt,
+        "model": body.model,
+        "reasoning_effort": body.reasoning_effort,
+        "cwd": body.cwd,
+        "session_id": body.session_id,
+    }
+    if body.run_id:
+        payload["run_id"] = body.run_id
+    result = await service.personal_agent_control(
+        user.user_id,
+        project_id,
+        "agent-run",
+        payload,
+        timeout_seconds=1800.0,
+    )
+    return {**result, "sender_user_id": user.user_id}
+
+
+@router.post("/personal-agent/runs/{run_id}/stop")
+async def stop_personal_agent_run(
+    project_id: str,
+    run_id: str,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Stop an active BYO CLI run inside the caller's own Personal Agent VM."""
+    return await service.personal_agent_control(
+        user.user_id, project_id, "agent-stop", {"run_id": run_id}
+    )
 
 
 def workspace_error_handler(request, error: WorkspaceError):

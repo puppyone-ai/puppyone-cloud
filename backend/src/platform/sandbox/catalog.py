@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from src.config import settings
 
 BASE_PROFILE = "base"
+PERSONAL_AGENT_PROFILE = "personal_agent"
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,15 @@ PROFILES: Mapping[str, SandboxProfile] = {
             persist_paths=("/home/node",),
             images={"fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "docker": "CLOUD_AGENT_DESKTOP_IMAGE"},
         ),
+        # Per-user isolated Personal BYO Agent VM (Tier 2 fly_host_export):
+        # shares the unified image, persists /home/node on its own NVMe volume,
+        # and runs headless BYO CLIs without starting desktop GUI services.
+        SandboxProfile(
+            PERSONAL_AGENT_PROFILE,
+            (),
+            UNIFIED_GUEST,
+            persist_paths=("/home/node",),
+        ),
     )
 }
 
@@ -146,14 +156,14 @@ def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
     """Provider for a new computer of this Profile: the deployment default when
     it ships the Profile, else the first configured provider that does. A
     Profile no configured provider ships keeps the default and fails closed."""
-    if selected.id == BASE_PROFILE or default in selected.images:
+    if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE} or default in selected.images:
         return default
     return next((name for name in configured if name in selected.images), default)
 
 
 def profile_artifact(selected: SandboxProfile, provider, name: str | None = None) -> str:
     """Pinned image for a new binding; ValueError when this deployment lacks it."""
-    if selected.id == BASE_PROFILE:
+    if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
         return provider.artifact(settings.CLOUD_AGENT_IMAGE)
     setting = selected.images.get(name or provider.name)
     artifact = getattr(settings, setting, "") if setting else ""

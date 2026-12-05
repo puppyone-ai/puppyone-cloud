@@ -28,7 +28,13 @@ COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-supervisor.mjs desktop-relay.mjs ./
+COPY desktop-supervisor.mjs desktop-relay.mjs agent-host.mjs ./
+# Pre-install Tier-1 BYO Agent CLIs under read-only /opt/puppyone/agents while
+# letting each user's /home/node/.local/bin override or install Tier-2 CLIs.
+RUN mkdir -p /opt/puppyone/agents && \
+    npm install --prefix /opt/puppyone/agents --no-audit --no-fund \
+      @anthropic-ai/claude-code @openai/codex opencode-ai && \
+    npm cache clean --force
 COPY sprites-init.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
@@ -58,7 +64,12 @@ RUN node write-runtime-manifest.mjs
 RUN mkdir -p /workspace /home/node/.pi && chown node:node /workspace /home/node/.pi
 USER root
 WORKDIR /workspace
-ENV HOME=/home/node NODE_ENV=production
+ENV HOME=/home/node NODE_ENV=production \
+    NPM_CONFIG_PREFIX=/home/node/.local \
+    NPM_CONFIG_CACHE=/home/node/.cache/npm \
+    UV_TOOL_DIR=/home/node/.local/share/uv/tools \
+    UV_TOOL_BIN_DIR=/home/node/.local/bin \
+    PATH=/home/node/.local/bin:/opt/puppyone/agents/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["sleep", "infinity"]
 
 # Backward-compatible `--target desktop` alias over the identical unified image.

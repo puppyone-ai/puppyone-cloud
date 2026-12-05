@@ -230,8 +230,16 @@ class FlyRuntimeProvider:
 
     async def _create_machine(self, host, volume):
         resource = host.resource
-        # Only a machine alone on its private network may open the internet.
-        internet = getattr(host, "internet_access", False) and dedicated(resource)
+        # Only a machine alone on its private network — or a user-owned Personal BYO
+        # Agent VM inside its Project's isolated 6pn app (with nftables sealing fc00::/7
+        # and loopback ports 2049/2222/2223) — may open outbound public internet.
+        internet = getattr(host, "internet_access", False) and (
+            dedicated(resource)
+            or (
+                getattr(host, "allow_shared_network_internet", False)
+                and shared_dedicated_network(resource)
+            )
+        )
         env = {"PUPPYONE_TASK_INTERNET": "open"} if internet else {}
         features = getattr(host, "sandbox_features", ())
         if features:
