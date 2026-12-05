@@ -11,7 +11,7 @@
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, constants as fsConstants, mkdir, rm, stat } from 'node:fs/promises';
+import { access, chown, constants as fsConstants, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
@@ -20,6 +20,7 @@ const execFileAsync = promisify(execFile);
 
 export const AGENT_UID = 1000;
 export const AGENT_GID = 1000;
+export const DEFAULT_AGENT_HOME = '/home/node';
 export const SYSTEM_AGENTS_BIN = '/opt/puppyone/agents/bin';
 export const DEFAULT_AUTH_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
@@ -94,15 +95,24 @@ function childIdentity() {
   return isRoot() ? { uid: AGENT_UID, gid: AGENT_GID } : {};
 }
 
-export function resolveAgentEnv(baseEnv = process.env, homeDir = baseEnv.HOME || '/home/node') {
-  const localBin = path.join(homeDir, '.local', 'bin');
+export function resolveAgentEnv(baseEnv = process.env, homeDir) {
+  // workbench-lifecycle.mjs runs as root over SSH, where sshd sets HOME=/root.
+  // Never leak /root to UID 1000 CLI processes: always resolve to /home/node
+  // unless a non-root caller explicitly supplied another home directory.
+  const resolvedHome =
+    homeDir ||
+    (isRoot() || !baseEnv.HOME || baseEnv.HOME === '/root'
+      ? DEFAULT_AGENT_HOME
+      : baseEnv.HOME);
+  const localBin = path.join(resolvedHome, '.local', 'bin');
   const existingPath = baseEnv.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
   const pathParts = [localBin, SYSTEM_AGENTS_BIN, ...existingPath.split(':').filter(Boolean)];
   const dedupedPath = [...new Set(pathParts)].join(':');
-  const cacheRoot = path.join(homeDir, '.cache');
+  const cacheRoot = path.join(resolvedHome, '.cache');
   return {
     ...baseEnv,
-    HOME: homeDir,
+    ...(isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
+    HOME: resolvedHome,
     PATH: dedupedPath,
     XDG_CACHE_HOME: cacheRoot,
     npm_config_cache: path.join(cacheRoot, 'npm'),
@@ -114,6 +124,13 @@ export function resolveAgentEnv(baseEnv = process.env, homeDir = baseEnv.HOME ||
     DBUS_SESSION_BUS_ADDRESS: '',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: baseEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || '1',
   };
+}
+
+async function ensureAgentOwnedDir(dirPath) {
+  await mkdir(dirPath, { recursive: true });
+  if (isRoot()) {
+    await chown(dirPath, AGENT_UID, AGENT_GID).catch(() => {});
+  }
 }
 
 async function isExecutable(filePath) {
@@ -219,20 +236,38 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
   if (!spec || !spec.npmPackage) {
     throw new Error(`Agent is not installable: ${agentId}`);
   }
-  const homeDir = env.HOME || '/home/node';
+  const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
+  const effectiveEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
   const prefixDir = path.join(homeDir, '.local');
-  await mkdir(path.join(prefixDir, 'bin'), { recursive: true });
+  const cacheRoot = path.join(homeDir, '.cache');
+  // Create and chown target directories before dropping to UID 1000 so npm
+  // never hits EACCES on root-created ~/.local or ~/.cache directories.
+  await ensureAgentOwnedDir(homeDir);
+  await ensureAgentOwnedDir(prefixDir);
+  await ensureAgentOwnedDir(path.join(prefixDir, 'bin'));
+  await ensureAgentOwnedDir(path.join(prefixDir, 'lib'));
+  await ensureAgentOwnedDir(path.join(prefixDir, 'lib', 'node_modules'));
+  await ensureAgentOwnedDir(cacheRoot);
+  if (effectiveEnv.npm_config_cache) {
+    await ensureAgentOwnedDir(effectiveEnv.npm_config_cache);
+  }
   try {
-    await execImpl(
-      'npm',
-      ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
-      {
-        env,
-        timeout: 5 * 60 * 1000,
-        maxBuffer: 2 * 1024 * 1024,
-        ...childIdentity(),
-      },
-    );
+    try {
+      await execImpl(
+        'npm',
+        ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
+        {
+          env: effectiveEnv,
+          timeout: 5 * 60 * 1000,
+          maxBuffer: 2 * 1024 * 1024,
+          ...childIdentity(),
+        },
+      );
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
+      const tail = detail.split(/\r?\n/).slice(-8).join(' | ').slice(0, 360);
+      throw new Error(`Failed to install ${spec.npmPackage}: ${tail}`);
+    }
     if (agentId === 'opencode') {
       // npm installs both opencode-linux-x64 and opencode-linux-x64-baseline
       // (~216 MB duplicate binary) because neither declares a libc/avx filter.
@@ -248,11 +283,11 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
       }
     }
   } finally {
-    if (env.npm_config_cache) {
-      await rm(env.npm_config_cache, { recursive: true, force: true }).catch(() => {});
+    if (effectiveEnv.npm_config_cache) {
+      await rm(effectiveEnv.npm_config_cache, { recursive: true, force: true }).catch(() => {});
     }
   }
-  return inspectAgent(agentId, { env, execImpl });
+  return inspectAgent(agentId, { env: effectiveEnv, execImpl });
 }
 
 export function extractAuthChallenge(text) {

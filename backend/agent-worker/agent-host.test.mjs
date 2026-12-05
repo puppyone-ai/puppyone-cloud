@@ -235,3 +235,10 @@ test('installAgent installs only the requested CLI into ~/.local, clears npm cac
   }
 });
 
+
+test('resolveAgentEnv never uses /root as HOME for UID 1000 CLI processes', () => {
+  const env = resolveAgentEnv({ HOME: '/root', PATH: '/usr/bin:/bin' });
+  assert.equal(env.HOME, '/home/node');
+  assert.equal(env.npm_config_cache, '/home/node/.cache/npm');
+  assert.equal(env.PATH.split(':')[0], '/home/node/.local/bin');
+});

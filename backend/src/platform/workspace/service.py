@@ -569,6 +569,25 @@ class WorkbenchService(WorkbenchAdmission):
                 cap = await channel.control("capabilities")
                 if cap.get("agent_host") != 1:
                     raise WorkspaceError(503, {"code": "personal_agent_host_unsupported"})
-                return await channel.control(action, payload or {})
+                try:
+                    return await channel.control(action, payload or {}, timeout=timeout_seconds)
+                except RuntimeError as exc:
+                    logger.warning(
+                        "personal_agent_control_failed",
+                        extra={
+                            "project_id": project,
+                            "workbench_id": row["id"],
+                            "action": action,
+                            "error": str(exc)[:400],
+                        },
+                    )
+                    raise WorkspaceError(
+                        502,
+                        {
+                            "code": "personal_agent_control_failed",
+                            "action": action,
+                            "message": str(exc)[:400],
+                        },
+                    ) from exc
         finally:
             await channel.close()
