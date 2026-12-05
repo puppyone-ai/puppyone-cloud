@@ -24,6 +24,18 @@ class WorkbenchRepository:
     def default(self, user, project, revision):
         return self.command("default", user=user, project=project, revision=revision)
 
+    def personal_agent_get(self, user, project):
+        return self.command("personal_agent_get", user=user, project=project)
+
+    def personal_agent(self, user, project):
+        return self.command("personal_agent", user=user, project=project)
+
+    def personal_agents_for_member(self, project, user):
+        return self.command("personal_agents_for_member", project=project, user=user) or []
+
+    def personal_agents_for_org_member(self, org, user):
+        return self.command("personal_agents_for_org_member", org=org, user=user) or []
+
     def get(self, identity):
         rows = (
             self.client.table("cloud_workbenches")

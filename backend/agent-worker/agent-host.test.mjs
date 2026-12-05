@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildCliRunArgs,
+  completeAgentAuth,
+  discoverAgents,
+  extractAuthChallenge,
+  inspectAgent,
+  resolveAgentEnv,
+  resolveSafeCwd,
+  runAgentTurn,
+  startAgentAuth,
+  validateLoopbackCallbackUrl,
+} from './agent-host.mjs';
+
+test('resolveAgentEnv places user ~/.local/bin ahead of system /opt/puppyone/agents/bin and local caches', () => {
+  const env = resolveAgentEnv({ PATH: '/usr/bin:/bin' }, '/home/alice');
+  const parts = env.PATH.split(':');
+  assert.equal(parts[0], '/home/alice/.local/bin');
+  assert.equal(parts[1], '/opt/puppyone/agents/bin');
+  assert.equal(env.HOME, '/home/alice');
+  assert.equal(env.npm_config_cache, '/home/alice/.cache/npm');
+  assert.equal(env.DBUS_SESSION_BUS_ADDRESS, '');
+});
+
+test('extractAuthChallenge parses PKCE loopback redirect_uri and falls back to code_paste', () => {
+  const loopback = extractAuthChallenge(
+    'Open this URL to sign in: https://claude.ai/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback&state=xyz'
+  );
+  assert.equal(loopback.mode, 'loopback');
+  assert.equal(loopback.callback_port, 43123);
+  assert.ok(loopback.auth_url.startsWith('https://claude.ai/oauth/authorize'));
+
+  const paste = extractAuthChallenge(
+    'Visit https://chatgpt.com/codex/device-login and paste the code below:'
+  );
+  assert.equal(paste.mode, 'code_paste');
+  assert.equal(paste.callback_port, null);
+  assert.equal(paste.auth_url, 'https://chatgpt.com/codex/device-login');
+});
+
+test('validateLoopbackCallbackUrl strictly enforces loopback host and exact port', () => {
+  assert.equal(
+    validateLoopbackCallbackUrl('http://localhost:43123/callback?code=123&state=ok', 43123),
+    'http://127.0.0.1:43123/callback?code=123&state=ok',
+  );
+  assert.throws(() => validateLoopbackCallbackUrl('http://127.0.0.1:9999/callback', 43123), /port mismatch/);
+  assert.throws(() => validateLoopbackCallbackUrl('http://169.254.169.254:43123/latest', 43123), /loopback/);
+  assert.throws(() => validateLoopbackCallbackUrl('https://127.0.0.1:43123/callback', 43123), /http/);
+});
+
+test('discoverAgents & inspectAgent report installed binaries, local override priority, and auth state without leaking tokens', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-host-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(path.join(tmp, '.claude'), { recursive: true });
+
+    const fakeClaude = path.join(localBin, 'claude');
+    await writeFile(fakeClaude, '#!/bin/sh\necho "2.1.0 (Claude Code)"\n');
+    await chmod(fakeClaude, 0o755);
+
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(fakeCodex, '#!/bin/sh\necho "codex-cli 0.99.0"\n');
+    await chmod(fakeCodex, 0o755);
+
+    await writeFile(path.join(tmp, '.claude', '.credentials.json'), JSON.stringify({ accessToken: 'fixture-local-oauth-placeholder' }));
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const { agents } = await discoverAgents({ env });
+    const claude = agents.find((a) => a.id === 'claude');
+    const codex = agents.find((a) => a.id === 'codex');
+
+    assert.equal(claude.installed, true);
+    assert.equal(claude.binary_path, fakeClaude);
+    assert.equal(claude.version, '2.1.0 (Claude Code)');
+    assert.equal(claude.auth_state, 'logged_in');
+    assert.ok(!JSON.stringify(claude).includes('fixture-local-oauth-placeholder'));
+
+    assert.equal(codex.installed, true);
+    assert.equal(codex.auth_state, 'needs_auth');
+
+    const inspected = await inspectAgent('claude', { env });
+    assert.ok(Array.isArray(inspected.models) && inspected.models.length >= 1);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('startAgentAuth + completeAgentAuth relays loopback OAuth callback locally and persists login', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-oauth-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+
+    // A fake claude CLI that starts a real loopback HTTP server, prints the OAuth URL,
+    // waits for the callback, writes .claude/.credentials.json, and exits 0.
+    const fakeScript = path.join(localBin, 'claude');
+    await writeFile(
+      fakeScript,
+      `#!${process.execPath}
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/callback' && url.searchParams.get('code') === 'pkce_code_42') {
+    const credDir = path.join(process.env.HOME, '.claude');
+    fs.mkdirSync(credDir, { recursive: true });
+    fs.writeFileSync(path.join(credDir, '.credentials.json'), JSON.stringify({ ok: true }));
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+    server.close(() => process.exit(0));
+    return;
+  }
+  res.writeHead(400);
+  res.end('bad');
+});
+
+server.listen(0, '127.0.0.1', () => {
+  const { port } = server.address();
+  const redirect = encodeURIComponent(\`http://127.0.0.1:\${port}/callback\`);
+  console.log(\`Visit https://claude.ai/oauth/authorize?redirect_uri=\${redirect}&state=st1\`);
+});
+`,
+    );
+    await chmod(fakeScript, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const started = await startAgentAuth('claude', { env, timeoutMs: 5000 });
+    assert.equal(started.mode, 'loopback');
+    assert.ok(started.callback_port > 0);
+    assert.ok(started.auth_url.startsWith('https://claude.ai/oauth/authorize'));
+
+    const completed = await completeAgentAuth({
+      session_id: started.session_id,
+      callback_url: `http://127.0.0.1:${started.callback_port}/callback?code=pkce_code_42&state=st1`,
+    });
+    assert.equal(completed.status, 'logged_in');
+    assert.equal(completed.auth_state, 'logged_in');
+    assert.equal(completed.exit_code, 0);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('resolveSafeCwd blocks directory traversal outside /workspace/repo and runAgentTurn executes CLI', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-run-'));
+  try {
+    const repoDir = path.join(tmp, 'repo');
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(repoDir, { recursive: true });
+    await mkdir(localBin, { recursive: true });
+
+    assert.equal(resolveSafeCwd(null, repoDir), repoDir);
+    assert.equal(resolveSafeCwd('sub', repoDir), path.join(repoDir, 'sub'));
+    assert.throws(() => resolveSafeCwd('../../etc', repoDir), /escapes/);
+
+    const claudeArgs = buildCliRunArgs('claude', {
+      prompt: 'hi',
+      model: 'claude-sonnet-4-6',
+      reasoningEffort: 'high',
+    });
+    assert.deepEqual(claudeArgs, [
+      '-p', 'hi', '--output-format', 'stream-json', '--verbose',
+      '--model', 'claude-sonnet-4-6', '--effort', 'high',
+    ]);
+
+    const fakeClaude = path.join(localBin, 'claude');
+    await writeFile(
+      fakeClaude,
+      `#!${process.execPath}
+console.log(JSON.stringify({ type: 'result', result: 'Hello from personal VM' }));
+`,
+    );
+    await chmod(fakeClaude, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const result = await runAgentTurn(
+      { run_id: 'run-1', agent_id: 'claude', prompt: 'say hi', repoRoot: repoDir },
+      { env },
+    );
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.text, 'Hello from personal VM');
+    assert.equal(result.events.length, 1);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

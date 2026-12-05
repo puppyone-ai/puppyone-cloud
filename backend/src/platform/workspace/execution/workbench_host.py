@@ -43,10 +43,16 @@ class WorkbenchChannel(ControlChannel):
             self.shared_network_workspace = None
             self.workspace_mount_env = {}
         self.internet_access = row.get("internet_access") is True
+        self.workbench_kind = row.get("workbench_kind") or (
+            "external_agent" if row.get("agent_registration_id") else "project_host"
+        )
+        self.allow_shared_network_internet = self.workbench_kind == "personal_agent"
         # Resolved Profile values for allocation; providers never read the catalog.
         profile = binding_profile(binding)
         self.machine_guest = profile.guest.as_dict()
         self.sandbox_features = enabled_features(profile)
+        if self.workbench_kind == "personal_agent":
+            self.workspace_mount_env = {**self.workspace_mount_env, "PUPPYONE_PERSIST_HOME": "1"}
         super().__init__(
             str(UUID(row["generation"])),
             row["project_id"],

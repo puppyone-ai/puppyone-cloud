@@ -25,6 +25,6 @@ if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile:
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,
-  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', ...profiles[profile].capabilities],
+  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', 'agent_host', ...profiles[profile].capabilities],
   profile, build_id: hash.digest('hex')
 }) + '\n');

@@ -508,3 +508,67 @@ class WorkbenchService(WorkbenchAdmission):
                 await self.bound(user, project, generation)
                 # Preserve the public reset contract; path hints are additive.
                 yield {"generation": generation, "reset": True, "paths": frame.get("paths")}
+
+
+    def personal_agent_status(self, user: str, project: str):
+        """Zero-allocation status read for the caller's own Personal BYO Agent VM."""
+        self.context(user, project, ProjectAction.AGENT_RUN)
+        row = self.repository.personal_agent_get(user, project)
+        if row is not None and row.get("user_id") != user:
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        return row
+
+    async def open_personal_agent(self, user: str, project: str):
+        """Lazily create and wake the caller's own Personal BYO Agent VM on Tier 2."""
+        await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        row = await run_blocking(self.repository.personal_agent, user, project)
+        if not row or row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        host_id = row.get("host_workbench_id")
+        if host_id:
+            host_row = await run_blocking(self.repository.get, host_id)
+            if host_row and host_row.get("state") != "running" and not host_row.get("open_requested"):
+                await self.request_open(user, project, host_row)
+        if row.get("state") != "running":
+            row = await self.request_open(user, project, row)
+        return row
+
+    async def personal_agent_control(
+        self,
+        user: str,
+        project: str,
+        action: str,
+        payload: dict | None = None,
+        *,
+        timeout_seconds: float = 120.0,
+    ):
+        """Invoke one AgentHost control action strictly on the caller's own Personal Agent VM."""
+        allowed_actions = {
+            "agent-discover",
+            "agent-inspect",
+            "agent-install",
+            "agent-auth-start",
+            "agent-auth-callback",
+            "agent-run",
+            "agent-stop",
+        }
+        if action not in allowed_actions:
+            raise WorkspaceError(422, {"code": "personal_agent_action_invalid"})
+        await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        row = await run_blocking(self.repository.personal_agent_get, user, project)
+        if row is None:
+            raise WorkspaceError(409, {"code": "personal_agent_not_provisioned"})
+        if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        if row.get("state") != "running":
+            raise WorkspaceError(409, {"code": "personal_agent_not_running", "state": row.get("state")})
+        channel = WorkbenchChannel(row, purpose="lifecycle")
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                await channel.connect()
+                cap = await channel.control("capabilities")
+                if cap.get("agent_host") != 1:
+                    raise WorkspaceError(503, {"code": "personal_agent_host_unsupported"})
+                return await channel.control(action, payload or {})
+        finally:
+            await channel.close()

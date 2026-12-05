@@ -1,0 +1,229 @@
+# 19 — Cloud Workspace, Shared Agents, and Personal BYO Agent Topology
+
+> Status:
+> - **Implemented on `qubits`**: Shared Project Host VM (`is_default=true`), Project-Shared Agent Chat (`session_visibility='project'`, speaker attribution, visibility lock/unlock, ownership takeover), Built-in Cloud Pi (`SharedTasks`), and Pluggable Multi-Agent Collaboration Router (`shared_machine` Tier 1, `fly_host_export` Tier 2, `juicefs_shared` Tier 3 slot, `isolated_branch` Tier 0).
+> - **Target Architecture (Best-Practice Extension)**: Per-user isolated **Personal BYO Agent VMs** (`claude`, `codex`, `opencode`, and on-demand CLIs) mounted onto the shared Project workspace over `fly_host_export` (and future `juicefs_shared`), with personal OAuth credential isolation, controlled internet egress, and Remote `AgentHost` OAuth callback relay.
+
+---
+
+## 1. Core Architectural Principle
+
+In team and organization collaboration, **files and collaboration state are Project-scoped**, whereas **personal third-party AI subscriptions (OAuth credentials) are strictly User-scoped**:
+
+1. **Shared Project Files (Compute/Storage Anchor)**: Every Project has exactly one shared default Workspace VM (**Project Host VM**, `cloud_workbenches` unique on `project_id` where `is_default = true`). All authorized team members (`admin`, `editor`, `viewer`) and Agents collaborate on the same live `/workspace/repo` (`refs/heads/workspace`).
+2. **Shared Agents (Team/Org Quota)**: Built-in Cloud Agents (`cloud_pi` backed by PuppyOne managed credits or Org-level commercial BYOK API keys) are shared across Project members and execute on the Project Host VM via `SharedTasks`.
+3. **Personal BYO Agents (User Quota & Isolation)**: Third-party CLI agents authenticated with a member's own personal subscription (`claude` for Claude Pro/Max, `codex` for ChatGPT Plus/Pro, `opencode`, etc.) **must never store personal OAuth tokens on the shared Project Host VM**. Each member runs their BYO Agent CLI inside a dedicated, user-owned **Personal Agent VM** (`w.user_id = p_user`) that mounts the Project's `/workspace/repo` over the existing Tier 2 `fly_host_export` channel (and later Tier 3 `juicefs_shared`).
+
+```text
+                   ┌──────────────────────────────────────────────────────────┐
+                   │        Dedicated per-Project Fly App & 6pn Network       │
+                   │          (pw-<host_workbench_id>, hardware L3 isolated)  │
+                   │                                                          │
+  Alice (Editor) ─►│  ┌────────────────────────────────────────────────────┐  │
+  Bob   (Admin)  ─►│  │     Project Host VM (is_default = true)            │  │
+  Carol (Viewer) ─►│  │  • Owns persistent local NVMe (/data/workspace)    │  │
+  Built-in Pi    ─►│  │  • Live Git working tree: /workspace/repo          │  │
+  (Org / Managed)  │  │  • Shared Desktop (XFCE/VNC) & live file events    │  │
+                   │  │  • Exports /workspace/repo on 127.0.0.1:2049       │  │
+                   │  │    (nfs-ganesha) behind per-VM Ed25519 SSH tunnel  │  │
+                   │  │  • Automatic Git snapshots & backup authority      │  │
+                   │  └───────────────▲────────────────────▲───────────────┘  │
+                   │                  │ Fly 6pn + Ed25519  │ Fly 6pn + Ed25519│
+                   │                  │ NFSv4.1 / SSHFS    │ NFSv4.1 / SSHFS  │
+                   │  ┌───────────────┴──────────┐ ┌───────┴────────────────┐ │
+                   │  │ Alice's Personal Agent VM│ │ Bob's Personal Agent VM│ │
+                   │  │ (user_id = alice)        │ │ (user_id = bob)        │ │
+                   │  │ • Persistent /home/node  │ │ • Persistent /home/node│ │
+                   │  │   (~/.claude, ~/.codex)  │ │   (~/.claude, ~/.codex)│ │
+                   │  │ • Agent CLIs + AgentHost │ │ • Agent CLIs + AgentHost│ │
+                   │  │ • /workspace/repo (NFS)  │ │ • /workspace/repo (NFS)│ │
+                   │  │ • Controlled public net  │ │ • Controlled public net│ │
+                   │  └──────────────────────────┘ └────────────────────────┘ │
+                   └──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 2. Implemented Architecture on `qubits`
+
+### 2.1 Shared Project Workspace VM (`Project Host VM`)
+
+- **Schema & Ownership**: Enforced by `cloud_workbenches_project_default` (`UNIQUE (project_id) WHERE is_default AND owner_deleted_at IS NULL AND agent_registration_id IS NULL`) in `supabase/migrations/20261121020000_expand_shared_project_workspace.sql`.
+- **Member Admission**: `_cloud_workbench_user_admitted(w, p_user, p_project, p_require_write)`:
+  - For `is_default = true` (Project Host VM): admits any Project member via `resolve_project_role(p_project, p_user)` (`admin` / `editor` for writes & execution; `viewer` for read-only activity).
+  - For non-default Workbenches (External Agent VMs and future Personal Agent VMs): **strictly bound to `w.user_id = p_user`**.
+- **Storage Layout**:
+  - Local Fly persistent NVMe volume `/data/workspace` is bind-mounted onto `/workspace`; the canonical working copy lives at `/workspace/repo` on `refs/heads/workspace`.
+  - Profiles are declared in `backend/src/platform/sandbox/catalog.py`: `base` (1 vCPU, 1 GiB) and `desktop` (2 vCPU, 4 GiB, `persist_paths=("/home/node",)`, VNC/XFCE/Chromium).
+
+### 2.2 Four-Tier Multi-Agent Collaboration Topologies
+
+Managed by `AgentCollaborationRouter` in `backend/src/platform/workspace/collaboration.py` and toggled per Project via `SandboxSettings.isolated_agent_sandboxes` (`backend/src/platform/workspace/service.py`):
+
+| Tier | Mode | Status | Compute VM | Live Shared Files | Storage Mount Mechanism |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Tier 1** | `shared_machine` | Implemented (current default) | Shared Project Host VM | Yes | Local ext4 NVMe bind-mount (`/data/workspace` → `/workspace`) |
+| **Tier 2** | `fly_host_export` | Implemented (`isolated_agent_sandboxes=true`) | Isolated per-Agent Fly MicroVM | Yes | SSH-tunneled Kernel NFSv4.1 (`nfs-ganesha`, default) or SSHFS over Fly 6pn onto `/workspace/repo` |
+| **Tier 3** | `juicefs_shared` | Pluggable slot (`implemented=False`) | Isolated per-Agent Fly MicroVM | Yes | Per-Project JuiceFS POSIX volume (isolated Postgres metadata schema + prefix-scoped S3 + local NVMe cache) |
+| **Tier 0** | `isolated_branch` | Legacy / rollback | Isolated per-Agent VM | No | Separate local disk + dedicated branch `refs/heads/agents/<registration>` |
+
+#### Tier 2 (`fly_host_export`) Security & Lifecycle Guarantees
+
+Implemented across `backend/agent-worker/fly-mount.mjs`, `backend/agent-worker/workbench-host-export.mjs`, `backend/agent-worker/fly-egress.mjs`, `backend/src/platform/workspace/lifecycle.py`, `backend/src/platform/sandbox/providers/fly/naming.py`, and `supabase/migrations/20261124020000_enable_fly_host_export_routing.sql`:
+
+1. **Cross-Project Hardware Isolation**: Tier 2 Agent VMs are placed inside the Project Host VM's dedicated Fly app (`pw-<host_workbench_id>`), so Fly's 6pn private network prevents cross-Project packet routing even for root.
+2. **Zero Open NFS Ports on Network**: On the Host VM, `nfs-ganesha` binds strictly to `127.0.0.1:2049`. The Host `sshd` listens only on the Fly 6pn IPv6 address (`fdaa::/16`) and accepts only per-Agent Ed25519 public keys restricted to `permitopen="127.0.0.1:2049"` + `ForceCommand /bin/false`.
+3. **Egress Firewall (`nftables`)**: `fly-egress.mjs` blocks `uid 1000` (all task/agent processes) from reaching `fc00::/7` (Fly internal network & Machines API) and `127.0.0.1:{2049,2222,2223}` (root-only NFS/SSH tunnel ports).
+4. **Coordinated Idle & Backup**: `cloud_workbenches.host_workbench_id` links each Agent VM to its Project Host VM. `cloud_workbench_idle_claim` prevents pausing the Host VM while any mounted Agent VM is active; Agent activity and `unpublished_changes` propagate to the Host VM so automatic Git backups capture every cross-VM edit.
+
+---
+
+## 3. How Shared Agents Are Used in Team Collaboration
+
+This section defines the exact runtime behavior and ownership semantics for every Agent usage pattern in a team Project.
+
+### 3.1 Built-in Shared Agent (`cloud_pi`, Platform Credits or Org BYOK)
+
+Built-in Agents (`access_surfaces` with `kind='agent'`) are Project resources backed by `SharedTasks` (`backend/src/platform/agent/runtime/control/shared_tasks.py`) and durable session state in `chat_sessions` / `agent_runs`:
+
+1. **Visibility Modes** (`supabase/migrations/20261202010000_expand_shared_project_chat.sql`):
+   - `visibility = 'private'` (default): strictly bound to `chat_sessions.user_id`. Only the creator can read, run, stop, or approve tool calls.
+   - `visibility = 'project'` (Shared Team Chat):
+     - **Any Project role (`admin` / `editor` / `viewer`)** can read full chat history, run status, and live SSE streams.
+     - **`admin` / `editor`** can submit follow-up prompts, approve/reject pending tool calls, stop active runs, or take over the task.
+2. **Speaker Attribution**:
+   - Each message records `chat_messages.sender_user_id`; `_agent_run_enrich` attaches `sender_name`, `sender_avatar_url`, `session_visibility`, `session_owner_user_id`, and `session_owner_name`.
+   - In `runner.py`, prompts on `session_visibility = 'project'` sessions are automatically prefixed with `[<speaker>]` before entering the model context so the Agent knows which teammate spoke without altering stored raw prompt text.
+3. **Lock / Unlock & Explicit Takeover** (`supabase/migrations/20261204010000_expand_shared_task_visibility_takeover.sql`):
+   - `agent_run_session_visibility`: only the current `session_owner_user_id` can toggle a session between `'private'` (locked) and `'project'` (shared).
+   - `agent_run_session_takeover`: any authorized `admin` / `editor` can take over a `'project'`-visible session—transferring `chat_sessions.user_id` to themselves and requesting stop on any in-flight run so there is never an ambiguous dual driver.
+4. **Execution Target**: Runs inside the Project Host VM (`SharedTasks` borrows the running `is_default` VM) and writes directly to `/workspace/repo`.
+
+### 3.2 External Invited Agents (`agent_links`)
+
+External agents (e.g., an external OpenClaw / terminal agent invited via `pai_...` link in `backend/src/platform/access/agent_links.py`) authenticate with their own Ed25519 key over HTTPS/SSH:
+
+- Under **Tier 1 (`shared_machine`)**: commands execute directly inside the Project Host VM (max 5 external seats per Project), preceded by a best-effort safety Git snapshot (`_checkpoint_default_workspace`).
+- Under **Tier 2 (`fly_host_export`)**: each approved registration receives its own isolated Agent VM linked via `host_workbench_id`, mounting `/workspace/repo` via NFSv4.1 so edits appear live in PuppyOne while process memory, packages, and `/home/node` remain isolated.
+
+### 3.3 Personal BYO Agent CLIs (`claude` / `codex` / `opencode`) — Target Model
+
+When a team member brings their own Claude Pro/Max, ChatGPT Plus/Pro, or personal API key to a Cloud Project:
+
+| Dimension | Shared Built-in Agent (`cloud_pi`) | Personal BYO Agent (`claude` / `codex` / `opencode`) |
+| :--- | :--- | :--- |
+| **Quota / Billing** | PuppyOne managed credits or Org-level commercial API Key | User's own personal subscription (OAuth) or personal API Key; PuppyOne bills only VM compute/storage |
+| **Execution VM** | Project Host VM (`is_default = true`) | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) |
+| **Workspace Files** | Local `/workspace/repo` on Host VM | Live NFSv4.1 mount of Host VM's `/workspace/repo` (future: JuiceFS) |
+| **Credential Storage** | Server-side managed inference gateway (no keys in sandbox) | Persistent per-user NVMe `/home/node` inside the user's Personal Agent VM (`0700`/`0600`) |
+| **Who Can Trigger Execution** | Any authorized `admin` / `editor` on the Project | **Strictly `w.user_id = p_user` (owner only)** — never another member, not even Project Admin |
+| **Private Chat (`visibility='private'`)** | Owner only | Owner only, routed to owner's Personal Agent VM |
+| **Shared Chat (`visibility='project'`)** | Any `admin`/`editor` can drive the same shared Agent | **History & file edits are shared**, but each turn executes strictly in the **sender's own Personal Agent VM** (see §3.4) |
+
+### 3.4 Critical Invariant: Personal BYO Agents Inside Shared Team Chats
+
+A Project-shared chat thread (`visibility = 'project'`) allows teammates to collaborate visibly on the same task, **without ever sharing personal OAuth credentials or quotas**:
+
+1. **Read Sharing**: When Alice runs her personal Claude Code in a `project`-visible thread, Bob and Carol see her messages, tool outputs, and live file diffs in `/workspace/repo` in real time.
+2. **Sender-Scoped Execution Routing**: If Bob posts a follow-up prompt in that same thread:
+   - The backend **never** dispatches Bob's run to Alice's Personal Agent VM.
+   - Instead, the run routes to **Bob's selected Agent**: either Bob's own Personal Agent VM (using Bob's Claude/Codex account) or the Project's Shared Built-in Agent (using Org/managed quota).
+   - If Bob selects `claude` / `codex` but has not authorized his own account in this Project yet, the UI prompts Bob to connect his own account or switch to the Shared Built-in Agent.
+3. **Takeover Semantics**: Calling `agent_run_session_takeover` transfers ownership of the `chat_sessions` thread and stops Alice's active run; it **never** transfers ownership or access to Alice's Personal Agent VM.
+4. **Offboarding / Revocation**: Removing Alice from a Project or Organization immediately triggers `revoke_host_export_agent`, severing her Personal Agent VM's Ed25519 NFS tunnel to the Project Host VM. Alice loses all access to company files immediately, while the Organization never gains access to Alice's personal OAuth tokens.
+
+---
+
+## 4. Sandbox Runtime Design for Personal BYO Agent VMs
+
+### 4.1 Storage & I/O Split
+
+Each Personal Agent VM has two distinct storage domains:
+
+| Mount Path | Backing Storage | Scope & Durability | What Lives Here |
+| :--- | :--- | :--- | :--- |
+| `/workspace/repo` | Host VM NVMe via 6pn NFSv4.1 (Tier 2) / JuiceFS (Tier 3) | Project-shared, live | Repository files, docs, code edited collaboratively by humans & agents |
+| `/home/node` | Agent VM's own small persistent local NVMe volume (e.g., 1–5 GiB) | Strictly per-user, survives pause/wake & image upgrade | `~/.claude/`, `~/.codex/`, `~/.config/opencode/`, `~/.local/bin/`, user skills, CLI caches |
+| `/tmp` & `/home/node/.cache` | Local NVMe / tmpfs | Fast local scratch | `npm_config_cache`, `CARGO_TARGET_DIR`, `UV_CACHE_DIR`, build scratch (avoids small-file NFS stalls) |
+
+> **Performance Best Practice**: Do not run tens of thousands of tiny package-manager/compiler writes directly over NFS when avoidable. Default Personal Agent VM environments should point package caches (`npm_config_cache`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`) to `/home/node/.cache` on local NVMe while keeping source edits in `/workspace/repo`.
+
+### 4.2 CLI Distribution & Auto-Update Strategy
+
+Use a **hybrid strategy** that decouples CLI churn from base OS image rebuilds:
+
+1. **Phase 1 (Immediate)**:
+   - Pre-install Tier-1 CLIs (`claude`, `codex`, `opencode`) in `backend/agent-worker/Dockerfile` under `/opt/puppyone/agents/bin`.
+   - Set `PATH="/home/node/.local/bin:/opt/puppyone/agents/bin:..."` so user self-upgrades or CLI built-in updaters land in persistent `/home/node/.local/bin` and override the baked version without hitting read-only system paths.
+   - Support **1-click on-demand install** for Tier-2 CLIs (`pi`, `hermes`, custom CLIs) into `/home/node/.local/share/puppyone/runtimes/` so they survive VM restarts and don't bloat every base image.
+2. **Phase 2 (Scale)**:
+   - Extract Tier-1 CLIs out of the VM rootfs into a centrally maintained, version-pinned **read-only runtime layer** (`/opt/puppyone/runtimes`) mounted into Agent VMs, enabling fleet-wide CLI updates without rebuilding VM images.
+
+### 4.3 Headless Credential Storage & Security
+
+- Linux headless MicroVMs lack macOS Keychain and desktop DBus/gnome-keyring sessions.
+- Configure CLIs in headless file-backed credential mode under `/home/node` with strict `0700` directory / `0600` file permissions owned by `uid 1000`.
+- **Hard Rules**:
+  - Personal OAuth tokens live **only** inside the user's encrypted persistent `/home/node` volume—never in PostgreSQL, never in S3, never in public/shared snapshots, never in container image layers.
+  - BYOK API Keys (Org or User) are injected at runtime via memory-backed `tmpfs` (`/run/puppyone-agent/env`) or process env, never written into `/workspace/repo`.
+
+### 4.4 Controlled Internet Egress & IP Hygiene
+
+- Currently, `supabase/migrations/20261031020000_internal_workspace_internet.sql` enforces `CHECK (NOT internet_access OR is_default)`, blocking outbound internet on non-default VMs.
+- **Required Change**: Introduce `workbench_kind` (`'project_host' | 'personal_agent' | 'external_agent'`) and relax the constraint to allow `internet_access = true` for `'project_host'` and `'personal_agent'`.
+- **Firewall Preservation**: `backend/agent-worker/fly-egress.mjs` already supports `internet === 'open'`, which allows `uid 1000` outbound public HTTPS (to `api.anthropic.com`, `claude.ai`, `chatgpt.com`, `api.openai.com`, etc.) while keeping `PRIVATE_V4`, `fc00::/7` (Fly internal network), and `127.0.0.1:{2049,2222,2223}` unconditionally rejected.
+- **NAT / Egress IP Hygiene**: Do not funnel all users' OAuth traffic through a single shared static NAT IP (risks upstream abuse/403 triggers). Rely on per-region Fly egress pools or sharded egress gateways.
+
+### 4.5 Remote `AgentHost` Protocol & Loopback OAuth Relay
+
+Add a lightweight control module (`backend/agent-worker/agent-host.mjs`) running over the existing authenticated Workbench control channel with 5 primitives:
+
+| Control Action | Direction & Responsibility |
+| :--- | :--- |
+| `agent.discover` | Scans `PATH` + `/opt/puppyone/agents/bin` + `/home/node/.local/bin`; checks CLI version and local auth state (`logged_in` / `needs_auth` / `not_installed`). |
+| `agent.inspect` | Returns available models, reasoning effort presets, and supported modes for an installed CLI. |
+| `agent.install` | On-demand installs or upgrades a supported Tier-2/Tier-1 CLI into `/home/node/.local/...`. |
+| `agent.auth_start` / `agent.auth_callback` | Spawns CLI login (`claude login` / `codex login`), captures the PKCE authorization URL + ephemeral loopback port (`127.0.0.1:<port>`), returns the URL to Desktop to open in the user's local browser; when Desktop receives the redirect (`code` + `state`), control plane forwards it to `agent.auth_callback`, which replays `GET http://127.0.0.1:<port>/callback?...` locally inside the Personal Agent VM (or feeds device/paste code to PTY stdin as fallback). |
+| `agent.run` / `agent.stop` | Executes a turn inside `/workspace/repo` as `uid 1000`, streaming normalized events (text deltas, thinking, tool calls, approval requests, usage) back over SSE. |
+
+### 4.6 Cost & Lifecycle Discipline
+
+- **Lazy Provisioning**: Never pre-create Personal Agent VMs for all project members. Provision a member's Personal Agent VM only when they explicitly connect a BYO Agent (`claude` / `codex` / `opencode`) or run a personal BYO turn.
+- **Single-User Optimization**: If a user runs only built-in/managed Agents, zero extra VMs are created (runs on Project Host VM).
+- **Aggressive Idle Pause**: Personal Agent VMs auto-pause after a short idle window (stopping compute billing while keeping the small `/home/node` persistent volume intact), and release their Host VM keep-alive hold so the Project Host VM can pause too once idle.
+- **Cross-Project Evolution**:
+  - **Phase 1 (Tier 2 `fly_host_export`)**: One Personal Agent VM per `(project_id, user_id)` inside the Project's dedicated Fly app (`pw-<host_workbench_id>`). Preserves strict hardware 6pn isolation; re-authorizing in a new project takes one browser confirmation click.
+  - **Phase 2 (Tier 3 `juicefs_shared`)**: When storage moves out of the Host VM into per-Project JuiceFS volumes, a user can optionally hold **one global Personal Agent VM** that dynamically mounts the active Project's JuiceFS volume, achieving single-login across all Projects.
+
+---
+
+## 5. Phased Implementation Plan (Codebase Change Map)
+
+To implement this cleanly on `qubits` following existing repository conventions (see `docs/architecture/13-database-release-governance.md` and `docs/architecture/18-concurrency-boundary.md`):
+
+### Phase 1 — Personal BYO Agent VM on Tier 2 (`fly_host_export`)
+
+1. **Database Migration (`supabase/migrations/`)**
+   - Add `workbench_kind text NOT NULL DEFAULT 'project_host'` (`'project_host' | 'personal_agent' | 'external_agent'`) to `cloud_workbenches` (backfilling `agent_registration_id IS NOT NULL` as `'external_agent'`).
+   - Add unique partial index on `(project_id, user_id) WHERE workbench_kind = 'personal_agent' AND owner_deleted_at IS NULL`.
+   - Relax `cloud_workbenches_internet_internal_only` to `CHECK (NOT internet_access OR is_default OR workbench_kind = 'personal_agent')`.
+   - Add SQL RPC `cloud_workbench_personal_agent(p_user, p_project)` that ensures the Project Host VM exists, creates/returns the caller's `personal_agent` workbench with `host_workbench_id = host.id`, `collaboration_mode = 'fly_host_export'`, `internet_access = true`, and keeps `_cloud_workbench_user_admitted` strictly locked to `w.user_id = p_user`.
+   - Ensure `cloud_workbench_idle_claim` and `unpublished_changes` propagation treat `personal_agent` identically to Tier 2 `external_agent` (already keyed on `host_workbench_id`).
+2. **Backend Control Plane (`backend/src/platform/workspace/` & `backend/src/platform/sandbox/`)**
+   - Add a `personal_agent` profile in `backend/src/platform/sandbox/catalog.py` with `persist_paths=("/home/node",)`.
+   - Extend `WorkbenchLifecycle` (`lifecycle.py`) to open/resume/pause/revoke `personal_agent` VMs via the existing `_start_fly_host_export` and `ensure_host_export_mounted` paths.
+   - Hook org/project membership removal to call `revoke_host_export_agent` on the removed member's `personal_agent` VMs.
+   - Expose control-plane endpoints for `agent-host` discovery, OAuth start/callback relay, and BYO run submission, enforcing **sender-scoped routing** on `visibility = 'project'` shared chats.
+3. **Sandbox Image & Worker (`backend/agent-worker/`)**
+   - Pre-install Tier-1 CLIs (`claude`, `codex`, `opencode`) in `Dockerfile` under `/opt/puppyone/agents/bin` with `/home/node/.local/bin` first on `PATH` and local NVMe cache env vars.
+   - Implement `agent-host.mjs` (`discover`, `inspect`, `install`, `auth_start`, `auth_callback`, `run`, `stop`) and wire it into `runtime-contract.mjs` capability negotiation.
+   - Verify `fly-egress.mjs` + `workbench-host-export.mjs` integration tests with `internet_access = true` on a Tier 2 Agent VM (confirming public HTTPS works while `fc00::/7` and `127.0.0.1:{2049,2222,2223}` remain blocked).
+4. **Desktop Client (`puppy-one-rust/src/workspace/cloud/`)**
+   - Connect Cloud Computer Model Picker discovery (`discover` / `inspect`) to the user's Personal Agent VM (with lazy creation on first connect).
+   - Add OAuth browser launch + local loopback/deep-link callback forwarding to the backend `auth_callback` endpoint.
+   - In shared project chats (`visibility = 'project'`), display each run's speaker and Agent provenance cleanly and route replies strictly to the active user's own Personal Agent VM or the Project's Shared Built-in Agent.
+
+### Phase 2 — Scale & UX Polish
+
+1. **Shared Read-Only CLI Runtime Layer**: Mount centrally updated `/opt/puppyone/runtimes` into Agent VMs to eliminate base-image churn for weekly CLI updates.
+2. **Tier 3 `juicefs_shared` Activation**: Implement `JuiceFsSharedTopology` in `collaboration.py` and `fly-mount.mjs` so Project storage no longer depends on the Project Host VM staying awake as an NFS server, unlocking optional single-login global Personal Agent VMs across Projects.

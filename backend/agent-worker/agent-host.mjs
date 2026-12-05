@@ -1,0 +1,576 @@
+/**
+ * Personal BYO Agent Host running inside an isolated per-user Agent VM.
+ *
+ * Security invariants:
+ * - Never persists or returns raw OAuth tokens / API keys over the control channel.
+ * - All user CLI processes run as UID 1000 with HOME=/home/node (persistent per-user NVMe).
+ * - Loopback OAuth callback replay strictly validates `127.0.0.1:<expected_port>` to prevent SSRF.
+ * - Package installs accept only allowlisted catalog entries (zero arbitrary shell execution).
+ * - Agent working directories are confined strictly to `/workspace/repo`.
+ */
+
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { access, constants as fsConstants, mkdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { ROOT } from './git.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export const AGENT_UID = 1000;
+export const AGENT_GID = 1000;
+export const SYSTEM_AGENTS_BIN = '/opt/puppyone/agents/bin';
+export const DEFAULT_AUTH_TTL_MS = 10 * 60 * 1000;
+export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+
+export const AGENT_CATALOG = Object.freeze({
+  claude: Object.freeze({
+    id: 'claude',
+    name: 'Claude Code',
+    tier: 1,
+    binary: 'claude',
+    npmPackage: '@anthropic-ai/claude-code',
+    credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json', '.claude.json'],
+    authArgs: ['login'],
+    models: [
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', reasoning: ['low', 'medium', 'high', 'max'] },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', reasoning: ['low', 'medium', 'high'] },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', reasoning: ['low', 'medium'] },
+    ],
+    modes: ['agent', 'plan'],
+  }),
+  codex: Object.freeze({
+    id: 'codex',
+    name: 'Codex',
+    tier: 1,
+    binary: 'codex',
+    npmPackage: '@openai/codex',
+    credentialPaths: ['.codex/auth.json', '.codex/credentials.json'],
+    authArgs: ['login'],
+    models: [
+      { id: 'gpt-5.4', label: 'GPT-5.4', reasoning: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', reasoning: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'o4-mini', label: 'o4-mini', reasoning: ['low', 'medium', 'high'] },
+    ],
+    modes: ['agent', 'plan'],
+  }),
+  opencode: Object.freeze({
+    id: 'opencode',
+    name: 'OpenCode',
+    tier: 1,
+    binary: 'opencode',
+    npmPackage: 'opencode-ai',
+    credentialPaths: ['.local/share/opencode/auth.json', '.config/opencode/opencode.json'],
+    authArgs: ['auth', 'login'],
+    models: [
+      { id: 'auto', label: 'OpenCode Default', reasoning: ['low', 'medium', 'high'] },
+    ],
+    modes: ['agent', 'plan'],
+  }),
+  pi: Object.freeze({
+    id: 'pi',
+    name: 'Pi Coding Agent',
+    tier: 2,
+    binary: 'pi',
+    npmPackage: '@mariozechner/pi-coding-agent',
+    credentialPaths: ['.pi/agent/auth.json', '.pi/settings.json'],
+    authArgs: ['login'],
+    models: [
+      { id: 'auto', label: 'Pi Default', reasoning: ['low', 'medium', 'high'] },
+    ],
+    modes: ['agent'],
+  }),
+});
+
+const pendingAuthSessions = new Map();
+const activeRuns = new Map();
+
+function isRoot() {
+  return typeof process.getuid === 'function' && process.getuid() === 0;
+}
+
+function childIdentity() {
+  return isRoot() ? { uid: AGENT_UID, gid: AGENT_GID } : {};
+}
+
+export function resolveAgentEnv(baseEnv = process.env, homeDir = baseEnv.HOME || '/home/node') {
+  const localBin = path.join(homeDir, '.local', 'bin');
+  const existingPath = baseEnv.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+  const pathParts = [localBin, SYSTEM_AGENTS_BIN, ...existingPath.split(':').filter(Boolean)];
+  const dedupedPath = [...new Set(pathParts)].join(':');
+  const cacheRoot = path.join(homeDir, '.cache');
+  return {
+    ...baseEnv,
+    HOME: homeDir,
+    PATH: dedupedPath,
+    XDG_CACHE_HOME: cacheRoot,
+    npm_config_cache: path.join(cacheRoot, 'npm'),
+    PIP_CACHE_DIR: path.join(cacheRoot, 'pip'),
+    UV_CACHE_DIR: path.join(cacheRoot, 'uv'),
+    CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || '/tmp/cargo-target',
+    // Keep CLIs headless and file-backed inside the MicroVM (no desktop DBus keyring).
+    BROWSER: 'true',
+    DBUS_SESSION_BUS_ADDRESS: '',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: baseEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || '1',
+  };
+}
+
+async function isExecutable(filePath) {
+  try {
+    await access(filePath, fsConstants.X_OK);
+    const info = await stat(filePath);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function findBinary(binaryName, env = resolveAgentEnv()) {
+  const dirs = (env.PATH || '').split(':').filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, binaryName);
+    if (await isExecutable(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function detectAuthState(spec, homeDir, installed) {
+  if (!installed) return 'not_installed';
+  for (const rel of spec.credentialPaths) {
+    const full = path.join(homeDir, rel);
+    try {
+      const info = await stat(full);
+      if (info.isFile() && info.size > 2) {
+        return 'logged_in';
+      }
+    } catch {
+      // missing credential file
+    }
+  }
+  return 'needs_auth';
+}
+
+async function readVersion(binaryPath, env, execImpl = execFileAsync) {
+  try {
+    const { stdout, stderr } = await execImpl(binaryPath, ['--version'], {
+      env,
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
+      ...childIdentity(),
+    });
+    const line = String(stdout || stderr || '').trim().split(/\r?\n/)[0] || '';
+    return line.slice(0, 120) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
+  const homeDir = env.HOME || '/home/node';
+  const agents = [];
+  for (const spec of Object.values(AGENT_CATALOG)) {
+    const binaryPath = await findBinary(spec.binary, env);
+    const installed = Boolean(binaryPath);
+    const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
+    const authState = await detectAuthState(spec, homeDir, installed);
+    agents.push({
+      id: spec.id,
+      name: spec.name,
+      tier: spec.tier,
+      installed,
+      installable: Boolean(spec.npmPackage),
+      binary_path: binaryPath,
+      version,
+      auth_state: authState,
+    });
+  }
+  return { agents };
+}
+
+export async function inspectAgent(agentId, { env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
+  const spec = AGENT_CATALOG[agentId];
+  if (!spec) {
+    throw new Error(`Unsupported agent_id: ${agentId}`);
+  }
+  const homeDir = env.HOME || '/home/node';
+  const binaryPath = await findBinary(spec.binary, env);
+  const installed = Boolean(binaryPath);
+  const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
+  const authState = await detectAuthState(spec, homeDir, installed);
+  return {
+    id: spec.id,
+    name: spec.name,
+    tier: spec.tier,
+    installed,
+    installable: Boolean(spec.npmPackage),
+    binary_path: binaryPath,
+    version,
+    auth_state: authState,
+    models: spec.models,
+    modes: spec.modes,
+  };
+}
+
+export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
+  const spec = AGENT_CATALOG[agentId];
+  if (!spec || !spec.npmPackage) {
+    throw new Error(`Agent is not installable: ${agentId}`);
+  }
+  const homeDir = env.HOME || '/home/node';
+  const prefixDir = path.join(homeDir, '.local');
+  await mkdir(path.join(prefixDir, 'bin'), { recursive: true });
+  await execImpl(
+    'npm',
+    ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
+    {
+      env,
+      timeout: 5 * 60 * 1000,
+      maxBuffer: 2 * 1024 * 1024,
+      ...childIdentity(),
+    },
+  );
+  return inspectAgent(agentId, { env, execImpl });
+}
+
+export function extractAuthChallenge(text) {
+  const urls = String(text || '').match(/https:\/\/[^\s"'<>)\]]+/g) || [];
+  let authUrl = null;
+  let callbackPort = null;
+  for (const raw of urls) {
+    const cleaned = raw.replace(/[.,;]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      const redirect = parsed.searchParams.get('redirect_uri');
+      if (redirect) {
+        const redirectUrl = new URL(redirect);
+        if (
+          redirectUrl.protocol === 'http:' &&
+          (redirectUrl.hostname === '127.0.0.1' || redirectUrl.hostname === 'localhost') &&
+          redirectUrl.port
+        ) {
+          authUrl = cleaned;
+          callbackPort = Number(redirectUrl.port);
+          break;
+        }
+      }
+      if (!authUrl && /oauth|authorize|login|auth/i.test(parsed.pathname + parsed.search)) {
+        authUrl = cleaned;
+      }
+    } catch {
+      // ignore malformed URL fragments
+    }
+  }
+  if (!authUrl && urls.length > 0) {
+    authUrl = urls[0].replace(/[.,;]+$/, '');
+  }
+  if (!callbackPort) {
+    const portMatch = String(text || '').match(/http:\/\/(?:127\.0\.0\.1|localhost):(\d{2,5})/i);
+    if (portMatch) callbackPort = Number(portMatch[1]);
+  }
+  return {
+    auth_url: authUrl,
+    callback_port: Number.isInteger(callbackPort) && callbackPort > 0 && callbackPort <= 65535 ? callbackPort : null,
+    mode: callbackPort ? 'loopback' : 'code_paste',
+  };
+}
+
+function pruneExpiredAuthSessions(now = Date.now()) {
+  for (const [id, entry] of pendingAuthSessions.entries()) {
+    if (entry.expiresAt <= now) {
+      try { entry.child?.kill('SIGTERM'); } catch {}
+      pendingAuthSessions.delete(id);
+    }
+  }
+}
+
+export async function startAgentAuth(
+  agentId,
+  { env = resolveAgentEnv(), spawnImpl = nodeSpawn, timeoutMs = 15000, ttlMs = DEFAULT_AUTH_TTL_MS } = {},
+) {
+  pruneExpiredAuthSessions();
+  const spec = AGENT_CATALOG[agentId];
+  if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
+  const binaryPath = await findBinary(spec.binary, env);
+  if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
+
+  const sessionId = randomUUID();
+  const child = spawnImpl(binaryPath, spec.authArgs, {
+    cwd: env.HOME || '/home/node',
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    ...childIdentity(),
+  });
+
+  let buffer = '';
+  const challenge = await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const parsed = extractAuthChallenge(buffer);
+      if (parsed.auth_url) {
+        resolve(parsed);
+      } else {
+        try { child.kill('SIGTERM'); } catch {}
+        reject(new Error('Timed out waiting for agent CLI OAuth URL'));
+      }
+    }, timeoutMs);
+
+    const onChunk = (chunk) => {
+      buffer += String(chunk || '');
+      if (settled) return;
+      const parsed = extractAuthChallenge(buffer);
+      if (parsed.auth_url) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(parsed);
+      }
+    };
+    child.stdout?.on('data', onChunk);
+    child.stderr?.on('data', onChunk);
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const parsed = extractAuthChallenge(buffer);
+      if (parsed.auth_url) resolve(parsed);
+      else reject(new Error(`Agent login exited before emitting auth URL (code ${code})`));
+    });
+  });
+
+  const expiresAt = Date.now() + ttlMs;
+  pendingAuthSessions.set(sessionId, {
+    sessionId,
+    agentId,
+    child,
+    callbackPort: challenge.callback_port,
+    mode: challenge.mode,
+    expiresAt,
+    env,
+  });
+
+  return {
+    session_id: sessionId,
+    agent_id: agentId,
+    auth_url: challenge.auth_url,
+    callback_port: challenge.callback_port,
+    mode: challenge.mode,
+    expires_at: new Date(expiresAt).toISOString(),
+  };
+}
+
+export function validateLoopbackCallbackUrl(rawUrl, expectedPort) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid OAuth callback URL');
+  }
+  if (parsed.protocol !== 'http:') {
+    throw new Error('OAuth loopback callback must use http');
+  }
+  if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+    throw new Error('OAuth callback host must be loopback');
+  }
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port !== Number(expectedPort)) {
+    throw new Error('OAuth callback port mismatch');
+  }
+  // Always normalize to 127.0.0.1 so DNS is never consulted.
+  return `http://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
+}
+
+export async function completeAgentAuth(
+  { session_id: sessionId, callback_url: callbackUrl, code },
+  { fetchImpl = globalThis.fetch, exitTimeoutMs = 15000 } = {},
+) {
+  pruneExpiredAuthSessions();
+  const session = pendingAuthSessions.get(sessionId);
+  if (!session) {
+    throw new Error('Unknown or expired auth session');
+  }
+  pendingAuthSessions.delete(sessionId);
+
+  const exitPromise = new Promise((resolve) => {
+    if (session.child.exitCode !== null) {
+      resolve(session.child.exitCode);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { session.child.kill('SIGTERM'); } catch {}
+      resolve(null);
+    }, exitTimeoutMs);
+    session.child.once('exit', (exitCode) => {
+      clearTimeout(timer);
+      resolve(exitCode);
+    });
+  });
+
+  if (session.mode === 'loopback') {
+    if (!callbackUrl) {
+      try { session.child.kill('SIGTERM'); } catch {}
+      throw new Error('callback_url is required for loopback OAuth completion');
+    }
+    const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
+    const response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
+    if (response.status >= 400) {
+      try { session.child.kill('SIGTERM'); } catch {}
+      throw new Error(`Local CLI OAuth callback rejected with HTTP ${response.status}`);
+    }
+  } else {
+    if (!code || typeof code !== 'string' || /[\r\n]/.test(code)) {
+      try { session.child.kill('SIGTERM'); } catch {}
+      throw new Error('Invalid authorization code');
+    }
+    session.child.stdin?.write(`${code.trim()}\n`);
+    session.child.stdin?.end();
+  }
+
+  const exitCode = await exitPromise;
+  const spec = AGENT_CATALOG[session.agentId];
+  const authState = await detectAuthState(spec, session.env.HOME || '/home/node', true);
+  return {
+    status: exitCode === 0 || authState === 'logged_in' ? 'logged_in' : 'failed',
+    agent_id: session.agentId,
+    auth_state: authState,
+    exit_code: exitCode,
+  };
+}
+
+export function resolveSafeCwd(requestedCwd, repoRoot = ROOT) {
+  const normalizedRoot = path.resolve(repoRoot);
+  if (!requestedCwd) return normalizedRoot;
+  const resolved = path.resolve(normalizedRoot, requestedCwd);
+  if (resolved !== normalizedRoot && !resolved.startsWith(normalizedRoot + path.sep)) {
+    throw new Error('Agent working directory escapes /workspace/repo');
+  }
+  return resolved;
+}
+
+export function buildCliRunArgs(agentId, { prompt, model, reasoningEffort }) {
+  if (agentId === 'claude') {
+    const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
+    if (model) args.push('--model', model);
+    if (reasoningEffort) args.push('--effort', reasoningEffort);
+    return args;
+  }
+  if (agentId === 'codex') {
+    const args = ['exec', '--json'];
+    if (model) args.push('-m', model);
+    if (reasoningEffort) args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
+    args.push(prompt);
+    return args;
+  }
+  if (agentId === 'opencode') {
+    const args = ['run', '--format', 'json'];
+    if (model) args.push('--model', model);
+    args.push(prompt);
+    return args;
+  }
+  if (agentId === 'pi') {
+    const args = ['--print', prompt];
+    if (model) args.push('--model', model);
+    return args;
+  }
+  throw new Error(`Unsupported agent_id: ${agentId}`);
+}
+
+export async function runAgentTurn(
+  {
+    run_id: runId = randomUUID(),
+    agent_id: agentId,
+    prompt,
+    model = null,
+    reasoning_effort: reasoningEffort = null,
+    cwd = null,
+    repoRoot = ROOT,
+  },
+  { env = resolveAgentEnv(), spawnImpl = nodeSpawn, timeoutMs = DEFAULT_RUN_TIMEOUT_MS } = {},
+) {
+  const spec = AGENT_CATALOG[agentId];
+  if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required');
+  const binaryPath = await findBinary(spec.binary, env);
+  if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
+  const safeCwd = resolveSafeCwd(cwd, repoRoot);
+  const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort });
+
+  const child = spawnImpl(binaryPath, args, {
+    cwd: safeCwd,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+    ...childIdentity(),
+  });
+  activeRuns.set(runId, child);
+
+  let stdout = '';
+  let stderr = '';
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stopAgentRun(runId);
+  }, timeoutMs);
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.stdout?.on('data', (chunk) => { stdout += String(chunk || ''); });
+    child.stderr?.on('data', (chunk) => { stderr += String(chunk || ''); });
+    child.once('error', reject);
+    child.once('exit', (code) => resolve(code));
+  }).finally(() => {
+    clearTimeout(timer);
+    activeRuns.delete(runId);
+  });
+
+  const events = [];
+  const textParts = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      events.push(parsed);
+      if (typeof parsed.result === 'string') textParts.push(parsed.result);
+      else if (typeof parsed.text === 'string') textParts.push(parsed.text);
+      else if (parsed.type === 'assistant' && parsed.message?.content) {
+        for (const block of parsed.message.content) {
+          if (block?.type === 'text' && typeof block.text === 'string') textParts.push(block.text);
+        }
+      }
+    } catch {
+      textParts.push(trimmed);
+    }
+  }
+
+  return {
+    run_id: runId,
+    agent_id: agentId,
+    status: timedOut ? 'stopped' : exitCode === 0 ? 'succeeded' : 'failed',
+    exit_code: exitCode,
+    text: textParts.join('\n').trim() || stdout.trim(),
+    stderr: stderr.trim() || null,
+    events,
+  };
+}
+
+export function stopAgentRun(runId) {
+  const child = activeRuns.get(runId);
+  if (!child) return { stopped: false, run_id: runId };
+  try {
+    if (child.pid) process.kill(-child.pid, 'SIGTERM');
+    else child.kill('SIGTERM');
+  } catch {
+    try { child.kill('SIGTERM'); } catch {}
+  }
+  activeRuns.delete(runId);
+  return { stopped: true, run_id: runId };
+}

@@ -17,6 +17,8 @@ from src.infra.execution.runner import run_blocking
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     WorkspaceDiskLost,
+    PERSONAL_AGENT_PROFILE,
+    PROFILES,
     binding_profile,
     profile_artifact,
     profile_provider,
@@ -55,9 +57,12 @@ def meter_source(row):
     """Who a compute epoch works for, which decides whose hours it spends.
 
     An external Agent's machine and an automation's workspace run only for
-    agents. The interactive default workspace serves a person; an agent chat
+    agents. A Personal BYO Agent VM runs for its owning member's BYO CLIs.
+    The interactive default workspace serves a person; an agent chat
     inside it is metered separately by its run.
     """
+    if row.get("workbench_kind") == "personal_agent":
+        return "personal_agent"
     if row.get("agent_registration_id"):
         return "external_agent"
     if not row.get("is_default"):
@@ -105,7 +110,10 @@ def new_binding(provider, row=None):
     The owner's install choice selects the Profile; an existing binding is
     never rebuilt to follow a later change.
     """
-    selected = settings_profile((row or {}).get("sandbox_settings"))
+    if (row or {}).get("workbench_kind") == PERSONAL_AGENT_PROFILE:
+        selected = PROFILES[PERSONAL_AGENT_PROFILE]
+    else:
+        selected = settings_profile((row or {}).get("sandbox_settings"))
     # A Profile the default provider does not ship (a desktop on Sprites) goes
     # to a configured provider that does; preflight then validates that one.
     name = profile_provider(selected, provider.name, workspace_providers(provider.name))
@@ -512,6 +520,28 @@ class WorkbenchLifecycle:
         finally:
             with suppress(Exception):
                 await project_host.close()
+
+    async def revoke_member_personal_agents(self, project_id: str, user_id: str) -> int:
+        """Immediately revoke all Tier 2 NFS mount tunnels for a removed Project member."""
+        rows = await run_blocking(
+            self.repository.personal_agents_for_member, project_id, user_id
+        )
+        revoked = 0
+        for row in rows or ():
+            await self.revoke_host_export_agent(row)
+            revoked += 1
+        return revoked
+
+    async def revoke_org_member_personal_agents(self, org_id: str, user_id: str) -> int:
+        """Immediately revoke all Tier 2 NFS mount tunnels across an Org for a removed member."""
+        rows = await run_blocking(
+            self.repository.personal_agents_for_org_member, org_id, user_id
+        )
+        revoked = 0
+        for row in rows or ():
+            await self.revoke_host_export_agent(row)
+            revoked += 1
+        return revoked
 
     async def _start(self, row, grant):
         host = self.channel_factory(row)

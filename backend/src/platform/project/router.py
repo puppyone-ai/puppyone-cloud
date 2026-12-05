@@ -6,7 +6,7 @@ Provides REST API endpoints for project CRUD operations.
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from src.common_schemas import ApiResponse
 from src.infra.execution.runner import run_blocking
@@ -474,15 +474,19 @@ def update_project_member_role(
 )
 def remove_project_member(
     target_user_id: str,
+    background_tasks: BackgroundTasks,
     authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.MEMBERS_MANAGE)),
     project_service: ProjectService = Depends(get_project_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    from src.utils.member_offboarding import notify_project_member_removed
+
     project_service.remove_project_member(
         authorized.project.id,
         target_user_id,
         actor_user_id=current_user.user_id,
     )
+    background_tasks.add_task(notify_project_member_removed, authorized.project.id, target_user_id)
     return ApiResponse.success(message="Member removed")
 
 

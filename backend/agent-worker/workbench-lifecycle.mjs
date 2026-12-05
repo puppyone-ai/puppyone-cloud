@@ -13,6 +13,15 @@ import {
   startHostExport,
   unmountHostExport,
 } from './workbench-host-export.mjs';
+import {
+  completeAgentAuth,
+  discoverAgents,
+  inspectAgent,
+  installAgent,
+  runAgentTurn,
+  startAgentAuth,
+  stopAgentRun,
+} from './agent-host.mjs';
 
 const [workbench, generation] = process.argv.slice(2);
 if (process.argv.length !== 4 || process.getuid() !== 0) throw new Error('Invalid workspace lifecycle controller');
@@ -38,7 +47,7 @@ control.dispatch(frame => {
     try {
       let result;
       if (frame.action === 'capabilities') {
-        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, runtime: runtimeManifest };
+        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, agent_host: 1, runtime: runtimeManifest };
       } else if (frame.action === 'ready') {
         await requireWorkspace({ workbench, generation });
         result = {};
@@ -61,6 +70,21 @@ control.dispatch(frame => {
         result = await mountHostExport({ ...(frame.value || {}), workbench, generation });
       } else if (frame.action === 'host-export-unmount') {
         result = await unmountHostExport();
+      } else if (frame.action === 'agent-discover') {
+        result = await discoverAgents();
+      } else if (frame.action === 'agent-inspect') {
+        result = await inspectAgent((frame.value || {}).agent_id);
+      } else if (frame.action === 'agent-install') {
+        result = await installAgent((frame.value || {}).agent_id);
+      } else if (frame.action === 'agent-auth-start') {
+        result = await startAgentAuth((frame.value || {}).agent_id);
+      } else if (frame.action === 'agent-auth-callback') {
+        result = await completeAgentAuth(frame.value || {});
+      } else if (frame.action === 'agent-run') {
+        await requireWorkspace({ workbench, generation });
+        result = await runAgentTurn(frame.value || {});
+      } else if (frame.action === 'agent-stop') {
+        result = stopAgentRun((frame.value || {}).run_id);
       } else {
         throw new Error('Unsupported workspace lifecycle operation');
       }

@@ -634,6 +634,23 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in multimodal["schemas"].items():
         assert expected["contract"]["schemas"][name] == change["before"]
         expected["contract"]["schemas"][name] = change["after"]
+    # Per-user Personal BYO Agent VM (Tier 2 fly_host_export) adds dedicated
+    # /workbench/personal-agent/* endpoints and two request schemas without
+    # altering any existing endpoint or schema.
+    personal_agent = json.loads(
+        Path(__file__).with_name("personal_agent_host_contract_delta.json").read_text()
+    )
+    assert all(
+        path.startswith("/api/v1/projects/{project_id}/workbench/personal-agent")
+        for path in personal_agent["paths"]
+    )
+    assert set(personal_agent["schemas"]) == {
+        "PersonalAgentAuthCallbackRequest",
+        "PersonalAgentRunRequest",
+    }
+    for category in ("paths", "schemas"):
+        assert not expected["contract"][category].keys() & personal_agent[category].keys()
+        expected["contract"][category].update(personal_agent[category])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

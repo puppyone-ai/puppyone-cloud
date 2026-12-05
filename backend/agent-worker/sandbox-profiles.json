@@ -1,4 +1,19 @@
 {
-  "base": {"capabilities": ["desktop", "screen_stream", "browser"]},
-  "desktop": {"capabilities": ["desktop", "screen_stream", "browser"]}
+  "base": {
+    "capabilities": [
+      "desktop",
+      "screen_stream",
+      "browser"
+    ]
+  },
+  "desktop": {
+    "capabilities": [
+      "desktop",
+      "screen_stream",
+      "browser"
+    ]
+  },
+  "personal_agent": {
+    "capabilities": []
+  }
 }
