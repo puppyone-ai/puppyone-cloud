@@ -335,6 +335,7 @@ export function extractAuthChallenge(text) {
 }
 
 export const DEFAULT_AUTH_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-auth');
+export const DEFAULT_RUN_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-runs');
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isPidAlive(pid) {
@@ -396,6 +397,38 @@ async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_A
   }
 }
 
+async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SESSION_DIR) {
+  for (const [id, entry] of pendingAuthSessions.entries()) {
+    if (entry.agentId === agentId) {
+      try { entry.child?.kill('SIGTERM'); } catch {}
+      killPidBestEffort(entry.pid);
+      pendingAuthSessions.delete(id);
+      await cleanupSessionFiles(sessionDir, id);
+    }
+  }
+  let names = [];
+  try {
+    names = await readdir(sessionDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    if (!SESSION_ID_RE.test(id)) continue;
+    try {
+      const raw = await readFile(path.join(sessionDir, name), 'utf8');
+      const entry = JSON.parse(raw);
+      if (entry?.agentId === agentId) {
+        killPidBestEffort(entry.pid);
+        await cleanupSessionFiles(sessionDir, id);
+      }
+    } catch {
+      await cleanupSessionFiles(sessionDir, id);
+    }
+  }
+}
+
 async function loadPersistedAuthSession(sessionDir, sessionId) {
   if (!SESSION_ID_RE.test(String(sessionId || ''))) return null;
   try {
@@ -421,6 +454,7 @@ export async function startAgentAuth(
   await pruneExpiredAuthSessions(Date.now(), sessionDir);
   const spec = AGENT_CATALOG[agentId];
   if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
+  await supersedeAgentAuthSessions(agentId, sessionDir);
   const binaryPath = await findBinary(spec.binary, env);
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
 
@@ -754,6 +788,8 @@ export async function runAgentTurn(
   const safeCwd = resolveSafeCwd(cwd, repoRoot);
   const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort });
 
+  const runDir = DEFAULT_RUN_SESSION_DIR;
+  const runFile = SESSION_ID_RE.test(String(runId || '')) ? path.join(runDir, `${runId}.json`) : null;
   const child = spawnImpl(binaryPath, args, {
     cwd: safeCwd,
     env,
@@ -762,13 +798,17 @@ export async function runAgentTurn(
     ...childIdentity(),
   });
   activeRuns.set(runId, child);
+  if (runFile && Number.isInteger(child.pid)) {
+    await ensureAuthSessionDir(runDir).catch(() => {});
+    await writeFile(runFile, JSON.stringify({ runId, pid: child.pid }), { mode: 0o600 }).catch(() => {});
+  }
 
   let stdout = '';
   let stderr = '';
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    stopAgentRun(runId);
+    void stopAgentRun(runId);
   }, timeoutMs);
 
   const exitCode = await new Promise((resolve, reject) => {
@@ -776,9 +816,12 @@ export async function runAgentTurn(
     child.stderr?.on('data', (chunk) => { stderr += String(chunk || ''); });
     child.once('error', reject);
     child.once('exit', (code) => resolve(code));
-  }).finally(() => {
+  }).finally(async () => {
     clearTimeout(timer);
     activeRuns.delete(runId);
+    if (runFile) {
+      await rm(runFile, { force: true }).catch(() => {});
+    }
   });
 
   const events = [];
@@ -791,7 +834,15 @@ export async function runAgentTurn(
       events.push(parsed);
       if (typeof parsed.result === 'string') textParts.push(parsed.result);
       else if (typeof parsed.text === 'string') textParts.push(parsed.text);
-      else if (parsed.type === 'assistant' && parsed.message?.content) {
+      else if (
+        parsed.type === 'item.completed' &&
+        parsed.item?.type === 'agent_message' &&
+        typeof parsed.item?.text === 'string'
+      ) {
+        textParts.push(parsed.item.text);
+      } else if (typeof parsed.part?.text === 'string') {
+        textParts.push(parsed.part.text);
+      } else if (parsed.type === 'assistant' && parsed.message?.content) {
         for (const block of parsed.message.content) {
           if (block?.type === 'text' && typeof block.text === 'string') textParts.push(block.text);
         }
@@ -812,15 +863,33 @@ export async function runAgentTurn(
   };
 }
 
-export function stopAgentRun(runId) {
+export async function stopAgentRun(runId, { runDir = DEFAULT_RUN_SESSION_DIR } = {}) {
   const child = activeRuns.get(runId);
-  if (!child) return { stopped: false, run_id: runId };
-  try {
-    if (child.pid) process.kill(-child.pid, 'SIGTERM');
-    else child.kill('SIGTERM');
-  } catch {
-    try { child.kill('SIGTERM'); } catch {}
+  if (child) {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGTERM');
+      else child.kill('SIGTERM');
+    } catch {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+    activeRuns.delete(runId);
+    if (SESSION_ID_RE.test(String(runId || ''))) {
+      await rm(path.join(runDir, `${runId}.json`), { force: true }).catch(() => {});
+    }
+    return { stopped: true, run_id: runId };
   }
-  activeRuns.delete(runId);
-  return { stopped: true, run_id: runId };
+  if (SESSION_ID_RE.test(String(runId || ''))) {
+    const runFile = path.join(runDir, `${runId}.json`);
+    try {
+      const parsed = JSON.parse(await readFile(runFile, 'utf8'));
+      if (Number.isInteger(parsed?.pid) && isPidAlive(parsed.pid)) {
+        killPidBestEffort(parsed.pid);
+        await rm(runFile, { force: true }).catch(() => {});
+        return { stopped: true, run_id: runId };
+      }
+    } catch {
+      // no persisted active run
+    }
+  }
+  return { stopped: false, run_id: runId };
 }

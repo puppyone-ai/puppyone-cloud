@@ -84,7 +84,7 @@ control.dispatch(frame => {
         await requireWorkspace({ workbench, generation });
         result = await runAgentTurn(frame.value || {});
       } else if (frame.action === 'agent-stop') {
-        result = stopAgentRun((frame.value || {}).run_id);
+        result = await stopAgentRun((frame.value || {}).run_id);
       } else {
         throw new Error('Unsupported workspace lifecycle operation');
       }

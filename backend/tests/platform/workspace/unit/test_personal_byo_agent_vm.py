@@ -293,3 +293,56 @@ async def test_personal_agent_router_endpoints_bind_caller_identity():
 
     stop_res = await stop_personal_agent_run("proj-1", "run-1", user=alice, service=svc)
     assert stop_res["stopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_control_refreshes_activity_and_maps_runtime_errors_to_502(monkeypatch):
+    alice_vm = _personal_row(user_id="user-alice", state="running")
+    revision = {"project": "proj-1", "version": 7}
+    repo = SimpleNamespace(
+        personal_agent_get=Mock(return_value=alice_vm),
+        activity=Mock(return_value=alice_vm),
+    )
+    svc = WorkbenchService(
+        Mock(),
+        Mock(),
+        Mock(),
+        repository=repo,
+        authorization=Mock(),
+    )
+    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": revision}, object()))
+
+    fake_channel = SimpleNamespace(
+        connect=AsyncMock(),
+        control=AsyncMock(
+            side_effect=[
+                {"workbench_lifecycle": 1, "agent_host": 1},
+                RuntimeError("Failed to install @openai/codex: EACCES"),
+            ]
+        ),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "src.platform.workspace.service.WorkbenchChannel",
+        lambda row, purpose="lifecycle": fake_channel,
+    )
+
+    with pytest.raises(WorkspaceError) as exc_info:
+        await svc.personal_agent_control(
+            "user-alice",
+            "proj-1",
+            "agent-install",
+            {"agent_id": "codex"},
+            timeout_seconds=360.0,
+        )
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail["code"] == "personal_agent_control_failed"
+    assert "EACCES" in exc_info.value.detail["message"]
+    repo.activity.assert_called_once_with(
+        alice_vm, revision, write=False, user="user-alice"
+    )
+    fake_channel.control.assert_any_await(
+        "agent-install", {"agent_id": "codex"}, timeout=360.0
+    )
+    fake_channel.close.assert_awaited_once()

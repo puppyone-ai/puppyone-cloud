@@ -554,7 +554,14 @@ class WorkbenchService(WorkbenchAdmission):
         }
         if action not in allowed_actions:
             raise WorkspaceError(422, {"code": "personal_agent_action_invalid"})
-        await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        context_result = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        revision = (
+            context_result[0].get("revision")
+            if isinstance(context_result, tuple)
+            and context_result
+            and isinstance(context_result[0], dict)
+            else None
+        )
         row = await run_blocking(self.repository.personal_agent_get, user, project)
         if row is None:
             raise WorkspaceError(409, {"code": "personal_agent_not_provisioned"})
@@ -562,6 +569,26 @@ class WorkbenchService(WorkbenchAdmission):
             raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
         if row.get("state") != "running":
             raise WorkspaceError(409, {"code": "personal_agent_not_running", "state": row.get("state")})
+
+        activity_fn = getattr(self.repository, "activity", None)
+
+        async def _touch_activity():
+            if not callable(activity_fn) or revision is None:
+                return
+            await run_blocking(activity_fn, row, revision, write=False, user=user)
+
+        # Refresh last_activity_at before starting so idle maintenance never pauses
+        # the Personal Agent VM while the user is discovering, installing, signing in,
+        # or running a BYO CLI turn.
+        await _touch_activity()
+
+        async def _keepalive():
+            while True:
+                await asyncio.sleep(60)
+                with suppress(Exception):
+                    await _touch_activity()
+
+        keepalive_task = asyncio.create_task(_keepalive())
         channel = WorkbenchChannel(row, purpose="lifecycle")
         try:
             async with asyncio.timeout(timeout_seconds):
@@ -590,4 +617,6 @@ class WorkbenchService(WorkbenchAdmission):
                         },
                     ) from exc
         finally:
+            keepalive_task.cancel()
+            await asyncio.gather(keepalive_task, return_exceptions=True)
             await channel.close()

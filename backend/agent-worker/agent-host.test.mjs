@@ -308,3 +308,89 @@ server.listen(0, '127.0.0.1', () => {
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('startAgentAuth supersedes an existing pending auth session for the same agent (avoids EADDRINUSE)', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-oauth-supersede-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    // Grab an available port first, then release it so both fake codex runs bind that exact port.
+    const probe = http.createServer();
+    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const fixedPort = probe.address().port;
+    await new Promise((resolve) => probe.close(resolve));
+
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!/usr/bin/env node
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const server = http.createServer((req, res) => {
+  const credDir = path.join(process.env.HOME, '.codex');
+  fs.mkdirSync(credDir, { recursive: true });
+  fs.writeFileSync(path.join(credDir, 'auth.json'), JSON.stringify({ access_token: 'tok-retry' }));
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+  server.close(() => process.exit(0));
+});
+server.listen(${fixedPort}, '127.0.0.1', () => {
+  console.log('Open https://auth.openai.com/oauth/authorize?redirect_uri=' + encodeURIComponent('http://localhost:${fixedPort}/auth/callback') + '&state=retry');
+});
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+    const first = await startAgentAuth('codex', { env, sessionDir, timeoutMs: 5000 });
+    assert.equal(first.callback_port, fixedPort);
+
+    // Retry while first detached session is still bound to fixedPort: must supersede cleanly.
+    const second = await startAgentAuth('codex', { env, sessionDir, timeoutMs: 5000 });
+    assert.equal(second.callback_port, fixedPort);
+    assert.notEqual(second.session_id, first.session_id);
+
+    const completed = await completeAgentAuth(
+      {
+        session_id: second.session_id,
+        callback_url: `http://localhost:${fixedPort}/auth/callback?code=ok&state=retry`,
+      },
+      { sessionDir, exitTimeoutMs: 5000 },
+    );
+    assert.equal(completed.status, 'logged_in');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runAgentTurn extracts codex exec --json item.completed agent_message text cleanly', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-codex-json-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    const repoDir = path.join(tmp, 'repo');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!/usr/bin/env node
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'Codex answer cleanly parsed' } }));
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+    const res = await runAgentTurn(
+      { agent_id: 'codex', prompt: 'hi', repoRoot: repoDir },
+      { env },
+    );
+    assert.equal(res.status, 'succeeded');
+    assert.equal(res.text, 'Codex answer cleanly parsed');
+    assert.equal(res.events.length, 2);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
