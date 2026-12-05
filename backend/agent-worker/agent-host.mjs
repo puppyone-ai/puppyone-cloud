@@ -11,7 +11,9 @@
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, chown, constants as fsConstants, mkdir, rm, stat } from 'node:fs/promises';
+import { closeSync, openSync } from 'node:fs';
+import { access, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
@@ -332,85 +334,231 @@ export function extractAuthChallenge(text) {
   };
 }
 
-function pruneExpiredAuthSessions(now = Date.now()) {
+export const DEFAULT_AUTH_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-auth');
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function killPidBestEffort(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try { process.kill(-pid, 'SIGTERM'); } catch {}
+  try { process.kill(pid, 'SIGTERM'); } catch {}
+}
+
+async function ensureAuthSessionDir(sessionDir) {
+  await mkdir(sessionDir, { recursive: true, mode: 0o700 });
+  await chmod(sessionDir, 0o700).catch(() => {});
+}
+
+async function cleanupSessionFiles(sessionDir, sessionId) {
+  if (!SESSION_ID_RE.test(String(sessionId || ''))) return;
+  await rm(path.join(sessionDir, `${sessionId}.json`), { force: true }).catch(() => {});
+  await rm(path.join(sessionDir, `${sessionId}.log`), { force: true }).catch(() => {});
+}
+
+async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_AUTH_SESSION_DIR) {
   for (const [id, entry] of pendingAuthSessions.entries()) {
     if (entry.expiresAt <= now) {
       try { entry.child?.kill('SIGTERM'); } catch {}
+      killPidBestEffort(entry.pid);
       pendingAuthSessions.delete(id);
+      await cleanupSessionFiles(sessionDir, id);
     }
+  }
+  let names = [];
+  try {
+    names = await readdir(sessionDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    if (!SESSION_ID_RE.test(id)) continue;
+    try {
+      const raw = await readFile(path.join(sessionDir, name), 'utf8');
+      const entry = JSON.parse(raw);
+      if (!entry || entry.expiresAt <= now || (entry.pid && !isPidAlive(entry.pid))) {
+        killPidBestEffort(entry?.pid);
+        await cleanupSessionFiles(sessionDir, id);
+      }
+    } catch {
+      await cleanupSessionFiles(sessionDir, id);
+    }
+  }
+}
+
+async function loadPersistedAuthSession(sessionDir, sessionId) {
+  if (!SESSION_ID_RE.test(String(sessionId || ''))) return null;
+  try {
+    const raw = await readFile(path.join(sessionDir, `${sessionId}.json`), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.sessionId !== sessionId) return null;
+    return parsed;
+  } catch {
+    return null;
   }
 }
 
 export async function startAgentAuth(
   agentId,
-  { env = resolveAgentEnv(), spawnImpl = nodeSpawn, timeoutMs = 15000, ttlMs = DEFAULT_AUTH_TTL_MS } = {},
+  {
+    env = resolveAgentEnv(),
+    spawnImpl = nodeSpawn,
+    timeoutMs = 15000,
+    ttlMs = DEFAULT_AUTH_TTL_MS,
+    sessionDir = DEFAULT_AUTH_SESSION_DIR,
+  } = {},
 ) {
-  pruneExpiredAuthSessions();
+  await pruneExpiredAuthSessions(Date.now(), sessionDir);
   const spec = AGENT_CATALOG[agentId];
   if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
   const binaryPath = await findBinary(spec.binary, env);
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
 
   const sessionId = randomUUID();
-  const child = spawnImpl(binaryPath, spec.authArgs, {
-    cwd: env.HOME || '/home/node',
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    ...childIdentity(),
-  });
+  const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
+  const effectiveEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
+  const useDetachedPersistence = spawnImpl === nodeSpawn;
 
-  let buffer = '';
-  const challenge = await new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      const parsed = extractAuthChallenge(buffer);
-      if (parsed.auth_url) {
-        resolve(parsed);
-      } else {
-        try { child.kill('SIGTERM'); } catch {}
-        reject(new Error('Timed out waiting for agent CLI OAuth URL'));
+  let child;
+  let challenge;
+
+  if (useDetachedPersistence) {
+    // Each control RPC runs in a short-lived SSH workbench-lifecycle.mjs process.
+    // Spawn the CLI login process detached with file-backed stdio so its loopback
+    // OAuth listener stays alive after workbench-lifecycle.mjs exits, ready for
+    // the subsequent POST .../auth/callback invocation.
+    await ensureAuthSessionDir(sessionDir);
+    const logPath = path.join(sessionDir, `${sessionId}.log`);
+    const logFd = openSync(logPath, 'w', 0o600);
+    try {
+      child = spawnImpl(binaryPath, spec.authArgs, {
+        cwd: homeDir,
+        env: effectiveEnv,
+        stdio: ['ignore', logFd, logFd],
+        detached: true,
+        ...childIdentity(),
+      });
+    } finally {
+      closeSync(logFd);
+    }
+
+    let exited = false;
+    let exitCode = null;
+    let spawnErr = null;
+    child.once('error', (err) => { spawnErr = err; });
+    child.once('exit', (code) => { exited = true; exitCode = code; });
+
+    const deadline = Date.now() + timeoutMs;
+    challenge = null;
+    while (Date.now() < deadline) {
+      if (spawnErr) {
+        await cleanupSessionFiles(sessionDir, sessionId);
+        throw spawnErr;
       }
-    }, timeoutMs);
-
-    const onChunk = (chunk) => {
-      buffer += String(chunk || '');
-      if (settled) return;
-      const parsed = extractAuthChallenge(buffer);
+      const text = await readFile(logPath, 'utf8').catch(() => '');
+      const parsed = extractAuthChallenge(text);
       if (parsed.auth_url) {
+        challenge = parsed;
+        break;
+      }
+      if (exited) {
+        await cleanupSessionFiles(sessionDir, sessionId);
+        const tail = text.trim().split(/\r?\n/).slice(-4).join(' | ').slice(0, 240);
+        throw new Error(`Agent login exited before emitting auth URL (code ${exitCode})${tail ? `: ${tail}` : ''}`);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!challenge) {
+      killPidBestEffort(child.pid);
+      await cleanupSessionFiles(sessionDir, sessionId);
+      throw new Error('Timed out waiting for agent CLI OAuth URL');
+    }
+  } else {
+    child = spawnImpl(binaryPath, spec.authArgs, {
+      cwd: homeDir,
+      env: effectiveEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...childIdentity(),
+    });
+
+    let buffer = '';
+    challenge = await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const parsed = extractAuthChallenge(buffer);
+        if (parsed.auth_url) {
+          resolve(parsed);
+        } else {
+          try { child.kill('SIGTERM'); } catch {}
+          reject(new Error('Timed out waiting for agent CLI OAuth URL'));
+        }
+      }, timeoutMs);
+
+      const onChunk = (chunk) => {
+        buffer += String(chunk || '');
+        if (settled) return;
+        const parsed = extractAuthChallenge(buffer);
+        if (parsed.auth_url) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(parsed);
+        }
+      };
+      child.stdout?.on('data', onChunk);
+      child.stderr?.on('data', onChunk);
+      child.once('error', (err) => {
+        if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(parsed);
-      }
-    };
-    child.stdout?.on('data', onChunk);
-    child.stderr?.on('data', onChunk);
-    child.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
+        reject(err);
+      });
+      child.once('exit', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const parsed = extractAuthChallenge(buffer);
+        if (parsed.auth_url) resolve(parsed);
+        else reject(new Error(`Agent login exited before emitting auth URL (code ${code})`));
+      });
     });
-    child.once('exit', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const parsed = extractAuthChallenge(buffer);
-      if (parsed.auth_url) resolve(parsed);
-      else reject(new Error(`Agent login exited before emitting auth URL (code ${code})`));
-    });
-  });
+  }
 
   const expiresAt = Date.now() + ttlMs;
-  pendingAuthSessions.set(sessionId, {
+  const sessionRecord = {
     sessionId,
     agentId,
-    child,
+    pid: child.pid || null,
     callbackPort: challenge.callback_port,
     mode: challenge.mode,
     expiresAt,
-    env,
+    homeDir,
+  };
+
+  if (useDetachedPersistence) {
+    await writeFile(
+      path.join(sessionDir, `${sessionId}.json`),
+      JSON.stringify(sessionRecord),
+      { mode: 0o600 },
+    );
+    child.unref?.();
+  }
+
+  pendingAuthSessions.set(sessionId, {
+    ...sessionRecord,
+    child,
+    env: effectiveEnv,
   });
 
   return {
@@ -446,59 +594,106 @@ export function validateLoopbackCallbackUrl(rawUrl, expectedPort) {
 
 export async function completeAgentAuth(
   { session_id: sessionId, callback_url: callbackUrl, code },
-  { fetchImpl = globalThis.fetch, exitTimeoutMs = 15000 } = {},
+  { fetchImpl = globalThis.fetch, exitTimeoutMs = 15000, sessionDir = DEFAULT_AUTH_SESSION_DIR } = {},
 ) {
-  pruneExpiredAuthSessions();
-  const session = pendingAuthSessions.get(sessionId);
-  if (!session) {
+  await pruneExpiredAuthSessions(Date.now(), sessionDir);
+  let session = pendingAuthSessions.get(sessionId);
+  if (session) {
+    pendingAuthSessions.delete(sessionId);
+  } else {
+    session = await loadPersistedAuthSession(sessionDir, sessionId);
+  }
+  if (!session || session.expiresAt <= Date.now()) {
+    killPidBestEffort(session?.pid);
+    await cleanupSessionFiles(sessionDir, sessionId);
     throw new Error('Unknown or expired auth session');
   }
-  pendingAuthSessions.delete(sessionId);
 
-  const exitPromise = new Promise((resolve) => {
-    if (session.child.exitCode !== null) {
-      resolve(session.child.exitCode);
-      return;
-    }
-    const timer = setTimeout(() => {
-      try { session.child.kill('SIGTERM'); } catch {}
-      resolve(null);
-    }, exitTimeoutMs);
-    session.child.once('exit', (exitCode) => {
-      clearTimeout(timer);
-      resolve(exitCode);
-    });
-  });
-
-  if (session.mode === 'loopback') {
-    if (!callbackUrl) {
-      try { session.child.kill('SIGTERM'); } catch {}
-      throw new Error('callback_url is required for loopback OAuth completion');
-    }
-    const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
-    const response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
-    if (response.status >= 400) {
-      try { session.child.kill('SIGTERM'); } catch {}
-      throw new Error(`Local CLI OAuth callback rejected with HTTP ${response.status}`);
-    }
-  } else {
-    if (!code || typeof code !== 'string' || /[\r\n]/.test(code)) {
-      try { session.child.kill('SIGTERM'); } catch {}
-      throw new Error('Invalid authorization code');
-    }
-    session.child.stdin?.write(`${code.trim()}\n`);
-    session.child.stdin?.end();
-  }
-
-  const exitCode = await exitPromise;
   const spec = AGENT_CATALOG[session.agentId];
-  const authState = await detectAuthState(spec, session.env.HOME || '/home/node', true);
-  return {
-    status: exitCode === 0 || authState === 'logged_in' ? 'logged_in' : 'failed',
-    agent_id: session.agentId,
-    auth_state: authState,
-    exit_code: exitCode,
+  if (!spec) {
+    await cleanupSessionFiles(sessionDir, sessionId);
+    throw new Error(`Unsupported agent_id: ${session.agentId}`);
+  }
+  const homeDir = session.homeDir || session.env?.HOME || DEFAULT_AGENT_HOME;
+
+  const stopSession = () => {
+    try { session.child?.kill('SIGTERM'); } catch {}
+    killPidBestEffort(session.pid);
   };
+
+  try {
+    if (session.mode === 'loopback') {
+      if (!callbackUrl) {
+        stopSession();
+        throw new Error('callback_url is required for loopback OAuth completion');
+      }
+      const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
+      const response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
+      if (response.status >= 400) {
+        stopSession();
+        throw new Error(`Local CLI OAuth callback rejected with HTTP ${response.status}`);
+      }
+    } else {
+      if (!code || typeof code !== 'string' || /[\r\n]/.test(code)) {
+        stopSession();
+        throw new Error('Invalid authorization code');
+      }
+      if (!session.child?.stdin) {
+        stopSession();
+        throw new Error('Interactive code-paste auth session is no longer attached');
+      }
+      session.child.stdin.write(`${code.trim()}\n`);
+      session.child.stdin.end();
+    }
+
+    let exitCode = null;
+    if (session.child) {
+      exitCode = await new Promise((resolve) => {
+        if (session.child.exitCode !== null) {
+          resolve(session.child.exitCode);
+          return;
+        }
+        const timer = setTimeout(() => {
+          stopSession();
+          resolve(null);
+        }, exitTimeoutMs);
+        session.child.once('exit', (codeValue) => {
+          clearTimeout(timer);
+          resolve(codeValue);
+        });
+      });
+    } else {
+      // Cross-process completion: poll until the detached login process exits
+      // or writes the persisted credential file.
+      const deadline = Date.now() + exitTimeoutMs;
+      while (Date.now() < deadline) {
+        if (!isPidAlive(session.pid)) {
+          exitCode = 0;
+          break;
+        }
+        if (await detectAuthState(spec, homeDir, true) === 'logged_in') {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      if (isPidAlive(session.pid)) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (isPidAlive(session.pid)) {
+          stopSession();
+        }
+      }
+    }
+
+    const authState = await detectAuthState(spec, homeDir, true);
+    return {
+      status: authState === 'logged_in' ? 'logged_in' : 'failed',
+      agent_id: session.agentId,
+      auth_state: authState,
+      exit_code: exitCode,
+    };
+  } finally {
+    await cleanupSessionFiles(sessionDir, sessionId);
+  }
 }
 
 export function resolveSafeCwd(requestedCwd, repoRoot = ROOT) {

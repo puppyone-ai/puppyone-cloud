@@ -242,3 +242,69 @@ test('resolveAgentEnv never uses /root as HOME for UID 1000 CLI processes', () =
   assert.equal(env.npm_config_cache, '/home/node/.cache/npm');
   assert.equal(env.PATH.split(':')[0], '/home/node/.local/bin');
 });
+
+test('startAgentAuth persists detached loopback session so completeAgentAuth succeeds from a fresh process', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-oauth-persist-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!/usr/bin/env node
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const server = http.createServer((req, res) => {
+  const credDir = path.join(process.env.HOME, '.codex');
+  fs.mkdirSync(credDir, { recursive: true });
+  fs.writeFileSync(path.join(credDir, 'auth.json'), JSON.stringify({ access_token: 'tok-persisted' }));
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+  server.close(() => process.exit(0));
+});
+server.listen(0, '127.0.0.1', () => {
+  const port = server.address().port;
+  console.log('Open https://auth.openai.com/oauth/authorize?redirect_uri=' + encodeURIComponent('http://localhost:' + port + '/auth/callback') + '&state=xyz');
+});
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+    const started = await startAgentAuth('codex', { env, sessionDir, timeoutMs: 5000 });
+    assert.equal(started.mode, 'loopback');
+    assert.ok(started.callback_port > 0);
+
+    const sessionFile = path.join(sessionDir, `${started.session_id}.json`);
+    await assert.doesNotReject(() => stat(sessionFile));
+
+    // Complete auth from a brand-new Node process with an empty in-memory Map,
+    // matching how two separate SSH workbench-lifecycle.mjs calls work in production.
+    const hostModule = new URL('./agent-host.mjs', import.meta.url).href;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { completeAgentAuth } from ${JSON.stringify(hostModule)};
+         const res = await completeAgentAuth(
+           { session_id: ${JSON.stringify(started.session_id)}, callback_url: ${JSON.stringify(`http://localhost:${started.callback_port}/auth/callback?code=abc&state=xyz`)} },
+           { sessionDir: ${JSON.stringify(sessionDir)}, exitTimeoutMs: 5000 },
+         );
+         console.log(JSON.stringify(res));`,
+      ],
+      { env },
+    );
+    const completed = JSON.parse(stdout.trim());
+    assert.equal(completed.status, 'logged_in');
+    assert.equal(completed.auth_state, 'logged_in');
+    await assert.rejects(() => stat(sessionFile));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
