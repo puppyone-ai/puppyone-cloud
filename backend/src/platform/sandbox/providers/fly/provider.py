@@ -41,6 +41,13 @@ from .transport import acquire_transport, close_transports
 # A deleted app frees its name asynchronously, and two owners can race to create it.
 APP_CREATE_ATTEMPTS = 15
 APP_CREATE_RETRY_SECONDS = 2
+# Fly /wait caps a single poll at 60s and returns HTTP 408 while a machine is
+# still pulling/unpacking an image or completing a transition. Keep each poll
+# below 60s with a longer client timeout so httpx never races Fly's timer.
+MACHINE_WAIT_POLL_SECONDS = 55
+MACHINE_WAIT_CLIENT_BUFFER_SECONDS = 15
+MACHINE_CREATE_WAIT_ATTEMPTS = 4
+MACHINE_TRANSITION_WAIT_ATTEMPTS = 2
 # Unified default compute shape for Cloud Computers (`catalog.UNIFIED_GUEST`).
 DEFAULT_GUEST = {"cpus": 2, "memory_mb": 2048}
 
@@ -273,13 +280,27 @@ class FlyRuntimeProvider:
             },
         )
         resource.update(resource_id=machine["id"], allocation_pending=False, image_id=host.artifact)
-        await self._request(
-            resource,
-            "GET",
-            self._machine(resource) + "/wait",
-            params={"state": "started", "timeout": 60},
-        )
+        await self._wait_for_state(resource, "started", attempts=MACHINE_CREATE_WAIT_ATTEMPTS)
         host.attached = True
+
+    async def _wait_for_state(self, resource, state, *, attempts):
+        for attempt in range(attempts):
+            try:
+                await self._request(
+                    resource,
+                    "GET",
+                    self._machine(resource) + "/wait",
+                    params={"state": state, "timeout": MACHINE_WAIT_POLL_SECONDS},
+                    timeout=MACHINE_WAIT_POLL_SECONDS + MACHINE_WAIT_CLIENT_BUFFER_SECONDS,
+                )
+                return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 408:
+                    raise
+                if attempt + 1 == attempts:
+                    raise TimeoutError(
+                        f"Fly machine did not reach {state!r} after {attempts} wait windows"
+                    ) from exc
 
     @staticmethod
     def _pool_account(pool):
@@ -540,24 +561,18 @@ class FlyRuntimeProvider:
         row = await self.inspect(host.resource)
         if row["state"] in {"stopped", "suspended"}:
             await self._request(host.resource, "POST", self._machine(host.resource) + "/start")
-        elif row["state"] != "started":
+        elif row["state"] not in {"started", "starting", "created"}:
             raise WorkerDisconnected("Fly workbench lifecycle transition is not complete")
-        await self._request(
-            host.resource,
-            "GET",
-            self._machine(host.resource) + "/wait",
-            params={"state": "started", "timeout": 60},
+        await self._wait_for_state(
+            host.resource, "started", attempts=MACHINE_TRANSITION_WAIT_ATTEMPTS
         )
         host.attached = True
 
     async def pause(self, host):
         await self.inspect(host.resource)
         await self._request(host.resource, "POST", self._machine(host.resource) + "/stop")
-        await self._request(
-            host.resource,
-            "GET",
-            self._machine(host.resource) + "/wait",
-            params={"state": "stopped", "timeout": 60},
+        await self._wait_for_state(
+            host.resource, "stopped", attempts=MACHINE_TRANSITION_WAIT_ATTEMPTS
         )
 
     async def connect_task(self, host, resource, connection):
