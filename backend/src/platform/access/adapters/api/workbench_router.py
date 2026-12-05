@@ -155,14 +155,16 @@ async def status(
     project_id: str,
     response: Response,
     wait_seconds: int = Query(default=0, ge=0, le=20),
+    since_phase: str | None = Query(default=None, max_length=32),
     user=Depends(get_current_user),
     service=Depends(get_workbench_service),
 ):
     response.headers["Cache-Control"] = "no-store"
+    status_kwargs = {"wait_seconds": wait_seconds}
+    if since_phase is not None:
+        status_kwargs["since_phase"] = since_phase
     async with _opening("status", project_id):
-        row, root = await service.opening.status(
-            user.user_id, project_id, wait_seconds=wait_seconds
-        )
+        row, root = await service.opening.status(user.user_id, project_id, **status_kwargs)
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
     desktop_entitled = (
         await _desktop_entitled(service, user.user_id, project_id) if row is not None else None

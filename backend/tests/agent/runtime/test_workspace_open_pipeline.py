@@ -175,3 +175,35 @@ async def test_wait_budget_returns_pending_without_changing_durable_operation():
     assert result is row and root is None
     service.repository.finish_open.assert_not_called()
     service.channels.borrow.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_since_phase_returns_early_when_operation_phase_advances():
+    service, row, _ = fixture()
+    row.update(state="allocating", operation_phase="allocating", operation_id="owned")
+    result, root = await service.opening.status(
+        "owner", "project", wait_seconds=20, since_phase="queued"
+    )
+    assert result is row and root is None
+    assert service.context.call_count == 1
+    service.repository.finish_open.assert_not_called()
+    service.channels.borrow.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_since_phase_surfaces_checking_files_before_running_prepare():
+    service, row, _ = fixture()
+    row.update(state="allocating", operation_phase="checking_files", operation_id="owned")
+    # Client last saw "initializing": first poll surfaces "checking_files" immediately.
+    result, root = await service.opening.status(
+        "owner", "project", wait_seconds=20, since_phase="initializing"
+    )
+    assert result is row and root is None
+    service.repository.finish_open.assert_not_called()
+
+    # Subsequent poll with since_phase="checking_files" executes prepare() and finishes open.
+    result, root = await service.opening.status(
+        "owner", "project", wait_seconds=20, since_phase="checking_files"
+    )
+    assert result["state"] == "running" and root == {"entries": []}
+    service.repository.finish_open.assert_called_once()

@@ -51,18 +51,20 @@ class WorkspaceOpening:
         self.service = service
         self.observers = OpeningObservers()
 
-    async def status(self, user, project, *, wait_seconds=0):
+    async def status(self, user, project, *, wait_seconds=0, since_phase=None):
         """Observe an existing intent; never create or wake a workspace.
 
         Finishing through the existing status endpoint also supports desktops
-        released before the consumer handoff protocol.
+        released before the consumer handoff protocol. When ``since_phase`` is
+        supplied by a progress-aware client, long-polling returns early as soon
+        as ``operation_phase`` advances past ``since_phase``.
         """
         if wait_seconds:
             return await self.observers.observe(
-                (user, project, wait_seconds),
-                lambda: self._observe(user, project, wait_seconds),
+                (user, project, wait_seconds, since_phase),
+                lambda: self._observe(user, project, wait_seconds, since_phase=since_phase),
             )
-        return await self._observe(user, project, 0)
+        return await self._observe(user, project, 0, since_phase=since_phase)
 
     async def _prepare_connection(self, row):
         host = self.service.channel_factory(row, purpose="files")
@@ -74,7 +76,7 @@ class WorkspaceOpening:
         finally:
             await host.runtime.aclose()
 
-    async def _observe(self, user, project, wait_seconds):
+    async def _observe(self, user, project, wait_seconds, *, since_phase=None):
         from src.shared_types.grants import ProjectAction
 
         deadline = time.monotonic() + wait_seconds
@@ -94,6 +96,12 @@ class WorkspaceOpening:
                     await asyncio.gather(preparation, return_exceptions=True)
                     preparation, prepared_row = None, None
                 if row and awaiting_files(row):
+                    if (
+                        since_phase is not None
+                        and since_phase != "checking_files"
+                        and preparation is None
+                    ):
+                        return row, None
                     async with asyncio.timeout(35):
                         connection = None
                         if preparation:
@@ -116,6 +124,12 @@ class WorkspaceOpening:
                 )
                 remaining = deadline - time.monotonic()
                 if not active or remaining <= 0:
+                    return row, None
+                if (
+                    since_phase is not None
+                    and row.get("operation_phase")
+                    and row.get("operation_phase") != since_phase
+                ):
                     return row, None
                 if (
                     preparation is None
