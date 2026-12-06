@@ -1,7 +1,10 @@
 //! BT.601 Full-Range BGRA -> I420 converter and H.264 Annex-B encoder.
 //!
 //! On Linux sandboxes this links dynamically to `libx264-164` (~2.5 MB runtime
-//! lib, zero FFmpeg/GStreamer) via `src/c/x264_shim.c`.
+//! lib, zero FFmpeg/GStreamer) via `src/c/x264_shim.c`, supporting:
+//! - Main profile (CABAC, 0 B-frames) for crisp UI text at low latency
+//! - Live zero-reopen bitrate reconfiguration (`x264_encoder_reconfig`)
+//! - Still-frame high-clarity refinement (`high_clarity`) once desktop settles
 use anyhow::{anyhow, Result};
 
 /// Scratch planar I420 buffers reused across frames to avoid per-frame allocations.
@@ -102,6 +105,7 @@ impl H264Encoder {
         if width < 16 || height < 16 {
             return Err(anyhow!("invalid encoder dimensions {width}x{height}"));
         }
+        let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
         Ok(Self {
             width,
             height,
@@ -117,6 +121,31 @@ impl H264Encoder {
         (self.width, self.height)
     }
 
+    pub fn bitrate_kbps(&self) -> u32 {
+        self.bitrate_kbps
+    }
+
+    /// Reconfigures encoder target bitrate in place (zero reopen, zero frame drop).
+    pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+        let target = bitrate_kbps.clamp(400, 8000);
+        if target == self.bitrate_kbps {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if self.native.set_bitrate(target) {
+                self.bitrate_kbps = target;
+                return true;
+            }
+            return false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.bitrate_kbps = target;
+            true
+        }
+    }
+
     /// Re-opens the encoder cleanly when XRandR / SetDesktopSize changes dimensions.
     pub fn ensure_size(&mut self, width: u32, height: u32) -> Result<bool> {
         let width = width & !1;
@@ -129,17 +158,24 @@ impl H264Encoder {
     }
 
     /// Encodes one BGRA8 frame into Annex-B H.264 NALUs.
-    pub fn encode_bgra(&mut self, bgra: &[u8], width: u32, height: u32, force_idr: bool) -> Result<Vec<u8>> {
+    pub fn encode_bgra(
+        &mut self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        force_idr: bool,
+        high_clarity: bool,
+    ) -> Result<Vec<u8>> {
         let resized = self.ensure_size(width, height)?;
         self.planes.fill_from_bgra(bgra, self.width, self.height);
         #[cfg(target_os = "linux")]
         {
             self.native
-                .encode(&self.planes, force_idr || resized)
+                .encode(&self.planes, force_idr || resized, high_clarity)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (force_idr, resized);
+            let _ = (force_idr, resized, high_clarity);
             // Minimal valid Annex-B SPS/PPS/IDR stub for non-Linux unit testing.
             Ok(synthetic_annex_b_idr())
         }
@@ -172,12 +208,15 @@ extern "C" {
         fps: std::ffi::c_int,
         bitrate_kbps: std::ffi::c_int,
     ) -> *mut std::ffi::c_void;
+    fn po_x264_set_bitrate(enc: *mut std::ffi::c_void, bitrate_kbps: std::ffi::c_int)
+        -> std::ffi::c_int;
     fn po_x264_encode(
         enc: *mut std::ffi::c_void,
         y_plane: *const u8,
         u_plane: *const u8,
         v_plane: *const u8,
         force_idr: std::ffi::c_int,
+        high_clarity: std::ffi::c_int,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
     ) -> std::ffi::c_int;
@@ -201,7 +240,16 @@ impl LinuxX264 {
         Ok(Self { raw })
     }
 
-    fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+    fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+        unsafe { po_x264_set_bitrate(self.raw, bitrate_kbps as std::ffi::c_int) >= 0 }
+    }
+
+    fn encode(
+        &mut self,
+        planes: &I420Planes,
+        force_idr: bool,
+        high_clarity: bool,
+    ) -> Result<Vec<u8>> {
         let mut ptr: *const u8 = std::ptr::null();
         let mut len: usize = 0;
         let status = unsafe {
@@ -211,6 +259,7 @@ impl LinuxX264 {
                 planes.u.as_ptr(),
                 planes.v.as_ptr(),
                 if force_idr { 1 } else { 0 },
+                if high_clarity { 1 } else { 0 },
                 &mut ptr,
                 &mut len,
             )
@@ -256,5 +305,18 @@ mod tests {
         assert!((i32::from(planes.y[0]) - 76).abs() <= 1);
         assert!((i32::from(planes.u[0]) - 85).abs() <= 2);
         assert!((i32::from(planes.v[0]) - 255).abs() <= 1);
+    }
+
+    #[test]
+    fn encoder_reconfig_updates_and_clamps_bitrate() {
+        let mut enc = H264Encoder::open(64, 64, 30, 2500).unwrap();
+        assert_eq!(enc.bitrate_kbps(), 2500);
+        assert!(enc.set_bitrate(4200));
+        assert_eq!(enc.bitrate_kbps(), 4200);
+        assert!(!enc.set_bitrate(4200));
+        assert!(enc.set_bitrate(100));
+        assert_eq!(enc.bitrate_kbps(), 400);
+        assert!(enc.set_bitrate(20_000));
+        assert_eq!(enc.bitrate_kbps(), 8000);
     }
 }
