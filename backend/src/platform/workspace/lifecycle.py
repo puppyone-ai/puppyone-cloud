@@ -856,7 +856,15 @@ class WorkbenchLifecycle:
                         )
                     await self.ready(updated)
                     break
-                except (ConnectionError, WorkerDisconnected, TimeoutError, OSError):
+                except (
+                    ConnectionError,
+                    WorkerDisconnected,
+                    TimeoutError,
+                    OSError,
+                    WorkspaceUnavailable,
+                ) as exc:
+                    if isinstance(exc, WorkspaceUnavailable) and not exc.retryable:
+                        raise
                     if idx + 1 == len(settle_delays):
                         raise
         elif updated.get("state") == "paused":

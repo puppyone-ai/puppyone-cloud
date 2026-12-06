@@ -77,6 +77,19 @@ class SSHLease:
             self.entry = None
 
 
+def _is_transient_ssh_connect_error(exc: BaseException) -> bool:
+    """True when a connect error (including a TaskGroup ExceptionGroup) is a
+    retryable Fly boot/6pn/proxy failure and contains no permission denial."""
+    if isinstance(exc, BaseExceptionGroup):
+        leaves = exc.exceptions
+        return bool(leaves) and all(_is_transient_ssh_connect_error(sub) for sub in leaves)
+    if isinstance(exc, (PermissionError, asyncssh.PermissionDenied)):
+        return False
+    return isinstance(
+        exc, (ConnectionError, OSError, TimeoutError, asyncssh.Error, WorkerDisconnected)
+    )
+
+
 class FlySSHConnections:
     def __init__(
         self,
@@ -283,16 +296,10 @@ class FlySSHConnections:
                         try:
                             await self._connect(entry, address)
                             break
-                        except (PermissionError, asyncssh.PermissionDenied):
+                        except BaseException as exc:
                             await entry.close()
-                            raise
-                        except (ConnectionError, OSError, TimeoutError, asyncssh.Error):
-                            await entry.close()
-                            if idx + 1 == len(delays):
+                            if not _is_transient_ssh_connect_error(exc) or idx + 1 == len(delays):
                                 raise
-                        except BaseException:
-                            await entry.close()
-                            raise
                 if epoch is not None:
                     entry.epoch = epoch
                 with workspace_stage("connection.ssh_channel"):

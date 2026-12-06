@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
 from src.config import settings
@@ -566,6 +566,17 @@ class WorkbenchService(WorkbenchAdmission):
             row = await self.request_open(user, project, row)
         return row
 
+    async def _pause_lost_personal_agent(self, row: dict) -> None:
+        """Pause a Personal Agent row whose compute vanished so the next open
+        cleanly recreates compute on the surviving persistent `/home/node` disk."""
+        claim_fn = getattr(self.repository, "lifecycle_claim", None)
+        pause_fn = getattr(getattr(self, "lifecycle", None), "pause", None)
+        if callable(claim_fn) and callable(pause_fn):
+            with suppress(Exception):
+                claimed = await run_blocking(claim_fn, row, suspend=True)
+                if claimed and claimed.get("acquired"):
+                    await pause_fn(claimed["workbench"])
+
     async def personal_agent_control(
         self,
         user: str,
@@ -643,13 +654,7 @@ class WorkbenchService(WorkbenchAdmission):
                     )
                     # Pause lost compute so the caller's immediate auto-wake
                     # recreates the machine on the persistent /home/node disk.
-                    claim_fn = getattr(self.repository, "lifecycle_claim", None)
-                    pause_fn = getattr(getattr(self, "lifecycle", None), "pause", None)
-                    if callable(claim_fn) and callable(pause_fn):
-                        with suppress(Exception):
-                            claimed = await run_blocking(claim_fn, target_row, suspend=True)
-                            if claimed and claimed.get("acquired"):
-                                await pause_fn(claimed["workbench"])
+                    await self._pause_lost_personal_agent(target_row)
                     raise WorkspaceError(
                         409,
                         {"code": "personal_agent_not_running", "state": "stopped"},

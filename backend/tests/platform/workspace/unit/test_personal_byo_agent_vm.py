@@ -590,6 +590,35 @@ async def test_fly_ssh_open_retries_transient_boot_connection_errors_but_not_per
     with pytest.raises(PermissionError):
         await pool.open(resource, "fdaa:0:1::3", "echo ok")
     assert perm_attempts["count"] == 1
+
+    # ExceptionGroup from TaskGroup wrapping transient proxy errors MUST retry,
+    # while ExceptionGroup containing PermissionError MUST fail immediately.
+    from src.platform.sandbox.errors import WorkerDisconnected
+
+    eg_attempts = {"count": 0}
+
+    async def taskgroup_flaky_connect(entry, addr):
+        eg_attempts["count"] += 1
+        if eg_attempts["count"] == 1:
+            raise ExceptionGroup("proxy", [WorkerDisconnected("proxy starting")])
+        entry.ssh = fake_ssh
+
+    pool._connect = taskgroup_flaky_connect
+    lease2 = await pool.open(resource, "fdaa:0:1::4", "echo ok")
+    assert lease2.process is fake_proc
+    assert eg_attempts["count"] == 2
+    lease2.release()
+
+    eg_perm_attempts = {"count": 0}
+
+    async def taskgroup_denied_connect(entry, addr):
+        eg_perm_attempts["count"] += 1
+        raise ExceptionGroup("cred", [PermissionError("revoked")])
+
+    pool._connect = taskgroup_denied_connect
+    with pytest.raises(ExceptionGroup):
+        await pool.open(resource, "fdaa:0:1::5", "echo ok")
+    assert eg_perm_attempts["count"] == 1
     await pool.close()
 
 
@@ -691,7 +720,9 @@ async def test_personal_agent_control_retries_connect_and_maps_worker_lost_to_40
     assert res["agents"][0]["id"] == "codex"
     assert connect_calls["n"] == 2
 
-    # 2. WorkerLost maps cleanly to 409 personal_agent_not_running so client auto-wakes.
+    # 2. WorkerLost pauses the lost row and maps cleanly to 409 personal_agent_not_running so client auto-wakes.
+    repo.lifecycle_claim = Mock(return_value={"acquired": True, "workbench": vm})
+    svc.lifecycle.pause = AsyncMock()
     monkeypatch.setattr(
         "src.platform.workspace.service.WorkbenchChannel",
         lambda row, purpose="lifecycle": SimpleNamespace(
@@ -702,3 +733,5 @@ async def test_personal_agent_control_retries_connect_and_maps_worker_lost_to_40
         await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "personal_agent_not_running"
+    repo.lifecycle_claim.assert_called_once_with(vm, suspend=True)
+    svc.lifecycle.pause.assert_awaited_once_with(vm)

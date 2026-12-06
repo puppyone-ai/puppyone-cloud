@@ -4,7 +4,7 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from typing import Literal, Literal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import (

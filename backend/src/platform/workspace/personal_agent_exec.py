@@ -229,6 +229,9 @@ class PersonalAgentExecBridge:
                     await channel.connect()
                     return await channel.control("capabilities")
             except WorkerLost as exc:
+                pause_lost = getattr(self.service, "_pause_lost_personal_agent", None)
+                if callable(pause_lost):
+                    await pause_lost(row)
                 raise WorkspaceError(
                     409, {"code": "personal_agent_not_running", "state": "stopped"}
                 ) from exc
