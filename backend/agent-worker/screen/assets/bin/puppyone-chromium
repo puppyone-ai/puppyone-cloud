@@ -1,5 +1,22 @@
 #!/bin/sh
 # Container-safe Chromium launcher for PuppyOne Cloud Computer desktops.
+if [ -S /run/puppyone-desktop/bus ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/puppyone-desktop/bus"
+fi
+export NO_AT_BRIDGE="${NO_AT_BRIDGE:-0}"
+export ACCESSIBILITY_ENABLED="${ACCESSIBILITY_ENABLED:-1}"
+
+has_cdp=0
+for arg in "$@"; do
+  case "$arg" in
+    --remote-debugging-port|--remote-debugging-port=*) has_cdp=1 ;;
+  esac
+done
+
+if [ "$has_cdp" -eq 0 ]; then
+  set -- --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 "$@"
+fi
+
 exec /usr/bin/chromium \
   --no-sandbox \
   --disable-dev-shm-usage \
@@ -7,4 +24,5 @@ exec /usr/bin/chromium \
   --no-first-run \
   --no-default-browser-check \
   --password-store=basic \
+  --force-renderer-accessibility \
   "$@"

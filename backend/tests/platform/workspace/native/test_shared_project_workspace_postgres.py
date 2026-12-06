@@ -424,3 +424,107 @@ def test_populated_upgrade_demotes_duplicate_defaults_keeping_most_recently_acti
         )
     finally:
         pg.sql(f"DROP DATABASE {database} WITH (FORCE)")
+
+
+def test_personal_agent_activity_propagates_to_host_and_shared_chat_routes_per_sender(pg):
+    env = seed_project(pg, extra_members=[("member_b", "editor")])
+    host = make_running_workbench(pg, env["owner"], env["project"])
+
+    # Push host last_activity_at into the past and clear unpublished_changes.
+    pg.sql(
+        f"UPDATE public.cloud_workbenches "
+        f"SET last_activity_at = now() - interval '30 minutes', unpublished_changes = false "
+        f"WHERE id = '{host['id']}';"
+    )
+    host_before = pg.row(f"SELECT last_activity_at, unpublished_changes FROM cloud_workbenches WHERE id='{host['id']}'")
+
+    # Create and start running Personal Agent VMs for owner (Alice) and member_b (Bob).
+    def _running_personal(user_id: str) -> dict:
+        row = pg.wb_rpc("personal_agent", user=user_id, project=env["project"])
+        assert row["workbench_kind"] == "personal_agent"
+        assert row["host_workbench_id"] == host["id"]
+        claimed = pg.wb_rpc(
+            "acquire",
+            workbench=row["id"],
+            user=user_id,
+            project=env["project"],
+            binding={"provider": "docker", "profile": "personal_agent", "artifact": "pinned"},
+        )["workbench"]
+        return pg.wb_rpc(
+            "transition",
+            workbench=claimed["id"],
+            generation=claimed["generation"],
+            version=claimed["version"],
+            operation=claimed["operation_id"],
+            state="running",
+            resource={
+                "provider": "docker",
+                "resource_id": f"vm-{user_id[:8]}",
+                "workbench_id": claimed["id"],
+                "workbench_generation": claimed["generation"],
+                "allocation_pending": False,
+                "project_id": env["project"],
+            },
+        )
+
+    alice_vm = _running_personal(env["owner"])
+    bob_vm = _running_personal(env["member_b"])
+
+    # 1. Activity on Alice's Personal Agent VM refreshes the parent Project Host VM.
+    alice_ctx = pg.wb_rpc("context", user=env["owner"], project=env["project"])
+    pg.wb_rpc(
+        "activity",
+        workbench=alice_vm["id"],
+        generation=alice_vm["generation"],
+        user=env["owner"],
+        project=env["project"],
+        revision=alice_ctx["revision"],
+        write=True,
+    )
+    host_after = pg.row(f"SELECT last_activity_at, unpublished_changes FROM cloud_workbenches WHERE id='{host['id']}'")
+    assert host_after["last_activity_at"] > host_before["last_activity_at"]
+    assert host_after["unpublished_changes"] is True
+
+    # 2. In a visibility='project' shared chat, Alice's run attaches to Alice's Personal Agent VM
+    #    and Bob's follow-up run in the SAME session attaches to Bob's Personal Agent VM.
+    agent_id = str(uuid4())
+    shared_session = str(uuid4())
+    private_session = str(uuid4())
+    pg.sql(
+        f"INSERT INTO public.access_surfaces(id, org_id, project_id, kind, name, created_by) "
+        f"VALUES ('{agent_id}', '{env['org']}', '{env['project']}', 'agent', 'Shared Pi', '{env['owner']}');"
+        f"INSERT INTO public.chat_sessions(id, user_id, agent_id, title, visibility) "
+        f"VALUES ('{shared_session}', '{env['owner']}', '{agent_id}', 'Team Chat', 'project'),"
+        f"       ('{private_session}', '{env['owner']}', '{agent_id}', 'Private Chat', 'private');"
+    )
+
+    def _insert_run(session_id: str, user_id: str, workbench_id: str) -> dict:
+        run_id = str(uuid4())
+        req_id = str(uuid4())
+        pg.sql(
+            f"INSERT INTO public.agent_runs("
+            f"  id, user_id, project_id, agent_id, session_id, request_id, input_sha256, prompt, policy, deadline"
+            f") VALUES ("
+            f"  '{run_id}', '{user_id}', '{env['project']}', '{agent_id}', '{session_id}', "
+            f"  '{req_id}', '{uuid4().hex * 2}', 'hello', jsonb_build_object('workbench_id', '{workbench_id}'), "
+            f"  now() + interval '10 minutes'"
+            f");"
+        )
+        return pg.row(f"SELECT id, workbench_id FROM public.agent_runs WHERE id='{run_id}'")
+
+    run_alice = _insert_run(shared_session, env["owner"], alice_vm["id"])
+    pg.sql(f"UPDATE public.agent_runs SET state='succeeded' WHERE id='{run_alice['id']}';")
+    run_bob = _insert_run(shared_session, env["member_b"], bob_vm["id"])
+    assert run_alice["workbench_id"] == alice_vm["id"]
+    assert run_bob["workbench_id"] == bob_vm["id"]
+
+    # Bob cannot attach a run to Alice's Personal Agent VM.
+    pg.sql(f"UPDATE public.agent_runs SET state='succeeded' WHERE id='{run_bob['id']}';")
+    with pytest.raises(RuntimeError, match="workbench_unavailable"):
+        _insert_run(shared_session, env["member_b"], alice_vm["id"])
+
+    # In a private session, switching to a different workbench still fails closed.
+    priv_run = _insert_run(private_session, env["owner"], alice_vm["id"])
+    pg.sql(f"UPDATE public.agent_runs SET state='succeeded' WHERE id='{priv_run['id']}';")
+    with pytest.raises(RuntimeError, match="agent_workbench_session_mismatch"):
+        _insert_run(private_session, env["owner"], host["id"])

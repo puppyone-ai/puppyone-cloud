@@ -70,6 +70,15 @@ def _is_shared_default(row: dict | None) -> bool:
     return bool(row and row.get("is_default") and not row.get("agent_registration_id"))
 
 
+def _is_personal_agent(row: dict | None) -> bool:
+    return bool(
+        row
+        and row.get("workbench_kind") == "personal_agent"
+        and not row.get("agent_registration_id")
+        and not row.get("is_default")
+    )
+
+
 def _user_override(row: dict, user: str | None) -> dict[str, str]:
     if user and user != row["user_id"]:
         return {"user": user}
@@ -95,22 +104,38 @@ class WorkbenchAdmission:
         return context, grant
 
     def admit(self, context, identity=None):
+        """Admit an interactive Agent run strictly onto the caller's own Personal Agent VM.
+
+        The Project Host VM (``is_default=True``) is pure thin storage / Live Files /
+        NFSv4.1 export / Git backup and MUST NEVER run any Agent harness. Legacy
+        callers passing ``identity=None`` or the Project Host VM ID are transparently
+        routed to the caller's own Personal Agent VM.
+        """
         if identity is None:
-            row = self.repository.default(
-                context.user_id, context.project_id, context.policy["revision"]
-            )
+            row = self.repository.personal_agent(context.user_id, context.project_id)
         else:
             row = self.repository.get(identity)
+            if (
+                not row
+                or row["project_id"] != context.project_id
+                or row["owner_deleted_at"] is not None
+            ):
+                raise WorkspaceError(404, {"code": "workbench_not_found"})
+            if _is_shared_default(row):
+                row = self.repository.personal_agent(context.user_id, context.project_id)
+            else:
+                if row["user_id"] != context.user_id or row.get("agent_registration_id"):
+                    raise WorkspaceError(404, {"code": "workbench_not_found"})
+                if not _is_personal_agent(row):
+                    raise WorkspaceError(409, {"code": "interactive_workspace_required"})
         if (
             not row
             or row["project_id"] != context.project_id
+            or row["user_id"] != context.user_id
             or row["owner_deleted_at"] is not None
+            or not _is_personal_agent(row)
         ):
             raise WorkspaceError(404, {"code": "workbench_not_found"})
-        if not _is_shared_default(row) and row["user_id"] != context.user_id:
-            raise WorkspaceError(404, {"code": "workbench_not_found"})
-        if not row["is_default"]:
-            raise WorkspaceError(409, {"code": "interactive_workspace_required"})
         return row
 
     def automation(self, context, request):
@@ -187,13 +212,36 @@ class WorkbenchService(WorkbenchAdmission):
         except Exception:
             return None
 
+    async def personal_agent_sandbox_row(self, user: str, project: str):
+        """Zero-allocation lookup of the caller's Personal Agent VM for sandbox/screen status.
+
+        Returns the caller's existing Personal Agent VM if provisioned, otherwise
+        a lightweight preview placeholder bound to ``personal_agent`` without
+        allocating compute or mutating the Project Host VM.
+        """
+        getter = getattr(self.repository, "personal_agent_get", None)
+        row = await run_blocking(getter, user, project) if callable(getter) else None
+        if row is not None and row.get("user_id") != user:
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        if row is not None:
+            return row
+        return {
+            "workbench_kind": "personal_agent",
+            "state": "retired",
+            "binding": None,
+            "sandbox_settings": {},
+        }
+
     async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
-        """Merge the owner's choices. ``desktop`` requires a paid plan or paid
-        credit top-up; when ``apply_now`` is true, an existing Cloud Computer is
-        upgraded in place while preserving its persistent workspace disk.
-        ``isolated_agent_sandboxes`` updates the project's collaboration mode
-        between ``fly_host_export`` (Tier 2) and ``shared_machine`` (Tier 1)
-        and requires project management authority."""
+        """Merge the caller's Cloud Computer Screen choices on their own Personal Agent VM.
+
+        ``desktop`` requires a paid plan or paid credit top-up; when ``apply_now``
+        is true, an unprovisioned Personal Agent VM is opened and an existing one
+        is upgraded in place while preserving its persistent ``/home/node`` disk.
+        ``isolated_agent_sandboxes`` updates the project's external-Agent
+        collaboration mode between ``fly_host_export`` (Tier 2) and
+        ``shared_machine`` (Tier 1) and requires project management authority.
+        """
         if not isinstance(value, dict):
             try:
                 value = dict(value)
@@ -242,20 +290,29 @@ class WorkbenchService(WorkbenchAdmission):
             collab_mode = await run_blocking(setter, project, target_mode)
         else:
             collab_mode = await self.project_collab_mode(project)
-        row = context["workbench"] or await run_blocking(
-            self.repository.default, user, project, context["revision"]
-        )
-        if workbench_choices or not has_isolated:
-            merged = {**(row.get("sandbox_settings") or {}), **workbench_choices}
-            row = await run_blocking(
-                self.repository.set_sandbox_settings,
-                row,
-                merged,
-                context["revision"],
-                **_user_override(row, user),
-            )
-        if apply_now:
-            row = await self.lifecycle.apply_profile(row, user=user, refresh_artifact=True)
+
+        if workbench_choices or apply_now:
+            row = await run_blocking(self.repository.personal_agent, user, project)
+            if not row or row.get("user_id") != user or not _is_personal_agent(row):
+                raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+            if workbench_choices:
+                merged = {**(row.get("sandbox_settings") or {}), **workbench_choices}
+                row = await run_blocking(
+                    self.repository.set_sandbox_settings,
+                    row,
+                    merged,
+                    context["revision"],
+                    **_user_override(row, user),
+                )
+            if apply_now:
+                if row.get("state") == "retired" or row.get("resource") is None:
+                    row = await self.open_personal_agent(user, project)
+                else:
+                    row = await self.lifecycle.apply_profile(
+                        row, user=user, refresh_artifact=True
+                    )
+        else:
+            row = await self.personal_agent_sandbox_row(user, project)
         if isinstance(row, dict) and collab_mode is not None:
             row = {**row, "agent_collab_mode": collab_mode}
         return row

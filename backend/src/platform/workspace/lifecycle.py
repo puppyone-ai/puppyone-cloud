@@ -16,9 +16,10 @@ from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
-    WorkspaceDiskLost,
+    BASE_PROFILE,
     PERSONAL_AGENT_PROFILE,
     PROFILES,
+    WorkspaceDiskLost,
     binding_profile,
     profile_artifact,
     profile_provider,
@@ -107,11 +108,15 @@ def failure(exc):
 def new_binding(provider, row=None):
     """A new computer pins provider, sandbox Profile and that Profile's image.
 
-    The owner's install choice selects the Profile; an existing binding is
-    never rebuilt to follow a later change.
+    Personal Agent VMs always pin ``personal_agent`` (unified execution +
+    lazy-start Cloud Computer Screen). Project Host VMs (``is_default``) always
+    pin ``base`` (pure headless storage / Live Files / NFSv4.1 export / Git
+    backup — never desktop or Agent harnesses).
     """
     if (row or {}).get("workbench_kind") == PERSONAL_AGENT_PROFILE:
         selected = PROFILES[PERSONAL_AGENT_PROFILE]
+    elif (row or {}).get("is_default") and not (row or {}).get("agent_registration_id"):
+        selected = PROFILES[BASE_PROFILE]
     else:
         selected = settings_profile((row or {}).get("sandbox_settings"))
     # A Profile the default provider does not ship (a desktop on Sprites) goes

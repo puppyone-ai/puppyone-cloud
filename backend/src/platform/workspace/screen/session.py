@@ -51,13 +51,25 @@ class WorkspaceScreen:
         self.service = service
         self.tickets = tickets or ScreenTickets()
 
-    async def _admitted(self, user: str, project: str) -> tuple[dict, dict, object]:
+    async def _admitted(
+        self, user: str, project: str, *, require_entitled: bool = False
+    ) -> tuple[dict, dict, object]:
         context, grant = await run_blocking(
             self.service.context, user, project, ProjectAction.AGENT_RUN
         )
-        row = context["workbench"]
-        if row is None:
-            raise WorkspaceError(404, {"code": "workbench_not_found"})
+        if require_entitled:
+            await self._require_desktop_entitled(user, grant)
+        repo = getattr(self.service, "repository", None)
+        repo_get = getattr(repo, "personal_agent_get", None)
+        if callable(repo_get):
+            row = await run_blocking(repo_get, user, project)
+        else:
+            status_fn = getattr(self.service, "personal_agent_status", None)
+            row = await run_blocking(status_fn, user, project) if callable(status_fn) else None
+        if row is None or (row.get("is_default") and not row.get("agent_registration_id")):
+            raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "not_installed"})
+        if row.get("user_id") != user or row.get("project_id") != project:
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
         return row, context, grant
 
     async def _require_desktop_entitled(self, user: str, grant) -> None:
@@ -110,8 +122,7 @@ class WorkspaceScreen:
         client_country: str | None = None,
         client_region: str | None = None,
     ) -> dict:
-        row, _, grant = await self._admitted(user, project)
-        await self._require_desktop_entitled(user, grant)
+        row, _, _ = await self._admitted(user, project, require_entitled=True)
         self._require_stream(row)
         # Opening Cloud Screen is strictly non-destructive: never delete or
         # forcibly upgrade an existing working VM in place.
@@ -146,10 +157,9 @@ class WorkspaceScreen:
     ) -> tuple[dict, dict]:
         """Redeem a ticket and re-establish authority for the stream or signaling bridge."""
         claims = self.tickets.redeem(ticket, project)
-        row, context, grant = await self._admitted(claims["sub"], project)
+        row, context, _ = await self._admitted(claims["sub"], project, require_entitled=True)
         if row["id"] != claims["workbench"] or row["generation"] != claims["generation"]:
             raise WorkspaceError(409, {"code": "workbench_generation_changed"})
-        await self._require_desktop_entitled(claims["sub"], grant)
         self._require_stream(row, service_name=service_name)
         return row, {**context, "user_id": claims["sub"]}
 
@@ -161,10 +171,11 @@ class WorkspaceScreen:
         service_name: str = "screen",
     ):
         async def check() -> bool:
-            current, context, grant = await self._admitted(viewer, row["project_id"])
+            current, context, _ = await self._admitted(
+                viewer, row["project_id"], require_entitled=True
+            )
             if current["id"] != row["id"] or current["generation"] != row["generation"]:
                 return False
-            await self._require_desktop_entitled(viewer, grant)
             self._require_stream(current, service_name=service_name)
             user_kw = {"user": viewer} if viewer != current["user_id"] else {}
             await run_blocking(

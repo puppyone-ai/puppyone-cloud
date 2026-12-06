@@ -7,7 +7,12 @@ import { ROOT, exists } from './git.mjs';
 import { gitRelay } from './git-relay.mjs';
 import { requireWorkspace } from './workbench-state.mjs';
 import { STATE, taskBinding, initializeTask, signalTask, withWorkbenchGitLock, withTaskControlLock, workbenchGit } from './workbench-task.mjs';
-import { screenRuntimeEnv } from './screen/supervisor.mjs';
+import {
+  CUA_DRIVER_SOCKET,
+  ensureScreenRunning,
+  screenEnabled,
+  screenRuntimeEnv,
+} from './screen/supervisor.mjs';
 const task = taskBinding(process.argv.slice(2));
 const home = await initializeTask(task);
 const control = channel();
@@ -70,6 +75,16 @@ function start(value) {
       workerEnv.DISPLAY = ':1';
       workerEnv.PUPPYONE_DESKTOP_ENABLED = '1';
       workerEnv.PUPPYONE_DESKTOP = '1';
+      workerEnv.PUPPYONE_CUA_SOCKET = CUA_DRIVER_SOCKET;
+      workerEnv.CUA_DRIVER_TELEMETRY = '0';
+      workerEnv.DO_NOT_TRACK = '1';
+    }
+    if (
+      typeof process.getuid === 'function' &&
+      process.getuid() === 0 &&
+      (value?.desktop_enabled === true || screenEnabled(process.env.PUPPYONE_SANDBOX_FEATURES))
+    ) {
+      void ensureScreenRunning().catch(() => {});
     }
     worker = spawn('setpriv', ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all',
       'node', '/opt/puppyone-agent/worker.mjs'], {

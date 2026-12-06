@@ -19,21 +19,30 @@ async function visit(directory) {
   }
 }
 await visit(root);
-// Include the compiled native WebRTC streamer binary (if installed in the image)
-// in build_id so streamer updates publish a fresh content-addressed image tag.
-try {
-  const streamerBin = await readFile('/usr/local/bin/puppyone-stream');
-  hash.update('/usr/local/bin/puppyone-stream\0');
-  hash.update(streamerBin);
-  hash.update('\0');
-} catch {}
+// Include compiled native binaries (if installed in the image) in build_id so
+// streamer or Cua Driver updates publish a fresh content-addressed image tag.
+for (const binPath of ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver']) {
+  try {
+    const bin = await readFile(binPath);
+    hash.update(`${binPath}\0`);
+    hash.update(bin);
+    hash.update('\0');
+  } catch {}
+}
 // Profile Features come from sandbox-profiles.json, kept equal to the backend
-// catalog (platform/sandbox/catalog.py) by a backend test.
+// catalog (platform/sandbox/catalog.py) by a backend test. Because the unified
+// image serves both headless Project Host VMs (`base`) and screen-enabled
+// Personal Agent VMs (`personal_agent`), the `base` image manifest declares the
+// shipped desktop capabilities while `catalog.py` enforces policy per profile.
 const profiles = JSON.parse(await readFile(new URL('./sandbox-profiles.json', import.meta.url), 'utf8'));
 if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile: ${profile}`);
+const shippedCapabilities = [...new Set([
+  ...profiles[profile].capabilities,
+  ...(profile === 'base' ? (profiles.personal_agent?.capabilities || []) : []),
+])];
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,
-  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', 'agent_host', ...profiles[profile].capabilities],
+  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', 'agent_host', ...shippedCapabilities],
   profile, build_id: hash.digest('hex')
 }) + '\n');

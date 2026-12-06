@@ -19,12 +19,17 @@ import {
 export const SCREEN_RUN = '/run/puppyone-desktop';
 export const VNC_SOCKET = `${SCREEN_RUN}/vnc.sock`;
 export const X11_SOCKET = '/tmp/.X11-unix/X1';
+export const DESKTOP_DBUS_SOCKET = `${SCREEN_RUN}/bus`;
+export const DESKTOP_DBUS_ADDRESS = `unix:path=${DESKTOP_DBUS_SOCKET}`;
 export const SUPERVISOR_PID = `${SCREEN_RUN}/supervisor.pid`;
 export const START_LOCK = `${SCREEN_RUN}/starting.lock`;
 export const DESKTOP_DISPLAY = ':1';
 export const DESKTOP_GEOMETRY = '1024x768';
 export const DESKTOP_BROWSER = '/usr/local/bin/puppyone-chromium';
 export const STREAMER_BIN = '/usr/local/bin/puppyone-stream';
+export const CUA_DRIVER_BIN = '/usr/local/libexec/cua-driver';
+export const CUA_DRIVER_SOCKET = `${SCREEN_RUN}/cua-driver.sock`;
+export const CUA_DRIVER_PID = `${SCREEN_RUN}/cua-driver.pid`;
 
 const SUPERVISOR_SCRIPT = fileURLToPath(import.meta.url);
 const USER = { uid: 1000, gid: 1000 };
@@ -33,9 +38,11 @@ const DISPLAY = DESKTOP_DISPLAY;
 /** Concise guidance injected into Agent CLIs and hosted loops when the live X11 desktop is active. */
 export const COMPUTER_USE_PROMPT = [
   'This Cloud Computer has a live X11 desktop on DISPLAY=:1 that the user can watch in real time.',
-  'For GUI / browser computer-use tasks, use `puppyone-desktop` (or `scrot`, `xdotool`, `xclip`, `puppyone-chromium` directly):',
-  '- `puppyone-desktop screenshot` (captures PNG to /tmp/puppyone-screen.png so you can inspect the screen), `puppyone-desktop open <url>` (launches Chromium detached),',
-  '- `puppyone-desktop click <x> <y>`, `type <text>`, `key <combo>`, `scroll <x> <y> <up|down> [steps]`, `drag <x1> <y1> <x2> <y2>`, `status`.',
+  'Prefer the local `cua-driver` pure CLI (no MCP) against the supervised daemon for accessibility-first GUI and Chromium CDP control:',
+  '- Discover & observe: `cua-driver call list_windows \'{}\'`, `cua-driver call get_window_state \'{"pid":<pid>,"window_id":<id>}\'`, `cua-driver call get_desktop_state \'{}\' --screenshot-out-file /tmp/puppyone-screen.png`.',
+  '- Chromium web pages (CDP on 127.0.0.1:9222): `browser_prepare` (`strategy:{"kind":"existing_profile"}`) -> `get_browser_state` (bind with `pid`+`window_id`, then snapshot with `target_id`+`tab_id`+`snapshot_format:"semantic_v2"`) -> `browser_click` (`delivery_mode:"foreground"`).',
+  '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
+  'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `click`, `type`, `key`, `scroll`, `drag`, `status`).',
 ].join('\n');
 
 export { DEFAULT_SCREEN_ASSETS, DEFAULT_SCREEN_DIR, ensureScreenProfile };
@@ -68,6 +75,9 @@ export function screenRuntimeEnv(baseEnv = process.env, opts = {}) {
     XDG_CURRENT_DESKTOP: 'XFCE',
     PUPPYONE_DESKTOP: '1',
     PUPPYONE_BROWSER: DESKTOP_BROWSER,
+    PUPPYONE_CUA_SOCKET: CUA_DRIVER_SOCKET,
+    CUA_DRIVER_TELEMETRY: '0',
+    DO_NOT_TRACK: '1',
   };
 }
 
@@ -90,13 +100,21 @@ export async function isSupervisorRunning(pidFile = SUPERVISOR_PID) {
 }
 
 export function screenEnvironment({ display = DISPLAY, runDir = SCREEN_RUN, homeDir = '/home/node' } = {}) {
+  const dbusSocket = `${runDir}/bus`;
   return {
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     HOME: homeDir, USER: 'node', LOGNAME: 'node', SHELL: '/bin/bash',
     LANG: 'C.UTF-8', DISPLAY: display, XDG_RUNTIME_DIR: `${runDir}/xdg`,
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${dbusSocket}`,
     XDG_CONFIG_DIRS: '/etc/xdg',
     XDG_SESSION_TYPE: 'x11', XDG_CURRENT_DESKTOP: 'XFCE',
     GTK_THEME: 'Arc-Dark',
+    GTK_MODULES: 'gail:atk-bridge',
+    NO_AT_BRIDGE: '0',
+    ACCESSIBILITY_ENABLED: '1',
+    PUPPYONE_CUA_SOCKET: `${runDir}/cua-driver.sock`,
+    CUA_DRIVER_TELEMETRY: '0',
+    DO_NOT_TRACK: '1',
   };
 }
 
@@ -161,15 +179,43 @@ export async function superviseScreen({
   await writeFile(pidFile, `${process.pid}\n`, { mode: 0o600 });
   await ensureScreenProfile({ homeDir, owner: USER });
   const env = screenEnvironment({ display, runDir, homeDir });
+  const dbusSocket = `${runDir}/bus`;
+  const dbusAddress = `unix:path=${dbusSocket}`;
+  const cuaSocket = `${runDir}/cua-driver.sock`;
+  const cuaPid = `${runDir}/cua-driver.pid`;
+  await rm(dbusSocket, { force: true });
+  await rm(cuaSocket, { force: true });
   const sessionCwd = (await exists('/workspace')) ? '/workspace' : homeDir;
   const stops = [
     keep('display', 'Xvnc', [display, '-geometry', DESKTOP_GEOMETRY, '-depth', '24',
       '-rfbport', '-1', '-rfbunixpath', socketPath, '-rfbunixmode', '0600',
       '-SecurityTypes', 'None', '-AlwaysShared', '-AcceptSetDesktopSize',
       '-nolisten', 'tcp', '-desktop', 'PuppyOne'], { env, cwd: sessionCwd }),
-    keep('session', 'dbus-launch', ['--exit-with-session', 'startxfce4'],
-      { after: () => exists(socketPath), beforeStart: () => disableScreenBlanking(env), cwd: sessionCwd, env }),
+    keep('dbus', 'dbus-daemon', ['--session', '--nofork', '--address', dbusAddress],
+      { env, cwd: sessionCwd }),
+    keep('session', 'startxfce4', [],
+      {
+        after: async () => (await exists(socketPath)) && (await exists(dbusSocket)),
+        beforeStart: () => disableScreenBlanking(env),
+        cwd: sessionCwd,
+        env,
+      }),
   ];
+  if (existsSync(CUA_DRIVER_BIN)) {
+    stops.push(
+      keep('cua-driver', CUA_DRIVER_BIN, [
+        'serve',
+        '--socket', cuaSocket,
+        '--pid-file', cuaPid,
+        '--dangerously-bypass-approvals',
+        '--no-overlay',
+      ], {
+        after: async () => (await exists(socketPath)) && (await exists(dbusSocket)),
+        cwd: sessionCwd,
+        env,
+      }),
+    );
+  }
   const stop = () => {
     stops.forEach(item => item());
     void rm(pidFile, { force: true }).catch(() => {});

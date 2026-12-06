@@ -21,7 +21,7 @@ from src.platform.workspace.screen import (
     ticket_from_protocols,
 )
 
-DESKTOP = {"provider": "docker", "profile": "desktop", "artifact": "image"}
+DESKTOP = {"provider": "docker", "profile": "personal_agent", "artifact": "image"}
 
 
 def workspace(**changes):
@@ -30,6 +30,9 @@ def workspace(**changes):
         "user_id": "u1",
         "project_id": "p1",
         "generation": "g1",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "agent_registration_id": None,
         "state": "running",
         "binding": DESKTOP,
         "sandbox_settings": {},
@@ -84,7 +87,10 @@ def service_for(row, stream=None):
         context=Mock(return_value=({"workbench": row, "revision": {"r": 1}}, None)),
         connection=AsyncMock(),
         channel_factory=Mock(return_value=SimpleNamespace(runtime=runtime)),
-        repository=SimpleNamespace(activity=Mock()),
+        repository=SimpleNamespace(
+            activity=Mock(),
+            personal_agent_get=Mock(return_value=row),
+        ),
         runtime=runtime,
     )
 
@@ -149,7 +155,9 @@ async def test_session_refuses_before_issuing(row, code, reason):
 
 @pytest.mark.asyncio
 async def test_session_requires_paid_desktop_entitlement():
-    svc = service_for(workspace(binding={"provider": "docker", "profile": "base", "artifact": "x"}))
+    svc = service_for(
+        workspace(binding={"provider": "docker", "profile": "personal_agent", "artifact": "x"})
+    )
     svc.desktop_entitled = AsyncMock(return_value=(False, "desktop_plan_required"))
     screen = WorkspaceScreen(svc, ScreenTickets("secret"))
     with pytest.raises(WorkspaceError) as error:
@@ -159,8 +167,30 @@ async def test_session_requires_paid_desktop_entitlement():
 
 
 @pytest.mark.asyncio
+async def test_session_refuses_unprovisioned_or_host_vm():
+    svc_none = service_for(None)
+    screen_none = WorkspaceScreen(svc_none, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as exc_none:
+        await screen_none.session("u1", "p1")
+    assert exc_none.value.status_code == 409
+    assert exc_none.value.detail == {"code": "screen_unavailable", "reason": "not_installed"}
+
+    host_vm = workspace(
+        is_default=True,
+        workbench_kind="project_host",
+        binding={"provider": "fly", "profile": "base", "artifact": "img"},
+    )
+    svc_host = service_for(host_vm)
+    screen_host = WorkspaceScreen(svc_host, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as exc_host:
+        await screen_host.session("u1", "p1")
+    assert exc_host.value.status_code == 409
+    assert exc_host.value.detail == {"code": "screen_unavailable", "reason": "not_installed"}
+
+
+@pytest.mark.asyncio
 async def test_session_never_replaces_legacy_workspace_missing_screen_capability():
-    row = workspace(binding={"provider": "fly", "profile": "base", "artifact": "old"})
+    row = workspace(binding={"provider": "fly", "profile": "personal_agent", "artifact": "old"})
     svc = service_for(row)
     svc.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
     svc.connection = AsyncMock(
@@ -202,7 +232,7 @@ async def test_a_replaced_computer_invalidates_its_ticket():
     service = service_for(workspace())
     screen = WorkspaceScreen(service, ScreenTickets("secret"))
     session = await screen.session("u1", "p1")
-    service.context.return_value = ({"workbench": workspace(generation="g2"), "revision": {}}, None)
+    service.repository.personal_agent_get.return_value = workspace(generation="g2")
     with pytest.raises(WorkspaceError) as error:
         await screen.admit("p1", session["ticket"])
     assert error.value.detail["code"] == "workbench_generation_changed"

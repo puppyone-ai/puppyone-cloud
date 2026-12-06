@@ -1,0 +1,30 @@
+#!/bin/sh
+# Thin PuppyOne wrapper for Cua Driver so every sandbox agent (Claude Code,
+# Codex, OpenCode, Pi, Cloud Pi with per-task HOME) automatically connects to
+# the supervised desktop daemon without passing --socket on every call.
+BIN="/usr/local/libexec/cua-driver"
+SOCK="${PUPPYONE_CUA_SOCKET:-/run/puppyone-desktop/cua-driver.sock}"
+
+if [ $# -eq 0 ]; then
+  exec "$BIN"
+fi
+
+subcmd="$1"
+shift
+
+has_socket=0
+for arg in "$@"; do
+  case "$arg" in
+    --socket|--socket=*|--direct) has_socket=1 ;;
+  esac
+done
+
+case "$subcmd" in
+  call|status|stop|revoke|mcp|sessions|history)
+    if [ "$has_socket" -eq 0 ] && [ -S "$SOCK" ]; then
+      exec "$BIN" "$subcmd" --socket "$SOCK" "$@"
+    fi
+    ;;
+esac
+
+exec "$BIN" "$subcmd" "$@"

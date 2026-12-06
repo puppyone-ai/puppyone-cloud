@@ -113,20 +113,37 @@ def test_desktop_profile_fails_closed_without_its_image(monkeypatch):
     assert PROFILES["desktop"].guest.as_dict() == {"cpus": 2, "memory_mb": 2048}
 
 
-def test_unified_base_ships_desktop_features_and_gates_by_entitlement():
+def test_host_base_is_headless_and_personal_agent_ships_screen_features():
     assert reasons(resolve_features(PROFILES["base"])) == {
+        "desktop": "not_installed",
+        "screen_stream": "not_installed",
+        "browser": "not_installed",
+    }
+    assert enabled_features(PROFILES["base"]) == ()
+    assert PROFILES["base"].persist_paths == ()
+
+    assert reasons(resolve_features(PROFILES["personal_agent"])) == {
         "desktop": None,
         "screen_stream": None,
         "browser": None,
     }
-    assert enabled_features(PROFILES["base"]) == ("desktop", "screen_stream", "browser")
-    denied = resolve_features(PROFILES["base"], entitled=lambda key: False)
+    assert enabled_features(PROFILES["personal_agent"]) == ("desktop", "screen_stream", "browser")
+    assert PROFILES["personal_agent"].persist_paths == ("/home/node",)
+    denied = resolve_features(PROFILES["personal_agent"], entitled=lambda key: False)
     assert reasons(denied) == {
         "desktop": "not_entitled",
         "screen_stream": "requires",
         "browser": "requires",
     }
-    assert enabled_features(PROFILES["base"], entitled=lambda key: False) == ()
+    assert enabled_features(PROFILES["personal_agent"], entitled=lambda key: False) == ()
+
+    # Project Host VM always pins headless `base`, even if desktop setting is toggled.
+    assert new_binding(
+        provider(), {"is_default": True, "workbench_kind": "project_host", "sandbox_settings": {"desktop": True}}
+    ) == {"provider": "fly", "profile": "base", "artifact": "base-image"}
+    assert new_binding(
+        provider(), {"is_default": False, "workbench_kind": "personal_agent"}
+    ) == {"provider": "fly", "profile": "personal_agent", "artifact": "base-image"}
 
 
 def test_owner_toggle_withdraws_the_stream_but_not_the_machine_service():
@@ -162,9 +179,21 @@ def test_entitlement_policy_is_supplied_by_the_caller(monkeypatch):
     assert reasons(denied)["screen_stream"] == "requires"
 
 
-def test_client_view_reports_unified_profile_and_entitlement(monkeypatch):
+def test_client_view_reports_personal_agent_screen_profile_and_entitlement(monkeypatch):
     unbound = public_sandbox({"state": "retired", "binding": {"profile": "desktop"}})
     assert unbound["profile"] == "base" and unbound["next_profile"] == "base"
+    unbound_personal = public_sandbox(
+        {"workbench_kind": "personal_agent", "state": "retired", "binding": None}
+    )
+    assert (
+        unbound_personal["profile"] == "personal_agent"
+        and unbound_personal["next_profile"] == "personal_agent"
+    )
+    assert reasons(unbound_personal["features"]) == {
+        "desktop": None,
+        "screen_stream": None,
+        "browser": None,
+    }
     bound = public_sandbox(
         {
             "state": "paused",
@@ -176,8 +205,9 @@ def test_client_view_reports_unified_profile_and_entitlement(monkeypatch):
     assert reasons(bound["features"])["screen_stream"] is None
     unpaid = public_sandbox(
         {
+            "workbench_kind": "personal_agent",
             "state": "running",
-            "binding": {"provider": "fly", "profile": "base", "artifact": "x"},
+            "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "x"},
             "sandbox_settings": {},
         },
         desktop_entitled=False,

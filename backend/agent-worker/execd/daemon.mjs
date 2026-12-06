@@ -20,6 +20,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from '../git.mjs';
+import { ensureScreenRunning, screenEnabled, screenRuntimeEnv } from '../screen/supervisor.mjs';
 
 export const EXEC_RUN_DIR = '/run/puppyone-workbench';
 export const EXEC_SOCKET = `${EXEC_RUN_DIR}/exec.sock`;
@@ -137,8 +138,10 @@ export function resolveJailedCwd(requestedCwd, cwdMode, { repoRoot = ROOT, homeD
 export function buildSafeChildEnv(baseEnv, homeDir, allowedBinRoots, envOverrides = null) {
   const cacheRoot = path.join(homeDir, '.cache');
   const dedupedPath = [...new Set(allowedBinRoots.filter(Boolean))].join(':');
+  const desktopEnv = screenRuntimeEnv(baseEnv);
   const env = {
     ...baseEnv,
+    ...desktopEnv,
     ...(isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
     HOME: homeDir,
     PATH: dedupedPath,
@@ -339,6 +342,10 @@ export function createExecDaemon({
 
       if (groupKey) {
         await supersedeGroup(groupKey);
+      }
+
+      if (isRoot() && screenEnabled(baseEnv.PUPPYONE_SANDBOX_FEATURES)) {
+        void ensureScreenRunning().catch(() => {});
       }
 
       let child;

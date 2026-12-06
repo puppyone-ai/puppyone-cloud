@@ -126,8 +126,16 @@ function main(argv) {
   if (cmd === 'type') {
     const text = rest.join(' ');
     if (!text) throw new Error('type requires non-empty text');
-    run('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text]);
-    console.log(JSON.stringify({ ok: true, action: 'type', length: text.length }));
+    // xdotool type drops non-ASCII (e.g. CJK) and multiline text under X11;
+    // route those cleanly through xclip clipboard + Ctrl+V.
+    if (/[^\x20-\x7e]/.test(text)) {
+      execFileSync('xclip', ['-selection', 'clipboard'], { env, input: text });
+      run('xdotool', ['key', '--clearmodifiers', 'ctrl+v']);
+      console.log(JSON.stringify({ ok: true, action: 'type', method: 'clipboard', length: text.length }));
+    } else {
+      run('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text]);
+      console.log(JSON.stringify({ ok: true, action: 'type', method: 'xdotool', length: text.length }));
+    }
     return;
   }
 
