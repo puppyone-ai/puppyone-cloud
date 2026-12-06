@@ -1,6 +1,14 @@
-/* Minimal X11 XShm capture + XTest input injection shim for PuppyOne desktop sandboxes.
- * Dynamically tracks Xvnc / XRandR root geometry changes with automatic SHM reallocation. */
+/* Minimal X11 XShm + XDamage event-driven capture & XTest input injection shim
+ * for PuppyOne Cloud Computer sandboxes.
+ *
+ * - Subscribes to XDamage (XDamageReportNonEmpty) + root StructureNotify so
+ *   `po_x11_wait_damage` wakes within <1ms on any X11 paint/resize and drops
+ *   idle CPU usage to ~0% when the desktop is static.
+ * - Dynamically tracks Xvnc / XRandR root geometry changes with automatic SHM
+ *   reallocation.
+ */
 
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +18,7 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/XTest.h>
+#include <X11/extensions/Xdamage.h>
 
 typedef struct {
     Display *dpy;
@@ -21,6 +30,10 @@ typedef struct {
     int width;
     int height;
     int shm_attached;
+    int use_damage;
+    int damage_event_base;
+    Damage damage;
+    int dirty;
 } PoX11Capture;
 
 static void po_x11_detach_shm(PoX11Capture *cap) {
@@ -98,6 +111,24 @@ static int po_x11_ensure_shm(PoX11Capture *cap, int w, int h) {
     return 1;
 }
 
+static int po_x11_drain_damage(PoX11Capture *cap) {
+    int saw = 0;
+    while (XPending(cap->dpy) > 0) {
+        XEvent ev;
+        XNextEvent(cap->dpy, &ev);
+        if (cap->use_damage && ev.type == cap->damage_event_base + XDamageNotify) {
+            saw = 1;
+        } else if (ev.type == ConfigureNotify) {
+            saw = 1;
+        }
+    }
+    if (saw && cap->use_damage && cap->damage) {
+        XDamageSubtract(cap->dpy, cap->damage, None, None);
+        XFlush(cap->dpy);
+    }
+    return saw;
+}
+
 PoX11Capture *po_x11_open(const char *display_name) {
     Display *dpy = XOpenDisplay(display_name && display_name[0] ? display_name : NULL);
     if (!dpy) {
@@ -113,7 +144,58 @@ PoX11Capture *po_x11_open(const char *display_name) {
     cap->root = RootWindow(dpy, cap->screen);
     cap->use_shm = XShmQueryExtension(dpy) ? 1 : 0;
     cap->shm_info.shmid = -1;
+    cap->dirty = 1;
+
+    int err_base = 0;
+    if (XDamageQueryExtension(dpy, &cap->damage_event_base, &err_base)) {
+        cap->damage = XDamageCreate(dpy, cap->root, XDamageReportNonEmpty);
+        if (cap->damage) {
+            cap->use_damage = 1;
+            XSelectInput(dpy, cap->root, StructureNotifyMask);
+            XFlush(dpy);
+        }
+    }
     return cap;
+}
+
+/* Blocks up to `timeout_ms` waiting for any XDamage paint or root resize.
+ * Returns:
+ *   1 -> damage or resize detected (or XDamage unavailable: caller should poll-grab)
+ *   0 -> timeout elapsed with zero screen mutations (idle)
+ */
+int po_x11_wait_damage(PoX11Capture *cap, int timeout_ms) {
+    if (!cap || !cap->dpy) return 0;
+    if (timeout_ms < 0) timeout_ms = 0;
+    if (!cap->use_damage) {
+        if (timeout_ms > 0) {
+            poll(NULL, 0, timeout_ms);
+        }
+        return 1;
+    }
+
+    if (po_x11_drain_damage(cap)) {
+        cap->dirty = 1;
+    }
+    if (cap->dirty) {
+        cap->dirty = 0;
+        return 1;
+    }
+
+    struct pollfd pfd;
+    pfd.fd = ConnectionNumber(cap->dpy);
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int rc = poll(&pfd, 1, timeout_ms);
+    if (rc > 0 && (pfd.revents & POLLIN)) {
+        if (po_x11_drain_damage(cap)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int po_x11_has_damage_ext(PoX11Capture *cap) {
+    return (cap && cap->use_damage) ? 1 : 0;
 }
 
 int po_x11_grab_bgra(
@@ -124,6 +206,12 @@ int po_x11_grab_bgra(
     int *out_height
 ) {
     if (!cap || !cap->dpy || !out_width || !out_height) return -1;
+
+    /* Clear any pending damage right before snapshot so mutations arriving
+     * during XShmGetImage trigger a fresh XDamageNotify for the next tick. */
+    if (cap->use_damage && cap->damage) {
+        po_x11_drain_damage(cap);
+    }
 
     XWindowAttributes attrs;
     if (!XGetWindowAttributes(cap->dpy, cap->root, &attrs)) {
@@ -180,6 +268,10 @@ void po_x11_close(PoX11Capture *cap) {
     if (!cap) return;
     po_x11_detach_shm(cap);
     if (cap->dpy) {
+        if (cap->use_damage && cap->damage) {
+            XDamageDestroy(cap->dpy, cap->damage);
+            cap->damage = 0;
+        }
         XCloseDisplay(cap->dpy);
     }
     free(cap);
