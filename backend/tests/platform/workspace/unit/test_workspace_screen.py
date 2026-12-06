@@ -392,3 +392,39 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
     )
     assert fallback == [{"urls": ["stun:stun.cloudflare.com:3478"]}]
     clear_cloudflare_turn_cache()
+
+
+@pytest.mark.asyncio
+async def test_session_refreshes_stale_image_in_place_and_skips_when_busy(streaming_provider):
+    streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
+    stale_row = workspace(
+        binding={**DESKTOP, "artifact": "registry.fly.io/app@sha256:old"},
+        resource={"provider": "fly", "resource_id": "m-old"},
+    )
+    upgraded_row = {
+        **stale_row,
+        "binding": {**DESKTOP, "artifact": "registry.fly.io/app@sha256:new"},
+        "resource": {"provider": "fly", "resource_id": "m-new"},
+    }
+    service = service_for(stale_row)
+    service.lifecycle = SimpleNamespace(
+        apply_profile=AsyncMock(return_value=upgraded_row)
+    )
+    screen = WorkspaceScreen(service, ScreenTickets("secret"))
+    session = await screen.session("u1", "p1", client_country="CN")
+
+    service.lifecycle.apply_profile.assert_awaited_once_with(
+        stale_row, user="u1", refresh_artifact=True
+    )
+    assert session["transports"] == ["webrtc", "vnc"]
+
+    # If an Agent task is running (`workbench_busy`), skip refresh gracefully without failing screen.
+    busy_service = service_for(stale_row)
+    busy_service.lifecycle = SimpleNamespace(
+        apply_profile=AsyncMock(
+            side_effect=WorkspaceError(409, {"code": "workbench_busy"})
+        )
+    )
+    busy_screen = WorkspaceScreen(busy_service, ScreenTickets("secret"))
+    busy_session = await busy_screen.session("u1", "p1", client_country="CN")
+    assert busy_session["ticket"]

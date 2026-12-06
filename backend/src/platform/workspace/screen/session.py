@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 
 from src.config import settings
@@ -14,6 +15,17 @@ from .ice import resolve_ice_servers, resolve_region
 from .tickets import SIGNAL_SUBPROTOCOL, SUBPROTOCOL, TICKET_PREFIX, ScreenTickets
 from .vnc_bridge import bridge_vnc
 from .webrtc_signaling import bridge_signal
+
+logger = logging.getLogger(__name__)
+
+_SKIPPABLE_IMAGE_REFRESH_CODES = frozenset(
+    {
+        "workbench_busy",
+        "workbench_transition_in_progress",
+        "workbench_provider_upgrade_unsupported",
+        "workbench_desktop_image_unavailable",
+    }
+)
 
 
 def _runtime_provider(name: str | None):
@@ -99,6 +111,32 @@ class WorkspaceScreen:
             transports.append(base_transport)
         return transports
 
+    async def _maybe_refresh_stale_image(self, user: str, row: dict) -> dict:
+        """Upgrade an idle Cloud Computer pinned to an older sandbox image digest in
+        place (preserving `/data` volume) so legacy workspaces receive `puppyone-stream`
+        and WebRTC signaling automatically without manual recreation."""
+        lifecycle = getattr(self.service, "lifecycle", None)
+        if (
+            not settings.CLOUD_SCREEN_WEBRTC_ENABLED
+            or lifecycle is None
+            or not callable(getattr(lifecycle, "apply_profile", None))
+            or row.get("state") != "running"
+            or not row.get("resource")
+            or not (row.get("binding") or {}).get("artifact")
+        ):
+            return row
+        try:
+            return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
+        except WorkspaceError as exc:
+            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            if code in _SKIPPABLE_IMAGE_REFRESH_CODES:
+                logger.info(
+                    "screen_image_refresh_skipped",
+                    extra={"workbench_id": row.get("id"), "code": code},
+                )
+                return row
+            raise
+
     async def session(
         self,
         user: str,
@@ -110,6 +148,9 @@ class WorkspaceScreen:
         row, _, grant = await self._admitted(user, project)
         await self._require_desktop_entitled(user, grant)
         self._require_stream(row)
+        # Upgrade idle legacy workspaces pinned to pre-WebRTC image digests in place
+        # (preserving `/data` disk; safely skipped if an Agent run is active).
+        row = await self._maybe_refresh_stale_image(user, row)
         # The running image must declare the capability, not only the Profile.
         # Legacy pre-unified workspaces missing `screen_stream` self-heal once in
         # place while preserving their persistent workspace disk.
