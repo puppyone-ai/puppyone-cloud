@@ -346,3 +346,199 @@ async def test_personal_agent_control_refreshes_activity_and_maps_runtime_errors
         "agent-install", {"agent_id": "codex"}, timeout=360.0
     )
     fake_channel.close.assert_awaited_once()
+
+
+
+@pytest.mark.asyncio
+async def test_open_personal_agent_auto_refreshes_stale_sandbox_image_in_place():
+    old_vm = {
+        **_personal_row(user_id="user-alice", state="paused"),
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+    }
+    upgraded_vm = {
+        **old_vm,
+        "state": "running",
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+    }
+    host_vm = {"id": "wb-host", "state": "running", "open_requested": False}
+    repo = SimpleNamespace(
+        personal_agent=Mock(return_value=old_vm),
+        get=Mock(return_value=host_vm),
+    )
+    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
+    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {}}, object()))
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock(return_value=upgraded_vm))
+    svc.request_open = AsyncMock(return_value=upgraded_vm)
+
+    result = await svc.open_personal_agent("user-alice", "proj-1")
+
+    assert result["binding"]["artifact"] == "img@sha256:new"
+    assert result["state"] == "running"
+    svc.lifecycle.apply_profile.assert_awaited_once_with(
+        old_vm, user="user-alice", refresh_artifact=True
+    )
+    svc.request_open.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_control_self_heals_legacy_agent_host_version(monkeypatch):
+    old_vm = {
+        **_personal_row(user_id="user-alice", state="running"),
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+    }
+    upgraded_vm = {
+        **old_vm,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+    }
+    revision = {"project": "proj-1", "version": 8}
+    repo = SimpleNamespace(
+        personal_agent_get=Mock(return_value=old_vm),
+        activity=Mock(return_value=old_vm),
+    )
+    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
+    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": revision}, object()))
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock(return_value=upgraded_vm))
+
+    old_channel = SimpleNamespace(
+        connect=AsyncMock(),
+        control=AsyncMock(return_value={"workbench_lifecycle": 1, "agent_host": 1}),
+        close=AsyncMock(),
+    )
+    new_channel = SimpleNamespace(
+        connect=AsyncMock(),
+        control=AsyncMock(
+            side_effect=[
+                {"workbench_lifecycle": 1, "agent_host": 1, "agent_host_version": 2},
+                {"session_id": "sess-99", "auth_url": "https://auth.openai.com/oauth/authorize", "callback_port": 1455},
+            ]
+        ),
+        close=AsyncMock(),
+    )
+    seen_rows = []
+
+    def fake_channel_factory(row, purpose="lifecycle"):
+        seen_rows.append(row["binding"]["artifact"])
+        return old_channel if row["binding"]["artifact"] == "img@sha256:old" else new_channel
+
+    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", fake_channel_factory)
+
+    res = await svc.personal_agent_control("user-alice", "proj-1", "agent-auth-start", {"agent_id": "codex"})
+
+    assert res["session_id"] == "sess-99"
+    assert seen_rows == ["img@sha256:old", "img@sha256:new"]
+    svc.lifecycle.apply_profile.assert_awaited_once_with(
+        old_vm, user="user-alice", refresh_artifact=True
+    )
+    old_channel.close.assert_awaited_once()
+    new_channel.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(monkeypatch):
+    from src.platform.workspace.lifecycle import WorkbenchLifecycle
+
+    old_vm = {
+        **_personal_row(user_id="user-alice", state="running"),
+        "version": 3,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+    }
+    replaced_vm = {
+        **old_vm,
+        "version": 4,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+    }
+    mount_receipt = {"host_workbench_id": "wb-host", "protocol": "nfs_ganesha", "fstype": "nfs4"}
+    remounted_vm = {
+        **replaced_vm,
+        "version": 5,
+        "resource": {**replaced_vm["resource"], "host_export": mount_receipt},
+    }
+
+    fake_provider = SimpleNamespace(
+        name="fly",
+        preflight=AsyncMock(),
+        replace_compute=AsyncMock(),
+        aclose=AsyncMock(),
+    )
+    fake_host_runtime = SimpleNamespace(
+        replace_compute=AsyncMock(side_effect=lambda h: h.resource.update(resource_id="m-new")),
+        aclose=AsyncMock(),
+    )
+    repo = SimpleNamespace(
+        has_active_occupants=Mock(return_value=False),
+        update_binding_and_resource=Mock(side_effect=[replaced_vm, remounted_vm]),
+    )
+    svc = SimpleNamespace(
+        repository=repo,
+        channels=SimpleNamespace(invalidate=AsyncMock()),
+        check=AsyncMock(),
+        providers=Mock(return_value=fake_provider),
+        channel_factory=Mock(side_effect=lambda r: SimpleNamespace(resource=dict(r["resource"]), runtime=fake_host_runtime)),
+        transport=Mock(),
+        filesystem=Mock(),
+        billing=Mock(),
+    )
+    lc = WorkbenchLifecycle(svc)
+    lc._save_work = AsyncMock()
+    lc.ensure_host_running = AsyncMock(return_value={"id": "wb-host", "state": "running"})
+    lc.ensure_host_export_mounted = AsyncMock(return_value=mount_receipt)
+    lc.ready = AsyncMock()
+
+    monkeypatch.setattr(
+        "src.platform.workspace.lifecycle.new_binding",
+        lambda provider, row: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+    )
+
+    updated = await lc.apply_profile(old_vm, user="user-alice", refresh_artifact=True)
+
+    assert updated["resource"]["host_export"] == mount_receipt
+    lc._save_work.assert_not_awaited()
+    fake_host_runtime.replace_compute.assert_awaited_once()
+    lc.ensure_host_running.assert_awaited_once_with(replaced_vm)
+    lc.ensure_host_export_mounted.assert_awaited_once_with(
+        replaced_vm, host_row={"id": "wb-host", "state": "running"}
+    )
+    lc.ready.assert_awaited_once_with(remounted_vm)
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_control_never_replaces_vm_mid_auth_callback(monkeypatch):
+    old_vm = {
+        **_personal_row(user_id="user-alice", state="running"),
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+    }
+    repo = SimpleNamespace(
+        personal_agent_get=Mock(return_value=old_vm),
+        activity=Mock(return_value=old_vm),
+    )
+    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
+    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {"version": 1}}, object()))
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
+
+    fake_channel = SimpleNamespace(
+        connect=AsyncMock(),
+        control=AsyncMock(
+            side_effect=[
+                {"workbench_lifecycle": 1, "agent_host": 1},
+                {"status": "logged_in", "agent_id": "codex", "auth_state": "logged_in"},
+            ]
+        ),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", lambda row, purpose="lifecycle": fake_channel)
+
+    res = await svc.personal_agent_control(
+        "user-alice",
+        "proj-1",
+        "agent-auth-callback",
+        {"agent_id": "codex", "session_id": "sess-1", "callback_url": "http://127.0.0.1:1455/auth/callback?code=a"},
+    )
+    assert res["auth_state"] == "logged_in"
+    svc.lifecycle.apply_profile.assert_not_awaited()

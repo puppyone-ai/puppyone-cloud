@@ -397,11 +397,21 @@ async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_A
   }
 }
 
+async function waitPidExitBestEffort(pid, timeoutMs = 500) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && isPidAlive(pid)) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
 async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SESSION_DIR) {
+  const killedPids = new Set();
   for (const [id, entry] of pendingAuthSessions.entries()) {
     if (entry.agentId === agentId) {
       try { entry.child?.kill('SIGTERM'); } catch {}
       killPidBestEffort(entry.pid);
+      if (Number.isInteger(entry.pid) && entry.pid > 0) killedPids.add(entry.pid);
       pendingAuthSessions.delete(id);
       await cleanupSessionFiles(sessionDir, id);
     }
@@ -410,6 +420,7 @@ async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SES
   try {
     names = await readdir(sessionDir);
   } catch {
+    for (const pid of killedPids) await waitPidExitBestEffort(pid);
     return;
   }
   for (const name of names) {
@@ -421,11 +432,15 @@ async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SES
       const entry = JSON.parse(raw);
       if (entry?.agentId === agentId) {
         killPidBestEffort(entry.pid);
+        if (Number.isInteger(entry.pid) && entry.pid > 0) killedPids.add(entry.pid);
         await cleanupSessionFiles(sessionDir, id);
       }
     } catch {
       await cleanupSessionFiles(sessionDir, id);
     }
+  }
+  for (const pid of killedPids) {
+    await waitPidExitBestEffort(pid);
   }
 }
 
@@ -662,10 +677,24 @@ export async function completeAgentAuth(
         throw new Error('callback_url is required for loopback OAuth completion');
       }
       const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
-      const response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
-      if (response.status >= 400) {
+      let response;
+      try {
+        response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
+      } catch (err) {
         stopSession();
-        throw new Error(`Local CLI OAuth callback rejected with HTTP ${response.status}`);
+        throw new Error(`Local CLI OAuth callback request failed: ${err?.message || err}`);
+      }
+      if (response.status >= 400) {
+        let snippet = '';
+        if (typeof response.text === 'function') {
+          try {
+            snippet = String(await response.text() || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+          } catch {}
+        }
+        stopSession();
+        throw new Error(
+          `Local CLI OAuth callback rejected with HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
+        );
       }
     } else {
       if (!code || typeof code !== 'string' || /[\r\n]/.test(code)) {

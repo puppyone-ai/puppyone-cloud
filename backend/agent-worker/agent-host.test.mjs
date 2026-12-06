@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -393,4 +394,62 @@ console.log(JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type:
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+
+test('completeAgentAuth includes response body snippet on HTTP >= 400 and wraps fetch errors', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'agent-host-err-'));
+  const binDir = path.join(tmp, 'bin');
+  await mkdir(binDir, { recursive: true });
+  const fakeCodex = path.join(binDir, 'codex');
+  await writeFile(fakeCodex, '#!/bin/sh\necho "codex 1.0.0"\n', { mode: 0o755 });
+  const env = { HOME: tmp, PATH: `${binDir}:${process.env.PATH}` };
+
+  const makeChild = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.exitCode = null;
+    child.kill = () => { child.exitCode = 1; child.emit('exit', 1); };
+    return child;
+  };
+
+  // Case 1: CLI loopback server returns 400 with "State mismatch" body.
+  const started1 = await startAgentAuth('codex', {
+    env,
+    spawnImpl: () => {
+      const child = makeChild();
+      setTimeout(() => {
+        child.stdout.emit('data', 'https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=s1\n');
+      }, 10);
+      return child;
+    },
+  });
+  await assert.rejects(
+    completeAgentAuth(
+      { session_id: started1.session_id, callback_url: 'http://127.0.0.1:1455/auth/callback?code=a&state=wrong' },
+      { fetchImpl: async () => ({ status: 400, text: async () => 'State mismatch' }) },
+    ),
+    /HTTP 400: State mismatch/,
+  );
+
+  // Case 2: Loopback fetch throws ECONNREFUSED.
+  const started2 = await startAgentAuth('codex', {
+    env,
+    spawnImpl: () => {
+      const child = makeChild();
+      setTimeout(() => {
+        child.stdout.emit('data', 'https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=s2\n');
+      }, 10);
+      return child;
+    },
+  });
+  await assert.rejects(
+    completeAgentAuth(
+      { session_id: started2.session_id, callback_url: 'http://127.0.0.1:1455/auth/callback?code=a&state=s2' },
+      { fetchImpl: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:1455'); } },
+    ),
+    /Local CLI OAuth callback request failed: connect ECONNREFUSED/,
+  );
 });

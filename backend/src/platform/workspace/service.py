@@ -518,6 +518,37 @@ class WorkbenchService(WorkbenchAdmission):
             raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
         return row
 
+    REQUIRED_PERSONAL_AGENT_HOST_VERSION = 2
+
+    async def _maybe_refresh_personal_agent_image(self, user: str, row: dict) -> dict:
+        """Upgrade an idle/stale Personal Agent VM sandbox image in place while
+        preserving its persistent `/data` (`/home/node`) volume."""
+        lifecycle = getattr(self, "lifecycle", None)
+        if (
+            lifecycle is None
+            or not callable(getattr(lifecycle, "apply_profile", None))
+            or row.get("state") not in {"running", "paused"}
+            or not row.get("resource")
+            or not row.get("binding")
+        ):
+            return row
+        try:
+            return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
+        except WorkspaceError as exc:
+            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            if code in {
+                "workbench_busy",
+                "workbench_transition_in_progress",
+                "workbench_provider_upgrade_unsupported",
+                "workbench_desktop_image_unavailable",
+            }:
+                logger.info(
+                    "personal_agent_image_refresh_skipped",
+                    extra={"workbench_id": row.get("id"), "code": code},
+                )
+                return row
+            raise
+
     async def open_personal_agent(self, user: str, project: str):
         """Lazily create and wake the caller's own Personal BYO Agent VM on Tier 2."""
         await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
@@ -529,6 +560,8 @@ class WorkbenchService(WorkbenchAdmission):
             host_row = await run_blocking(self.repository.get, host_id)
             if host_row and host_row.get("state") != "running" and not host_row.get("open_requested"):
                 await self.request_open(user, project, host_row)
+        if row.get("state") in {"running", "paused"} and row.get("resource"):
+            row = await self._maybe_refresh_personal_agent_image(user, row)
         if row.get("state") != "running":
             row = await self.request_open(user, project, row)
         return row
@@ -594,6 +627,23 @@ class WorkbenchService(WorkbenchAdmission):
             async with asyncio.timeout(timeout_seconds):
                 await channel.connect()
                 cap = await channel.control("capabilities")
+                needs_upgrade = cap.get("agent_host") != 1 or (
+                    action not in {"agent-stop", "agent-auth-callback"}
+                    and int(cap.get("agent_host_version") or 1)
+                    < self.REQUIRED_PERSONAL_AGENT_HOST_VERSION
+                )
+                if needs_upgrade:
+                    prev_artifact = (row.get("binding") or {}).get("artifact")
+                    prev_image = (row.get("resource") or {}).get("image_id")
+                    upgraded = await self._maybe_refresh_personal_agent_image(user, row)
+                    new_artifact = (upgraded.get("binding") or {}).get("artifact")
+                    new_image = (upgraded.get("resource") or {}).get("image_id")
+                    if upgraded is not row and (new_artifact != prev_artifact or new_image != prev_image):
+                        row = upgraded
+                        await channel.close()
+                        channel = WorkbenchChannel(row, purpose="lifecycle")
+                        await channel.connect()
+                        cap = await channel.control("capabilities")
                 if cap.get("agent_host") != 1:
                     raise WorkspaceError(503, {"code": "personal_agent_host_unsupported"})
                 try:

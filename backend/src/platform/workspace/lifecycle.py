@@ -801,7 +801,7 @@ class WorkbenchLifecycle:
         finally:
             await target_provider.aclose()
 
-        if row["state"] == "running":
+        if row["state"] == "running" and not _is_fly_host_export(row):
             with suppress(Exception):
                 await self._save_work(row, on_pause=False)
         await self.channels.invalidate(row["id"])
@@ -829,6 +829,16 @@ class WorkbenchLifecycle:
             await host.runtime.aclose()
 
         if updated.get("state") == "running":
+            if _is_fly_host_export(updated):
+                host_row = await self.ensure_host_running(updated)
+                mount_receipt = await self.ensure_host_export_mounted(updated, host_row=host_row)
+                remounted_resource = {**(updated.get("resource") or {}), "host_export": mount_receipt}
+                updated = await run_blocking(
+                    self.repository.update_binding_and_resource,
+                    updated,
+                    target_binding,
+                    remounted_resource,
+                )
             await self.ready(updated)
         elif updated.get("state") == "paused":
             updated = await self.service.request_open(
