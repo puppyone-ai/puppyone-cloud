@@ -698,122 +698,18 @@ class WorkbenchLifecycle:
         return await run_blocking(self.repository.ready, row, host.resource)
 
     async def _resume_or_upgrade(self, row, host):
-        """Resume a paused workbench inside the lifecycle worker, upgrading its
-        compute in place if the deployed image digest or profile has changed.
+        """Resume an existing paused workbench without deleting or forcibly
+        upgrading healthy machines when the global sandbox image digest changes.
 
-        Running compute replacement here (instead of inside the public API
-        process) preserves least-privilege separation: only the lifecycle worker
-        needs provider create/delete permissions, and the exclusive `begin_open`
-        lease prevents concurrent upgrade races.
+        Existing machines stay pinned to their working image until the user
+        explicitly requests a profile/settings change (`apply_profile`) or
+        creates a new workspace. Only a confirmed lost machine (`WorkerLost`)
+        recreates compute on the surviving persistent disk.
         """
-        update_binding = getattr(self.repository, "update_binding_and_resource", None)
-        current_binding = row.get("binding") or {}
-        target_binding = None
-        if (
-            callable(update_binding)
-            and callable(getattr(host.runtime, "replace_compute", None))
-            and current_binding.get("provider") == host.runtime.name
-        ):
-            try:
-                target_binding = new_binding(host.runtime, row)
-            except ValueError:
-                target_binding = None
-
-        needs_upgrade = (
-            target_binding is not None
-            and target_binding.get("provider") == current_binding.get("provider")
-            and (
-                binding_profile(current_binding).id != target_binding["profile"]
-                or current_binding.get("artifact") != target_binding["artifact"]
-            )
-        )
-        if not needs_upgrade:
-            try:
-                await host.runtime.resume(host)
-            except WorkerLost:
-                row = await self._recreate(row, host)
-            return row
-
-        upgrade_started = time.monotonic()
-        await self.channels.invalidate(row["id"])
-        upgraded_resource = {
-            **host.resource,
-            "image_id": target_binding["artifact"],
-        }
-        upgraded_resource.pop("template", None)
-        upgraded_row = {
-            **row,
-            "binding": target_binding,
-            "resource": upgraded_resource,
-        }
-        upgraded_host = self.channel_factory(upgraded_row)
         try:
-            try:
-                with workspace_stage("opening.upgrade_compute"):
-                    await upgraded_host.runtime.replace_compute(upgraded_host)
-            except WorkspaceUnavailable as exc:
-                # Non-destructive pre-flight rejections (e.g. suspended Fly app or
-                # read-only provider token) happen before deleting compute; fall
-                # back cleanly to resuming the existing machine.
-                if exc.code in {
-                    "workbench_provider_app_suspended",
-                    "workbench_provider_authentication",
-                }:
-                    logger.warning(
-                        "workbench_resume_upgrade_skipped",
-                        extra={
-                            "workbench_open": {
-                                "stage": "resume_upgrade",
-                                "project_id": row.get("project_id"),
-                                "workbench_id": row["id"],
-                                "code": exc.code,
-                            }
-                        },
-                    )
-                    try:
-                        await host.runtime.resume(host)
-                    except WorkerLost:
-                        row = await self._recreate(row, host)
-                    return row
-                raise
-            row = await run_blocking(
-                update_binding,
-                row,
-                target_binding,
-                upgraded_host.resource,
-            )
-            host.resource = dict(upgraded_host.resource)
-            host.artifact = upgraded_host.artifact
-            host.image = upgraded_host.image
-            if hasattr(upgraded_host, "machine_guest"):
-                host.machine_guest = upgraded_host.machine_guest
-            if hasattr(upgraded_host, "sandbox_features"):
-                host.sandbox_features = upgraded_host.sandbox_features
-            if hasattr(upgraded_host, "workspace_mount_env"):
-                host.workspace_mount_env = dict(upgraded_host.workspace_mount_env)
-            if hasattr(host, "admitted_row"):
-                import json
-
-                host.admitted_row = json.loads(json.dumps(row))
-            host.connection = None
-            host.attached = True
-        finally:
-            aclose = getattr(upgraded_host.runtime, "aclose", None)
-            if callable(aclose):
-                await aclose()
-        logger.info(
-            "workbench_resume_upgraded",
-            extra={
-                "workbench_open": {
-                    "stage": "resume_upgrade",
-                    "project_id": row.get("project_id"),
-                    "workbench_id": row["id"],
-                    "from_profile": binding_profile(current_binding).id,
-                    "to_profile": target_binding["profile"],
-                    "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
-                }
-            },
-        )
+            await host.runtime.resume(host)
+        except WorkerLost:
+            row = await self._recreate(row, host)
         return row
 
     async def _recreate(self, row, host):

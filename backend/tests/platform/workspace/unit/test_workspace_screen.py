@@ -159,23 +159,21 @@ async def test_session_requires_paid_desktop_entitlement():
 
 
 @pytest.mark.asyncio
-async def test_session_self_heals_legacy_workspace_missing_screen_capability():
+async def test_session_never_replaces_legacy_workspace_missing_screen_capability():
     row = workspace(binding={"provider": "fly", "profile": "base", "artifact": "old"})
-    upgraded = workspace(binding={"provider": "fly", "profile": "base", "artifact": "new"})
     svc = service_for(row)
     svc.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
     svc.connection = AsyncMock(
-        side_effect=[
-            WorkspaceError(409, {"code": "workspace_capability_missing"}),
-            "connection",
-        ]
+        side_effect=WorkspaceError(409, {"code": "workspace_capability_missing"})
     )
-    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock(return_value=upgraded))
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
     screen = WorkspaceScreen(svc, ScreenTickets("secret"))
-    issued = await screen.session("u1", "p1")
-    assert issued["transport"] == "vnc"
-    svc.lifecycle.apply_profile.assert_awaited_once_with(row, user="u1", refresh_artifact=True)
-    assert svc.connection.await_count == 2
+    with pytest.raises(WorkspaceError) as exc:
+        await screen.session("u1", "p1")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "workspace_capability_missing"
+    svc.lifecycle.apply_profile.assert_not_awaited()
+    assert svc.connection.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -415,8 +413,7 @@ async def test_screen_session_never_replaces_running_compute_synchronously(strea
 
 
 @pytest.mark.asyncio
-async def test_resume_or_upgrade_falls_back_to_resume_on_suspended_fly_app(monkeypatch):
-    from src.platform.sandbox.errors import WorkspaceUnavailable
+async def test_resume_never_replaces_existing_machine_on_image_rollout(monkeypatch):
     from src.platform.workspace import lifecycle as lifecycle_mod
     from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
@@ -441,20 +438,13 @@ async def test_resume_or_upgrade_falls_back_to_resume_on_suspended_fly_app(monke
         replace_compute=AsyncMock(),
         resume=AsyncMock(),
     )
-    upgraded_runtime = SimpleNamespace(
-        name="fly",
-        replace_compute=AsyncMock(
-            side_effect=WorkspaceUnavailable("workbench_provider_app_suspended", retryable=False)
-        ),
-        aclose=AsyncMock(),
-    )
     host = SimpleNamespace(runtime=existing_runtime, resource=dict(row["resource"]))
     svc = SimpleNamespace(
         repository=SimpleNamespace(update_binding_and_resource=Mock()),
         transport=Mock(),
         filesystem=Mock(),
         billing=Mock(),
-        channel_factory=lambda r: SimpleNamespace(resource=dict(r["resource"]), runtime=upgraded_runtime),
+        channel_factory=Mock(),
         providers=Mock(),
         channels=SimpleNamespace(invalidate=AsyncMock()),
         check=AsyncMock(),
@@ -463,6 +453,7 @@ async def test_resume_or_upgrade_falls_back_to_resume_on_suspended_fly_app(monke
     result = await lc._resume_or_upgrade(row, host)
 
     assert result == row
-    upgraded_runtime.replace_compute.assert_awaited_once()
     existing_runtime.resume.assert_awaited_once_with(host)
+    existing_runtime.replace_compute.assert_not_awaited()
+    svc.channel_factory.assert_not_called()
     svc.repository.update_binding_and_resource.assert_not_called()

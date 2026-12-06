@@ -300,18 +300,6 @@ class PersonalAgentExecBridge:
             await run_blocking(activity_fn, row, revision, write=False, user=user)
         cap = await self._probe_thin_executor(row, stage="exec_probe")
         if cap.get("thin_executor") != 1:
-            refresher = getattr(self.service, "_maybe_refresh_personal_agent_image", None)
-            if callable(refresher):
-                prev_artifact = (row.get("binding") or {}).get("artifact")
-                prev_image = (row.get("resource") or {}).get("image_id")
-                upgraded = await refresher(user, row)
-                if upgraded is not row and (
-                    (upgraded.get("binding") or {}).get("artifact") != prev_artifact
-                    or (upgraded.get("resource") or {}).get("image_id") != prev_image
-                ):
-                    row = upgraded
-                    cap = await self._probe_thin_executor(row, stage="exec_upgrade_probe")
-        if cap.get("thin_executor") != 1:
             raise WorkspaceError(
                 503,
                 {

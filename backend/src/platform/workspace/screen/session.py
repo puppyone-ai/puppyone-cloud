@@ -113,25 +113,9 @@ class WorkspaceScreen:
         row, _, grant = await self._admitted(user, project)
         await self._require_desktop_entitled(user, grant)
         self._require_stream(row)
-        # Never perform unleased destructive compute replacement synchronously
-        # inside `POST /screen/session`: stale paused VMs upgrade safely under
-        # the exclusive `begin_open` lease inside `agent-worker` (`_resume_or_upgrade`).
-        # The running image must declare `screen_stream`; legacy images missing
-        # it self-heal once via `apply_profile` (persisted via SECURITY DEFINER RPC).
-        try:
-            await self.service.connection(row, capabilities={"screen_stream"})
-        except WorkspaceError as exc:
-            detail = exc.detail if isinstance(exc.detail, dict) else {}
-            lifecycle = getattr(self.service, "lifecycle", None)
-            if (
-                detail.get("code") == "workspace_capability_missing"
-                and lifecycle is not None
-                and callable(getattr(lifecycle, "apply_profile", None))
-            ):
-                row = await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
-                await self.service.connection(row, capabilities={"screen_stream"})
-            else:
-                raise
+        # Opening Cloud Screen is strictly non-destructive: never delete or
+        # forcibly upgrade an existing working VM in place.
+        await self.service.connection(row, capabilities={"screen_stream"})
         ticket, expires = self.tickets.issue(row, user=user)
         transports = self._available_transports(row)
         region = resolve_region(

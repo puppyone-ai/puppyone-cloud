@@ -379,10 +379,9 @@ async def test_open_personal_agent_delegates_paused_upgrade_to_lifecycle_worker(
 
 
 @pytest.mark.asyncio
-async def test_open_personal_agent_running_refresh_fails_open_on_readonly_api_token():
-    """A running Personal Agent VM whose opportunistic refresh hits 403
-    (`workbench_provider_authentication`) from a least-privilege API Fly token
-    must fail open (returning the healthy running VM) and cool down retries."""
+async def test_open_personal_agent_never_replaces_running_vm():
+    """Opening an already-running Personal Agent VM must never delete or
+    forcibly upgrade it in place even when the global image digest has changed."""
     running_vm = {
         **_personal_row(user_id="user-alice", state="running"),
         "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
@@ -395,41 +394,24 @@ async def test_open_personal_agent_running_refresh_fails_open_on_readonly_api_to
     )
     svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
     svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {}}, object()))
-    svc.lifecycle = SimpleNamespace(
-        apply_profile=AsyncMock(
-            side_effect=WorkspaceError(
-                503,
-                {
-                    "code": "workbench_provider_authentication",
-                    "stage": "replace_compute",
-                    "retryable": False,
-                },
-            )
-        )
-    )
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
     svc.request_open = AsyncMock()
 
     first = await svc.open_personal_agent("user-alice", "proj-1")
     second = await svc.open_personal_agent("user-alice", "proj-1")
 
-    assert first["state"] == "running"
-    assert second["state"] == "running"
-    # Second call respects the per-(workbench, artifact) cooldown.
-    assert svc.lifecycle.apply_profile.await_count == 1
+    assert first is running_vm
+    assert second is running_vm
+    svc.lifecycle.apply_profile.assert_not_awaited()
     svc.request_open.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_personal_agent_control_self_heals_legacy_agent_host_version(monkeypatch):
+async def test_personal_agent_control_never_replaces_existing_running_vm(monkeypatch):
     old_vm = {
         **_personal_row(user_id="user-alice", state="running"),
         "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
         "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
-    }
-    upgraded_vm = {
-        **old_vm,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
-        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
     }
     revision = {"project": "proj-1", "version": 8}
     repo = SimpleNamespace(
@@ -438,40 +420,25 @@ async def test_personal_agent_control_self_heals_legacy_agent_host_version(monke
     )
     svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
     svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": revision}, object()))
-    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock(return_value=upgraded_vm))
+    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
 
     old_channel = SimpleNamespace(
         connect=AsyncMock(),
-        control=AsyncMock(return_value={"workbench_lifecycle": 1, "agent_host": 1}),
-        close=AsyncMock(),
-    )
-    new_channel = SimpleNamespace(
-        connect=AsyncMock(),
         control=AsyncMock(
             side_effect=[
-                {"workbench_lifecycle": 1, "agent_host": 1, "agent_host_version": 2},
+                {"workbench_lifecycle": 1, "agent_host": 1},
                 {"session_id": "sess-99", "auth_url": "https://auth.openai.com/oauth/authorize", "callback_port": 1455},
             ]
         ),
         close=AsyncMock(),
     )
-    seen_rows = []
-
-    def fake_channel_factory(row, purpose="lifecycle"):
-        seen_rows.append(row["binding"]["artifact"])
-        return old_channel if row["binding"]["artifact"] == "img@sha256:old" else new_channel
-
-    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", fake_channel_factory)
+    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", lambda row, purpose="lifecycle": old_channel)
 
     res = await svc.personal_agent_control("user-alice", "proj-1", "agent-auth-start", {"agent_id": "codex"})
 
     assert res["session_id"] == "sess-99"
-    assert seen_rows == ["img@sha256:old", "img@sha256:new"]
-    svc.lifecycle.apply_profile.assert_awaited_once_with(
-        old_vm, user="user-alice", refresh_artifact=True
-    )
+    svc.lifecycle.apply_profile.assert_not_awaited()
     old_channel.close.assert_awaited_once()
-    new_channel.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -832,7 +799,7 @@ async def test_apply_profile_preserves_workspace_unavailable_code_and_retryable(
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_resume_upgrades_stale_image_in_place_inside_worker(monkeypatch):
+async def test_lifecycle_resume_never_replaces_existing_personal_agent_vm(monkeypatch):
     from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
     old_vm = {
@@ -846,14 +813,6 @@ async def test_lifecycle_resume_upgrades_stale_image_in_place_inside_worker(monk
         lambda _p, _r: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
     )
 
-    def _update_binding(row, binding, resource):
-        return {**row, "binding": binding, "resource": dict(resource), "version": row["version"] + 1}
-
-    upgraded_runtime = SimpleNamespace(
-        name="fly",
-        replace_compute=AsyncMock(side_effect=lambda h: h.resource.update(resource_id="m-new", image_id="img@sha256:new")),
-        aclose=AsyncMock(),
-    )
     existing_runtime = SimpleNamespace(name="fly", replace_compute=AsyncMock(), resume=AsyncMock())
     host = SimpleNamespace(
         runtime=existing_runtime,
@@ -864,33 +823,26 @@ async def test_lifecycle_resume_upgrades_stale_image_in_place_inside_worker(monk
         attached=False,
     )
     svc = SimpleNamespace(
-        repository=SimpleNamespace(update_binding_and_resource=Mock(side_effect=_update_binding)),
+        repository=SimpleNamespace(update_binding_and_resource=Mock()),
         transport=Mock(),
         filesystem=Mock(),
         billing=Mock(),
-        channel_factory=lambda row: SimpleNamespace(
-            resource=dict(row["resource"]),
-            artifact=row["binding"]["artifact"],
-            image=row["binding"]["artifact"],
-            runtime=upgraded_runtime,
-        ),
+        channel_factory=Mock(),
         providers=Mock(),
         channels=SimpleNamespace(invalidate=AsyncMock()),
         check=AsyncMock(),
         context=Mock(),
     )
     lc = WorkbenchLifecycle(svc)
-    updated = await lc._resume_or_upgrade(old_vm, host)
+    resumed = await lc._resume_or_upgrade(old_vm, host)
 
-    upgraded_runtime.replace_compute.assert_awaited_once()
-    existing_runtime.resume.assert_not_awaited()
-    assert updated["version"] == 18
-    assert updated["binding"]["artifact"] == "img@sha256:new"
-    assert updated["resource"]["resource_id"] == "m-new"
-    assert host.resource["resource_id"] == "m-new"
-    assert host.artifact == "img@sha256:new"
-    assert host.connection is None
-    assert host.attached is True
+    assert resumed is old_vm
+    existing_runtime.resume.assert_awaited_once_with(host)
+    existing_runtime.replace_compute.assert_not_awaited()
+    svc.channel_factory.assert_not_called()
+    svc.repository.update_binding_and_resource.assert_not_called()
+    assert host.resource["resource_id"] == "m-old"
+    assert host.artifact == "img@sha256:old"
 
 
 @pytest.mark.asyncio
