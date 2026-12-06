@@ -7,6 +7,7 @@ import { ROOT, exists } from './git.mjs';
 import { gitRelay } from './git-relay.mjs';
 import { requireWorkspace } from './workbench-state.mjs';
 import { STATE, taskBinding, initializeTask, signalTask, withWorkbenchGitLock, withTaskControlLock, workbenchGit } from './workbench-task.mjs';
+import { screenRuntimeEnv } from './screen/supervisor.mjs';
 const task = taskBinding(process.argv.slice(2));
 const home = await initializeTask(task);
 const control = channel();
@@ -63,10 +64,12 @@ function start(value) {
       PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, NODE_ENV: 'production',
       PUPPYONE_AGENT_DIR: `${home}/pi`,
       GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
+      ...screenRuntimeEnv(process.env),
     };
     if (value?.desktop_enabled === true) {
       workerEnv.DISPLAY = ':1';
       workerEnv.PUPPYONE_DESKTOP_ENABLED = '1';
+      workerEnv.PUPPYONE_DESKTOP = '1';
     }
     worker = spawn('setpriv', ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all',
       'node', '/opt/puppyone-agent/worker.mjs'], {

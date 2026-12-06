@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+/**
+ * Lightweight X11 computer-use helper for PuppyOne Cloud Computer desktops.
+ * Wraps `scrot`, `xdotool`, `xrandr`, and `puppyone-chromium` on DISPLAY=:1
+ * so any Agent CLI (Claude Code, Codex, OpenCode, Pi) can observe and drive
+ * the live GUI cleanly without shell-quoting pitfalls or foreground hangs.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+
+const DISPLAY = process.env.DISPLAY || ':1';
+const BROWSER = process.env.PUPPYONE_BROWSER || '/usr/local/bin/puppyone-chromium';
+const env = { ...process.env, DISPLAY };
+
+function usage() {
+  console.log(`Usage: puppyone-desktop <command> [args]
+
+Commands:
+  status                              Print display, geometry, and active window
+  screenshot [path]                   Capture PNG (default: /tmp/puppyone-screen.png)
+  click <x> <y> [--button 1|2|3] [--double]
+  move <x> <y>
+  drag <x1> <y1> <x2> <y2> [--button 1]
+  type <text...>                      Type literal text
+  key <combo...>                      Press key combo(s), e.g. Return, ctrl+l
+  scroll <x> <y> <up|down> [steps]    Scroll wheel at (x, y)
+  open <url>                          Open URL in Chromium (detached)`);
+}
+
+function run(cmd, args) {
+  return execFileSync(cmd, args, { env, encoding: 'utf8' }).trim();
+}
+
+function parseIntArg(raw, name) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 8192) {
+    throw new Error(`Invalid ${name}: ${raw}`);
+  }
+  return String(n);
+}
+
+function readPngDims(filePath) {
+  try {
+    const buf = readFileSync(filePath);
+    if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+  } catch {}
+  return { width: null, height: null };
+}
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+    usage();
+    return;
+  }
+
+  if (cmd === 'status') {
+    const [w, h] = run('xdotool', ['getdisplaygeometry']).split(/\s+/).map(Number);
+    let activeWindow = null;
+    try {
+      activeWindow = run('xdotool', ['getactivewindow', 'getwindowname']) || null;
+    } catch {}
+    console.log(JSON.stringify({ display: DISPLAY, width: w || null, height: h || null, active_window: activeWindow }));
+    return;
+  }
+
+  if (cmd === 'screenshot') {
+    const outPath = rest[0] || '/tmp/puppyone-screen.png';
+    run('scrot', ['-o', outPath]);
+    const dims = readPngDims(outPath);
+    console.log(JSON.stringify({ display: DISPLAY, path: outPath, ...dims }));
+    return;
+  }
+
+  if (cmd === 'move') {
+    const x = parseIntArg(rest[0], 'x');
+    const y = parseIntArg(rest[1], 'y');
+    run('xdotool', ['mousemove', '--sync', x, y]);
+    console.log(JSON.stringify({ ok: true, action: 'move', x: Number(x), y: Number(y) }));
+    return;
+  }
+
+  if (cmd === 'click') {
+    const x = parseIntArg(rest[0], 'x');
+    const y = parseIntArg(rest[1], 'y');
+    let button = '1';
+    let repeat = 1;
+    for (let i = 2; i < rest.length; i++) {
+      if (rest[i] === '--button' && rest[i + 1]) {
+        button = parseIntArg(rest[++i], 'button');
+      } else if (rest[i] === '--double') {
+        repeat = 2;
+      } else if (rest[i] === '--right') {
+        button = '3';
+      }
+    }
+    const args = ['mousemove', '--sync', x, y, 'click'];
+    if (repeat > 1) args.push('--repeat', String(repeat), '--delay', '80');
+    args.push(button);
+    run('xdotool', args);
+    console.log(JSON.stringify({ ok: true, action: 'click', x: Number(x), y: Number(y), button: Number(button), repeat }));
+    return;
+  }
+
+  if (cmd === 'drag') {
+    const x1 = parseIntArg(rest[0], 'x1');
+    const y1 = parseIntArg(rest[1], 'y1');
+    const x2 = parseIntArg(rest[2], 'x2');
+    const y2 = parseIntArg(rest[3], 'y2');
+    let button = '1';
+    for (let i = 4; i < rest.length; i++) {
+      if (rest[i] === '--button' && rest[i + 1]) button = parseIntArg(rest[++i], 'button');
+    }
+    run('xdotool', [
+      'mousemove', '--sync', x1, y1,
+      'mousedown', button,
+      'mousemove', '--sync', x2, y2,
+      'mouseup', button,
+    ]);
+    console.log(JSON.stringify({ ok: true, action: 'drag', from: [Number(x1), Number(y1)], to: [Number(x2), Number(y2)] }));
+    return;
+  }
+
+  if (cmd === 'type') {
+    const text = rest.join(' ');
+    if (!text) throw new Error('type requires non-empty text');
+    run('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text]);
+    console.log(JSON.stringify({ ok: true, action: 'type', length: text.length }));
+    return;
+  }
+
+  if (cmd === 'key') {
+    if (rest.length === 0) throw new Error('key requires at least one keysym/combo');
+    run('xdotool', ['key', '--clearmodifiers', ...rest]);
+    console.log(JSON.stringify({ ok: true, action: 'key', keys: rest }));
+    return;
+  }
+
+  if (cmd === 'scroll') {
+    const x = parseIntArg(rest[0], 'x');
+    const y = parseIntArg(rest[1], 'y');
+    const dir = rest[2];
+    if (dir !== 'up' && dir !== 'down') throw new Error(`scroll direction must be up|down, got: ${dir}`);
+    const steps = rest[3] ? parseIntArg(rest[3], 'steps') : '3';
+    const button = dir === 'up' ? '4' : '5';
+    run('xdotool', ['mousemove', '--sync', x, y, 'click', '--repeat', steps, '--delay', '40', button]);
+    console.log(JSON.stringify({ ok: true, action: 'scroll', x: Number(x), y: Number(y), dir, steps: Number(steps) }));
+    return;
+  }
+
+  if (cmd === 'open') {
+    const targetUrl = rest[0];
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      throw new Error('open requires an http:// or https:// URL');
+    }
+    const child = spawn(BROWSER, [targetUrl], {
+      env,
+      stdio: 'ignore',
+      detached: true,
+    });
+    child.unref();
+    console.log(JSON.stringify({ ok: true, action: 'open', url: targetUrl, pid: child.pid || null }));
+    return;
+  }
+
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (err) {
+  console.error(err.message || String(err));
+  process.exit(1);
+}

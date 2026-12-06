@@ -9,7 +9,15 @@ import {
   ensureScreenProfile,
   hasValidFailsafeSession,
 } from '../profile.mjs';
-import { screenAutostart, screenEnabled } from '../supervisor.mjs';
+import {
+  COMPUTER_USE_PROMPT,
+  DESKTOP_DISPLAY,
+  DESKTOP_GEOMETRY,
+  screenAutostart,
+  screenAvailable,
+  screenEnabled,
+  screenRuntimeEnv,
+} from '../supervisor.mjs';
 import { verifyScreenAssets } from '../verify.mjs';
 
 const BROKEN_V1_SESSION_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -160,7 +168,9 @@ test('boot entrypoints (fly-init.mjs, desktop-relay.mjs, screen/relay.mjs) pass 
   const checks = [
     ['fly-init.mjs', /from '\.\/screen\/supervisor\.mjs'/],
     ['desktop-relay.mjs', /import '\.\/screen\/relay\.mjs'/],
+    ['desktop-signal-relay.mjs', /import '\.\/screen\/signal-relay\.mjs'/],
     ['screen/relay.mjs', /from '\.\/supervisor\.mjs'/],
+    ['screen/signal-relay.mjs', /from '\.\/supervisor\.mjs'/],
   ];
   for (const [entry, expectedImport] of checks) {
     const entryPath = join(workerDir, entry);
@@ -177,6 +187,43 @@ test('Dockerfile keeps BYO Agent CLIs on-demand instead of pre-installing them i
   assert.doesNotMatch(dockerfile, /@openai\/codex/);
   assert.doesNotMatch(dockerfile, /\bopencode-ai\b/);
   assert.doesNotMatch(dockerfile, /fonts-noto-cjk/);
+});
+
+test('screenRuntimeEnv, computer-use SKILL seeding, puppyone-desktop, and signal-relay fallback work cleanly', async () => {
+  assert.equal(DESKTOP_DISPLAY, ':1');
+  assert.equal(DESKTOP_GEOMETRY, '1024x768');
+  assert.match(COMPUTER_USE_PROMPT, /DISPLAY=:1/);
+  assert.match(COMPUTER_USE_PROMPT, /puppyone-desktop/);
+
+  const absent = { vncSocket: '/nonexistent/vnc.sock', x11Socket: '/nonexistent/X1' };
+  assert.equal(screenAvailable({}, absent), false);
+  assert.deepEqual(screenRuntimeEnv({}, absent), {});
+  const active = screenRuntimeEnv({ PUPPYONE_SANDBOX_FEATURES: 'desktop,screen_stream' }, absent);
+  assert.equal(active.DISPLAY, ':1');
+  assert.equal(active.PUPPYONE_DESKTOP, '1');
+
+  const home = await mkdtemp(join(tmpdir(), 'puppyone-screen-skill-'));
+  try {
+    await ensureScreenProfile({ homeDir: home, owner: null });
+    for (const rel of [
+      '.agents/skills/computer-use/SKILL.md',
+      '.claude/skills/computer-use/SKILL.md',
+    ]) {
+      const text = await readFile(join(home, rel), 'utf8');
+      assert.match(text, /puppyone-desktop screenshot/);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+
+  const workerDir = join(DEFAULT_SCREEN_ASSETS, '../..');
+  const out = execFileSync(process.execPath, ['desktop-signal-relay.mjs'], {
+    cwd: workerDir,
+    encoding: 'utf8',
+  }).trim();
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.type, 'error');
+  assert.equal(parsed.code, 'streamer_unavailable');
 });
 
 

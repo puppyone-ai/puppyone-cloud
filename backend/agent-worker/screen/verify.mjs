@@ -81,8 +81,14 @@ export async function verifyScreenAssets({
 
   if (installed) {
     await verifySessionXml('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml');
-    const wrapperInfo = await stat('/usr/local/bin/puppyone-chromium');
-    assert.equal(wrapperInfo.mode & 0o111, 0o111, '/usr/local/bin/puppyone-chromium must be executable');
+    for (const binPath of [
+      '/usr/local/bin/puppyone-chromium',
+      '/usr/local/bin/puppyone-desktop',
+      '/usr/local/bin/puppyone-stream',
+    ]) {
+      const binInfo = await stat(binPath);
+      assert.equal(binInfo.mode & 0o111, 0o111, `${binPath} must be executable`);
+    }
     for (const rel of LAUNCHER_FILES) {
       const info = await stat(join(assetsDir, rel));
       assert.equal(info.mode & 0o111, 0o111, `${rel} must be executable (0755)`);

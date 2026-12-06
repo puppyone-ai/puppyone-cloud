@@ -99,6 +99,29 @@ async function writeProfileMarkers(markerDir, profile, owner, hadLegacyMarker) {
   }
 }
 
+async function ensureComputerUseSkills(homeDir, assetsDir, owner) {
+  const skillSrc = join(assetsDir, 'skills', 'computer-use', 'SKILL.md');
+  if (!(await exists(skillSrc))) return;
+  for (const rel of [
+    join('.agents', 'skills', 'computer-use', 'SKILL.md'),
+    join('.claude', 'skills', 'computer-use', 'SKILL.md'),
+  ]) {
+    const dest = join(homeDir, rel);
+    if (await exists(dest)) continue;
+    const dir = dirname(dest);
+    await mkdir(dir, { recursive: true });
+    await copyFile(skillSrc, dest);
+    if (owner) {
+      let cur = dir;
+      while (cur.startsWith(homeDir) && cur !== homeDir) {
+        await chown(cur, owner.uid, owner.gid);
+        cur = dirname(cur);
+      }
+      await chown(dest, owner.uid, owner.gid);
+    }
+  }
+}
+
 export async function ensureScreenProfile({
   homeDir = '/home/node',
   screenDir = DEFAULT_SCREEN_DIR,
@@ -117,6 +140,8 @@ export async function ensureScreenProfile({
   const panelConfig = join(configDir, PANEL_REL_PATH);
   const sessionConfig = join(configDir, SESSION_REL_PATH);
   const templateSessionConfig = join(assetsDir, SESSION_REL_PATH);
+
+  await ensureComputerUseSkills(homeDir, assetsDir, owner);
 
   const screenMarker = await readJsonIfPresent(screenMarkerPath);
   const legacyMarker = await readJsonIfPresent(legacyMarkerPath);

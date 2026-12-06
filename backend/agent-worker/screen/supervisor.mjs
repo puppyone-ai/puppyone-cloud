@@ -5,6 +5,7 @@
  * (0 MB RAM) and lazy-starts on first entitled Screen viewer or GUI task.
  */
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { access, chown, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,17 +18,57 @@ import {
 // Runtime path kept stable for rolling upgrades across existing VMs.
 export const SCREEN_RUN = '/run/puppyone-desktop';
 export const VNC_SOCKET = `${SCREEN_RUN}/vnc.sock`;
+export const X11_SOCKET = '/tmp/.X11-unix/X1';
 export const SUPERVISOR_PID = `${SCREEN_RUN}/supervisor.pid`;
 export const START_LOCK = `${SCREEN_RUN}/starting.lock`;
+export const DESKTOP_DISPLAY = ':1';
+export const DESKTOP_GEOMETRY = '1024x768';
+export const DESKTOP_BROWSER = '/usr/local/bin/puppyone-chromium';
+export const STREAMER_BIN = '/usr/local/bin/puppyone-stream';
 
 const SUPERVISOR_SCRIPT = fileURLToPath(import.meta.url);
 const USER = { uid: 1000, gid: 1000 };
-const DISPLAY = ':1';
+const DISPLAY = DESKTOP_DISPLAY;
+
+/** Concise guidance injected into Agent CLIs and hosted loops when the live X11 desktop is active. */
+export const COMPUTER_USE_PROMPT = [
+  'This Cloud Computer has a live X11 desktop on DISPLAY=:1 that the user can watch in real time.',
+  'For GUI / browser computer-use tasks, use `puppyone-desktop` (or `scrot`, `xdotool`, `xclip`, `puppyone-chromium` directly):',
+  '- `puppyone-desktop screenshot` (captures PNG to /tmp/puppyone-screen.png so you can inspect the screen), `puppyone-desktop open <url>` (launches Chromium detached),',
+  '- `puppyone-desktop click <x> <y>`, `type <text>`, `key <combo>`, `scroll <x> <y> <up|down> [steps]`, `drag <x1> <y1> <x2> <y2>`, `status`.',
+].join('\n');
 
 export { DEFAULT_SCREEN_ASSETS, DEFAULT_SCREEN_DIR, ensureScreenProfile };
 
 export function screenEnabled(features = process.env.PUPPYONE_SANDBOX_FEATURES) {
   return (features || '').split(',').map(item => item.trim()).includes('desktop');
+}
+
+/** True when desktop support is declared in env OR a live Xvnc/X11 socket exists on this machine. */
+export function screenAvailable(
+  baseEnv = process.env,
+  { vncSocket = VNC_SOCKET, x11Socket = X11_SOCKET } = {},
+) {
+  return (
+    screenEnabled(baseEnv?.PUPPYONE_SANDBOX_FEATURES) ||
+    Boolean(vncSocket && existsSync(vncSocket)) ||
+    Boolean(x11Socket && existsSync(x11Socket))
+  );
+}
+
+/** Environment variables that let any Agent CLI or shell drive the Cloud Computer's X11 desktop. */
+export function screenRuntimeEnv(baseEnv = process.env, opts = {}) {
+  if (!screenAvailable(baseEnv, opts)) {
+    return {};
+  }
+  return {
+    DISPLAY: baseEnv?.DISPLAY || DESKTOP_DISPLAY,
+    XDG_RUNTIME_DIR: baseEnv?.XDG_RUNTIME_DIR || `${SCREEN_RUN}/xdg`,
+    XDG_SESSION_TYPE: 'x11',
+    XDG_CURRENT_DESKTOP: 'XFCE',
+    PUPPYONE_DESKTOP: '1',
+    PUPPYONE_BROWSER: DESKTOP_BROWSER,
+  };
 }
 
 /** Eager boot autostart is opt-in; by default the virtual display stays idle
@@ -122,7 +163,7 @@ export async function superviseScreen({
   const env = screenEnvironment({ display, runDir, homeDir });
   const sessionCwd = (await exists('/workspace')) ? '/workspace' : homeDir;
   const stops = [
-    keep('display', 'Xvnc', [display, '-geometry', '1440x900', '-depth', '24',
+    keep('display', 'Xvnc', [display, '-geometry', DESKTOP_GEOMETRY, '-depth', '24',
       '-rfbport', '-1', '-rfbunixpath', socketPath, '-rfbunixmode', '0600',
       '-SecurityTypes', 'None', '-AlwaysShared', '-AcceptSetDesktopSize',
       '-nolisten', 'tcp', '-desktop', 'PuppyOne'], { env, cwd: sessionCwd }),

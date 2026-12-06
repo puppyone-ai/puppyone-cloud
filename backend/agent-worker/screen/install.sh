@@ -24,6 +24,7 @@ if [ -d /usr/share/backgrounds/xfce ]; then
 fi
 
 install -m 755 "$ASSETS_DIR/bin/puppyone-chromium" /usr/local/bin/puppyone-chromium
+install -m 755 "$ASSETS_DIR/bin/puppyone-desktop" /usr/local/bin/puppyone-desktop
 install -m 644 "$ASSETS_DIR/chromium/policy.json" /etc/chromium/policies/managed/puppyone.json
 install -m 644 "$ASSETS_DIR/xfce4/helpers/puppyone-chromium.desktop" /usr/share/xfce4/helpers/puppyone-chromium.desktop
 install -m 644 "$ASSETS_DIR/gtk-3.0/settings.ini" /etc/xdg/gtk-3.0/settings.ini

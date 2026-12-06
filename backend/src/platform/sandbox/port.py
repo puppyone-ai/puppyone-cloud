@@ -89,7 +89,10 @@ class RuntimeStream:
 
 
 # In-machine relay per streamable service; the image ships these scripts.
-STREAM_COMMANDS = {"screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"]}
+STREAM_COMMANDS = {
+    "screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"],
+    "screen_signal": ["node", "/opt/puppyone-agent/desktop-signal-relay.mjs"],
+}
 
 
 @dataclass(frozen=True)

@@ -7,11 +7,11 @@ const hash = createHash('sha256');
 const profile = process.env.PUPPYONE_SANDBOX_PROFILE || 'base';
 async function visit(directory) {
   for (const entry of (await readdir(directory, {withFileTypes: true})).sort((a,b) => a.name.localeCompare(b.name, 'en'))) {
-    if (entry.name === 'node_modules' || entry.name === 'runtime-manifest.json') continue;
+    if (entry.name === 'node_modules' || entry.name === 'runtime-manifest.json' || entry.name === 'target') continue;
     const file = join(directory, entry.name);
     const rel = relative(root, file);
     if (entry.isDirectory()) {
-      if (rel === 'screen/tests') continue;
+      if (rel === 'screen/tests' || rel === 'screen/stream') continue;
       await visit(file);
     } else if (/\.(mjs|py|json)$/.test(entry.name) || rel.startsWith('screen/')) {
       hash.update(rel); hash.update('\0'); hash.update(await readFile(file)); hash.update('\0');
@@ -19,6 +19,14 @@ async function visit(directory) {
   }
 }
 await visit(root);
+// Include the compiled native WebRTC streamer binary (if installed in the image)
+// in build_id so streamer updates publish a fresh content-addressed image tag.
+try {
+  const streamerBin = await readFile('/usr/local/bin/puppyone-stream');
+  hash.update('/usr/local/bin/puppyone-stream\0');
+  hash.update(streamerBin);
+  hash.update('\0');
+} catch {}
 // Profile Features come from sandbox-profiles.json, kept equal to the backend
 // catalog (platform/sandbox/catalog.py) by a backend test.
 const profiles = JSON.parse(await readFile(new URL('./sandbox-profiles.json', import.meta.url), 'utf8'));

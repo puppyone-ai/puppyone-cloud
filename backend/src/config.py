@@ -594,6 +594,19 @@ class Settings(BaseSettings):
     # Image for the "desktop" sandbox profile; empty leaves that profile unavailable.
     CLOUD_AGENT_FLY_DESKTOP_IMAGE: str = ""
     CLOUD_AGENT_FLY_CLI: str = "fly"
+    # Cloud Computer Screen WebRTC H.264 + regional ICE/TURN edge routing.
+    # Media flows directly peer-to-peer or through the nearest regional TURN relay
+    # (never through the Python API server); VNC remains an automatic fallback.
+    CLOUD_SCREEN_WEBRTC_ENABLED: bool = True
+    CLOUD_SCREEN_STUN_URLS: str = "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302"
+    CLOUD_SCREEN_TURN_URLS: str = ""
+    # Optional JSON map of region -> list[str] TURN URLs, e.g. {"hkg":["turns:hkg.turn:5349"]}.
+    CLOUD_SCREEN_TURN_REGIONAL_URLS: str = ""
+    # Shared HMAC-SHA1 secret (RFC 5389 / coturn use-auth-secret) for short-lived TURN credentials.
+    CLOUD_SCREEN_TURN_SECRET: str = ""
+    CLOUD_SCREEN_TURN_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    # Optional JSON map of ISO country/continent -> Fly region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
+    CLOUD_SCREEN_FLY_REGION_MAP: str = ""
     CLOUD_AGENT_SPRITES_TOKEN: str = ""
     # Immutable Linux worker bundle, built by agent-worker/build_sprites_bundle.py.
     CLOUD_AGENT_SPRITES_BUNDLE: str = ""
