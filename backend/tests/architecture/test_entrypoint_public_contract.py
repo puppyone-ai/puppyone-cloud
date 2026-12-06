@@ -661,6 +661,17 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in phase_stream["paths"].items():
         assert expected["contract"]["paths"][name] == change["before"]
         expected["contract"]["paths"][name] = change["after"]
+    # Thin executor control plane adds a single-use exec ticket endpoint for
+    # WebSocket NDJSON stdio bridging into the user's Personal Agent VM.
+    personal_agent_exec = json.loads(
+        Path(__file__).with_name("personal_agent_exec_contract_delta.json").read_text()
+    )
+    assert set(personal_agent_exec["paths"]) == {
+        "/api/v1/projects/{project_id}/workbench/personal-agent/exec/ticket",
+    }
+    assert personal_agent_exec["schemas"] == {}
+    assert not expected["contract"]["paths"].keys() & personal_agent_exec["paths"].keys()
+    expected["contract"]["paths"].update(personal_agent_exec["paths"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }
