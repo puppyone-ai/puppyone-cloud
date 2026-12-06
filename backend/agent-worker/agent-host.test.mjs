@@ -86,8 +86,92 @@ test('discoverAgents & inspectAgent report installed binaries, local override pr
     assert.equal(codex.installed, true);
     assert.equal(codex.auth_state, 'needs_auth');
 
+    // Logged-in CLI is queried live (never returning hardcoded stale models).
+    // Rewrite fake claude to answer `control_request: initialize` with live models.
+    await writeFile(
+      fakeClaude,
+      `#!${process.execPath}
+const readline = require('node:readline');
+if (process.argv[2] === '--version') {
+  console.log('2.1.0 (Claude Code)');
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'control_request' && msg.request?.subtype === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: msg.request_id,
+        response: {
+          models: [{ value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', supportedEffortLevels: ['low', 'medium', 'high'] }],
+        },
+      },
+    }) + '\\n');
+  }
+});
+`,
+    );
+    await chmod(fakeClaude, 0o755);
+
     const inspected = await inspectAgent('claude', { env });
-    assert.ok(Array.isArray(inspected.models) && inspected.models.length >= 1);
+    assert.deepEqual(
+      inspected.models.map((m) => m.id),
+      ['claude-sonnet-4-6'],
+    );
+    assert.deepEqual(inspected.models[0].reasoning, ['low', 'medium', 'high']);
+
+    // Logged-out codex must NEVER return hardcoded expired models (e.g. o4-mini).
+    const inspectedCodex = await inspectAgent('codex', { env });
+    assert.deepEqual(inspectedCodex.models, []);
+
+    // Logged-in codex queries live `codex app-server` `model/list` and filters hidden models.
+    await mkdir(path.join(tmp, '.codex'), { recursive: true });
+    await writeFile(path.join(tmp, '.codex', 'auth.json'), JSON.stringify({ ok: true }));
+    await writeFile(
+      fakeCodex,
+      `#!${process.execPath}
+const readline = require('node:readline');
+if (process.argv[2] === '--version') {
+  console.log('codex-cli 0.100.0');
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const rpc = JSON.parse(line);
+  if (rpc.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ id: rpc.id, result: {} }) + '\\n');
+  } else if (rpc.method === 'model/list') {
+    process.stdout.write(JSON.stringify({
+      id: rpc.id,
+      result: {
+        data: [
+          {
+            id: 'gpt-5.4',
+            model: 'gpt-5.4',
+            displayName: 'GPT-5.4',
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+            defaultReasoningEffort: 'high',
+          },
+          { id: 'hidden-old', model: 'hidden-old', hidden: true },
+        ],
+      },
+    }) + '\\n');
+  }
+});
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+    const inspectedLoggedInCodex = await inspectAgent('codex', { env });
+    assert.deepEqual(
+      inspectedLoggedInCodex.models.map((m) => m.id),
+      ['gpt-5.4'],
+    );
+    assert.equal(inspectedLoggedInCodex.models[0].default_reasoning, 'high');
+    assert.equal(inspectedLoggedInCodex.models[0].is_default, true);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
