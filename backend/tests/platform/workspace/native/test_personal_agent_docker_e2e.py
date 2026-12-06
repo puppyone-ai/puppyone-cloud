@@ -1113,11 +1113,12 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
         try:
             base = f"http://127.0.0.1:{port}/api/v1/projects/{row['project_id']}/workbench/personal-agent"
             async with httpx.AsyncClient(trust_env=False, timeout=30.0) as http_client:
-                # 1. `POST /personal-agent/open` auto-upgrades stale image in place and returns 200
+                # 1. `POST /personal-agent/open` leaves existing running container untouched (never deletes/upgrades it)
+                original_artifact = state_box["row"]["binding"]["artifact"]
                 opened = await http_client.post(f"{base}/open")
                 assert opened.status_code == 200, opened.text
                 assert opened.json()["personal_agent"]["state"] == "running"
-                assert state_box["row"]["binding"]["artifact"] == upgraded_tag
+                assert state_box["row"]["binding"]["artifact"] == original_artifact
                 await asyncio.sleep(0.5)
 
                 # 2. `GET /personal-agent/agents` sees the preserved `/home/node/.local/bin/codex`!
@@ -1163,18 +1164,17 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
 
 
 @pytest.mark.asyncio
-async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_readonly_api(monkeypatch):
-    """Real Docker E2E reproducing Qubits's least-privilege `api` vs `agent-worker` split:
+async def test_real_docker_paused_personal_agent_resumes_without_replacing_on_rollout(monkeypatch):
+    """Real Docker E2E guardrail proving image rollouts NEVER delete or replace
+    an existing healthy Personal Agent container on open or resume:
     1. Start a real Docker container on `DOCKER_IMAGE`, install `codex` in `/home/node`,
        and pause it (`state='paused'`).
     2. Roll out a new image tag (`upgraded_tag`).
-    3. `api` service holds a read-only provider (its `replace_compute` raises 403
-       `WorkspaceUnavailable('workbench_provider_authentication')`).
-       `POST /personal-agent/open` MUST NOT fail with 503; it enqueues `request_open`.
-    4. Privileged `agent-worker` (`WorkbenchLifecycle._resume_or_upgrade`) runs real
-       `DockerRuntimeProvider.replace_compute` on the paused container, upgrades it in
-       place to `upgraded_tag`, preserves `/home/node/.local/bin/codex`, and `GET /agents`
-       discovers `codex` on the upgraded container!
+    3. `POST /personal-agent/open` enqueues `request_open` preserving the original binding.
+    4. `agent-worker` (`WorkbenchLifecycle._resume_or_upgrade`) resumes the EXACT same
+       container without calling `replace_compute`, preserving its pinned image and
+       `/home/node/.local/bin/codex`, and subsequent `open_personal_agent` on the running
+       VM leaves it untouched.
     """
     from src.platform.sandbox.errors import WorkspaceUnavailable
 
@@ -1191,8 +1191,9 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
     host = WorkbenchChannel(row, purpose="lifecycle")
     try:
         await provider.allocate(host)
-        row["resource"]["image_id"] = host.resource["image_id"]
-        row["binding"]["artifact"] = host.resource["image_id"]
+        original_image_id = host.resource["image_id"]
+        row["resource"]["image_id"] = original_image_id
+        row["binding"]["artifact"] = original_image_id
         _install_fake_codex(container)
         await provider.pause(host)
         row["state"] = "paused"
@@ -1201,16 +1202,6 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
         monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", upgraded_tag)
 
         state_box = {"row": row, "open_requested": False}
-
-        def update_binding_and_resource(current, binding, resource):
-            updated = {
-                **current,
-                "binding": binding,
-                "resource": dict(resource),
-                "version": int(current["version"]) + 1,
-            }
-            state_box["row"] = updated
-            return updated
 
         def request_open(current, binding, _revision, _pool, **_kw):
             assert binding == current["binding"], "request_open must preserve existing binding"
@@ -1226,7 +1217,9 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
 
         fake_repo = SimpleNamespace(
             has_active_occupants=Mock(return_value=False),
-            update_binding_and_resource=update_binding_and_resource,
+            update_binding_and_resource=Mock(
+                side_effect=AssertionError("resume must never mutate binding on existing machine")
+            ),
             request_open=request_open,
             personal_agent=lambda _u, _p: state_box["row"],
             personal_agent_get=lambda _u, p: state_box["row"] if p == row["project_id"] else None,
@@ -1234,9 +1227,9 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
             activity=Mock(side_effect=lambda r, *_a, **_kw: r),
         )
 
-        class _ReadOnlyApiDockerProvider(DockerRuntimeProvider):
+        class _NoReplaceDockerProvider(DockerRuntimeProvider):
             async def replace_compute(self, _host):
-                raise WorkspaceUnavailable("workbench_provider_authentication", retryable=False)
+                raise AssertionError("existing healthy container must never be replaced automatically")
 
         api_svc = WorkbenchService(
             Mock(),
@@ -1244,25 +1237,25 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
             Mock(),
             repository=fake_repo,
             authorization=Mock(),
-            providers=lambda _name=None: _ReadOnlyApiDockerProvider(),
+            providers=lambda _name=None: _NoReplaceDockerProvider(),
         )
         api_svc.context = Mock(
             return_value=({"workbench": None, "revision": {"version": 1}}, SimpleNamespace(org_id="org-1"))
         )
 
-        # 1. Public `api` calls `open_personal_agent` on paused stale VM: must delegate to worker!
+        # 1. Public `api` calls `open_personal_agent` on paused VM: enqueues open cleanly.
         queued = await api_svc.open_personal_agent("user-alice", row["project_id"])
         assert state_box["open_requested"] is True
         assert queued["state"] == "resuming"
 
-        # 2. Privileged `agent-worker` resumes & upgrades the real Docker container in place!
+        # 2. `agent-worker` resumes the exact existing Docker container without replacing it.
         worker_svc = WorkbenchService(
             Mock(),
             Mock(),
             Mock(),
             repository=fake_repo,
             authorization=Mock(),
-            providers=lambda _name=None: DockerRuntimeProvider(),
+            providers=lambda _name=None: _NoReplaceDockerProvider(),
         )
         worker_host = WorkbenchChannel(state_box["row"], purpose="lifecycle")
         try:
@@ -1270,23 +1263,19 @@ async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_
         finally:
             await worker_host.close()
 
-        assert resumed["binding"]["artifact"] == upgraded_tag
-        assert resumed["resource"]["image_id"].startswith("sha256:")
-        assert worker_host.artifact == upgraded_tag
+        assert resumed["binding"]["artifact"] == original_image_id
+        assert resumed["resource"]["image_id"] == original_image_id
+        assert worker_host.artifact == original_image_id
+        fake_repo.update_binding_and_resource.assert_not_called()
         state_box["row"] = {**resumed, "state": "running", "open_requested": False}
         await asyncio.sleep(0.5)
 
-        # 3. `api` discovers preserved `/home/node/.local/bin/codex` on the upgraded container!
+        # 3. `api` discovers preserved `/home/node/.local/bin/codex` on the untouched container!
         discovered = await api_svc.personal_agent_control("user-alice", row["project_id"], "agent-discover")
         codex = next(a for a in discovered["agents"] if a["id"] == "codex")
         assert codex["installed"] is True
 
-        # 4. Also verify a stale *running* VM on read-only `api` fails open without 503!
-        stale_running = {
-            **state_box["row"],
-            "binding": {**state_box["row"]["binding"], "artifact": DOCKER_IMAGE},
-        }
-        state_box["row"] = stale_running
+        # 4. Opening the running VM again leaves it untouched (zero replace_compute calls).
         opened_running = await api_svc.open_personal_agent("user-alice", row["project_id"])
         assert opened_running["state"] == "running"
     finally:

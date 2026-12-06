@@ -148,8 +148,6 @@ class WorkbenchLifecycle:
         self.checked_until = {}
         self.preflight_lock = asyncio.Lock()
         self.active = {}
-        # Bounded cooldown for best-effort background stale-image upgrades.
-        self._stale_upgrade_cooldowns: dict[tuple[str, str], float] = {}
         # Last poll of this pool's open queue: (pending requests, oldest age in seconds).
         self.pending_snapshot = (0, 0.0)
 
@@ -700,96 +698,18 @@ class WorkbenchLifecycle:
         return await run_blocking(self.repository.ready, row, host.resource)
 
     async def _resume_or_upgrade(self, row, host):
-        """Resume a paused workbench inside the lifecycle worker, upgrading its
-        compute in place if the deployed image digest or profile has changed.
+        """Resume an existing paused workbench without deleting or forcibly
+        upgrading healthy machines when the global sandbox image digest changes.
 
-        Running compute replacement here (instead of inside the public API
-        process) preserves least-privilege separation: only the lifecycle worker
-        needs provider create/delete permissions, and the exclusive `begin_open`
-        lease prevents concurrent upgrade races.
+        Existing machines stay pinned to their working image until the user
+        explicitly requests a profile/settings change (`apply_profile`) or
+        creates a new workspace. Only a confirmed lost machine (`WorkerLost`)
+        recreates compute on the surviving persistent disk.
         """
-        update_binding = getattr(self.repository, "update_binding_and_resource", None)
-        current_binding = row.get("binding") or {}
-        target_binding = None
-        if (
-            callable(update_binding)
-            and callable(getattr(host.runtime, "replace_compute", None))
-            and current_binding.get("provider") == host.runtime.name
-        ):
-            try:
-                target_binding = new_binding(host.runtime, row)
-            except ValueError:
-                target_binding = None
-
-        needs_upgrade = (
-            target_binding is not None
-            and target_binding.get("provider") == current_binding.get("provider")
-            and (
-                binding_profile(current_binding).id != target_binding["profile"]
-                or current_binding.get("artifact") != target_binding["artifact"]
-            )
-        )
-        if not needs_upgrade:
-            try:
-                await host.runtime.resume(host)
-            except WorkerLost:
-                row = await self._recreate(row, host)
-            return row
-
-        upgrade_started = time.monotonic()
-        await self.channels.invalidate(row["id"])
-        upgraded_resource = {
-            **host.resource,
-            "image_id": target_binding["artifact"],
-        }
-        upgraded_resource.pop("template", None)
-        upgraded_row = {
-            **row,
-            "binding": target_binding,
-            "resource": upgraded_resource,
-        }
-        upgraded_host = self.channel_factory(upgraded_row)
         try:
-            with workspace_stage("opening.upgrade_compute"):
-                await upgraded_host.runtime.replace_compute(upgraded_host)
-            row = await run_blocking(
-                update_binding,
-                row,
-                target_binding,
-                upgraded_host.resource,
-            )
-            host.resource = dict(upgraded_host.resource)
-            host.artifact = upgraded_host.artifact
-            host.image = upgraded_host.image
-            if hasattr(upgraded_host, "machine_guest"):
-                host.machine_guest = upgraded_host.machine_guest
-            if hasattr(upgraded_host, "sandbox_features"):
-                host.sandbox_features = upgraded_host.sandbox_features
-            if hasattr(upgraded_host, "workspace_mount_env"):
-                host.workspace_mount_env = dict(upgraded_host.workspace_mount_env)
-            if hasattr(host, "admitted_row"):
-                import json
-
-                host.admitted_row = json.loads(json.dumps(row))
-            host.connection = None
-            host.attached = True
-        finally:
-            aclose = getattr(upgraded_host.runtime, "aclose", None)
-            if callable(aclose):
-                await aclose()
-        logger.info(
-            "workbench_resume_upgraded",
-            extra={
-                "workbench_open": {
-                    "stage": "resume_upgrade",
-                    "project_id": row.get("project_id"),
-                    "workbench_id": row["id"],
-                    "from_profile": binding_profile(current_binding).id,
-                    "to_profile": target_binding["profile"],
-                    "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
-                }
-            },
-        )
+            await host.runtime.resume(host)
+        except WorkerLost:
+            row = await self._recreate(row, host)
         return row
 
     async def _recreate(self, row, host):
@@ -893,6 +813,13 @@ class WorkbenchLifecycle:
         if row["state"] == "running" and not _is_fly_host_export(row):
             with suppress(Exception):
                 await self._save_work(row, on_pause=False)
+            get_row = getattr(self.repository, "get", None)
+            if callable(get_row):
+                refreshed = await run_blocking(get_row, row["id"])
+                if isinstance(refreshed, dict) and refreshed.get("generation") == row.get(
+                    "generation"
+                ):
+                    row = refreshed
         await self.channels.invalidate(row["id"])
 
         upgraded_resource = {
@@ -1298,77 +1225,6 @@ class WorkbenchLifecycle:
         if claimed and claimed.get("acquired"):
             await self._save_work(claimed["workbench"], on_pause=False)
 
-    async def _maybe_upgrade_stale_running(self, row):
-        """Best-effort in-place upgrade of an idle running Cloud Computer pinned
-        to an older sandbox image digest from inside the lifecycle worker.
-
-        Executing image replacement in `agent-worker` (instead of the read-only
-        public API process) preserves least-privilege separation: only the
-        lifecycle worker holds provider create/delete permissions for dedicated
-        Fly apps. Strictly fail-open with a bounded 10-minute cooldown.
-        """
-        if (
-            not settings.CLOUD_SCREEN_WEBRTC_ENABLED
-            or not row.get("resource")
-            or _is_fly_host_export(row)
-            or not callable(getattr(self.repository, "update_binding_and_resource", None))
-        ):
-            return
-        binding = row.get("binding") or {}
-        artifact = binding.get("artifact")
-        if not isinstance(artifact, str) or not artifact:
-            return
-        cooldown_key = (str(row.get("id") or ""), artifact)
-        now = time.monotonic()
-        if self._stale_upgrade_cooldowns.get(cooldown_key, 0.0) > now:
-            return
-        provider = self.providers(None)
-        try:
-            target = new_binding(provider, row)
-        except Exception:
-            return
-        finally:
-            with suppress(Exception):
-                await provider.aclose()
-        target_artifact = target.get("artifact") if isinstance(target, dict) else None
-        if (
-            not isinstance(target_artifact, str)
-            or not target_artifact
-            or target.get("provider") != binding.get("provider")
-            or target_artifact == artifact
-        ):
-            return
-        busy_check = getattr(self.repository, "has_active_occupants", None) or getattr(
-            self.repository, "has_active_runs", None
-        )
-        if callable(busy_check) and await run_blocking(busy_check, row):
-            return
-        try:
-            await self.apply_profile(row, user=row.get("user_id"), refresh_artifact=True)
-            logger.info(
-                "workbench_stale_image_upgraded",
-                extra={"workbench_id": row["id"], "target_artifact": target_artifact},
-            )
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            code = (
-                detail.get("code")
-                if isinstance(detail, dict)
-                else str(exc) or type(exc).__name__
-            )
-            if code != "workbench_busy":
-                if len(self._stale_upgrade_cooldowns) > 512:
-                    self._stale_upgrade_cooldowns.clear()
-                self._stale_upgrade_cooldowns[cooldown_key] = now + 600.0
-            logger.warning(
-                "workbench_stale_image_upgrade_skipped",
-                extra={
-                    "workbench_id": row["id"],
-                    "reason": type(exc).__name__,
-                    "code": code,
-                },
-            )
-
     async def pause(self, row):
         await self._save_work(row, on_pause=True)
         await self.channels.invalidate(row["id"])
@@ -1477,7 +1333,6 @@ class WorkbenchLifecycle:
                         finally:
                             await host.runtime.aclose()
                         await self._maybe_backup_running(row)
-                        await self._maybe_upgrade_stale_running(row)
                     except Exception as exc:
                         # Revoked access and lost compute both end the session.
                         # Pausing lost compute verifies the disk survives; the

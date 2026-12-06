@@ -110,14 +110,13 @@ def test_validate_upstream_frame_enforces_primitive_and_binary_allowlists():
 
 
 @pytest.mark.asyncio
-async def test_issue_ticket_self_heals_legacy_vm_lacking_thin_executor(monkeypatch):
+async def test_issue_ticket_never_replaces_legacy_vm_lacking_thin_executor(monkeypatch):
     old_row = _personal_row(artifact="img@sha256:old")
-    new_row = _personal_row(artifact="img@sha256:new")
     repo = SimpleNamespace(personal_agent_get=Mock(return_value=old_row))
     svc = SimpleNamespace(
         context=Mock(return_value=({"revision": {"v": 1}}, object())),
         repository=repo,
-        _maybe_refresh_personal_agent_image=AsyncMock(return_value=new_row),
+        lifecycle=SimpleNamespace(apply_profile=AsyncMock()),
     )
 
     old_chan = SimpleNamespace(
@@ -125,21 +124,17 @@ async def test_issue_ticket_self_heals_legacy_vm_lacking_thin_executor(monkeypat
         control=AsyncMock(return_value={"workbench_lifecycle": 1, "agent_host": 1}),
         close=AsyncMock(),
     )
-    new_chan = SimpleNamespace(
-        connect=AsyncMock(),
-        control=AsyncMock(return_value={"workbench_lifecycle": 1, "agent_host": 1, "thin_executor": 1}),
-        close=AsyncMock(),
-    )
     monkeypatch.setattr(
         "src.platform.workspace.personal_agent_exec.WorkbenchChannel",
-        lambda r, purpose="lifecycle": old_chan if r["binding"]["artifact"] == "img@sha256:old" else new_chan,
+        lambda r, purpose="lifecycle": old_chan,
     )
 
     bridge = PersonalAgentExecBridge(svc, tickets=PersonalAgentExecTickets(secret="test-secret"))
-    issued = await bridge.issue_ticket("user-alice", "proj-1")
-    assert issued["protocol"] == SUBPROTOCOL
-    assert issued["ticket_protocol_prefix"] == TICKET_PREFIX
-    svc._maybe_refresh_personal_agent_image.assert_awaited_once_with("user-alice", old_row)
+    with pytest.raises(WorkspaceError) as exc:
+        await bridge.issue_ticket("user-alice", "proj-1")
+    assert exc.value.status_code == 503
+    assert exc.value.detail["code"] == "personal_agent_thin_executor_unsupported"
+    svc.lifecycle.apply_profile.assert_not_awaited()
 
 
 @pytest.mark.asyncio

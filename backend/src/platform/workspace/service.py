@@ -522,66 +522,12 @@ class WorkbenchService(WorkbenchAdmission):
         return row
 
     REQUIRED_PERSONAL_AGENT_HOST_VERSION = 2
-    _IMAGE_REFRESH_COOLDOWN_SECONDS = 300.0
-
-    async def _maybe_refresh_personal_agent_image(self, user: str, row: dict) -> dict:
-        """Best-effort in-place upgrade of a running Personal Agent VM pinned to
-        an older sandbox image digest (preserving `/data` / `/home/node`).
-
-        Paused VMs are NEVER replaced synchronously from the public API process;
-        instead `request_open` delegates wake + image replacement to the
-        lifecycle worker (`agent-worker`), which holds provider mutation rights.
-        On running VMs, refresh failures (e.g. read-only API Fly token returning
-        `workbench_provider_authentication`, busy tasks, or transient errors)
-        fail open with a bounded cooldown so opening a healthy VM is never
-        blocked.
-        """
-        lifecycle = getattr(self, "lifecycle", None)
-        artifact = (row.get("binding") or {}).get("artifact")
-        workbench_id = str(row.get("id") or "")
-        if (
-            lifecycle is None
-            or not callable(getattr(lifecycle, "apply_profile", None))
-            or row.get("state") != "running"
-            or not row.get("resource")
-            or not artifact
-        ):
-            return row
-        cooldown_key = (workbench_id, str(artifact))
-        now = time.monotonic()
-        failed_refreshes = getattr(self, "_failed_image_refreshes", None)
-        if failed_refreshes is None:
-            failed_refreshes = {}
-            self._failed_image_refreshes = failed_refreshes
-        if failed_refreshes.get(cooldown_key, 0.0) > now:
-            return row
-        try:
-            return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            code = detail.get("code") if isinstance(detail, dict) else type(exc).__name__
-            stage = detail.get("stage") if isinstance(detail, dict) else None
-            if code != "workbench_busy":
-                if len(failed_refreshes) > 512:
-                    failed_refreshes.clear()
-                failed_refreshes[cooldown_key] = now + self._IMAGE_REFRESH_COOLDOWN_SECONDS
-            logger.warning(
-                "personal_agent_image_refresh_skipped",
-                extra={
-                    "workbench_open": {
-                        "stage": stage or "personal_agent_image_refresh",
-                        "project_id": row.get("project_id"),
-                        "workbench_id": workbench_id,
-                        "code": code,
-                        "error_type": type(exc).__name__,
-                        "request_id": request_id_var.get(),
-                    }
-                },
-            )
-            return row
 
     async def open_personal_agent(self, user: str, project: str):
-        """Lazily create and wake the caller's own Personal BYO Agent VM on Tier 2."""
+        """Lazily create and wake the caller's own Personal BYO Agent VM on Tier 2.
+
+        Never deletes or forcibly upgrades an existing running Personal Agent VM.
+        """
         await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
         row = await run_blocking(self.repository.personal_agent, user, project)
         if not row or row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
@@ -591,8 +537,6 @@ class WorkbenchService(WorkbenchAdmission):
             host_row = await run_blocking(self.repository.get, host_id)
             if host_row and host_row.get("state") != "running" and not host_row.get("open_requested"):
                 await self.request_open(user, project, host_row)
-        if row.get("state") == "running" and row.get("resource"):
-            row = await self._maybe_refresh_personal_agent_image(user, row)
         if row.get("state") != "running":
             row = await self.request_open(user, project, row)
         return row
@@ -743,22 +687,6 @@ class WorkbenchService(WorkbenchAdmission):
             async with asyncio.timeout(timeout_seconds):
                 channel = await _connect_channel(row, stage="connect")
                 cap = await channel.control("capabilities")
-                needs_upgrade = cap.get("agent_host") != 1 or (
-                    action not in {"agent-stop", "agent-auth-callback"}
-                    and int(cap.get("agent_host_version") or 1)
-                    < self.REQUIRED_PERSONAL_AGENT_HOST_VERSION
-                )
-                if needs_upgrade:
-                    prev_artifact = (row.get("binding") or {}).get("artifact")
-                    prev_image = (row.get("resource") or {}).get("image_id")
-                    upgraded = await self._maybe_refresh_personal_agent_image(user, row)
-                    new_artifact = (upgraded.get("binding") or {}).get("artifact")
-                    new_image = (upgraded.get("resource") or {}).get("image_id")
-                    if upgraded is not row and (new_artifact != prev_artifact or new_image != prev_image):
-                        row = upgraded
-                        await channel.close()
-                        channel = await _connect_channel(row, stage="connect_post_upgrade")
-                        cap = await channel.control("capabilities")
                 if cap.get("agent_host") != 1:
                     raise WorkspaceError(
                         503,
