@@ -1,10 +1,6 @@
 {
   "base": {
-    "capabilities": [
-      "desktop",
-      "screen_stream",
-      "browser"
-    ]
+    "capabilities": []
   },
   "desktop": {
     "capabilities": [
@@ -14,6 +10,10 @@
     ]
   },
   "personal_agent": {
-    "capabilities": []
+    "capabilities": [
+      "desktop",
+      "screen_stream",
+      "browser"
+    ]
   }
 }

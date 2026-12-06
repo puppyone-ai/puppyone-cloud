@@ -1,8 +1,11 @@
 # 19 — Cloud Workspace, Shared Agents, and Personal BYO Agent Topology
 
 > Status:
-> - **Implemented on `qubits`**: Shared Project Host VM (`is_default=true`), Project-Shared Agent Chat (`session_visibility='project'`, speaker attribution, visibility lock/unlock, ownership takeover), Built-in Cloud Pi (`SharedTasks`), and Pluggable Multi-Agent Collaboration Router (`shared_machine` Tier 1, `fly_host_export` Tier 2, `juicefs_shared` Tier 3 slot, `isolated_branch` Tier 0).
-> - **Target Architecture (Best-Practice Extension)**: Per-user isolated **Personal BYO Agent VMs** (`claude`, `codex`, `opencode`, and on-demand CLIs) mounted onto the shared Project workspace over `fly_host_export` (and future `juicefs_shared`), with personal OAuth credential isolation, controlled internet egress, and Remote `AgentHost` OAuth callback relay.
+> - **Implemented on `qubits`**:
+>   - **Pure Thin Project Host VM** (`is_default=true`, `workbench_kind='project_host'`, `profile='base'`): headless storage / Live Files / NFSv4.1 export / Git backup anchor ONLY — never runs desktop/GUI services and never runs any Agent Harness.
+>   - **Unified Per-User Personal Agent VM** (`workbench_kind='personal_agent'`, `profile='personal_agent'`): hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks` plus `Claude Code`, `Codex`, `OpenCode`, `Pi` via `execd` / `agent-host`) AND each member's independent lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP + cua-driver pure CLI + WebRTC/VNC Screen streaming`), mounting `/workspace/repo` from the Project Host VM over Fly 6pn NFSv4.1.
+>   - **Project-Shared Agent Chat** (`session_visibility='project'`, speaker attribution, visibility lock/unlock, ownership takeover) with sender-scoped execution routing to each speaker's own Personal Agent VM.
+>   - **Pluggable Multi-Agent Collaboration Router** (`shared_machine` Tier 1, `fly_host_export` Tier 2, `juicefs_shared` Tier 3 slot, `isolated_branch` Tier 0).
 
 ---
 
@@ -10,34 +13,37 @@
 
 In team and organization collaboration, **files and collaboration state are Project-scoped**, whereas **personal third-party AI subscriptions (OAuth credentials) are strictly User-scoped**:
 
-1. **Shared Project Files (Compute/Storage Anchor)**: Every Project has exactly one shared default Workspace VM (**Project Host VM**, `cloud_workbenches` unique on `project_id` where `is_default = true`). All authorized team members (`admin`, `editor`, `viewer`) and Agents collaborate on the same live `/workspace/repo` (`refs/heads/workspace`).
-2. **Shared Agents (Team/Org Quota)**: Built-in Cloud Agents (`cloud_pi` backed by PuppyOne managed credits or Org-level commercial BYOK API keys) are shared across Project members and execute on the Project Host VM via `SharedTasks`.
-3. **Personal BYO Agents (User Quota & Isolation)**: Third-party CLI agents authenticated with a member's own personal subscription (`claude` for Claude Pro/Max, `codex` for ChatGPT Plus/Pro, `opencode`, etc.) **must never store personal OAuth tokens on the shared Project Host VM**. Each member runs their BYO Agent CLI inside a dedicated, user-owned **Personal Agent VM** (`w.user_id = p_user`) that mounts the Project's `/workspace/repo` over the existing Tier 2 `fly_host_export` channel (and later Tier 3 `juicefs_shared`).
+1. **Shared Project Files (Pure Storage / Git Anchor — Project Host VM)**: Every Project has exactly one shared default Workspace VM (**Project Host VM**, `cloud_workbenches` unique on `project_id` where `is_default = true`, `profile = 'base'`). It owns `/data/workspace` → `/workspace/repo` (`refs/heads/workspace`), serves Live Files / SSE watch / Git sync & publish, and exports `/workspace/repo` over Fly 6pn NFSv4.1. **It never starts desktop/GUI processes and never runs any Agent Harness (not even `Cloud Pi`).**
+2. **Unified Personal Agent VM (Execution + Independent Cloud Computer Screen)**: Every active Project member gets one isolated, strictly user-owned **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`, `profile = 'personal_agent'`) mounted onto the Project Host VM's `/workspace/repo` via Fly 6pn NFSv4.1. It hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks`, plus `Claude Code`, `Codex`, `OpenCode`, `Pi` via `execd` / `agent-host`) AND that user's own lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP 127.0.0.1:9222 + cua-driver pure CLI + WebRTC/VNC streaming`).
+3. **Strict Isolation of Credentials & GUI**: Personal OAuth tokens (`~/.claude`, `~/.codex`, etc.), browser sessions, X11 display (`DISPLAY=:1`), AT-SPI tree, and `cua-driver` daemon (`/run/puppyone-desktop/cua-driver.sock`) stay strictly inside each user's own Personal Agent VM (`/home/node` persistent NVMe) — teammates share `/workspace/repo` and project-visible chat history without ever colliding on screens, mouse/keyboard focus, or personal credentials.
 
 ```text
                    ┌──────────────────────────────────────────────────────────┐
                    │        Dedicated per-Project Fly App & 6pn Network       │
                    │          (pw-<host_workbench_id>, hardware L3 isolated)  │
                    │                                                          │
-  Alice (Editor) ─►│  ┌────────────────────────────────────────────────────┐  │
-  Bob   (Admin)  ─►│  │     Project Host VM (is_default = true)            │  │
-  Carol (Viewer) ─►│  │  • Owns persistent local NVMe (/data/workspace)    │  │
-  Built-in Pi    ─►│  │  • Live Git working tree: /workspace/repo          │  │
-  (Org / Managed)  │  │  • Shared Desktop (XFCE/VNC) & live file events    │  │
+  Live Files/Git ─►│  ┌────────────────────────────────────────────────────┐  │
+  (Alice/Bob/Carol)│  │  Project Host VM (is_default=true, profile=base)   │  │
+                   │  │  • Pure thin storage & Git host (NO desktop, NO    │  │
+                   │  │    Agent Harnesses)                                │  │
+                   │  │  • Owns persistent local NVMe (/data/workspace)    │  │
+                   │  │  • Live Git working tree: /workspace/repo          │  │
+                   │  │  • Live file ops, SSE watch, Sync/Publish & Backup │  │
                    │  │  • Exports /workspace/repo on 127.0.0.1:2049       │  │
                    │  │    (nfs-ganesha) behind per-VM Ed25519 SSH tunnel  │  │
-                   │  │  • Automatic Git snapshots & backup authority      │  │
                    │  └───────────────▲────────────────────▲───────────────┘  │
                    │                  │ Fly 6pn + Ed25519  │ Fly 6pn + Ed25519│
                    │                  │ NFSv4.1 / SSHFS    │ NFSv4.1 / SSHFS  │
                    │  ┌───────────────┴──────────┐ ┌───────┴────────────────┐ │
                    │  │ Alice's Personal Agent VM│ │ Bob's Personal Agent VM│ │
-                   │  │ (user_id = alice)        │ │ (user_id = bob)        │ │
+                   │  │ (user_id=alice,          │ │ (user_id=bob,          │ │
+                   │  │  profile=personal_agent) │ │  profile=personal_agent)│
+                   │  │ • ALL Harnesses: Cloud Pi│ │ • ALL Harnesses: Cloud │ │
+                   │  │   + Claude/Codex/OpenCode│ │   Pi + Claude/Codex/...│ │
+                   │  │ • Independent Screen     │ │ • Independent Screen   │ │
+                   │  │   (Xvnc+XFCE+CDP+cua CLI)│ │   (Xvnc+XFCE+CDP+cua)  │ │
                    │  │ • Persistent /home/node  │ │ • Persistent /home/node│ │
-                   │  │   (~/.claude, ~/.codex)  │ │   (~/.claude, ~/.codex)│ │
-                   │  │ • Agent CLIs + AgentHost │ │ • Agent CLIs + AgentHost│ │
                    │  │ • /workspace/repo (NFS)  │ │ • /workspace/repo (NFS)│ │
-                   │  │ • Controlled public net  │ │ • Controlled public net│ │
                    │  └──────────────────────────┘ └────────────────────────┘ │
                    └──────────────────────────────────────────────────────────┘
 ```
@@ -54,7 +60,10 @@ In team and organization collaboration, **files and collaboration state are Proj
   - For non-default Workbenches (External Agent VMs and future Personal Agent VMs): **strictly bound to `w.user_id = p_user`**.
 - **Storage Layout**:
   - Local Fly persistent NVMe volume `/data/workspace` is bind-mounted onto `/workspace`; the canonical working copy lives at `/workspace/repo` on `refs/heads/workspace`.
-  - Profiles are declared in `backend/src/platform/sandbox/catalog.py`: `base` (1 vCPU, 1 GiB) and `desktop` (2 vCPU, 4 GiB, `persist_paths=("/home/node",)`, VNC/XFCE/Chromium).
+  - Profiles are declared in `backend/src/platform/sandbox/catalog.py` (sharing one unified container image):
+    - `base` (**Project Host VM**): `features = ()`, `persist_paths = ()` — pure thin storage, Live Files, NFSv4.1 export, and Git backup only.
+    - `personal_agent` (**Personal Agent VM**): `features = ("desktop", "screen_stream", "browser")`, `persist_paths = ("/home/node",)` — unified per-user execution + lazy-start Cloud Computer Screen + `cua-driver` pure CLI (no MCP).
+    - `desktop`: backward-compatible alias for legacy pre-refactor bindings.
 
 ### 2.2 Four-Tier Multi-Agent Collaboration Topologies
 
@@ -97,7 +106,7 @@ Built-in Agents (`access_surfaces` with `kind='agent'`) are Project resources ba
 3. **Lock / Unlock & Explicit Takeover** (`supabase/migrations/20261204010000_expand_shared_task_visibility_takeover.sql`):
    - `agent_run_session_visibility`: only the current `session_owner_user_id` can toggle a session between `'private'` (locked) and `'project'` (shared).
    - `agent_run_session_takeover`: any authorized `admin` / `editor` can take over a `'project'`-visible session—transferring `chat_sessions.user_id` to themselves and requesting stop on any in-flight run so there is never an ambiguous dual driver.
-4. **Execution Target**: Runs inside the Project Host VM (`SharedTasks` borrows the running `is_default` VM) and writes directly to `/workspace/repo`.
+4. **Execution Target**: Runs strictly inside the sender's own **Personal Agent VM** (`SharedTasks` borrows the caller's `workbench_kind = 'personal_agent'` VM, never the Project Host VM) and edits `/workspace/repo` live over Fly 6pn NFSv4.1. In `visibility = 'project'` shared chats, Alice's turns execute on Alice's Personal Agent VM and Bob's turns execute on Bob's Personal Agent VM while sharing the same conversation history and `/workspace/repo`.
 
 ### 3.2 External Invited Agents (`agent_links`)
 
@@ -110,15 +119,16 @@ External agents (e.g., an external OpenClaw / terminal agent invited via `pai_..
 
 When a team member brings their own Claude Pro/Max, ChatGPT Plus/Pro, or personal API key to a Cloud Project:
 
-| Dimension | Shared Built-in Agent (`cloud_pi`) | Personal BYO Agent (`claude` / `codex` / `opencode`) |
+| Dimension | Built-in Cloud Pi (`cloud_pi`) | Personal BYO Agent (`claude` / `codex` / `opencode` / `pi`) |
 | :--- | :--- | :--- |
 | **Quota / Billing** | PuppyOne managed credits or Org-level commercial API Key | User's own personal subscription (OAuth) or personal API Key; PuppyOne bills only VM compute/storage |
-| **Execution VM** | Project Host VM (`is_default = true`) | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) |
-| **Workspace Files** | Local `/workspace/repo` on Host VM | Live NFSv4.1 mount of Host VM's `/workspace/repo` (future: JuiceFS) |
+| **Execution VM** | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) |
+| **Cloud Computer Screen & `cua-driver` CLI** | Shared within caller's Personal Agent VM (`DISPLAY=:1`, `/run/puppyone-desktop/cua-driver.sock`, Chromium CDP `127.0.0.1:9222`) | Shared within caller's Personal Agent VM (`DISPLAY=:1`, `/run/puppyone-desktop/cua-driver.sock`, Chromium CDP `127.0.0.1:9222`) |
+| **Workspace Files** | Live NFSv4.1 mount of Host VM's `/workspace/repo` | Live NFSv4.1 mount of Host VM's `/workspace/repo` |
 | **Credential Storage** | Server-side managed inference gateway (no keys in sandbox) | Persistent per-user NVMe `/home/node` inside the user's Personal Agent VM (`0700`/`0600`) |
-| **Who Can Trigger Execution** | Any authorized `admin` / `editor` on the Project | **Strictly `w.user_id = p_user` (owner only)** — never another member, not even Project Admin |
-| **Private Chat (`visibility='private'`)** | Owner only | Owner only, routed to owner's Personal Agent VM |
-| **Shared Chat (`visibility='project'`)** | Any `admin`/`editor` can drive the same shared Agent | **History & file edits are shared**, but each turn executes strictly in the **sender's own Personal Agent VM** (see §3.4) |
+| **Who Can Trigger Execution** | Each turn executes strictly in the **sender's own Personal Agent VM** (`w.user_id = p_user`) | **Strictly `w.user_id = p_user` (owner only)** — never another member, not even Project Admin |
+| **Private Chat (`visibility='private'`)** | Owner only, routed to owner's Personal Agent VM | Owner only, routed to owner's Personal Agent VM |
+| **Shared Chat (`visibility='project'`)** | **History & file edits are shared**, each turn routes to the **sender's own Personal Agent VM** | **History & file edits are shared**, each turn routes to the **sender's own Personal Agent VM** |
 
 ### 3.4 Critical Invariant: Personal BYO Agents Inside Shared Team Chats
 
@@ -188,8 +198,9 @@ Add a lightweight control module (`backend/agent-worker/agent-host.mjs`) running
 
 ### 4.6 Cost & Lifecycle Discipline
 
-- **Lazy Provisioning**: Never pre-create Personal Agent VMs for all project members. Provision a member's Personal Agent VM only when they explicitly connect a BYO Agent (`claude` / `codex` / `opencode`) or run a personal BYO turn.
-- **Single-User Optimization**: If a user runs only built-in/managed Agents, zero extra VMs are created (runs on Project Host VM).
+- **Lazy Provisioning**: Never pre-create Personal Agent VMs for all project members. Provision a member's Personal Agent VM lazily when they start an interactive Agent run (`Cloud Pi` or BYO CLI) or open their Cloud Computer Screen.
+- **Zero Idle Desktop Overhead**: Even on a running Personal Agent VM, `Xvnc + XFCE4 + dbus-daemon + cua-driver serve` stay idle at boot (0 MB desktop RAM) and lazy-start on first Screen viewer or GUI/browser Agent turn.
+- **No Agents or Desktop on Project Host VM**: The Project Host VM runs solely Live Files, SSE watch, NFSv4.1 export, and Git sync/publish/backup, keeping the shared project anchor minimal and predictable.
 - **Aggressive Idle Pause**: Personal Agent VMs auto-pause after a short idle window (stopping compute billing while keeping the small `/home/node` persistent volume intact), and release their Host VM keep-alive hold so the Project Host VM can pause too once idle.
 - **Cross-Project Evolution**:
   - **Phase 1 (Tier 2 `fly_host_export`)**: One Personal Agent VM per `(project_id, user_id)` inside the Project's dedicated Fly app (`pw-<host_workbench_id>`). Preserves strict hardware 6pn isolation; re-authorizing in a new project takes one browser confirmation click.

@@ -22,7 +22,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.platform.access.composition import get_workbench_service
 from src.platform.auth.dependencies import get_current_user
-from src.platform.sandbox import binding_profile, resolve_features, settings_profile
+from src.platform.sandbox import (
+    PERSONAL_AGENT_PROFILE,
+    PROFILES,
+    binding_profile,
+    resolve_features,
+    settings_profile,
+)
 from src.platform.workspace.collaboration import get_agent_collaboration_router
 from src.platform.workspace.errors import WorkspaceError, opening_failure
 from src.platform.workspace.screen import (
@@ -41,7 +47,9 @@ from src.utils.request_context import request_id_var
 logger = logging.getLogger(__name__)
 
 
-def public_workbench(row, *, collab_mode=None, desktop_entitled: bool | None = None):
+def public_workbench(
+    row, *, collab_mode=None, desktop_entitled: bool | None = None, sandbox_row=None
+):
     if row is None:
         return None
     expired = bool(
@@ -60,7 +68,9 @@ def public_workbench(row, *, collab_mode=None, desktop_entitled: bool | None = N
             "retryable": expired or row.get("operation_retryable", False),
         },
         "sandbox": public_sandbox(
-            row, collab_mode=collab_mode, desktop_entitled=desktop_entitled
+            sandbox_row if sandbox_row is not None else row,
+            collab_mode=collab_mode,
+            desktop_entitled=desktop_entitled,
         ),
     }
 
@@ -79,7 +89,11 @@ def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = Non
     choices["isolated_agent_sandboxes"] = effective_mode == "fly_host_export"
     binding = row.get("binding") if row.get("state") != "retired" else None
     try:
-        upcoming = settings_profile(choices)
+        upcoming = (
+            PROFILES[PERSONAL_AGENT_PROFILE]
+            if row.get("workbench_kind") == PERSONAL_AGENT_PROFILE
+            else settings_profile(choices)
+        )
         current = binding_profile(binding) if binding else upcoming
     except ValueError:
         # A Profile unknown to this deployment offers no Feature entry points.
@@ -174,6 +188,13 @@ async def _desktop_entitled(service, user_id, project_id):
     return await getter(user_id, project_id)
 
 
+async def _personal_agent_sandbox(service, user_id, project_id):
+    getter = getattr(service, "personal_agent_sandbox_row", None)
+    if not callable(getter):
+        return None
+    return await getter(user_id, project_id)
+
+
 @router.get("")
 async def status(
     project_id: str,
@@ -193,9 +214,17 @@ async def status(
     desktop_entitled = (
         await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
     )
+    sandbox_row = (
+        await _personal_agent_sandbox(service, user.user_id, project_id)
+        if row is not None
+        else None
+    )
     return {
         "workspace": public_workbench(
-            row, collab_mode=collab_mode, desktop_entitled=desktop_entitled
+            row,
+            collab_mode=collab_mode,
+            desktop_entitled=desktop_entitled,
+            sandbox_row=sandbox_row,
         ),
         **(root or {}),
     }
@@ -214,8 +243,18 @@ async def open_workspace(
     desktop_entitled = (
         await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
     )
+    sandbox_row = (
+        await _personal_agent_sandbox(service, user.user_id, project_id)
+        if row is not None
+        else None
+    )
     response.status_code = 200 if row["state"] == "running" else 202
-    return public_workbench(row, collab_mode=collab_mode, desktop_entitled=desktop_entitled)
+    return public_workbench(
+        row,
+        collab_mode=collab_mode,
+        desktop_entitled=desktop_entitled,
+        sandbox_row=sandbox_row,
+    )
 
 
 @router.get("/files")

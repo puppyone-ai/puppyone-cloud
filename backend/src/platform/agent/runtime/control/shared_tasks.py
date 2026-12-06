@@ -35,11 +35,14 @@ class SharedTasks:
 
     async def workbench(self, run):
         row = await run_blocking(self.repository.workbench, run["workbench_id"])
-        shared_default = bool(row and row.get("is_default") and not row.get("agent_registration_id"))
+        is_project_host = bool(
+            row and row.get("is_default") and not row.get("agent_registration_id")
+        )
         if (
             not row
+            or is_project_host
             or row["project_id"] != run["project_id"]
-            or (not shared_default and row["user_id"] != run["user_id"])
+            or row["user_id"] != run["user_id"]
         ):
             raise PermissionError("Shared workbench ownership mismatch")
         return row

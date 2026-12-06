@@ -193,6 +193,7 @@ test('screenRuntimeEnv, computer-use SKILL seeding, puppyone-desktop, and signal
   assert.equal(DESKTOP_DISPLAY, ':1');
   assert.equal(DESKTOP_GEOMETRY, '1024x768');
   assert.match(COMPUTER_USE_PROMPT, /DISPLAY=:1/);
+  assert.match(COMPUTER_USE_PROMPT, /cua-driver/);
   assert.match(COMPUTER_USE_PROMPT, /puppyone-desktop/);
 
   const absent = { vncSocket: '/nonexistent/vnc.sock', x11Socket: '/nonexistent/X1' };
@@ -201,6 +202,10 @@ test('screenRuntimeEnv, computer-use SKILL seeding, puppyone-desktop, and signal
   const active = screenRuntimeEnv({ PUPPYONE_SANDBOX_FEATURES: 'desktop,screen_stream' }, absent);
   assert.equal(active.DISPLAY, ':1');
   assert.equal(active.PUPPYONE_DESKTOP, '1');
+  assert.equal(active.PUPPYONE_CUA_SOCKET, '/run/puppyone-desktop/cua-driver.sock');
+  assert.equal(active.CUA_DRIVER_TELEMETRY, '0');
+  assert.equal(active.DO_NOT_TRACK, '1');
+  assert.equal('DBUS_SESSION_BUS_ADDRESS' in active, false);
 
   const home = await mkdtemp(join(tmpdir(), 'puppyone-screen-skill-'));
   try {
@@ -210,8 +215,11 @@ test('screenRuntimeEnv, computer-use SKILL seeding, puppyone-desktop, and signal
       '.claude/skills/computer-use/SKILL.md',
     ]) {
       const text = await readFile(join(home, rel), 'utf8');
+      assert.match(text, /cua-driver/);
       assert.match(text, /puppyone-desktop screenshot/);
     }
+    const cuaConfig = JSON.parse(await readFile(join(home, '.cua-driver/config.json'), 'utf8'));
+    assert.equal(cuaConfig.telemetry_enabled, false);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

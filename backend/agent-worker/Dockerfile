@@ -9,18 +9,47 @@ COPY screen/stream/Cargo.toml screen/stream/Cargo.lock screen/stream/build.rs ./
 COPY screen/stream/src/ ./src/
 RUN cargo build --release --locked
 
+# Pinned MIT-licensed Cua Driver binary fetcher (multi-stage: curl never enters
+# the runtime image; skips optional AGPL perception extensions).
+FROM debian:bookworm-slim AS cua-driver-fetcher
+ARG TARGETARCH
+ARG CUA_DRIVER_VERSION=0.73.1
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64|x86_64) \
+        cua_arch="x86_64"; \
+        cua_sha256="b0be52942719d9a06bf7cd62aded31cef4874a83ef0805685e132bc56e31f925" ;; \
+      arm64|aarch64) \
+        cua_arch="arm64"; \
+        cua_sha256="e6839364751f5e49dc38fe0e9644175b567d74f1a5de82a75dc7b830b27f09f6" ;; \
+      *) echo "Unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
+    esac; \
+    asset="cua-driver-rs-${CUA_DRIVER_VERSION}-linux-${cua_arch}-binary.tar.gz"; \
+    url="https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_DRIVER_VERSION}/${asset}"; \
+    curl -fsSL "$url" -o "/tmp/${asset}"; \
+    echo "${cua_sha256}  /tmp/${asset}" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xzf "/tmp/${asset}" -C /out cua-driver; \
+    chmod 755 /out/cua-driver; \
+    rm -f "/tmp/${asset}"
+
 # Unified Cloud Computer sandbox image (backend/src/platform/sandbox/catalog.py).
 # Every workspace ships the same Debian 12 + Node 22 + TigerVNC + PuppyOne dark
 # minimal XFCE4 (Grokbot-style single bottom panel, Arc-Dark + Papirus-Dark,
-# dark silk wallpaper) + container-safe Chromium + GUI automation tools +
+# dark silk wallpaper) + container-safe Chromium + AT-SPI/Cua Driver pure CLI +
 # stripped WebRTC H.264 streamer (~5.1 MB total: puppyone-stream 2.6MB + libx264-164).
-# Xvnc/XFCE4 stay idle at boot (0 MB desktop RAM) and lazy-start on demand when
-# an entitled viewer opens Screen or an entitled AI task uses the desktop.
+# Xvnc/XFCE4/cua-driver stay idle at boot (0 MB desktop RAM) and lazy-start on
+# demand on Personal Agent VMs when an entitled viewer opens Screen or an Agent
+# runs GUI/browser tasks. Project Host VMs never start desktop processes.
 FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates fd-find ripgrep rsync util-linux e2fsprogs python3 nftables \
       netbase kmod iproute2 nfs-common nfs-ganesha nfs-ganesha-vfs openssh-server openssh-client sshfs fuse3 \
-      tigervnc-standalone-server dbus-x11 x11-xserver-utils xauth \
+      tigervnc-standalone-server dbus-x11 at-spi2-core libatspi2.0-0 libatk-adaptor \
+      x11-xserver-utils xauth libxkbcommon0 libxi6 \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar \
       xfce4-whiskermenu-plugin arc-theme papirus-icon-theme librsvg2-common \
       chromium xdotool scrot xclip libx264-164 \
@@ -46,6 +75,7 @@ COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-
 COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs agent-host.mjs ./
 COPY execd/ /opt/puppyone-agent/execd/
 COPY --from=stream-builder /src/target/release/puppyone-stream /usr/local/bin/puppyone-stream
+COPY --from=cua-driver-fetcher /out/cua-driver /usr/local/libexec/cua-driver
 # BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand
 # per user into persistent /home/node/.local via agent-host.mjs (`installAgent`)
 # instead of bloating the base image by ~1.27 GB. Keep the optional system bin

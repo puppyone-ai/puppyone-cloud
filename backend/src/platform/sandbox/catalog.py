@@ -84,15 +84,14 @@ FEATURES: Mapping[str, SandboxFeature] = {
 PROFILES: Mapping[str, SandboxProfile] = {
     profile.id: profile
     for profile in (
-        # Unified Cloud Computer shape: every machine ships the same dark XFCE4
-        # + Chromium image and 2C2G compute; desktop processes lazy-start on
-        # demand so idle/unpaid machines pay 0 MB desktop RAM, and paid
-        # entitlement gates Screen viewing and AI desktop/browser usage.
+        # Project Host VM: pure thin storage / Live Files / NFSv4.1 export / Git
+        # backup host. Never starts desktop/GUI processes and never runs any
+        # Agent harness (neither Cloud Pi nor BYO CLIs).
         SandboxProfile(
             BASE_PROFILE,
-            ("desktop", "screen_stream", "browser"),
+            (),
             UNIFIED_GUEST,
-            persist_paths=("/home/node",),
+            persist_paths=(),
         ),
         # Backward-compatible alias for existing bindings created under the
         # legacy "desktop" profile name.
@@ -103,12 +102,15 @@ PROFILES: Mapping[str, SandboxProfile] = {
             persist_paths=("/home/node",),
             images={"fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "docker": "CLOUD_AGENT_DESKTOP_IMAGE"},
         ),
-        # Per-user isolated Personal BYO Agent VM (Tier 2 fly_host_export):
-        # shares the unified image, persists /home/node on its own NVMe volume,
-        # and runs headless BYO CLIs without starting desktop GUI services.
+        # Per-user isolated Personal Agent VM (Tier 2 fly_host_export):
+        # unified execution VM hosting ALL interactive Agent Harnesses
+        # (Cloud Pi + BYO CLIs) AND this user's own lazy-start Cloud Computer
+        # Screen (Xvnc + XFCE4 + Chromium CDP + cua-driver pure CLI). Shares the
+        # unified image, persists /home/node on its own NVMe volume, and mounts
+        # /workspace/repo from the Project Host VM over Fly 6pn NFSv4.1.
         SandboxProfile(
             PERSONAL_AGENT_PROFILE,
-            (),
+            ("desktop", "screen_stream", "browser"),
             UNIFIED_GUEST,
             persist_paths=("/home/node",),
         ),

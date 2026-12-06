@@ -318,9 +318,26 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
         "generation": str(uuid4()),
         "target_ref": "refs/heads/workspace",
         "is_default": True,
+        "workbench_kind": "project_host",
         "agent_registration_id": None,
         "owner_deleted_at": None,
         "binding": {"provider": "fly", "profile": "base", "artifact": "img"},
+        "sandbox_settings": {},
+    }
+    personal_row = {
+        "id": str(uuid4()),
+        "user_id": "admin-1",
+        "project_id": "proj-1",
+        "state": "running",
+        "generation": str(uuid4()),
+        "target_ref": "refs/heads/workspace",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "host_workbench_id": row["id"],
+        "collaboration_mode": "fly_host_export",
+        "agent_registration_id": None,
+        "owner_deleted_at": None,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img"},
         "sandbox_settings": {},
     }
     state = {"collab_mode": None, "sandbox_calls": [], "collab_calls": []}
@@ -332,6 +349,8 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
             "workbench": row,
         },
         default=lambda user, project, rev: row,
+        personal_agent_get=lambda user, project: personal_row if user == "admin-1" else None,
+        personal_agent=lambda user, project: {**personal_row, "user_id": user},
         project_collab_mode=lambda project: state["collab_mode"],
         set_project_collab_mode=lambda project, mode: (
             state["collab_calls"].append((project, mode)),
@@ -339,7 +358,7 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
             mode,
         )[2],
         set_sandbox_settings=lambda r, value, rev, **kw: (
-            state["sandbox_calls"].append(value),
+            state["sandbox_calls"].append((r["id"], value)),
             {**r, "sandbox_settings": value},
         )[1],
     )
@@ -391,14 +410,14 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
     )
     assert status_resp["workspace"]["sandbox"]["settings"]["isolated_agent_sandboxes"] is True
 
-    # Combined update writes both project collaboration mode and workbench sandbox_settings.
+    # Combined update writes project collaboration mode and caller's Personal Agent sandbox_settings.
     combined = await service.set_sandbox_settings(
         "admin-1",
         "proj-1",
         {"desktop": True, "isolated_agent_sandboxes": False},
     )
     assert state["collab_calls"][-1] == ("proj-1", "shared_machine")
-    assert state["sandbox_calls"] == [{"desktop": True}]
+    assert state["sandbox_calls"] == [(personal_row["id"], {"desktop": True})]
     assert public_sandbox(combined)["settings"] == {
         "desktop": True,
         "isolated_agent_sandboxes": False,

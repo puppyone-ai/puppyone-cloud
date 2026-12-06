@@ -73,6 +73,13 @@ export async function verifyScreenAssets({
   assert.match(chromiumWrapper, /--no-sandbox/);
   assert.match(chromiumWrapper, /--disable-dev-shm-usage/);
   assert.match(chromiumWrapper, /--no-first-run/);
+  assert.match(chromiumWrapper, /--remote-debugging-address=127\.0\.0\.1/);
+  assert.match(chromiumWrapper, /--remote-debugging-port=9222/);
+  assert.match(chromiumWrapper, /--force-renderer-accessibility/);
+
+  const cuaWrapper = await readFile(join(assetsDir, 'bin/cua-driver'), 'utf8');
+  assert.match(cuaWrapper, /\/usr\/local\/libexec\/cua-driver/);
+  assert.match(cuaWrapper, /cua-driver\.sock/);
 
   for (const rel of LAUNCHER_FILES) {
     const entry = await readFile(join(assetsDir, rel), 'utf8');
@@ -85,6 +92,8 @@ export async function verifyScreenAssets({
       '/usr/local/bin/puppyone-chromium',
       '/usr/local/bin/puppyone-desktop',
       '/usr/local/bin/puppyone-stream',
+      '/usr/local/bin/cua-driver',
+      '/usr/local/libexec/cua-driver',
     ]) {
       const binInfo = await stat(binPath);
       assert.equal(binInfo.mode & 0o111, 0o111, `${binPath} must be executable`);

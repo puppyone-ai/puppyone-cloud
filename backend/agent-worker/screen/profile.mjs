@@ -122,6 +122,15 @@ async function ensureComputerUseSkills(homeDir, assetsDir, owner) {
   }
 }
 
+async function ensureCuaDriverConfig(homeDir, owner) {
+  const dir = join(homeDir, '.cua-driver');
+  const configPath = join(dir, 'config.json');
+  if (await exists(configPath)) return;
+  await ensureDir(dir, owner);
+  await writeFile(configPath, JSON.stringify({ telemetry_enabled: false }, null, 2) + '\n');
+  if (owner) await chown(configPath, owner.uid, owner.gid);
+}
+
 export async function ensureScreenProfile({
   homeDir = '/home/node',
   screenDir = DEFAULT_SCREEN_DIR,
@@ -142,6 +151,7 @@ export async function ensureScreenProfile({
   const templateSessionConfig = join(assetsDir, SESSION_REL_PATH);
 
   await ensureComputerUseSkills(homeDir, assetsDir, owner);
+  await ensureCuaDriverConfig(homeDir, owner);
 
   const screenMarker = await readJsonIfPresent(screenMarkerPath);
   const legacyMarker = await readJsonIfPresent(legacyMarkerPath);

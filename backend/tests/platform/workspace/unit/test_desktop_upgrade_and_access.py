@@ -137,6 +137,8 @@ def _make_service(row, *, busy=False, entitled=True):
             }
         ),
         default=Mock(return_value=row),
+        personal_agent=Mock(return_value=row),
+        personal_agent_get=Mock(return_value=row),
         set_sandbox_settings=Mock(
             side_effect=lambda r, merged, rev, **kw: {**r, "sandbox_settings": merged}
         ),
@@ -210,13 +212,16 @@ def _make_service(row, *, busy=False, entitled=True):
 async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
     row = {
-        "id": "wb-1",
+        "id": "wb-personal-1",
         "generation": "gen-1",
         "user_id": "user-1",
         "project_id": "proj-1",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "agent_registration_id": None,
         "state": "running",
         "version": 1,
-        "binding": {"provider": "fly", "profile": "base", "artifact": BASE_DIGEST},
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-1", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -229,17 +234,20 @@ async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_apply_now_upgrades_idle_running_workbench_preserving_volume(monkeypatch):
+async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
     row = {
-        "id": "wb-1",
+        "id": "wb-personal-1",
         "generation": "gen-1",
         "user_id": "user-1",
         "project_id": "proj-1",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "base", "artifact": BASE_DIGEST},
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -249,7 +257,7 @@ async def test_apply_now_upgrades_idle_running_workbench_preserving_volume(monke
     )
     assert updated["binding"] == {
         "provider": "fly",
-        "profile": "base",
+        "profile": "personal_agent",
         "artifact": DESKTOP_DIGEST,
     }
     assert updated["resource"]["volume_id"] == "vol-keep"
@@ -257,9 +265,36 @@ async def test_apply_now_upgrades_idle_running_workbench_preserving_volume(monke
     assert updated["resource"]["image_id"] == DESKTOP_DIGEST
     assert updated["version"] == 4
     service.lifecycle._save_work.assert_awaited_once()
-    service.channels.invalidate.assert_awaited_once_with("wb-1")
+    service.channels.invalidate.assert_awaited_once_with("wb-personal-1")
     service.lifecycle.ready.assert_awaited_once()
     assert len(hosts) == 1
+
+
+@pytest.mark.asyncio
+async def test_apply_now_opens_unprovisioned_personal_agent_when_retired(monkeypatch):
+    row = {
+        "id": "wb-personal-new",
+        "generation": "gen-1",
+        "user_id": "user-1",
+        "project_id": "proj-1",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "agent_registration_id": None,
+        "state": "retired",
+        "version": 1,
+        "binding": None,
+        "resource": None,
+        "sandbox_settings": {},
+    }
+    service, repo, hosts = _make_service(row, busy=False, entitled=True)
+    opened = {**row, "state": "allocating", "open_requested": True}
+    service.open_personal_agent = AsyncMock(return_value=opened)
+    result = await service.set_sandbox_settings(
+        "user-1", "proj-1", {"desktop": True}, apply_now=True
+    )
+    assert result["state"] == "allocating"
+    service.open_personal_agent.assert_awaited_once_with("user-1", "proj-1")
+    assert hosts == []
 
 
 @pytest.mark.asyncio
@@ -267,13 +302,16 @@ async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
     row = {
-        "id": "wb-1",
+        "id": "wb-personal-1",
         "generation": "gen-1",
         "user_id": "user-1",
         "project_id": "proj-1",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "base", "artifact": BASE_DIGEST},
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }

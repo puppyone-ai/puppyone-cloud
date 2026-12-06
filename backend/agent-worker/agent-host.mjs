@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
-import { COMPUTER_USE_PROMPT, screenRuntimeEnv } from './screen/supervisor.mjs';
+import { COMPUTER_USE_PROMPT, ensureScreenRunning, screenRuntimeEnv } from './screen/supervisor.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -1583,6 +1583,9 @@ export async function runAgentTurn(
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
   const safeCwd = resolveSafeCwd(cwd, repoRoot);
   const desktop = Boolean(env?.PUPPYONE_DESKTOP === '1' || env?.DISPLAY);
+  if (desktop && isRoot()) {
+    void ensureScreenRunning().catch(() => {});
+  }
   const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop });
 
   const runDir = DEFAULT_RUN_SESSION_DIR;

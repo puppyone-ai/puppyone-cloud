@@ -1,25 +1,63 @@
 ---
 name: computer-use
-description: Observe and operate this Cloud Computer's live X11 desktop (DISPLAY=:1) and Chromium browser using puppyone-desktop, scrot, and xdotool.
+description: Observe and operate this Cloud Computer's live X11 desktop (DISPLAY=:1) and Chromium browser using the pre-started cua-driver pure CLI (no MCP) and puppyone-desktop fallback.
 ---
 
 # Cloud Computer Desktop (Computer Use)
 
-This machine runs a live X11 XFCE desktop on `DISPLAY=:1` (default `1024x768`) that the user can watch in real time.
+This sandbox runs its own live X11 XFCE desktop on `DISPLAY=:1` (default `1024x768`) that the user can watch in real time, with `cua-driver serve` managed alongside the virtual display.
 
-## Recommended Workflow
-1. **Observe first**: run `puppyone-desktop screenshot` (writes `/tmp/puppyone-screen.png` and prints its width/height), then inspect that image with your file/image reading tool.
-2. **Open web pages detached** (never run `chromium` in the foreground, or your command will block):
+> Always call `cua-driver` directly via shell (`cua-driver call ...`). Do **not** register or launch `cua-driver mcp`.
+
+## Primary Workflow (`cua-driver` Pure CLI — Accessibility & CDP First)
+
+1. **Discover windows & inspect tools on demand**:
    ```sh
-   puppyone-desktop open "https://example.com"
+   cua-driver call list_windows '{}'
+   cua-driver call list_apps '{}'
+   cua-driver describe <tool_name>
+   cua-driver call --text get_guide '{"topic":"overview"}'
    ```
-3. **Act with coordinates matching the screenshot**:
-   - `puppyone-desktop click <x> <y>` (add `--double` or `--right` as needed)
-   - `puppyone-desktop type "hello world"`
-   - `puppyone-desktop key Return` / `puppyone-desktop key ctrl+l`
-   - `puppyone-desktop scroll <x> <y> down 4`
-   - `puppyone-desktop drag <x1> <y1> <x2> <y2>`
-   - `puppyone-desktop status` (check current geometry & active window)
-4. **Verify**: take another screenshot after actions to confirm the UI state.
+2. **Observe via accessibility tree or browser DOM (prefer over blind pixel clicks)**:
+   - Native / XFCE / desktop apps (compact Markdown AT-SPI tree + `element_token`):
+     ```sh
+     cua-driver call get_window_state '{"pid":<pid>,"window_id":<window_id>}' --screenshot-out-file /tmp/puppyone-window.png
+     ```
+   - Chromium web pages (Chromium listens on loopback CDP `127.0.0.1:9222`):
+     ```sh
+     cua-driver call start_session '{"session":"web-1"}'
+     cua-driver call browser_prepare '{"pid":<pid>,"window_id":<window_id>,"session":"web-1","strategy":{"kind":"existing_profile"}}'
+     cua-driver call get_browser_state '{"pid":<pid>,"window_id":<window_id>,"session":"web-1"}'
+     cua-driver call get_browser_state '{"target_id":"<target_id>","tab_id":"<tab_id>","snapshot_format":"semantic_v2","session":"web-1"}'
+     ```
+   - Full desktop visual snapshot when needed:
+     ```sh
+     cua-driver call get_desktop_state '{}' --screenshot-out-file /tmp/puppyone-screen.png
+     ```
+3. **Act semantically (use `element_token` / browser `ref` before coordinates; batch with `run_steps`)**:
+   ```sh
+   cua-driver call click '{"pid":<pid>,"element_token":"<token>"}'
+   cua-driver call type_text '{"pid":<pid>,"text":"hello"}'
+   cua-driver call browser_navigate '{"target_id":"<id>","tab_id":"<tab>","url":"https://example.com","session":"web-1"}'
+   cua-driver call browser_click '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","delivery_mode":"foreground","session":"web-1"}'
+   cua-driver call browser_type '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","text":"hello","session":"web-1"}'
+   ```
+4. **Verify after acting**: re-run `get_window_state` / `get_browser_state` / `verify_state` (never reuse stale `element_token` or `p<snap>:<idx>` refs after navigation or modal changes).
+
+## Lightweight Fallback (`puppyone-desktop` CLI)
+
+If `cua-driver` is unavailable or you need quick detached browser launch / raw X11 actions:
+- **Open web pages detached** (never run `chromium` in the foreground, or your command will block):
+  ```sh
+  puppyone-desktop open "https://example.com"
+  ```
+- **Observe & act**:
+  - `puppyone-desktop screenshot` (writes `/tmp/puppyone-screen.png` and prints width/height)
+  - `puppyone-desktop click <x> <y>` (add `--double` or `--right` as needed)
+  - `puppyone-desktop type "hello world"` (automatically uses `xclip` clipboard paste for CJK/Unicode text)
+  - `puppyone-desktop key Return` / `puppyone-desktop key ctrl+l`
+  - `puppyone-desktop scroll <x> <y> down 4`
+  - `puppyone-desktop drag <x1> <y1> <x2> <y2>`
+  - `puppyone-desktop status`
 
 Raw tools (`scrot`, `xdotool`, `xclip`, `puppyone-chromium`) also work directly because `DISPLAY=:1` is already exported in your environment.

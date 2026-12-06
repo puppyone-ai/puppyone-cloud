@@ -25,6 +25,7 @@ capabilities); Providers receive resolved values and never import it.
 
 from .bindings import require_binding
 from .catalog import (
+    BASE_PROFILE,
     FEATURES,
     PERSONAL_AGENT_PROFILE,
     PROFILES,
@@ -65,7 +66,9 @@ from .store import ExecutionSession, ExecutionSessionStore, durable_execution_st
 from .timing import workspace_event, workspace_stage
 
 __all__ = [
+    "BASE_PROFILE",
     "FEATURES",
+    "PERSONAL_AGENT_PROFILE",
     "PROFILES",
     "PROVIDERS",
     "RESOURCE_POOLS",

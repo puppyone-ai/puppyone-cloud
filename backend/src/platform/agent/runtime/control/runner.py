@@ -547,6 +547,11 @@ class RunSupervisor:
                 }
             previous = self.execution["previous"]
             if previous and previous["checkpoint"]:
+                shared_session_cross_member = (
+                    self.shared_tasks is not None
+                    and (self.execution.get("run") or {}).get("session_visibility") == "project"
+                    and previous.get("user_id") != self.run["user_id"]
+                )
                 if (
                     previous["state"] not in {"succeeded", "stopped", "failed"}
                     or (
@@ -556,6 +561,7 @@ class RunSupervisor:
                     )
                     or (
                         self.shared_tasks
+                        and not shared_session_cross_member
                         and previous.get("workbench_id") != self.run["workbench_id"]
                     )
                 ):
@@ -563,8 +569,11 @@ class RunSupervisor:
                 old = await self.checkpoints.load(previous, previous["checkpoint"])
                 if self.shared_tasks and (
                     old.get("recovery") is not None
-                    or (old.get("workbench") or {}).get("id", self.run["workbench_id"])
-                    != self.run["workbench_id"]
+                    or (
+                        not shared_session_cross_member
+                        and (old.get("workbench") or {}).get("id", self.run["workbench_id"])
+                        != self.run["workbench_id"]
+                    )
                 ):
                     raise EndRun("failed", "previous_workbench_binding_mismatch")
                 self.value.update(self.loop.continue_session(old))
