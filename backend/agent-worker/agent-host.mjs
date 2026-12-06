@@ -11,7 +11,7 @@
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { access, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,11 +37,6 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: '@anthropic-ai/claude-code',
     credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json', '.claude.json'],
     authArgs: ['login'],
-    models: [
-      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', reasoning: ['low', 'medium', 'high', 'max'] },
-      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', reasoning: ['low', 'medium', 'high'] },
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', reasoning: ['low', 'medium'] },
-    ],
     modes: ['agent', 'plan'],
   }),
   codex: Object.freeze({
@@ -52,11 +47,6 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: '@openai/codex',
     credentialPaths: ['.codex/auth.json', '.codex/credentials.json'],
     authArgs: ['login'],
-    models: [
-      { id: 'gpt-5.4', label: 'GPT-5.4', reasoning: ['low', 'medium', 'high', 'xhigh'] },
-      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', reasoning: ['low', 'medium', 'high', 'xhigh'] },
-      { id: 'o4-mini', label: 'o4-mini', reasoning: ['low', 'medium', 'high'] },
-    ],
     modes: ['agent', 'plan'],
   }),
   opencode: Object.freeze({
@@ -67,9 +57,6 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: 'opencode-ai',
     credentialPaths: ['.local/share/opencode/auth.json', '.config/opencode/opencode.json'],
     authArgs: ['auth', 'login'],
-    models: [
-      { id: 'auto', label: 'OpenCode Default', reasoning: ['low', 'medium', 'high'] },
-    ],
     modes: ['agent', 'plan'],
   }),
   pi: Object.freeze({
@@ -80,9 +67,6 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: '@mariozechner/pi-coding-agent',
     credentialPaths: ['.pi/agent/auth.json', '.pi/settings.json'],
     authArgs: ['login'],
-    models: [
-      { id: 'auto', label: 'Pi Default', reasoning: ['low', 'medium', 'high'] },
-    ],
     modes: ['agent'],
   }),
 });
@@ -212,7 +196,245 @@ export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execF
   return { agents };
 }
 
-export async function inspectAgent(agentId, { env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
+function normalizeLiveModelList(rawModels) {
+  if (!Array.isArray(rawModels)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of rawModels) {
+    if (!entry || typeof entry !== 'object' || entry.hidden === true) continue;
+    const id = String(entry.model || entry.id || entry.value || entry.modelId || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = String(entry.displayName || entry.name || entry.label || id).trim() || id;
+    const rawEfforts =
+      entry.supportedReasoningEfforts ||
+      entry.supportedEffortLevels ||
+      entry.variants ||
+      entry.reasoning ||
+      [];
+    const reasoning = [];
+    if (Array.isArray(rawEfforts)) {
+      for (const item of rawEfforts) {
+        const val = typeof item === 'string' ? item : item?.reasoningEffort;
+        const normalized = String(val || '').trim().toLowerCase();
+        if (normalized && !reasoning.includes(normalized)) {
+          reasoning.push(normalized);
+        }
+      }
+    }
+    const rawDefault = String(
+      entry.defaultReasoningEffort || entry.defaultVariant || entry.default_reasoning || '',
+    )
+      .trim()
+      .toLowerCase();
+    const defaultReasoning =
+      rawDefault && (reasoning.length === 0 || reasoning.includes(rawDefault))
+        ? rawDefault
+        : null;
+    out.push({
+      id,
+      label,
+      reasoning,
+      default_reasoning: defaultReasoning,
+      is_default: Boolean(entry.isDefault || entry.is_default),
+      ...(entry.providerId || entry.provider
+        ? { provider_id: String(entry.providerId || entry.provider) }
+        : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Probes the live model catalog directly from the user's installed & logged-in
+ * CLI binary (never fabricating hardcoded/expired model lists).
+ */
+export async function probeLiveModels(
+  agentId,
+  binaryPath,
+  { env = resolveAgentEnv(), spawnImpl = nodeSpawn, timeoutMs = 12_000 } = {},
+) {
+  if (!binaryPath) return [];
+  let args;
+  let initialWrites;
+  let onMessage;
+
+  if (agentId === 'codex') {
+    args = ['app-server', '--listen', 'stdio://'];
+    initialWrites = [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          clientInfo: { name: 'puppyone_agent_host', title: 'PuppyOne Agent Host', version: '2.0.0' },
+          capabilities: { experimentalApi: false, requestAttestation: false },
+        },
+      }),
+    ];
+    onMessage = (msg, write, finish) => {
+      if (msg.id === 1 && msg.result !== undefined) {
+        write(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }));
+        write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'model/list',
+            params: { includeHidden: false, limit: 100 },
+          }),
+        );
+      } else if (msg.id === 2) {
+        finish(normalizeLiveModelList(msg.result?.data));
+      }
+    };
+  } else if (agentId === 'claude') {
+    args = [
+      '--output-format',
+      'stream-json',
+      '--input-format',
+      'stream-json',
+      '--verbose',
+    ];
+    initialWrites = [
+      JSON.stringify({
+        type: 'control_request',
+        request_id: 'init-models',
+        request: { subtype: 'initialize' },
+      }),
+    ];
+    onMessage = (msg, _write, finish) => {
+      if (msg.type === 'control_response' && msg.response?.request_id === 'init-models') {
+        finish(normalizeLiveModelList(msg.response?.response?.models));
+      }
+    };
+  } else if (agentId === 'opencode') {
+    args = ['acp'];
+    initialWrites = [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: {} },
+      }),
+    ];
+    onMessage = (msg, write, finish) => {
+      if (msg.id === 1 && msg.result !== undefined) {
+        write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'session/new',
+            params: { cwd: ROOT, mcpServers: [] },
+          }),
+        );
+      } else if (msg.id === 2) {
+        const models = msg.result?.models?.availableModels || [];
+        const currentId = msg.result?.models?.currentModelId;
+        finish(
+          normalizeLiveModelList(
+            models.map((m) => ({
+              ...m,
+              isDefault: Boolean(currentId && (m.modelId === currentId || m.id === currentId)),
+            })),
+          ),
+        );
+      }
+    };
+  } else if (agentId === 'pi') {
+    args = ['--mode', 'rpc', '--no-session'];
+    initialWrites = [
+      JSON.stringify({ id: 'models-1', type: 'get_available_models' }),
+    ];
+    onMessage = (msg, _write, finish) => {
+      if (msg.type === 'response' && msg.id === 'models-1') {
+        const raw = msg.data?.models || [];
+        finish(
+          normalizeLiveModelList(
+            raw.map((m) => ({
+              id: m.provider && m.id ? `${m.provider}/${m.id}` : m.id,
+              name: m.name || m.id,
+              provider: m.provider,
+              reasoning: m.reasoning ? ['low', 'medium', 'high'] : [],
+            })),
+          ),
+        );
+      }
+    };
+  } else {
+    return [];
+  }
+
+  const cwd = existsSync(ROOT) ? ROOT : env.HOME || os.tmpdir();
+  return new Promise((resolve) => {
+    let settled = false;
+    let buf = '';
+    let child;
+    const finish = (models) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child) {
+        try {
+          child.stdin?.end();
+        } catch {}
+        try {
+          child.kill('SIGTERM');
+        } catch {}
+      }
+      resolve(Array.isArray(models) ? models : []);
+    };
+    const timer = setTimeout(() => finish([]), timeoutMs);
+    try {
+      child = spawnImpl(binaryPath, args, {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'ignore'],
+        ...childIdentity(),
+      });
+    } catch {
+      finish([]);
+      return;
+    }
+    const write = (line) => {
+      if (settled || !child?.stdin || child.stdin.destroyed) return;
+      try {
+        child.stdin.write(`${line}\n`);
+      } catch {}
+    };
+    child.on('error', () => finish([]));
+    child.on('close', () => finish([]));
+    child.stdout?.on('data', (chunk) => {
+      if (settled) return;
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        try {
+          onMessage(parsed, write, finish);
+        } catch {
+          finish([]);
+          return;
+        }
+      }
+    });
+    for (const line of initialWrites) {
+      write(line);
+    }
+  });
+}
+
+export async function inspectAgent(
+  agentId,
+  { env = resolveAgentEnv(), execImpl = execFileAsync, spawnImpl = nodeSpawn } = {},
+) {
   const spec = AGENT_CATALOG[agentId];
   if (!spec) {
     throw new Error(`Unsupported agent_id: ${agentId}`);
@@ -222,6 +444,10 @@ export async function inspectAgent(agentId, { env = resolveAgentEnv(), execImpl 
   const installed = Boolean(binaryPath);
   const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
   const authState = await detectAuthState(spec, homeDir, installed);
+  const models =
+    installed && authState === 'logged_in'
+      ? await probeLiveModels(agentId, binaryPath, { env, spawnImpl })
+      : [];
   return {
     id: spec.id,
     name: spec.name,
@@ -231,7 +457,7 @@ export async function inspectAgent(agentId, { env = resolveAgentEnv(), execImpl 
     binary_path: binaryPath,
     version,
     auth_state: authState,
-    models: spec.models,
+    models,
     modes: spec.modes,
   };
 }

@@ -347,7 +347,7 @@ rl.on('line', (line) => {
       id: rpc.id,
       result: {
         sessionId: sid,
-        models: { currentModelId: 'openai/gpt-5.4', availableModels: [{ modelId: 'openai/gpt-5.4', name: 'GPT-5.4' }] },
+        models: { currentModelId: 'openai/gpt-5.4', availableModels: [{ id: 'openai/gpt-5.4', modelId: 'openai/gpt-5.4', name: 'GPT-5.4' }] },
       },
     });
   } else if (method === 'session/prompt' || method === 'prompt') {
