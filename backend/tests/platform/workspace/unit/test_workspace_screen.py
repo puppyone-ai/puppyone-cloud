@@ -234,3 +234,90 @@ async def test_a_viewer_leaving_ends_the_bridge():
     screen = WorkspaceScreen(service_for(workspace(), stream), ScreenTickets("secret"))
     await asyncio.wait_for(screen.bridge(socket, workspace(), {"revision": {}}), 5)
     assert stream.closed
+
+
+def test_regional_ice_servers_and_ephemeral_turn_credentials(monkeypatch):
+    import base64
+    import hashlib
+    import hmac
+    import json
+
+    from src.config import settings
+    from src.platform.workspace.screen import (
+        build_ice_servers,
+        choose_fly_region,
+        mint_turn_credentials,
+        resolve_region,
+    )
+
+    clock = Clock()
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_STUN_URLS", "stun:stun.cloudflare.com:3478")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_URLS", "turn:global.turn:3478")
+    monkeypatch.setattr(
+        settings,
+        "CLOUD_SCREEN_TURN_REGIONAL_URLS",
+        json.dumps({"hkg": ["turns:hkg.turn:5349?transport=tcp"]}),
+    )
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_SECRET", "turn-secret-key")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_TTL_SECONDS", 1800)
+
+    assert choose_fly_region(country_code="CN") == "hkg"
+    assert choose_fly_region(country_code="JP") == "nrt"
+    assert resolve_region(workspace(binding={**DESKTOP, "region": "nrt"}), client_country="CN") == "nrt"
+    assert resolve_region(workspace(), client_country="CN") == "hkg"
+
+    servers = build_ice_servers(user_id="user_123", region="hkg", clock=clock)
+    assert servers[0] == {"urls": ["stun:stun.cloudflare.com:3478"]}
+    assert servers[1]["urls"] == ["turns:hkg.turn:5349?transport=tcp"]
+    username = servers[1]["username"]
+    assert username == f"{int(clock.now) + 1800}:user_123"
+    expected_cred = base64.b64encode(
+        hmac.new(b"turn-secret-key", username.encode(), hashlib.sha1).digest()
+    ).decode("ascii")
+    assert servers[1]["credential"] == expected_cred
+    assert mint_turn_credentials("user_123", "turn-secret-key", ttl_seconds=1800, clock=clock) == (
+        username,
+        expected_cred,
+    )
+
+
+@pytest.mark.asyncio
+async def test_session_negotiates_webrtc_when_provider_supports_signaling(streaming_provider):
+    streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
+    service = service_for(workspace())
+    screen = WorkspaceScreen(service, ScreenTickets("secret"))
+    session = await screen.session("u1", "p1", client_country="CN")
+    assert session["transport"] == "vnc"
+    assert session["transports"] == ["webrtc", "vnc"]
+    assert session["signal_protocol"] == "puppyone.screen.signal.v1"
+    assert session["region"] == "hkg"
+    assert isinstance(session["ice_servers"], list) and session["ice_servers"]
+
+
+@pytest.mark.asyncio
+async def test_signal_relays_ndjson_sdp_and_injects_initial_ice_config(streaming_provider):
+    import json
+
+    streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
+
+    class TextSocket(FakeSocket):
+        async def send_text(self, text):
+            self.sent.append(text)
+
+    stream = FakeStream([b'{"type":"answer","sdp":"v=0"}\n'])
+    service = service_for(workspace(), stream)
+    socket = TextSocket(
+        [
+            {"type": "websocket.receive", "text": '{"type":"offer","sdp":"v=0"}'},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    screen = WorkspaceScreen(service, ScreenTickets("secret"))
+    await screen.signal(socket, workspace(), {"revision": {}}, client_country="JP")
+    assert service.runtime.open_stream.await_args.args[1] == "screen_signal"
+    assert stream.closed
+    written_msgs = [json.loads(chunk.decode()) for chunk in stream.written]
+    assert written_msgs[0]["type"] == "config"
+    assert written_msgs[0]["region"] == "nrt"
+    assert written_msgs[1] == {"type": "offer", "sdp": "v=0"}
+    assert [json.loads(msg) for msg in socket.sent] == [{"type": "answer", "sdp": "v=0"}]

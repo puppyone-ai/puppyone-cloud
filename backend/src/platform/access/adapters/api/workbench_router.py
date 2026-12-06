@@ -25,7 +25,12 @@ from src.platform.auth.dependencies import get_current_user
 from src.platform.sandbox import binding_profile, resolve_features, settings_profile
 from src.platform.workspace.collaboration import get_agent_collaboration_router
 from src.platform.workspace.errors import WorkspaceError, opening_failure
-from src.platform.workspace.screen import SUBPROTOCOL, WorkspaceScreen, ticket_from_protocols
+from src.platform.workspace.screen import (
+    SIGNAL_SUBPROTOCOL,
+    SUBPROTOCOL,
+    WorkspaceScreen,
+    ticket_from_protocols,
+)
 from src.utils.request_context import request_id_var
 
 logger = logging.getLogger(__name__)
@@ -383,6 +388,16 @@ def _screen(app, service):
     return screen
 
 
+def _client_geo_hints(headers) -> tuple[str | None, str | None]:
+    country = (
+        headers.get("cf-ipcountry")
+        or headers.get("x-vercel-ip-country")
+        or headers.get("x-client-country")
+    )
+    region = headers.get("x-puppyone-region") or headers.get("fly-region")
+    return country, region
+
+
 @router.post("/screen/session")
 async def screen_session(
     project_id: str,
@@ -393,7 +408,13 @@ async def screen_session(
 ):
     """A one-time ticket for the screen WebSocket; it is never a session token."""
     response.headers["Cache-Control"] = "no-store"
-    return await _screen(request.app, service).session(user.user_id, project_id)
+    country, region = _client_geo_hints(request.headers)
+    return await _screen(request.app, service).session(
+        user.user_id,
+        project_id,
+        client_country=country,
+        client_region=region,
+    )
 
 
 @router.websocket("/screen/stream")
@@ -422,6 +443,51 @@ async def screen_stream(websocket: WebSocket, project_id: str):
         return
     except Exception:
         logger.exception("workspace_screen_failed")
+        with suppress(Exception):
+            await websocket.close(code=1011)
+        return
+    with suppress(Exception):
+        await websocket.close(code=1000)
+
+
+@router.websocket("/screen/signal")
+async def screen_signal(websocket: WebSocket, project_id: str):
+    """WebRTC SDP/ICE signaling relay for the Cloud Computer screen.
+
+    Authority comes solely from the single-use ticket in the subprotocol header.
+    Zero video frames traverse this server; media flows peer-to-peer or through
+    the regional TURN edge once ICE completes.
+    """
+    service = getattr(websocket.app.state, "workbench_service", None)
+    if service is None:
+        from src.platform.access.composition import build_workbench_service
+
+        service = websocket.app.state.workbench_service = build_workbench_service()
+    screen = _screen(websocket.app, service)
+    ticket = ticket_from_protocols(websocket.headers.get("sec-websocket-protocol", ""))
+    try:
+        if not ticket:
+            raise PermissionError("screen_ticket_missing")
+        row, context = await screen.admit(project_id, ticket, service_name="screen_signal")
+    except (PermissionError, WorkspaceError) as exc:
+        logger.info("workspace_screen_signal_refused", extra={"reason": type(exc).__name__})
+        await websocket.close(code=1008)
+        return
+    await websocket.accept(subprotocol=SIGNAL_SUBPROTOCOL)
+    country, region = _client_geo_hints(websocket.headers)
+    try:
+        await screen.signal(
+            websocket,
+            row,
+            context,
+            client_country=country,
+            client_region=region,
+            endings=(WebSocketDisconnect,),
+        )
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        logger.exception("workspace_screen_signal_failed")
         with suppress(Exception):
             await websocket.close(code=1011)
         return

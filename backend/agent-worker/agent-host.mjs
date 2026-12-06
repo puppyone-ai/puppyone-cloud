@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
+import { COMPUTER_USE_PROMPT, screenRuntimeEnv } from './screen/supervisor.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -111,8 +112,10 @@ export function resolveAgentEnv(baseEnv = process.env, homeDir) {
   const pathParts = [localBin, SYSTEM_AGENTS_BIN, ...existingPath.split(':').filter(Boolean)];
   const dedupedPath = [...new Set(pathParts)].join(':');
   const cacheRoot = path.join(resolvedHome, '.cache');
+  const desktopEnv = screenRuntimeEnv(baseEnv);
   return {
     ...baseEnv,
+    ...desktopEnv,
     ...(isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
     HOME: resolvedHome,
     PATH: dedupedPath,
@@ -769,9 +772,10 @@ export function resolveSafeCwd(requestedCwd, repoRoot = ROOT) {
   return resolved;
 }
 
-export function buildCliRunArgs(agentId, { prompt, model, reasoningEffort }) {
+export function buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop = false }) {
   if (agentId === 'claude') {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
+    if (desktop) args.push('--append-system-prompt', COMPUTER_USE_PROMPT);
     if (model) args.push('--model', model);
     if (reasoningEffort) args.push('--effort', reasoningEffort);
     return args;
@@ -815,7 +819,8 @@ export async function runAgentTurn(
   const binaryPath = await findBinary(spec.binary, env);
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
   const safeCwd = resolveSafeCwd(cwd, repoRoot);
-  const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort });
+  const desktop = Boolean(env?.PUPPYONE_DESKTOP === '1' || env?.DISPLAY);
+  const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop });
 
   const runDir = DEFAULT_RUN_SESSION_DIR;
   const runFile = SESSION_ID_RE.test(String(runId || '')) ? path.join(runDir, `${runId}.json`) : null;

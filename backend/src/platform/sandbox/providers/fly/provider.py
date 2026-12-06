@@ -411,7 +411,7 @@ class FlyRuntimeProvider:
                 "/volumes",
                 json={
                     "name": volume_name,
-                    "region": settings.CLOUD_AGENT_FLY_REGION,
+                    "region": resource.get("region") or settings.CLOUD_AGENT_FLY_REGION,
                     "size_gb": settings.CLOUD_AGENT_FLY_DISK_GB,
                     "encrypted": True,
                 },

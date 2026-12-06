@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { channel } from './protocol.mjs';
 import { ROOT, exists } from './git.mjs';
 import { STATE, taskBinding, initializeTask, signalTask, withTaskControlLock, forgetTask } from './workbench-task.mjs';
+import { screenRuntimeEnv } from './screen/supervisor.mjs';
 
 const task = taskBinding(process.argv.slice(2));
 // Settings such as `git config --global` and shell history carry from one command to the next.
@@ -48,7 +49,8 @@ async function start(value) {
       'python3', '-u', '/opt/puppyone-agent/workbench-shell.py', Buffer.from(JSON.stringify(value)).toString('base64')], {
       cwd: ROOT, uid: 1000, gid: task.uid, stdio: ['pipe', 'pipe', 'pipe'],
       env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, TERM: value.term || 'dumb',
-        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT },
+        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
+        ...screenRuntimeEnv(process.env) },
     });
     child.stdin.on('error', close);
     child.stderr.on('data', () => {});

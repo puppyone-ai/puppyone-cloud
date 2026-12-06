@@ -8,6 +8,7 @@ import {
   normalizePromptImages,
 } from './attachments.mjs';
 import { workspaceTools } from './tools.mjs';
+import { COMPUTER_USE_PROMPT } from './screen/supervisor.mjs';
 import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager,
   SettingsManager, VERSION,
@@ -89,7 +90,11 @@ export function createPiLoop({ root, agentDir, send, filesystem, execution }) {
       getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
       getSkills: () => ({ skills: [], diagnostics: [] }), getPrompts: () => ({ prompts: [], diagnostics: [] }),
       getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
-      getSystemPrompt: () => config.system_prompt || 'Help with the assigned project files. Project changes belong in the workspace; sandbox temporary directories are available for scratch work. Tool errors are recoverable: use the result to choose another approach. Never repeat an operation the user declined.',
+      getSystemPrompt: () => {
+        const base = config.system_prompt || 'Help with the assigned project files. Project changes belong in the workspace; sandbox temporary directories are available for scratch work. Tool errors are recoverable: use the result to choose another approach. Never repeat an operation the user declined.';
+        const desktopActive = Boolean(config.desktop_enabled || process.env.PUPPYONE_DESKTOP_ENABLED === '1' || process.env.PUPPYONE_DESKTOP === '1');
+        return desktopActive ? `${base}\n\n${COMPUTER_USE_PROMPT}` : base;
+      },
       getSystemPromptSource: () => undefined, getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [],
       extendResources: () => {}, reload: async () => {},
     };

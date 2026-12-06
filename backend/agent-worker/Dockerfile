@@ -1,7 +1,19 @@
+# Ultra-lightweight native WebRTC H.264 streamer builder (multi-stage: Rust
+# toolchain and -dev headers stay here and NEVER enter the runtime image).
+FROM rust:1-slim-bookworm AS stream-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc libc6-dev libx264-dev libx11-dev libxext-dev libxtst-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY screen/stream/Cargo.toml screen/stream/Cargo.lock screen/stream/build.rs ./
+COPY screen/stream/src/ ./src/
+RUN cargo build --release --locked
+
 # Unified Cloud Computer sandbox image (backend/src/platform/sandbox/catalog.py).
 # Every workspace ships the same Debian 12 + Node 22 + TigerVNC + PuppyOne dark
 # minimal XFCE4 (Grokbot-style single bottom panel, Arc-Dark + Papirus-Dark,
-# dark silk wallpaper) + container-safe Chromium + GUI automation tools.
+# dark silk wallpaper) + container-safe Chromium + GUI automation tools +
+# stripped WebRTC H.264 streamer (~5.1 MB total: puppyone-stream 2.6MB + libx264-164).
 # Xvnc/XFCE4 stay idle at boot (0 MB desktop RAM) and lazy-start on demand when
 # an entitled viewer opens Screen or an entitled AI task uses the desktop.
 FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS base
@@ -11,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tigervnc-standalone-server dbus-x11 x11-xserver-utils xauth \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar \
       xfce4-whiskermenu-plugin arc-theme papirus-icon-theme librsvg2-common \
-      chromium xdotool scrot xclip \
+      chromium xdotool scrot xclip libx264-164 \
       fonts-inter fonts-jetbrains-mono fonts-wqy-microhei \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && usermod -p '*' node \
@@ -31,7 +43,8 @@ COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-relay.mjs agent-host.mjs ./
+COPY desktop-relay.mjs desktop-signal-relay.mjs agent-host.mjs ./
+COPY --from=stream-builder /src/target/release/puppyone-stream /usr/local/bin/puppyone-stream
 # BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand
 # per user into persistent /home/node/.local via agent-host.mjs (`installAgent`)
 # instead of bloating the base image by ~1.27 GB. Keep the optional system bin
@@ -40,7 +53,8 @@ RUN mkdir -p /opt/puppyone/agents/bin
 COPY sprites-init.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
-COPY screen/ /opt/puppyone-agent/screen/
+COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/verify.mjs /opt/puppyone-agent/screen/
+COPY screen/assets/ /opt/puppyone-agent/screen/assets/
 RUN chmod 755 /opt/puppyone-agent/screen/install.sh \
     && /opt/puppyone-agent/screen/install.sh \
     && node /opt/puppyone-agent/screen/verify.mjs --installed

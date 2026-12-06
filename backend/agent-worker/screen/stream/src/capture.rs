@@ -1,0 +1,182 @@
+//! Display framebuffer capture with X11 XShm on Linux and synthetic pattern
+//! fallback for cross-platform tests.
+use anyhow::{anyhow, Result};
+
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub hash: u64,
+}
+
+/// Fast sampled FNV-1a hash across the framebuffer to detect idle screens and
+/// drop capture/encode FPS from 30fps down to ~2fps when nothing changes.
+pub fn frame_fingerprint(bgra: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let step = (bgra.len() / 2048).max(4) & !3;
+    let mut idx = 0;
+    while idx + 4 <= bgra.len() {
+        let word = u32::from_le_bytes([bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]);
+        hash ^= u64::from(word);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        idx += step;
+    }
+    hash ^ (bgra.len() as u64)
+}
+
+pub enum FrameSource {
+    #[cfg(target_os = "linux")]
+    X11(LinuxX11Capture),
+    TestPattern {
+        width: u32,
+        height: u32,
+        tick: u32,
+    },
+}
+
+impl FrameSource {
+    pub fn open(display: &str, test_pattern: bool) -> Result<Self> {
+        if test_pattern {
+            return Ok(Self::TestPattern {
+                width: 1024,
+                height: 768,
+                tick: 0,
+            });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Ok(Self::X11(LinuxX11Capture::open(display)?))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = display;
+            Err(anyhow!(
+                "X11 capture is only supported on Linux; pass --test-pattern on this platform"
+            ))
+        }
+    }
+
+    pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(cap) => cap.grab(buf),
+            Self::TestPattern {
+                width,
+                height,
+                tick,
+            } => {
+                let w = *width;
+                let h = *height;
+                let len = (w as usize) * (h as usize) * 4;
+                buf.resize(len, 0);
+                let phase = (*tick % 256) as u8;
+                *tick = tick.wrapping_add(1);
+                for y in 0..h {
+                    let row = &mut buf[(y as usize) * (w as usize) * 4..(y as usize + 1) * (w as usize) * 4];
+                    for x in 0..w {
+                        let o = (x as usize) * 4;
+                        row[o] = (x as u8).wrapping_add(phase);
+                        row[o + 1] = (y as u8).wrapping_add(phase);
+                        row[o + 2] = 0x24;
+                        row[o + 3] = 0xff;
+                    }
+                }
+                let bgra = buf.clone();
+                let hash = frame_fingerprint(&bgra);
+                Ok(CapturedFrame {
+                    width: w,
+                    height: h,
+                    bgra,
+                    hash,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub struct LinuxX11Capture {
+    raw: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "linux")]
+unsafe impl Send for LinuxX11Capture {}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn po_x11_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_grab_bgra(
+        cap: *mut std::ffi::c_void,
+        dst_bgra: *mut u8,
+        dst_cap: usize,
+        out_width: *mut std::ffi::c_int,
+        out_height: *mut std::ffi::c_int,
+    ) -> std::ffi::c_int;
+    fn po_x11_close(cap: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxX11Capture {
+    pub fn open(display: &str) -> Result<Self> {
+        let cstr = std::ffi::CString::new(display)?;
+        let raw = unsafe { po_x11_open(cstr.as_ptr()) };
+        if raw.is_null() {
+            return Err(anyhow!("failed to open X11 display {display}"));
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
+        let mut w: std::ffi::c_int = 0;
+        let mut h: std::ffi::c_int = 0;
+        for _ in 0..2 {
+            let status = unsafe {
+                po_x11_grab_bgra(self.raw, buf.as_mut_ptr(), buf.len(), &mut w, &mut h)
+            };
+            if status == 1 {
+                let width = w as u32;
+                let height = h as u32;
+                let used = (width as usize) * (height as usize) * 4;
+                let bgra = buf[..used].to_vec();
+                let hash = frame_fingerprint(&bgra);
+                return Ok(CapturedFrame {
+                    width,
+                    height,
+                    bgra,
+                    hash,
+                });
+            }
+            if status == 0 && w > 0 && h > 0 {
+                buf.resize((w as usize) * (h as usize) * 4, 0);
+                continue;
+            }
+            return Err(anyhow!("X11 grab failed (status={status})"));
+        }
+        Err(anyhow!("X11 grab failed after resize retry"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxX11Capture {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { po_x11_close(self.raw) };
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pattern_produces_changing_fingerprints() {
+        let mut src = FrameSource::open(":1", true).unwrap();
+        let mut scratch = Vec::new();
+        let f1 = src.grab(&mut scratch).unwrap();
+        let f2 = src.grab(&mut scratch).unwrap();
+        assert_eq!((f1.width, f1.height), (1024, 768));
+        assert_ne!(f1.hash, f2.hash);
+    }
+}

@@ -1,0 +1,26 @@
+# Fly.io regional coturn TURN relay template (deploy one app per region: sin, hkg, nrt, sjc)
+# See backend/deploy/turn/README.md for deployment commands and Railway env vars.
+primary_region = "sin"
+
+[build]
+  image = "coturn/coturn:4.6.2-alpine"
+
+[processes]
+  app = "-n --log-file=stdout --use-auth-secret --realm=turn.puppyone.ai --listening-port=3478 --listening-ip=fly-global-services --listening-ip=0.0.0.0 --min-port=49152 --max-port=49167 --no-cli --no-tls --no-dtls --no-multicast-peers --no-loopback-peers --denied-peer-ip=10.0.0.0-10.255.255.255 --denied-peer-ip=172.16.0.0-172.31.255.255 --denied-peer-ip=192.168.0.0-192.168.255.255 --denied-peer-ip=100.64.0.0-100.127.255.255 --denied-peer-ip=169.254.0.0-169.254.255.255 --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 256
+
+[[services]]
+  internal_port = 3478
+  protocol = "tcp"
+  [[services.ports]]
+    port = 3478
+
+[[services]]
+  internal_port = 3478
+  protocol = "udp"
+  [[services.ports]]
+    port = 3478
