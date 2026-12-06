@@ -47,7 +47,7 @@ control.dispatch(frame => {
     try {
       let result;
       if (frame.action === 'capabilities') {
-        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, agent_host: 1, agent_host_version: 2, runtime: runtimeManifest };
+        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, agent_host: 1, agent_host_version: 2, thin_executor: 1, runtime: runtimeManifest };
       } else if (frame.action === 'ready') {
         await requireWorkspace({ workbench, generation });
         result = {};

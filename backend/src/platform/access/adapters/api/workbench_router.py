@@ -31,6 +31,11 @@ from src.platform.workspace.screen import (
     WorkspaceScreen,
     ticket_from_protocols,
 )
+from src.platform.workspace.personal_agent_exec import (
+    SUBPROTOCOL as AGENT_EXEC_SUBPROTOCOL,
+    PersonalAgentExecBridge,
+    exec_ticket_from_protocols,
+)
 from src.utils.request_context import request_id_var
 
 logger = logging.getLogger(__name__)
@@ -676,6 +681,60 @@ async def stop_personal_agent_run(
     return await service.personal_agent_control(
         user.user_id, project_id, "agent-stop", {"run_id": run_id}
     )
+
+
+def _personal_agent_exec(app, service):
+    bridge = getattr(app.state, "personal_agent_exec", None)
+    if bridge is None or bridge.service is not service:
+        bridge = app.state.personal_agent_exec = PersonalAgentExecBridge(service)
+    return bridge
+
+
+@router.post("/personal-agent/exec/ticket")
+async def issue_personal_agent_exec_ticket(
+    project_id: str,
+    request: Request,
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Issue a single-use ticket for the caller's Personal Agent VM thin execd WebSocket."""
+    response.headers["Cache-Control"] = "no-store"
+    return await _personal_agent_exec(request.app, service).issue_ticket(
+        user.user_id, project_id
+    )
+
+
+@router.websocket("/personal-agent/exec/stream")
+async def personal_agent_exec_stream(websocket: WebSocket, project_id: str):
+    """Bidirectional NDJSON bridge to the caller's Personal Agent VM thin `execd`."""
+    service = getattr(websocket.app.state, "workbench_service", None)
+    if service is None:
+        from src.platform.access.composition import build_workbench_service
+
+        service = websocket.app.state.workbench_service = build_workbench_service()
+    bridge = _personal_agent_exec(websocket.app, service)
+    ticket = exec_ticket_from_protocols(websocket.headers.get("sec-websocket-protocol", ""))
+    try:
+        if not ticket:
+            raise PermissionError("personal_agent_exec_ticket_missing")
+        row, context = await bridge.admit(project_id, ticket)
+    except (PermissionError, WorkspaceError) as exc:
+        logger.info("personal_agent_exec_refused", extra={"reason": type(exc).__name__})
+        await websocket.close(code=1008)
+        return
+    await websocket.accept(subprotocol=AGENT_EXEC_SUBPROTOCOL)
+    try:
+        await bridge.bridge(websocket, row, context, endings=(WebSocketDisconnect,))
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        logger.exception("personal_agent_exec_failed")
+        with suppress(Exception):
+            await websocket.close(code=1011)
+        return
+    with suppress(Exception):
+        await websocket.close(code=1000)
 
 
 def workspace_error_handler(request, error: WorkspaceError):

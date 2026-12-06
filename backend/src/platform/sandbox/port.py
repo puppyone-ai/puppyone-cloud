@@ -92,6 +92,7 @@ class RuntimeStream:
 STREAM_COMMANDS = {
     "screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"],
     "screen_signal": ["node", "/opt/puppyone-agent/desktop-signal-relay.mjs"],
+    "agent_exec": ["node", "/opt/puppyone-agent/exec-relay.mjs"],
 }
 
 
