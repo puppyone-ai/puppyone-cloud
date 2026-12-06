@@ -77,10 +77,34 @@ class SSHLease:
             self.entry = None
 
 
+def _is_transient_ssh_connect_error(exc: BaseException) -> bool:
+    """True when a connect error (including a TaskGroup ExceptionGroup) is a
+    retryable Fly boot/6pn/proxy failure and contains no permission denial."""
+    if isinstance(exc, BaseExceptionGroup):
+        leaves = exc.exceptions
+        return bool(leaves) and all(_is_transient_ssh_connect_error(sub) for sub in leaves)
+    if isinstance(exc, (PermissionError, asyncssh.PermissionDenied)):
+        return False
+    return isinstance(
+        exc, (ConnectionError, OSError, TimeoutError, asyncssh.Error, WorkerDisconnected)
+    )
+
+
 class FlySSHConnections:
-    def __init__(self, app, token, cli, env, *, limit=128, idle_seconds=300):
+    def __init__(
+        self,
+        app,
+        token,
+        cli,
+        env,
+        *,
+        limit=128,
+        idle_seconds=300,
+        connect_retry_delays=(0.5, 1.0, 1.5, 2.0),
+    ):
         self.app, self.cli, self.env = app, cli, env
         self.limit, self.idle_seconds = limit, idle_seconds
+        self.connect_retry_delays = tuple(connect_retry_delays)
         self.entries, self.lock = {}, asyncio.Lock()
         self.issued, self.credential_locks = {}, {}
         self.client = httpx.AsyncClient(
@@ -260,11 +284,22 @@ class FlySSHConnections:
                 ):
                     await entry.close_ssh()
                 if entry.ssh is None:
-                    try:
-                        await self._connect(entry, address)
-                    except BaseException:
-                        await entry.close()
-                        raise
+                    # A freshly created or replaced Fly Machine reaches API
+                    # state "started" several seconds before sshd and 6pn
+                    # WireGuard routing accept TCP port 22. Retry bounded
+                    # transient boot/transport errors while failing fast on
+                    # auth/permission errors.
+                    delays = (0.0, *self.connect_retry_delays)
+                    for idx, delay in enumerate(delays):
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        try:
+                            await self._connect(entry, address)
+                            break
+                        except BaseException as exc:
+                            await entry.close()
+                            if not _is_transient_ssh_connect_error(exc) or idx + 1 == len(delays):
+                                raise
                 if epoch is not None:
                     entry.epoch = epoch
                 with workspace_stage("connection.ssh_channel"):

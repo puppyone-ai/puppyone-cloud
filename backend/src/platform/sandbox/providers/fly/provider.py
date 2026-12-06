@@ -461,11 +461,11 @@ class FlyRuntimeProvider:
                 if exc.response.status_code != 404:
                     raise
         volume = None
-        for _ in range(25):
+        for _ in range(40):
             volume = await self._require_disk(resource)
             if not volume.get("attached_machine_id"):
                 break
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(1.0)
         if not volume or volume.get("attached_machine_id"):
             raise WorkerDisconnected("Fly workspace disk is still detaching; retry")
         resource["volume_id"] = volume["id"]

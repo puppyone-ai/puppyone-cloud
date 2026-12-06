@@ -65,9 +65,11 @@ class DockerRuntimeProvider:
                 + ",target=/run/puppyone-workbench",
             ]
         features = getattr(host, "sandbox_features", ()) if host.resource.get("workbench_id") else ()
-        # A desktop needs room for X, its session and a browser, and keeps its
-        # home on a volume as Fly keeps it on the workspace disk.
-        if "desktop" in features:
+        # A desktop or Personal BYO Agent VM keeps /home/node on a persistent
+        # volume (mirroring Fly's /data/home bind mount) so user CLI installs,
+        # OAuth tokens, and browser state survive in-place image upgrades.
+        persist_home = "desktop" in features or getattr(host, "workbench_kind", None) == "personal_agent"
+        if persist_home:
             guest = host.machine_guest
             shape = [
                 "--pids-limit=1024",
@@ -79,8 +81,7 @@ class DockerRuntimeProvider:
                 "type=volume,source=puppyone-workbench-home-"
                 + host.resource["workbench_generation"]
                 + ",target=/home/node",
-                "--env",
-                "PUPPYONE_SANDBOX_FEATURES=" + ",".join(features),
+                *(["--env", "PUPPYONE_SANDBOX_FEATURES=" + ",".join(features)] if features else []),
             ]
         else:
             shape = [

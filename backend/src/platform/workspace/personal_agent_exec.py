@@ -32,7 +32,7 @@ from src.shared_types.grants import ProjectAction
 
 from .errors import WorkspaceError
 from .execution.workbench_host import WorkbenchChannel
-from .execution.worker_port import WorkerDisconnected
+from .execution.worker_port import WorkerDisconnected, WorkerLost
 
 logger = logging.getLogger(__name__)
 
@@ -219,13 +219,29 @@ class PersonalAgentExecBridge:
         return row, context
 
     async def _probe_thin_executor(self, row: dict) -> dict:
-        channel = WorkbenchChannel(row, purpose="lifecycle")
-        try:
-            async with asyncio.timeout(20):
-                await channel.connect()
-                return await channel.control("capabilities")
-        finally:
-            await channel.close()
+        last_exc: Exception | None = None
+        for delay in (0.0, 0.75, 1.5):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            channel = WorkbenchChannel(row, purpose="lifecycle")
+            try:
+                async with asyncio.timeout(20):
+                    await channel.connect()
+                    return await channel.control("capabilities")
+            except WorkerLost as exc:
+                pause_lost = getattr(self.service, "_pause_lost_personal_agent", None)
+                if callable(pause_lost):
+                    await pause_lost(row)
+                raise WorkspaceError(
+                    409, {"code": "personal_agent_not_running", "state": "stopped"}
+                ) from exc
+            except (WorkerDisconnected, ConnectionError, TimeoutError, OSError) as exc:
+                last_exc = exc
+            finally:
+                await channel.close()
+        raise WorkspaceError(
+            503, {"code": "personal_agent_connection_unavailable", "retryable": True}
+        ) from last_exc
 
     async def issue_ticket(self, user: str, project: str) -> dict:
         row, context = await self._admitted_row(user, project)
