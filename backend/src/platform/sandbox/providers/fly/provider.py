@@ -463,8 +463,51 @@ class FlyRuntimeProvider:
         volume = None
         for _ in range(40):
             volume = await self._require_disk(resource)
-            if not volume.get("attached_machine_id"):
+            attached = volume.get("attached_machine_id")
+            if not attached:
                 break
+            if attached != old_machine_id:
+                # An earlier interrupted upgrade may have already created a
+                # replacement machine on this disk. Adopt it if it belongs to
+                # this workbench and already runs the target artifact; delete it
+                # if it belongs to this workbench on a stale artifact so the
+                # volume detaches instead of timing out forever.
+                try:
+                    other = await self._request(
+                        resource, "GET", "/machines/" + quote(attached, safe="")
+                    )
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:
+                        raise
+                    other = None
+                if other and other.get("state") not in {"destroyed", "destroying"}:
+                    other_meta = (other.get("config") or {}).get("metadata") or {}
+                    if any(other_meta.get(k) != v for k, v in self._metadata(resource).items()):
+                        raise PermissionError(
+                            "Fly workspace disk is attached to another workbench"
+                        )
+                    if (other.get("config") or {}).get("image") == host.artifact:
+                        resource.update(
+                            resource_id=other["id"],
+                            allocation_pending=False,
+                            image_id=host.artifact,
+                            volume_id=volume["id"],
+                        )
+                        if other.get("state") in {"stopped", "suspended"}:
+                            await self._request(
+                                resource, "POST", self._machine(resource) + "/start"
+                            )
+                        await self._wait_for_state(
+                            resource, "started", attempts=MACHINE_CREATE_WAIT_ATTEMPTS
+                        )
+                        host.attached = True
+                        return
+                    await self._delete(
+                        resource,
+                        "/machines/" + quote(attached, safe=""),
+                        params={"force": "true"},
+                    )
+                    old_machine_id = attached
             await asyncio.sleep(1.0)
         if not volume or volume.get("attached_machine_id"):
             raise WorkerDisconnected("Fly workspace disk is still detaching; retry")

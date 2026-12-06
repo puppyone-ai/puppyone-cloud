@@ -245,7 +245,7 @@ class WorkbenchRepository:
         try:
             tasks = (
                 self.client.table("cloud_workbench_tasks")
-                .select("id")
+                .select("execution_id")
                 .eq("workbench_id", row["id"])
                 .eq("generation", row["generation"])
                 .eq("state", "active")

@@ -613,10 +613,7 @@ class WorkbenchLifecycle:
                 # Recovered intents carry the original pinned artifact.
                 await host.runtime.resume(host)
         elif row["state"] == "resuming":
-            try:
-                await host.runtime.resume(host)
-            except WorkerLost:
-                row = await self._recreate(row, host)
+            row = await self._resume_or_upgrade(row, host)
         else:
             raise WorkerDisconnected("Workspace lifecycle transition is not startable")
 
@@ -682,10 +679,7 @@ class WorkbenchLifecycle:
                 host.resource = matches[0]
                 await host.runtime.resume(host)
         elif row["state"] == "resuming":
-            try:
-                await host.runtime.resume(host)
-            except WorkerLost:
-                row = await self._recreate(row, host)
+            row = await self._resume_or_upgrade(row, host)
         else:
             raise WorkerDisconnected("Workspace lifecycle transition is not startable")
 
@@ -702,6 +696,99 @@ class WorkbenchLifecycle:
         await self.ready({**row, "resource": host.resource})
         await run_blocking(self.context, row["user_id"], row["project_id"], ProjectAction.AGENT_RUN)
         return await run_blocking(self.repository.ready, row, host.resource)
+
+    async def _resume_or_upgrade(self, row, host):
+        """Resume a paused workbench inside the lifecycle worker, upgrading its
+        compute in place if the deployed image digest or profile has changed.
+
+        Running compute replacement here (instead of inside the public API
+        process) preserves least-privilege separation: only the lifecycle worker
+        needs provider create/delete permissions, and the exclusive `begin_open`
+        lease prevents concurrent upgrade races.
+        """
+        update_binding = getattr(self.repository, "update_binding_and_resource", None)
+        current_binding = row.get("binding") or {}
+        target_binding = None
+        if (
+            callable(update_binding)
+            and callable(getattr(host.runtime, "replace_compute", None))
+            and current_binding.get("provider") == host.runtime.name
+        ):
+            try:
+                target_binding = new_binding(host.runtime, row)
+            except ValueError:
+                target_binding = None
+
+        needs_upgrade = (
+            target_binding is not None
+            and target_binding.get("provider") == current_binding.get("provider")
+            and (
+                binding_profile(current_binding).id != target_binding["profile"]
+                or current_binding.get("artifact") != target_binding["artifact"]
+            )
+        )
+        if not needs_upgrade:
+            try:
+                await host.runtime.resume(host)
+            except WorkerLost:
+                row = await self._recreate(row, host)
+            return row
+
+        upgrade_started = time.monotonic()
+        await self.channels.invalidate(row["id"])
+        upgraded_resource = {
+            **host.resource,
+            "image_id": target_binding["artifact"],
+        }
+        upgraded_resource.pop("template", None)
+        upgraded_row = {
+            **row,
+            "binding": target_binding,
+            "resource": upgraded_resource,
+        }
+        upgraded_host = self.channel_factory(upgraded_row)
+        try:
+            with workspace_stage("opening.upgrade_compute"):
+                await upgraded_host.runtime.replace_compute(upgraded_host)
+            row = await run_blocking(
+                update_binding,
+                row,
+                target_binding,
+                upgraded_host.resource,
+            )
+            host.resource = dict(upgraded_host.resource)
+            host.artifact = upgraded_host.artifact
+            host.image = upgraded_host.image
+            if hasattr(upgraded_host, "machine_guest"):
+                host.machine_guest = upgraded_host.machine_guest
+            if hasattr(upgraded_host, "sandbox_features"):
+                host.sandbox_features = upgraded_host.sandbox_features
+            if hasattr(upgraded_host, "workspace_mount_env"):
+                host.workspace_mount_env = dict(upgraded_host.workspace_mount_env)
+            if hasattr(host, "admitted_row"):
+                import json
+
+                host.admitted_row = json.loads(json.dumps(row))
+            host.connection = None
+            host.attached = True
+        finally:
+            aclose = getattr(upgraded_host.runtime, "aclose", None)
+            if callable(aclose):
+                await aclose()
+        logger.info(
+            "workbench_resume_upgraded",
+            extra={
+                "workbench_open": {
+                    "stage": "resume_upgrade",
+                    "project_id": row.get("project_id"),
+                    "workbench_id": row["id"],
+                    "from_profile": binding_profile(current_binding).id,
+                    "to_profile": target_binding["profile"],
+                    "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                }
+            },
+        )
+        return row
 
     async def _recreate(self, row, host):
         """Compute is replaceable; the disk is the workspace.
@@ -821,24 +908,39 @@ class WorkbenchLifecycle:
         try:
             try:
                 await host.runtime.replace_compute(host)
-            except (ConnectionError, WorkerDisconnected, TimeoutError, OSError) as exc:
+            except (
+                ConnectionError,
+                WorkerDisconnected,
+                TimeoutError,
+                OSError,
+                WorkspaceUnavailable,
+            ) as exc:
+                if isinstance(exc, WorkspaceUnavailable):
+                    code = exc.code
+                    retryable = bool(exc.retryable)
+                elif isinstance(exc, TimeoutError):
+                    code = "workbench_connection_timeout"
+                    retryable = True
+                else:
+                    code = "workbench_connection_unavailable"
+                    retryable = True
                 logger.warning(
                     "workbench_profile_upgrade_failed",
                     extra={
-                        "workbench_id": row["id"],
-                        "stage": "replace_compute",
-                        "error_type": type(exc).__name__,
-                        "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                        "workbench_open": {
+                            "stage": "replace_compute",
+                            "project_id": row.get("project_id"),
+                            "workbench_id": row["id"],
+                            "code": code,
+                            "retryable": retryable,
+                            "error_type": type(exc).__name__,
+                            "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                        }
                     },
-                )
-                code = (
-                    "workbench_connection_timeout"
-                    if isinstance(exc, TimeoutError)
-                    else "workbench_connection_unavailable"
                 )
                 raise WorkspaceError(
                     503,
-                    {"code": code, "stage": "replace_compute", "retryable": True},
+                    {"code": code, "stage": "replace_compute", "retryable": retryable},
                 ) from exc
             updated = await run_blocking(
                 self.repository.update_binding_and_resource,
@@ -894,16 +996,6 @@ class WorkbenchLifecycle:
                             {"code": exc.code, "stage": active_stage, "retryable": False},
                         ) from exc
                     if idx + 1 == len(settle_delays):
-                        logger.warning(
-                            "workbench_profile_upgrade_failed",
-                            extra={
-                                "workbench_id": updated["id"],
-                                "stage": active_stage,
-                                "attempts": idx + 1,
-                                "error_type": type(exc).__name__,
-                                "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
-                            },
-                        )
                         code = (
                             exc.code
                             if isinstance(exc, WorkspaceUnavailable)
@@ -912,6 +1004,21 @@ class WorkbenchLifecycle:
                                 if isinstance(exc, TimeoutError)
                                 else "workbench_connection_unavailable"
                             )
+                        )
+                        logger.warning(
+                            "workbench_profile_upgrade_failed",
+                            extra={
+                                "workbench_open": {
+                                    "stage": active_stage,
+                                    "project_id": updated.get("project_id"),
+                                    "workbench_id": updated["id"],
+                                    "code": code,
+                                    "retryable": True,
+                                    "attempts": idx + 1,
+                                    "error_type": type(exc).__name__,
+                                    "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                                }
+                            },
                         )
                         raise WorkspaceError(
                             503,
