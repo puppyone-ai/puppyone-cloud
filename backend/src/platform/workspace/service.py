@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from src.platform.workspace.execution.workbench_host import WorkbenchChannel, Wo
 from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemError, FilesystemPort, GitTransport
 from src.shared_types.grants import ProjectAction
+from src.utils.request_context import request_id_var
 
 from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
@@ -597,7 +599,7 @@ class WorkbenchService(WorkbenchAdmission):
             "agent-stop",
         }
         if action not in allowed_actions:
-            raise WorkspaceError(422, {"code": "personal_agent_action_invalid"})
+            raise WorkspaceError(422, {"code": "personal_agent_action_invalid", "stage": "admit"})
         context_result = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
         revision = (
             context_result[0].get("revision")
@@ -608,11 +610,20 @@ class WorkbenchService(WorkbenchAdmission):
         )
         row = await run_blocking(self.repository.personal_agent_get, user, project)
         if row is None:
-            raise WorkspaceError(409, {"code": "personal_agent_not_provisioned"})
+            raise WorkspaceError(409, {"code": "personal_agent_not_provisioned", "stage": "admit"})
         if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
-            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+            raise WorkspaceError(
+                403, {"code": "personal_agent_ownership_mismatch", "stage": "admit"}
+            )
         if row.get("state") != "running":
-            raise WorkspaceError(409, {"code": "personal_agent_not_running", "state": row.get("state")})
+            raise WorkspaceError(
+                409,
+                {
+                    "code": "personal_agent_not_running",
+                    "state": row.get("state"),
+                    "stage": "admit",
+                },
+            )
 
         activity_fn = getattr(self.repository, "activity", None)
 
@@ -632,7 +643,8 @@ class WorkbenchService(WorkbenchAdmission):
                 with suppress(Exception):
                     await _touch_activity()
 
-        async def _connect_channel(target_row: dict):
+        async def _connect_channel(target_row: dict, *, stage: str = "connect"):
+            started = time.monotonic()
             last_exc: Exception | None = None
             for delay in (0.0, 0.75, 1.5):
                 if delay > 0:
@@ -649,6 +661,9 @@ class WorkbenchService(WorkbenchAdmission):
                             "project_id": project,
                             "workbench_id": target_row["id"],
                             "action": action,
+                            "stage": f"{stage}_worker_lost",
+                            "request_id": request_id_var.get(),
+                            "elapsed_ms": int((time.monotonic() - started) * 1000),
                             "error": str(exc)[:200],
                         },
                     )
@@ -657,7 +672,12 @@ class WorkbenchService(WorkbenchAdmission):
                     await self._pause_lost_personal_agent(target_row)
                     raise WorkspaceError(
                         409,
-                        {"code": "personal_agent_not_running", "state": "stopped"},
+                        {
+                            "code": "personal_agent_not_running",
+                            "state": "stopped",
+                            "stage": f"{stage}_worker_lost",
+                            "retryable": True,
+                        },
                     ) from exc
                 except (WorkerDisconnected, ConnectionError, TimeoutError, OSError) as exc:
                     await ch.close()
@@ -668,20 +688,27 @@ class WorkbenchService(WorkbenchAdmission):
                     "project_id": project,
                     "workbench_id": target_row["id"],
                     "action": action,
+                    "stage": stage,
+                    "request_id": request_id_var.get(),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
                     "error_type": type(last_exc).__name__ if last_exc else None,
                     "error": str(last_exc)[:300] if last_exc else None,
                 },
             )
             raise WorkspaceError(
                 503,
-                {"code": "personal_agent_connection_unavailable", "retryable": True},
+                {
+                    "code": "personal_agent_connection_unavailable",
+                    "stage": stage,
+                    "retryable": True,
+                },
             ) from last_exc
 
         keepalive_task = asyncio.create_task(_keepalive())
         channel = None
         try:
             async with asyncio.timeout(timeout_seconds):
-                channel = await _connect_channel(row)
+                channel = await _connect_channel(row, stage="connect")
                 cap = await channel.control("capabilities")
                 needs_upgrade = cap.get("agent_host") != 1 or (
                     action not in {"agent-stop", "agent-auth-callback"}
@@ -697,10 +724,18 @@ class WorkbenchService(WorkbenchAdmission):
                     if upgraded is not row and (new_artifact != prev_artifact or new_image != prev_image):
                         row = upgraded
                         await channel.close()
-                        channel = await _connect_channel(row)
+                        channel = await _connect_channel(row, stage="connect_post_upgrade")
                         cap = await channel.control("capabilities")
                 if cap.get("agent_host") != 1:
-                    raise WorkspaceError(503, {"code": "personal_agent_host_unsupported"})
+                    raise WorkspaceError(
+                        503,
+                        {
+                            "code": "personal_agent_host_unsupported",
+                            "stage": "capabilities",
+                            "retryable": False,
+                        },
+                    )
+                control_started = time.monotonic()
                 try:
                     return await channel.control(action, payload or {}, timeout=timeout_seconds)
                 except RuntimeError as exc:
@@ -710,6 +745,9 @@ class WorkbenchService(WorkbenchAdmission):
                             "project_id": project,
                             "workbench_id": row["id"],
                             "action": action,
+                            "stage": "control",
+                            "request_id": request_id_var.get(),
+                            "elapsed_ms": int((time.monotonic() - control_started) * 1000),
                             "error": str(exc)[:400],
                         },
                     )
@@ -717,6 +755,7 @@ class WorkbenchService(WorkbenchAdmission):
                         502,
                         {
                             "code": "personal_agent_control_failed",
+                            "stage": "control",
                             "action": action,
                             "message": str(exc)[:400],
                         },

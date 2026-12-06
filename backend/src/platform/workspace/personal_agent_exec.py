@@ -29,6 +29,7 @@ from contextlib import suppress
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.shared_types.grants import ProjectAction
+from src.utils.request_context import request_id_var
 
 from .errors import WorkspaceError
 from .execution.workbench_host import WorkbenchChannel
@@ -209,16 +210,26 @@ class PersonalAgentExecBridge:
         context = context_result[0] if isinstance(context_result, tuple) and context_result else {}
         row = await run_blocking(self.service.repository.personal_agent_get, user, project)
         if row is None:
-            raise WorkspaceError(409, {"code": "personal_agent_not_provisioned"})
+            raise WorkspaceError(
+                409, {"code": "personal_agent_not_provisioned", "stage": "exec_admit"}
+            )
         if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
-            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+            raise WorkspaceError(
+                403, {"code": "personal_agent_ownership_mismatch", "stage": "exec_admit"}
+            )
         if row.get("state") != "running":
             raise WorkspaceError(
-                409, {"code": "personal_agent_not_running", "state": row.get("state")}
+                409,
+                {
+                    "code": "personal_agent_not_running",
+                    "state": row.get("state"),
+                    "stage": "exec_admit",
+                },
             )
         return row, context
 
-    async def _probe_thin_executor(self, row: dict) -> dict:
+    async def _probe_thin_executor(self, row: dict, *, stage: str = "exec_probe") -> dict:
+        started = time.monotonic()
         last_exc: Exception | None = None
         for delay in (0.0, 0.75, 1.5):
             if delay > 0:
@@ -229,18 +240,52 @@ class PersonalAgentExecBridge:
                     await channel.connect()
                     return await channel.control("capabilities")
             except WorkerLost as exc:
+                logger.warning(
+                    "personal_agent_exec_machine_lost",
+                    extra={
+                        "project_id": row.get("project_id"),
+                        "workbench_id": row.get("id"),
+                        "stage": f"{stage}_worker_lost",
+                        "request_id": request_id_var.get(),
+                        "elapsed_ms": int((time.monotonic() - started) * 1000),
+                        "error": str(exc)[:200],
+                    },
+                )
                 pause_lost = getattr(self.service, "_pause_lost_personal_agent", None)
                 if callable(pause_lost):
                     await pause_lost(row)
                 raise WorkspaceError(
-                    409, {"code": "personal_agent_not_running", "state": "stopped"}
+                    409,
+                    {
+                        "code": "personal_agent_not_running",
+                        "state": "stopped",
+                        "stage": f"{stage}_worker_lost",
+                        "retryable": True,
+                    },
                 ) from exc
             except (WorkerDisconnected, ConnectionError, TimeoutError, OSError) as exc:
                 last_exc = exc
             finally:
                 await channel.close()
+        logger.warning(
+            "personal_agent_exec_probe_failed",
+            extra={
+                "project_id": row.get("project_id"),
+                "workbench_id": row.get("id"),
+                "stage": stage,
+                "request_id": request_id_var.get(),
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "error_type": type(last_exc).__name__ if last_exc else None,
+                "error": str(last_exc)[:300] if last_exc else None,
+            },
+        )
         raise WorkspaceError(
-            503, {"code": "personal_agent_connection_unavailable", "retryable": True}
+            503,
+            {
+                "code": "personal_agent_connection_unavailable",
+                "stage": stage,
+                "retryable": True,
+            },
         ) from last_exc
 
     async def issue_ticket(self, user: str, project: str) -> dict:
@@ -249,7 +294,7 @@ class PersonalAgentExecBridge:
         activity_fn = getattr(self.service.repository, "activity", None)
         if callable(activity_fn) and revision is not None:
             await run_blocking(activity_fn, row, revision, write=False, user=user)
-        cap = await self._probe_thin_executor(row)
+        cap = await self._probe_thin_executor(row, stage="exec_probe")
         if cap.get("thin_executor") != 1:
             refresher = getattr(self.service, "_maybe_refresh_personal_agent_image", None)
             if callable(refresher):
@@ -261,9 +306,16 @@ class PersonalAgentExecBridge:
                     or (upgraded.get("resource") or {}).get("image_id") != prev_image
                 ):
                     row = upgraded
-                    cap = await self._probe_thin_executor(row)
+                    cap = await self._probe_thin_executor(row, stage="exec_upgrade_probe")
         if cap.get("thin_executor") != 1:
-            raise WorkspaceError(503, {"code": "personal_agent_thin_executor_unsupported"})
+            raise WorkspaceError(
+                503,
+                {
+                    "code": "personal_agent_thin_executor_unsupported",
+                    "stage": "exec_capabilities",
+                    "retryable": False,
+                },
+            )
         ticket, expires = self.tickets.issue(row, user=user)
         return {
             "ticket": ticket,
