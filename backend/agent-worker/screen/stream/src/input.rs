@@ -11,7 +11,7 @@ pub enum InputMessage {
     /// X11 keysym press/release.
     #[serde(rename = "k")]
     Key { d: bool, s: u32 },
-    /// Manual desktop resolution preset change via XRandR.
+    /// Desktop resolution change via XRandR (manual preset or fullscreen auto-fit).
     #[serde(rename = "r")]
     Resize { w: u16, h: u16 },
     /// Explicit keyframe (IDR) request from client.
@@ -21,6 +21,35 @@ pub enum InputMessage {
 
 pub fn parse_input_message(bytes: &[u8]) -> Option<InputMessage> {
     serde_json::from_slice(bytes).ok()
+}
+
+/// Computes standard 60Hz CVT-like XRandR modeline arguments for any even `(w, h)`.
+/// Allows resizing TigerVNC (`VNC-0`) to arbitrary resolutions (e.g. `1440x900`,
+/// `900x1200`, or window-fitted HiDPI viewports) without needing `cvt` installed.
+pub fn xrandr_modeline_args(w: u16, h: u16) -> Vec<String> {
+    let w = (w & !1).clamp(320, 4096);
+    let h = (h & !1).clamp(240, 4096);
+    let h_sync_start = u32::from(w) + 48;
+    let h_sync_end = h_sync_start + 32;
+    let h_total = u32::from(w) + 160;
+    let v_sync_start = u32::from(h) + 3;
+    let v_sync_end = v_sync_start + 6;
+    let v_total = u32::from(h) + 34;
+    let dot_clock_mhz = (f64::from(h_total) * f64::from(v_total) * 60.0) / 1_000_000.0;
+    vec![
+        format!("po_{w}x{h}"),
+        format!("{dot_clock_mhz:.2}"),
+        w.to_string(),
+        h_sync_start.to_string(),
+        h_sync_end.to_string(),
+        h_total.to_string(),
+        h.to_string(),
+        v_sync_start.to_string(),
+        v_sync_end.to_string(),
+        v_total.to_string(),
+        "-hsync".into(),
+        "+vsync".into(),
+    ]
 }
 
 pub struct InputInjector {
@@ -65,6 +94,48 @@ impl InputInjector {
         }
     }
 
+    fn resize_xrandr(&self, w: u16, h: u16) {
+        let w = (w & !1).clamp(320, 4096);
+        let h = (h & !1).clamp(240, 4096);
+        let builtin = format!("{w}x{h}");
+
+        // Fast path: switch `VNC-0` directly when TigerVNC already exposes this mode
+        // (e.g. 1024x768, 1280x720, 1280x800, 1920x1080).
+        if let Ok(status) = Command::new("xrandr")
+            .args(["-display", &self.display, "--output", "VNC-0", "--mode", &builtin])
+            .status()
+        {
+            if status.success() {
+                return;
+            }
+        }
+
+        // Custom mode path (e.g. 1440x900, 900x1200, or dynamic viewport fit):
+        // register a 60Hz modeline, attach it to `VNC-0`, and activate it so the
+        // XFCE panel & desktop resize cleanly with zero black bars.
+        let modeline = xrandr_modeline_args(w, h);
+        let mode_name = modeline[0].clone();
+        let mut newmode_args = vec!["-display".into(), self.display.clone(), "--newmode".into()];
+        newmode_args.extend(modeline);
+        let _ = Command::new("xrandr").args(&newmode_args).status();
+        let _ = Command::new("xrandr")
+            .args(["-display", &self.display, "--addmode", "VNC-0", &mode_name])
+            .status();
+        if let Ok(status) = Command::new("xrandr")
+            .args(["-display", &self.display, "--output", "VNC-0", "--mode", &mode_name])
+            .status()
+        {
+            if status.success() {
+                return;
+            }
+        }
+
+        // Fallback for non-VNC X servers.
+        let _ = Command::new("xrandr")
+            .args(["-display", &self.display, "--fb", &builtin])
+            .status();
+    }
+
     pub fn apply(&mut self, msg: InputMessage) {
         match msg {
             InputMessage::Pointer { m, x, y } => {
@@ -84,12 +155,7 @@ impl InputInjector {
                 let _ = (d, s);
             }
             InputMessage::Resize { w, h } => {
-                let w = (w & !1).clamp(320, 4096);
-                let h = (h & !1).clamp(240, 4096);
-                let mode = format!("{w}x{h}");
-                let _ = Command::new("xrandr")
-                    .args(["-display", &self.display, "--fb", &mode])
-                    .status();
+                self.resize_xrandr(w, h);
             }
             InputMessage::Pli => {}
         }
@@ -132,5 +198,15 @@ mod tests {
             parse_input_message(br#"{"t":"pli"}"#),
             Some(InputMessage::Pli)
         );
+    }
+
+    #[test]
+    fn modeline_produces_valid_even_60hz_timing() {
+        let args = xrandr_modeline_args(1441, 901);
+        assert_eq!(args[0], "po_1440x900");
+        assert_eq!(args[2], "1440");
+        assert_eq!(args[6], "900");
+        let clock: f64 = args[1].parse().unwrap();
+        assert!(clock > 80.0 && clock < 120.0, "unexpected clock {clock}");
     }
 }

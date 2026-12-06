@@ -1,6 +1,7 @@
-//! Display framebuffer capture with X11 XShm on Linux and synthetic pattern
-//! fallback for cross-platform tests.
+//! Display framebuffer capture with event-driven X11 XDamage + XShm on Linux
+//! and synthetic pattern fallback for cross-platform tests.
 use anyhow::{anyhow, Result};
+use std::time::Duration;
 
 pub struct CapturedFrame {
     pub width: u32,
@@ -9,8 +10,8 @@ pub struct CapturedFrame {
     pub hash: u64,
 }
 
-/// Fast sampled FNV-1a hash across the framebuffer to detect idle screens and
-/// drop capture/encode FPS from 30fps down to ~2fps when nothing changes.
+/// Fast sampled FNV-1a hash across the framebuffer to detect identical frames
+/// when XDamage is unavailable or coalesces no-op repaints.
 pub fn frame_fingerprint(bgra: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let step = (bgra.len() / 2048).max(4) & !3;
@@ -56,6 +57,30 @@ impl FrameSource {
         }
     }
 
+    /// True when event-driven XDamage notifications are active (sub-ms wake, ~0% idle CPU).
+    pub fn has_damage_ext(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(cap) => cap.has_damage_ext(),
+            Self::TestPattern { .. } => false,
+        }
+    }
+
+    /// Blocks up to `timeout` waiting for any X11 pixel mutation or resize.
+    /// Returns `true` if damage/resize occurred (or on non-XDamage fallback).
+    pub fn wait_damage(&mut self, timeout: Duration) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(cap) => cap.wait_damage(timeout),
+            Self::TestPattern { .. } => {
+                if !timeout.is_zero() {
+                    std::thread::sleep(timeout);
+                }
+                true
+            }
+        }
+    }
+
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
         match self {
             #[cfg(target_os = "linux")]
@@ -72,11 +97,12 @@ impl FrameSource {
                 let phase = (*tick % 256) as u8;
                 *tick = tick.wrapping_add(1);
                 for y in 0..h {
-                    let row = &mut buf[(y as usize) * (w as usize) * 4..(y as usize + 1) * (w as usize) * 4];
+                    let row = &mut buf
+                        [(y as usize) * (w as usize) * 4..(y as usize + 1) * (w as usize) * 4];
                     for x in 0..w {
                         let o = (x as usize) * 4;
-                        row[o] = (x as u8).wrapping_add(phase);
-                        row[o + 1] = (y as u8).wrapping_add(phase);
+                        row[o] = ((x as u8).wrapping_add(phase)) ^ 0x18;
+                        row[o + 1] = ((y as u8).wrapping_add(phase)) ^ 0x20;
                         row[o + 2] = 0x24;
                         row[o + 3] = 0xff;
                     }
@@ -105,6 +131,8 @@ unsafe impl Send for LinuxX11Capture {}
 #[cfg(target_os = "linux")]
 extern "C" {
     fn po_x11_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_wait_damage(cap: *mut std::ffi::c_void, timeout_ms: std::ffi::c_int) -> std::ffi::c_int;
+    fn po_x11_has_damage_ext(cap: *mut std::ffi::c_void) -> std::ffi::c_int;
     fn po_x11_grab_bgra(
         cap: *mut std::ffi::c_void,
         dst_bgra: *mut u8,
@@ -124,6 +152,15 @@ impl LinuxX11Capture {
             return Err(anyhow!("failed to open X11 display {display}"));
         }
         Ok(Self { raw })
+    }
+
+    pub fn has_damage_ext(&self) -> bool {
+        unsafe { po_x11_has_damage_ext(self.raw) != 0 }
+    }
+
+    pub fn wait_damage(&mut self, timeout: Duration) -> bool {
+        let ms = timeout.as_millis().min(i32::MAX as u128) as std::ffi::c_int;
+        unsafe { po_x11_wait_damage(self.raw, ms) != 0 }
     }
 
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {

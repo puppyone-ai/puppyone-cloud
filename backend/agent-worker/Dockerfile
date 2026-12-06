@@ -2,7 +2,7 @@
 # toolchain and -dev headers stay here and NEVER enter the runtime image).
 FROM rust:1-slim-bookworm AS stream-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      gcc libc6-dev libx264-dev libx11-dev libxext-dev libxtst-dev \
+      gcc libc6-dev libx264-dev libx11-dev libxext-dev libxtst-dev libxdamage-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY screen/stream/Cargo.toml screen/stream/Cargo.lock screen/stream/build.rs ./

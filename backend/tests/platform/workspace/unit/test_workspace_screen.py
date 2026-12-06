@@ -448,3 +448,75 @@ async def test_session_refreshes_stale_image_in_place_and_fails_open(streaming_p
     assert first["ticket"] and second["ticket"]
     assert auth_service.lifecycle.apply_profile.await_count == 1
     clear_screen_image_refresh_cooldown()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_worker_upgrades_stale_running_workspace_and_fails_open(monkeypatch):
+    from src.config import settings
+    from src.platform.sandbox.errors import WorkspaceUnavailable
+    from src.platform.workspace import lifecycle as lifecycle_mod
+    from src.platform.workspace.lifecycle import WorkbenchLifecycle
+
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_WEBRTC_ENABLED", True)
+
+    stale_row = workspace(
+        binding={"provider": "fly", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:old"},
+        resource={"provider": "fly", "resource_id": "m-old"},
+    )
+    current_row = workspace(
+        binding={"provider": "fly", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:new"},
+        resource={"provider": "fly", "resource_id": "m-new"},
+    )
+    fake_provider = SimpleNamespace(name="fly", aclose=AsyncMock())
+    monkeypatch.setattr(
+        lifecycle_mod,
+        "new_binding",
+        lambda _prov, _row=None: {
+            "provider": "fly",
+            "profile": "desktop",
+            "artifact": "registry.fly.io/app@sha256:new",
+        },
+    )
+
+    def make_lc(busy=False):
+        svc = SimpleNamespace(
+            repository=SimpleNamespace(
+                update_binding_and_resource=Mock(),
+                has_active_occupants=Mock(return_value=busy),
+            ),
+            transport=Mock(),
+            filesystem=Mock(),
+            billing=Mock(),
+            channel_factory=Mock(),
+            providers=Mock(return_value=fake_provider),
+            channels=Mock(),
+            check=AsyncMock(),
+        )
+        lc = WorkbenchLifecycle(svc)
+        lc.apply_profile = AsyncMock(return_value=current_row)
+        return lc
+
+    # 1. Idle stale running workbench -> upgraded in place by lifecycle worker.
+    lc = make_lc(busy=False)
+    await lc._maybe_upgrade_stale_running(stale_row)
+    lc.apply_profile.assert_awaited_once_with(stale_row, user="u1", refresh_artifact=True)
+
+    # 2. Already up-to-date workbench -> skipped with zero apply_profile call.
+    lc_current = make_lc(busy=False)
+    await lc_current._maybe_upgrade_stale_running(current_row)
+    lc_current.apply_profile.assert_not_awaited()
+
+    # 3. Busy workbench (active Agent task) -> skipped cleanly without cooling down.
+    lc_busy = make_lc(busy=True)
+    await lc_busy._maybe_upgrade_stale_running(stale_row)
+    lc_busy.apply_profile.assert_not_awaited()
+    assert not lc_busy._stale_upgrade_cooldowns
+
+    # 4. Provider error -> fail-open + 10-minute cooldown prevents thrashing.
+    lc_err = make_lc(busy=False)
+    lc_err.apply_profile = AsyncMock(
+        side_effect=WorkspaceUnavailable("workbench_provider_authentication")
+    )
+    await lc_err._maybe_upgrade_stale_running(stale_row)
+    await lc_err._maybe_upgrade_stale_running(stale_row)
+    assert lc_err.apply_profile.await_count == 1
