@@ -114,7 +114,8 @@ def test_forged_expired_and_foreign_tickets_fail_alike():
     tickets = ScreenTickets("secret", clock=clock)
     token, _ = tickets.issue(workspace())
     payload, signature = token.split(".")
-    for forged in (payload + ".x" + signature[1:], "garbage", payload):
+    flipped = ("y" if signature[0] == "x" else "x") + signature[1:]
+    for forged in (f"{payload}.{flipped}", "garbage", payload):
         with pytest.raises(PermissionError):
             tickets.redeem(forged, "p1")
     with pytest.raises(PermissionError):
