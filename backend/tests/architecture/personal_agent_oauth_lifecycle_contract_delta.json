@@ -1,0 +1,15 @@
+{
+  "added_paths": {
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/logout": "bcdb79a1e10cea650ca4658adcc2057f11a940b625fb088050a7e47a9a62c2d6",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/status": "7e810c0d7ae373e7e46c2ba7ff5f06eb49901290d48bd03f5e1021d665be34da"
+  },
+  "paths": {
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/start": {
+      "before": "ef562a19b0e5851525b891fb8a1a021e1d1f78b8c019cb1448fdacfc62f5c7dc",
+      "after": "716754b5c232d0751bd26b7c4fcadfd28c8c5c79fb99dcbd4be0753ab07555cf"
+    }
+  },
+  "added_schemas": {
+    "PersonalAgentAuthStartRequest": "311e23be139dd19c0d6eff465b52d70ceee6ca3d1bfab67479e9fb896572273a"
+  }
+}
