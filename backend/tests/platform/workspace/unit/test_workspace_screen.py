@@ -395,7 +395,11 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_refreshes_stale_image_in_place_and_skips_when_busy(streaming_provider):
+async def test_session_refreshes_stale_image_in_place_and_fails_open(streaming_provider):
+    from src.platform.sandbox.errors import WorkspaceUnavailable
+    from src.platform.workspace.screen.session import clear_screen_image_refresh_cooldown
+
+    clear_screen_image_refresh_cooldown()
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     stale_row = workspace(
         binding={**DESKTOP, "artifact": "registry.fly.io/app@sha256:old"},
@@ -428,3 +432,18 @@ async def test_session_refreshes_stale_image_in_place_and_skips_when_busy(stream
     busy_screen = WorkspaceScreen(busy_service, ScreenTickets("secret"))
     busy_session = await busy_screen.session("u1", "p1", client_country="CN")
     assert busy_session["ticket"]
+
+    # If Fly provider rejects replace_compute with 403 (`WorkspaceUnavailable`), fail open
+    # so the working screen still opens AND cool down subsequent attempts.
+    auth_service = service_for(stale_row)
+    auth_service.lifecycle = SimpleNamespace(
+        apply_profile=AsyncMock(
+            side_effect=WorkspaceUnavailable("workbench_provider_authentication")
+        )
+    )
+    auth_screen = WorkspaceScreen(auth_service, ScreenTickets("secret"))
+    first = await auth_screen.session("u1", "p1", client_country="CN")
+    second = await auth_screen.session("u1", "p1", client_country="CN")
+    assert first["ticket"] and second["ticket"]
+    assert auth_service.lifecycle.apply_profile.await_count == 1
+    clear_screen_image_refresh_cooldown()
