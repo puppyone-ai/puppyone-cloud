@@ -817,8 +817,29 @@ class WorkbenchLifecycle:
             "resource": upgraded_resource,
         }
         host = self.channel_factory(upgraded_row)
+        upgrade_started = time.monotonic()
         try:
-            await host.runtime.replace_compute(host)
+            try:
+                await host.runtime.replace_compute(host)
+            except (ConnectionError, WorkerDisconnected, TimeoutError, OSError) as exc:
+                logger.warning(
+                    "workbench_profile_upgrade_failed",
+                    extra={
+                        "workbench_id": row["id"],
+                        "stage": "replace_compute",
+                        "error_type": type(exc).__name__,
+                        "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                    },
+                )
+                code = (
+                    "workbench_connection_timeout"
+                    if isinstance(exc, TimeoutError)
+                    else "workbench_connection_unavailable"
+                )
+                raise WorkspaceError(
+                    503,
+                    {"code": code, "stage": "replace_compute", "retryable": True},
+                ) from exc
             updated = await run_blocking(
                 self.repository.update_binding_and_resource,
                 row,
@@ -835,12 +856,15 @@ class WorkbenchLifecycle:
             # so callers do not receive spurious 503s or leave /workspace/repo
             # unmounted after an in-place image upgrade.
             settle_delays = (0.0, 1.0, 2.0, 3.0)
+            active_stage = "verify_files_ready"
             for idx, delay in enumerate(settle_delays):
                 if delay > 0:
                     await asyncio.sleep(delay)
                 try:
                     if _is_fly_host_export(updated):
+                        active_stage = "ensure_host_running"
                         host_row = await self.ensure_host_running(updated)
+                        active_stage = "remount_host_export"
                         mount_receipt = await self.ensure_host_export_mounted(
                             updated, host_row=host_row
                         )
@@ -854,6 +878,7 @@ class WorkbenchLifecycle:
                             target_binding,
                             remounted_resource,
                         )
+                    active_stage = "verify_files_ready"
                     await self.ready(updated)
                     break
                 except (
@@ -864,9 +889,34 @@ class WorkbenchLifecycle:
                     WorkspaceUnavailable,
                 ) as exc:
                     if isinstance(exc, WorkspaceUnavailable) and not exc.retryable:
-                        raise
+                        raise WorkspaceError(
+                            503,
+                            {"code": exc.code, "stage": active_stage, "retryable": False},
+                        ) from exc
                     if idx + 1 == len(settle_delays):
-                        raise
+                        logger.warning(
+                            "workbench_profile_upgrade_failed",
+                            extra={
+                                "workbench_id": updated["id"],
+                                "stage": active_stage,
+                                "attempts": idx + 1,
+                                "error_type": type(exc).__name__,
+                                "elapsed_ms": int((time.monotonic() - upgrade_started) * 1000),
+                            },
+                        )
+                        code = (
+                            exc.code
+                            if isinstance(exc, WorkspaceUnavailable)
+                            else (
+                                "workbench_connection_timeout"
+                                if isinstance(exc, TimeoutError)
+                                else "workbench_connection_unavailable"
+                            )
+                        )
+                        raise WorkspaceError(
+                            503,
+                            {"code": code, "stage": active_stage, "retryable": True},
+                        ) from exc
         elif updated.get("state") == "paused":
             updated = await self.service.request_open(
                 user or updated["user_id"], updated["project_id"], updated

@@ -135,7 +135,21 @@ async def _opening(stage, project_id):
             },
         )
         if failure is None or failure is exc:
+            if (
+                isinstance(exc, WorkspaceError)
+                and stage.startswith("personal_agent")
+                and isinstance(exc.detail, dict)
+                and "stage" not in exc.detail
+            ):
+                raise WorkspaceError(exc.status_code, {**exc.detail, "stage": stage}) from exc
             raise
+        if (
+            isinstance(failure, WorkspaceError)
+            and stage.startswith("personal_agent")
+            and isinstance(failure.detail, dict)
+            and "stage" not in failure.detail
+        ):
+            raise WorkspaceError(failure.status_code, {**failure.detail, "stage": stage}) from exc
         raise failure from exc
 
 

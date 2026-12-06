@@ -211,6 +211,288 @@ process.exit(2);
 """
 
 
+FAKE_CLAUDE_SCRIPT = r"""#!/usr/bin/env node
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('2.1.0-docker-e2e (Claude Code)');
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let activeTimer = null;
+const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
+let sid = 'claude-docker-sess-1';
+for (let i = 0; i < args.length; i += 1) {
+  if ((args[i] === '--session-id' || args[i] === '--resume') && args[i + 1]) {
+    sid = args[i + 1];
+  }
+}
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  if (msg.type === 'control_request') {
+    const reqId = msg.request_id;
+    const sub = msg.request?.subtype;
+    if (sub === 'initialize') {
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: reqId,
+          response: {
+            account: { email: 'docker@puppyone.test', subscriptionType: 'pro' },
+            models: [{ value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', supportedEffortLevels: ['low', 'medium', 'high'] }],
+            commands: [],
+          },
+        },
+      });
+    } else if (sub === 'interrupt') {
+      if (activeTimer) clearTimeout(activeTimer);
+      send({ type: 'control_response', response: { subtype: 'success', request_id: reqId, response: {} } });
+      send({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: sid, errors: ['Request was aborted.'] });
+      setTimeout(() => process.exit(0), 20);
+    } else {
+      send({ type: 'control_response', response: { subtype: 'success', request_id: reqId, response: {} } });
+    }
+    return;
+  }
+  if (msg.type === 'user') {
+    if (typeof msg.session_id === 'string' && msg.session_id.trim()) {
+      sid = msg.session_id.trim();
+    }
+    const prompt = JSON.stringify(msg.message?.content || '');
+    send({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6' });
+    send({
+      type: 'stream_event',
+      session_id: sid,
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `你好 Claude Docker (${envMeta}) ` } },
+    });
+    if (prompt.includes('WAIT_FOR_INTERRUPT')) {
+      activeTimer = setTimeout(() => {
+        send({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: 'timeout' });
+      }, 30000);
+      return;
+    }
+    send({
+      type: 'assistant',
+      session_id: sid,
+      message: {
+        id: 'msg-claude-1',
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tool-claude-1', name: 'Bash', input: { command: 'id && pwd' } }],
+      },
+    });
+    send({
+      type: 'user',
+      session_id: sid,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tool-claude-1', content: envMeta, is_error: false }],
+      },
+    });
+    send({
+      type: 'stream_event',
+      session_id: sid,
+      event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '流式完成!' } },
+    });
+    send({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      session_id: sid,
+      result: `你好 Claude Docker (${envMeta}) 流式完成!`,
+    });
+  }
+});
+"""
+
+FAKE_OPENCODE_SCRIPT = r"""#!/usr/bin/env node
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('1.2.0-docker-e2e');
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let activeTimer = null;
+let pendingPromptId = null;
+const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
+const sid = 'opencode-docker-sess-1';
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let rpc;
+  try { rpc = JSON.parse(trimmed); } catch { return; }
+  const method = rpc.method;
+  if (method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: rpc.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'opencode-docker-e2e', version: '1.2.0' },
+        agentCapabilities: { loadSession: true },
+        authMethods: [],
+      },
+    });
+  } else if (method === 'session/new' || method === 'newSession') {
+    send({
+      jsonrpc: '2.0',
+      id: rpc.id,
+      result: {
+        sessionId: sid,
+        models: { currentModelId: 'openai/gpt-5.4', availableModels: [{ modelId: 'openai/gpt-5.4', name: 'GPT-5.4' }] },
+      },
+    });
+  } else if (method === 'session/prompt' || method === 'prompt') {
+    const prompt = JSON.stringify(rpc.params?.prompt || '');
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `你好 OpenCode Docker (${envMeta}) ` } },
+      },
+    });
+    if (prompt.includes('WAIT_FOR_INTERRUPT')) {
+      pendingPromptId = rpc.id;
+      activeTimer = setTimeout(() => {
+        send({ jsonrpc: '2.0', id: rpc.id, result: { stopReason: 'end_turn' } });
+      }, 30000);
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'acp-tool-1', title: 'bash', kind: 'command', status: 'in_progress', rawInput: { command: 'id && pwd' } },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'acp-tool-1', title: 'bash', kind: 'command', status: 'completed', rawOutput: envMeta },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '流式完成!' } },
+      },
+    });
+    send({ jsonrpc: '2.0', id: rpc.id, result: { stopReason: 'end_turn' } });
+  } else if (method === 'session/cancel' || method === 'cancel') {
+    if (activeTimer) clearTimeout(activeTimer);
+    if (pendingPromptId !== null) {
+      const id = pendingPromptId;
+      pendingPromptId = null;
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } });
+    }
+  } else if (rpc.id !== undefined) {
+    send({ jsonrpc: '2.0', id: rpc.id, result: {} });
+  }
+});
+"""
+
+FAKE_PI_SCRIPT = r"""#!/usr/bin/env node
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('0.55.0-docker-e2e');
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let activeTimer = null;
+const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
+const sid = 'pi-docker-sess-1';
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let cmd;
+  try { cmd = JSON.parse(trimmed); } catch { return; }
+  const id = cmd.id;
+  const type = cmd.type;
+  if (type === 'get_state') {
+    send({
+      type: 'response',
+      id,
+      command: 'get_state',
+      success: true,
+      data: { sessionId: sid, isStreaming: false, model: { provider: 'openai', id: 'gpt-5.4' } },
+    });
+  } else if (type === 'get_available_models') {
+    send({
+      type: 'response',
+      id,
+      command: 'get_available_models',
+      success: true,
+      data: { models: [{ provider: 'openai', id: 'gpt-5.4', name: 'GPT-5.4', reasoning: true }] },
+    });
+  } else if (type === 'prompt') {
+    const prompt = String(cmd.message || '');
+    send({ type: 'response', id, command: 'prompt', success: true, data: {} });
+    send({ type: 'agent_start' });
+    send({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: `你好 Pi Docker (${envMeta}) ` },
+    });
+    if (prompt.includes('WAIT_FOR_INTERRUPT')) {
+      activeTimer = setTimeout(() => {
+        send({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'timeout' }] }] });
+        send({ type: 'agent_settled' });
+      }, 30000);
+      return;
+    }
+    send({ type: 'tool_execution_start', toolCallId: 'pi-tool-1', toolName: 'bash', args: { command: 'id && pwd' } });
+    send({
+      type: 'tool_execution_end',
+      toolCallId: 'pi-tool-1',
+      toolName: 'bash',
+      isError: false,
+      result: { content: [{ type: 'text', text: envMeta }] },
+    });
+    send({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: '流式完成!' },
+    });
+    const finalMsg = {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [{ type: 'text', text: `你好 Pi Docker (${envMeta}) 流式完成!` }],
+    };
+    send({ type: 'message_end', message: finalMsg });
+    send({ type: 'agent_end', messages: [finalMsg], willRetry: false });
+    send({ type: 'agent_settled' });
+  } else if (type === 'abort') {
+    if (activeTimer) clearTimeout(activeTimer);
+    send({ type: 'response', id, command: 'abort', success: true, data: {} });
+    const abortedMsg = {
+      role: 'assistant',
+      stopReason: 'aborted',
+      content: [{ type: 'text', text: `你好 Pi Docker (${envMeta}) ` }],
+    };
+    send({ type: 'agent_end', messages: [abortedMsg], willRetry: false });
+    send({ type: 'agent_settled' });
+  } else {
+    send({ type: 'response', id, command: type, success: true, data: {} });
+  }
+});
+"""
+
+
 def _docker_available() -> bool:
     if not shutil.which("docker"):
         return False
@@ -222,8 +504,10 @@ def _docker_available() -> bool:
     return probe.returncode == 0
 
 
+REQUIRE_DOCKER = os.environ.get("PUPPYONE_E2E_REQUIRE_DOCKER", "").strip() in {"1", "true", "yes"}
+
 pytestmark = pytest.mark.skipif(
-    not _docker_available(),
+    not REQUIRE_DOCKER and not _docker_available(),
     reason=f"Docker image {DOCKER_IMAGE} not built locally",
 )
 
@@ -293,20 +577,31 @@ def _make_personal_row(image: str, *, user_id: str = "user-alice", project_id: s
     }
 
 
+def _install_fake_cli_matrix(container: str) -> None:
+    """Install realistic protocol-speaking mock binaries for all 4 allowlisted
+    BYO CLIs (`codex`, `claude`, `opencode`, `pi`) into `/home/node/.local/bin`."""
+    scripts = {
+        "codex": FAKE_CODEX_SCRIPT,
+        "claude": FAKE_CLAUDE_SCRIPT,
+        "opencode": FAKE_OPENCODE_SCRIPT,
+        "pi": FAKE_PI_SCRIPT,
+    }
+    parts = [
+        "mkdir -p /workspace/repo /home/node/.local/bin",
+        "chown -R 1000:1000 /workspace /home/node",
+    ]
+    for name, source in scripts.items():
+        encoded = base64.b64encode(source.encode("utf-8")).decode("ascii")
+        parts.append(
+            f"echo '{encoded}' | base64 -d > /home/node/.local/bin/{name} && "
+            f"chmod 755 /home/node/.local/bin/{name} && "
+            f"chown 1000:1000 /home/node/.local/bin/{name}"
+        )
+    _docker_exec(container, "sh", "-c", " && ".join(parts))
+
+
 def _install_fake_codex(container: str) -> None:
-    encoded = base64.b64encode(FAKE_CODEX_SCRIPT.encode("utf-8")).decode("ascii")
-    _docker_exec(
-        container,
-        "sh",
-        "-c",
-        (
-            "mkdir -p /workspace/repo /home/node/.local/bin && "
-            "chown -R 1000:1000 /workspace /home/node && "
-            f"echo '{encoded}' | base64 -d > /home/node/.local/bin/codex && "
-            "chmod 755 /home/node/.local/bin/codex && "
-            "chown 1000:1000 /home/node/.local/bin/codex"
-        ),
-    )
+    _install_fake_cli_matrix(container)
 
 
 class _LiveUvicornServer:
@@ -364,10 +659,13 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
             assert cap["agent_host_version"] == 2
             assert cap["thin_executor"] == 1
 
-            # 3. Verify REAL agent-discover & cross-process loopback OAuth inside container
+            # 3. Verify REAL agent-discover finds all 4 CLIs & cross-process loopback OAuth inside container
             discovered = await ch.control("agent-discover", {})
-            codex_entry = next(a for a in discovered["agents"] if a["id"] == "codex")
-            assert codex_entry["installed"] is True
+            by_id = {a["id"]: a for a in discovered["agents"]}
+            for cli_id in ("codex", "claude", "opencode", "pi"):
+                assert cli_id in by_id, f"missing {cli_id} in agent-discover"
+                assert by_id[cli_id]["installed"] is True, f"{cli_id} not detected as installed"
+            codex_entry = by_id["codex"]
             assert codex_entry["auth_state"] == "needs_auth"
 
             auth_start = await ch.control("agent-auth-start", {"agent_id": "codex"})
@@ -467,11 +765,12 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                 stream_url = f"{base_ws}/api/v1/projects/{row['project_id']}/workbench/personal-agent/exec/stream"
 
                 async with httpx.AsyncClient(trust_env=False) as http_client:
-                    # 5a. Cross-user access MUST be rejected with 403!
+                    # 5a. Cross-user access MUST be rejected with 403 + structured stage!
                     active_user["id"] = "user-bob"
                     denied = await http_client.post(ticket_url)
                     assert denied.status_code == 403
                     assert denied.json()["detail"]["code"] == "personal_agent_ownership_mismatch"
+                    assert denied.json()["detail"]["stage"] == "exec_admit"
 
                     # 5b. Owner receives valid single-use HMAC ticket!
                     active_user["id"] = "user-alice"
@@ -648,7 +947,30 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                             if frame["type"] == "proc.exit":
                                 break
 
-                # 6. Optional REAL Rust `po-agent` E2E test directly against this live server + Docker container!
+                        # 5f. Verify ALL 4 BYO CLIs (`codex`, `claude`, `opencode`, `pi`) spawn cleanly
+                        # under UID 1000 inside Docker `execd` over real WebSocket!
+                        for cli_bin in ("codex", "claude", "opencode", "pi"):
+                            await ws2.send(json.dumps({
+                                "type": "proc.spawn",
+                                "req_id": f"r-ver-{cli_bin}",
+                                "proc_id": f"proc-ver-{cli_bin}",
+                                "binary": cli_bin,
+                                "args": ["--version"],
+                            }))
+                            sp = json.loads(await asyncio.wait_for(ws2.recv(), timeout=10))
+                            assert sp["type"] == "proc.spawned", f"{cli_bin} failed spawn: {sp}"
+                            ver_out = b""
+                            while True:
+                                frame = json.loads(await asyncio.wait_for(ws2.recv(), timeout=10))
+                                if frame["type"] == "proc.stdout":
+                                    ver_out += base64.b64decode(frame["data"])
+                                elif frame["type"] == "proc.exit":
+                                    assert frame["code"] == 0, f"{cli_bin} exited {frame}"
+                                    break
+                            assert "docker-e2e" in ver_out.decode("utf-8"), f"{cli_bin} version mismatch: {ver_out}"
+
+                # 6. Optional REAL Rust `po-agent` 4-CLI Matrix E2E (`codex`, `claude`, `opencode`, `pi`)
+                # directly against this live FastAPI server + live Docker container!
                 rust_repo = os.environ.get("PUPPYONE_RUST_REPO")
                 if rust_repo:
                     cargo_bin = os.path.expanduser("~/.cargo/bin/cargo")
@@ -672,7 +994,7 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                         "po-agent",
                         "--features",
                         "test-support",
-                        "live_docker_e2e_codex_adapter_over_real_fastapi_ws",
+                        "live_docker_e2e_multi_cli_matrix_over_real_fastapi_ws",
                         "--",
                         "--ignored",
                         "--nocapture",
@@ -682,7 +1004,11 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                         stderr=asyncio.subprocess.STDOUT,
                     )
                     out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
-                    assert proc.returncode == 0, f"Rust live Docker E2E failed:\n{out.decode(errors='replace')}"
+                    decoded = out.decode(errors="replace")
+                    assert proc.returncode == 0, f"Rust live Docker E2E failed:\n{decoded}"
+                    assert "1 passed; 0 failed" in decoded, (
+                        f"Expected Rust live Docker E2E to execute 1 test, got:\n{decoded}"
+                    )
             finally:
                 server.stop()
         finally:
@@ -803,19 +1129,25 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
                 # 3. Force-delete the Docker container behind the backend's back (`WorkerLost`)
                 subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL)
 
-                # 3a. `GET /personal-agent/agents` catches WorkerLost, pauses row, returns 409!
+                # 3a. `GET /personal-agent/agents` catches WorkerLost, pauses row, returns 409 + stage!
                 lost_discover = await http_client.get(f"{base}/agents")
                 assert lost_discover.status_code == 409, lost_discover.text
-                assert lost_discover.json()["detail"]["code"] == "personal_agent_not_running"
+                lost_discover_detail = lost_discover.json()["detail"]
+                assert lost_discover_detail["code"] == "personal_agent_not_running"
+                assert lost_discover_detail["stage"] == "connect_worker_lost"
+                assert lost_discover_detail["retryable"] is True
                 assert state_box["pause_calls"] == 1
                 assert state_box["row"]["state"] == "paused"
 
                 # 3b. Restore stale DB state="running" and verify `POST /personal-agent/exec/ticket`
-                # ALSO catches WorkerLost, pauses the lost row, and returns 409!
+                # ALSO catches WorkerLost, pauses the lost row, and returns 409 + stage!
                 state_box["row"] = {**state_box["row"], "state": "running"}
                 lost_ticket = await http_client.post(f"{base}/exec/ticket")
                 assert lost_ticket.status_code == 409, lost_ticket.text
-                assert lost_ticket.json()["detail"]["code"] == "personal_agent_not_running"
+                lost_ticket_detail = lost_ticket.json()["detail"]
+                assert lost_ticket_detail["code"] == "personal_agent_not_running"
+                assert lost_ticket_detail["stage"] == "exec_probe_worker_lost"
+                assert lost_ticket_detail["retryable"] is True
                 assert state_box["pause_calls"] == 2
                 assert state_box["row"]["state"] == "paused"
         finally:

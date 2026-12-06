@@ -733,5 +733,21 @@ async def test_personal_agent_control_retries_connect_and_maps_worker_lost_to_40
         await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "personal_agent_not_running"
+    assert exc.value.detail["stage"] == "connect_worker_lost"
+    assert exc.value.detail["retryable"] is True
     repo.lifecycle_claim.assert_called_once_with(vm, suspend=True)
     svc.lifecycle.pause.assert_awaited_once_with(vm)
+
+    # 3. Exhausted transient connect errors surface structured 503 code + stage + retryable.
+    monkeypatch.setattr(
+        "src.platform.workspace.service.WorkbenchChannel",
+        lambda row, purpose="lifecycle": SimpleNamespace(
+            connect=AsyncMock(side_effect=ConnectionRefusedError("sshd booting")), close=AsyncMock()
+        ),
+    )
+    with pytest.raises(WorkspaceError) as exc503:
+        await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
+    assert exc503.value.status_code == 503
+    assert exc503.value.detail["code"] == "personal_agent_connection_unavailable"
+    assert exc503.value.detail["stage"] == "connect"
+    assert exc503.value.detail["retryable"] is True
