@@ -248,6 +248,19 @@ async def open_workspace(
         if row is not None
         else None
     )
+    # If the caller already provisioned a Personal Agent VM and it is asleep
+    # (paused), waking the workspace ("Wake it") also enqueues waking their
+    # Personal Agent VM without eagerly creating one for file-only projects.
+    if (
+        isinstance(sandbox_row, dict)
+        and sandbox_row.get("id")
+        and sandbox_row.get("state") == "paused"
+        and not sandbox_row.get("open_requested")
+    ):
+        open_personal = getattr(service, "open_personal_agent", None)
+        if callable(open_personal):
+            with suppress(Exception):
+                sandbox_row = await open_personal(user.user_id, project_id)
     response.status_code = 200 if row["state"] == "running" else 202
     return public_workbench(
         row,

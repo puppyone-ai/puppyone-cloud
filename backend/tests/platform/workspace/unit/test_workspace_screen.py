@@ -487,3 +487,140 @@ async def test_resume_never_replaces_existing_machine_on_image_rollout(monkeypat
     existing_runtime.replace_compute.assert_not_awaited()
     svc.channel_factory.assert_not_called()
     svc.repository.update_binding_and_resource.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_session_lazily_provisions_and_wakes_unprovisioned_personal_agent():
+    allocating = workspace(state="allocating", open_requested=True)
+    running = workspace(state="running", open_requested=False)
+    polls = iter([None, allocating, running])
+    svc = service_for(running)
+    svc.repository.personal_agent_get = Mock(side_effect=lambda u, p: next(polls))
+    svc.open_personal_agent = AsyncMock(return_value=allocating)
+
+    screen = WorkspaceScreen(
+        svc, ScreenTickets("secret"), wake_wait_seconds=1.0, wake_poll_seconds=0.01
+    )
+    session = await screen.session("u1", "p1")
+
+    svc.open_personal_agent.assert_awaited_once_with("u1", "p1")
+    svc.connection.assert_awaited_once()
+    assert session["ticket"]
+    assert session["transport"] == "vnc"
+
+
+@pytest.mark.asyncio
+async def test_session_wakes_paused_personal_agent_and_returns_409_if_still_booting():
+    paused = workspace(state="paused", open_requested=False)
+    resuming = workspace(state="resuming", open_requested=True)
+    calls = {"n": 0}
+
+    def get_row(u, p):
+        calls["n"] += 1
+        return paused if calls["n"] == 1 else resuming
+
+    svc = service_for(paused)
+    svc.repository.personal_agent_get = Mock(side_effect=get_row)
+    svc.open_personal_agent = AsyncMock(return_value=resuming)
+
+    screen = WorkspaceScreen(
+        svc, ScreenTickets("secret"), wake_wait_seconds=0.03, wake_poll_seconds=0.01
+    )
+    with pytest.raises(WorkspaceError) as exc:
+        await screen.session("u1", "p1")
+
+    svc.open_personal_agent.assert_awaited_once_with("u1", "p1")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "workbench_not_running"
+    assert exc.value.detail["state"] == "resuming"
+
+
+@pytest.mark.asyncio
+async def test_session_does_not_wake_when_unpaid_or_user_disabled():
+    svc_unpaid = service_for(None)
+    svc_unpaid.desktop_entitled = AsyncMock(return_value=(False, "desktop_plan_required"))
+    svc_unpaid.open_personal_agent = AsyncMock()
+    screen_unpaid = WorkspaceScreen(svc_unpaid, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as exc_unpaid:
+        await screen_unpaid.session("u1", "p1")
+    assert exc_unpaid.value.status_code == 402
+    svc_unpaid.open_personal_agent.assert_not_awaited()
+
+    disabled_row = workspace(state="paused", sandbox_settings={"screen_stream": False})
+    svc_disabled = service_for(disabled_row)
+    svc_disabled.open_personal_agent = AsyncMock()
+    screen_disabled = WorkspaceScreen(svc_disabled, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as exc_disabled:
+        await screen_disabled.session("u1", "p1")
+    assert exc_disabled.value.status_code == 409
+    assert exc_disabled.value.detail == {"code": "screen_unavailable", "reason": "user_disabled"}
+    svc_disabled.open_personal_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_recovers_when_running_personal_agent_compute_was_lost():
+    from src.platform.workspace.execution.worker_port import WorkerLost
+
+    row = workspace(state="running")
+    svc = service_for(row)
+    svc.connection = AsyncMock(side_effect=WorkerLost("destroyed"))
+    svc._pause_lost_personal_agent = AsyncMock()
+    svc.open_personal_agent = AsyncMock(return_value=workspace(state="resuming"))
+
+    screen = WorkspaceScreen(svc, ScreenTickets("secret"))
+    with pytest.raises(WorkspaceError) as exc:
+        await screen.session("u1", "p1")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "workbench_not_running"
+    svc._pause_lost_personal_agent.assert_awaited_once_with(row)
+    svc.open_personal_agent.assert_awaited_once_with("u1", "p1")
+
+
+@pytest.mark.asyncio
+async def test_open_workspace_wakes_existing_paused_personal_agent_without_creating_new():
+    from fastapi import Response
+    from src.platform.access.adapters.api.workbench_router import open_workspace
+
+    host_row = {
+        "id": "wb-host",
+        "generation": "gen-host",
+        "project_id": "p1",
+        "state": "running",
+        "target_ref": "refs/heads/workspace",
+        "is_default": True,
+        "workbench_kind": "project_host",
+        "binding": {"provider": "fly", "profile": "base", "artifact": "img"},
+        "sandbox_settings": {},
+    }
+    paused_personal = workspace(state="paused", open_requested=False)
+    waking_personal = workspace(state="paused", open_requested=True)
+    user = SimpleNamespace(user_id="u1")
+
+    svc_existing = SimpleNamespace(
+        request_open=AsyncMock(return_value=host_row),
+        project_collab_mode=AsyncMock(return_value=None),
+        desktop_entitled_for_project=AsyncMock(return_value=True),
+        personal_agent_sandbox_row=AsyncMock(return_value=paused_personal),
+        open_personal_agent=AsyncMock(return_value=waking_personal),
+    )
+    resp1 = Response()
+    await open_workspace("p1", resp1, user=user, service=svc_existing)
+    svc_existing.open_personal_agent.assert_awaited_once_with("u1", "p1")
+
+    # File-only project (no Personal Agent VM yet) stays zero-allocation on POST /workbench.
+    preview_placeholder = {
+        "workbench_kind": "personal_agent",
+        "state": "retired",
+        "binding": None,
+        "sandbox_settings": {},
+    }
+    svc_fresh = SimpleNamespace(
+        request_open=AsyncMock(return_value=host_row),
+        project_collab_mode=AsyncMock(return_value=None),
+        desktop_entitled_for_project=AsyncMock(return_value=True),
+        personal_agent_sandbox_row=AsyncMock(return_value=preview_placeholder),
+        open_personal_agent=AsyncMock(),
+    )
+    resp2 = Response()
+    await open_workspace("p1", resp2, user=user, service=svc_fresh)
+    svc_fresh.open_personal_agent.assert_not_awaited()
