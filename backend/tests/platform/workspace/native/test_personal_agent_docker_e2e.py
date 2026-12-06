@@ -222,7 +222,12 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 let activeTimer = null;
 const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
-const sid = 'claude-docker-sess-1';
+let sid = 'claude-docker-sess-1';
+for (let i = 0; i < args.length; i += 1) {
+  if ((args[i] === '--session-id' || args[i] === '--resume') && args[i + 1]) {
+    sid = args[i + 1];
+  }
+}
 
 rl.on('line', (line) => {
   const trimmed = line.trim();
@@ -256,6 +261,9 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.type === 'user') {
+    if (typeof msg.session_id === 'string' && msg.session_id.trim()) {
+      sid = msg.session_id.trim();
+    }
     const prompt = JSON.stringify(msg.message?.content || '');
     send({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6' });
     send({
@@ -996,7 +1004,11 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                         stderr=asyncio.subprocess.STDOUT,
                     )
                     out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
-                    assert proc.returncode == 0, f"Rust live Docker E2E failed:\n{out.decode(errors='replace')}"
+                    decoded = out.decode(errors="replace")
+                    assert proc.returncode == 0, f"Rust live Docker E2E failed:\n{decoded}"
+                    assert "1 passed; 0 failed" in decoded, (
+                        f"Expected Rust live Docker E2E to execute 1 test, got:\n{decoded}"
+                    )
             finally:
                 server.stop()
         finally:
