@@ -528,6 +528,11 @@ def public_personal_agent(row):
     }
 
 
+class PersonalAgentAuthStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    method: Literal["loopback", "device_code"] | None = None
+
+
 class PersonalAgentAuthCallbackRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=128)
@@ -623,13 +628,36 @@ async def start_personal_agent_auth(
     project_id: str,
     agent_id: Literal["claude", "codex", "opencode", "pi"],
     response: Response,
+    body: PersonalAgentAuthStartRequest | None = None,
     user=Depends(get_current_user),
     service=Depends(get_workbench_service),
 ):
-    """Start a headless PKCE OAuth login inside the caller's Personal Agent VM."""
+    """Start a headless PKCE or RFC 8628 device-code OAuth login inside the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    payload: dict = {"agent_id": agent_id}
+    if body is not None and body.method:
+        payload["method"] = body.method
+    return await service.personal_agent_control(
+        user.user_id, project_id, "agent-auth-start", payload
+    )
+
+
+@router.get("/personal-agent/agents/{agent_id}/auth/status")
+async def poll_personal_agent_auth(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    response: Response,
+    session_id: str = Query(min_length=1, max_length=128),
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Poll status of an in-flight OAuth (e.g. device-code) login inside the caller's Personal Agent VM."""
     response.headers["Cache-Control"] = "no-store"
     return await service.personal_agent_control(
-        user.user_id, project_id, "agent-auth-start", {"agent_id": agent_id}
+        user.user_id,
+        project_id,
+        "agent-auth-status",
+        {"agent_id": agent_id, "session_id": session_id},
     )
 
 
@@ -649,6 +677,24 @@ async def complete_personal_agent_auth(
         project_id,
         "agent-auth-callback",
         {"agent_id": agent_id, **body.model_dump(exclude_none=True)},
+    )
+
+
+@router.post("/personal-agent/agents/{agent_id}/auth/logout")
+async def logout_personal_agent_auth(
+    project_id: str,
+    agent_id: Literal["claude", "codex", "opencode", "pi"],
+    response: Response,
+    user=Depends(get_current_user),
+    service=Depends(get_workbench_service),
+):
+    """Sign out and remove credentials for one CLI strictly inside the caller's Personal Agent VM."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.personal_agent_control(
+        user.user_id,
+        project_id,
+        "agent-auth-logout",
+        {"agent_id": agent_id},
     )
 
 

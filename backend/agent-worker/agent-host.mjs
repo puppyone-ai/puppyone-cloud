@@ -12,7 +12,7 @@
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { access, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -36,7 +36,9 @@ export const AGENT_CATALOG = Object.freeze({
     binary: 'claude',
     npmPackage: '@anthropic-ai/claude-code',
     credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json', '.claude.json'],
-    authArgs: ['login'],
+    authArgs: ['auth', 'login'],
+    logoutArgs: ['auth', 'logout'],
+    authMethods: ['loopback', 'code_paste'],
     modes: ['agent', 'plan'],
   }),
   codex: Object.freeze({
@@ -47,6 +49,9 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: '@openai/codex',
     credentialPaths: ['.codex/auth.json', '.codex/credentials.json'],
     authArgs: ['login'],
+    deviceAuthArgs: ['login', '--device-auth'],
+    logoutArgs: ['logout'],
+    authMethods: ['device_code', 'loopback'],
     modes: ['agent', 'plan'],
   }),
   opencode: Object.freeze({
@@ -57,6 +62,8 @@ export const AGENT_CATALOG = Object.freeze({
     npmPackage: 'opencode-ai',
     credentialPaths: ['.local/share/opencode/auth.json', '.config/opencode/opencode.json'],
     authArgs: ['auth', 'login'],
+    logoutArgs: ['auth', 'logout'],
+    authMethods: ['loopback', 'code_paste'],
     modes: ['agent', 'plan'],
   }),
   pi: Object.freeze({
@@ -66,7 +73,8 @@ export const AGENT_CATALOG = Object.freeze({
     binary: 'pi',
     npmPackage: '@mariozechner/pi-coding-agent',
     credentialPaths: ['.pi/agent/auth.json', '.pi/settings.json'],
-    authArgs: ['login'],
+    authArgs: ['auth', 'login'],
+    authMethods: ['loopback', 'code_paste'],
     modes: ['agent'],
   }),
 });
@@ -143,20 +151,237 @@ export async function findBinary(binaryName, env = resolveAgentEnv()) {
   return null;
 }
 
-async function detectAuthState(spec, homeDir, installed) {
-  if (!installed) return 'not_installed';
+export function stripAnsi(text) {
+  return String(text || '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+}
+
+function sanitizeAuthDiagnostic(text) {
+  const cleaned = stripAnsi(text)
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g, '[REDACTED_KEY]')
+    .replace(/(?:access_token|refresh_token|id_token|api_key)["'=: ]+[^\s"'&,;}]+/gi, '[REDACTED_SECRET]');
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^WARNING:\s*proceeding/i.test(line));
+  return lines.slice(-4).join(' | ').slice(0, 320);
+}
+
+function decodeJwtPayloadBestEffort(token) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+    const json = Buffer.from(normalized + pad, 'base64').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatAccountSummary({ email = null, plan = null, authMethod = null } = {}) {
+  const cleanEmail = typeof email === 'string' && email.trim() ? email.trim().slice(0, 160) : null;
+  const cleanPlan = typeof plan === 'string' && plan.trim() ? plan.trim().slice(0, 64) : null;
+  const cleanMethod =
+    typeof authMethod === 'string' && authMethod.trim() ? authMethod.trim().slice(0, 64) : null;
+  if (!cleanEmail && !cleanPlan && !cleanMethod) return null;
+  let label = cleanEmail || cleanMethod || 'Signed in';
+  if (cleanPlan) {
+    const titledPlan = cleanPlan.charAt(0).toUpperCase() + cleanPlan.slice(1);
+    label = cleanEmail ? `${cleanEmail} (${titledPlan})` : `${label} (${titledPlan})`;
+  }
+  return {
+    label,
+    ...(cleanEmail ? { email: cleanEmail } : {}),
+    ...(cleanPlan ? { plan: cleanPlan } : {}),
+    ...(cleanMethod ? { auth_method: cleanMethod } : {}),
+  };
+}
+
+async function runCliProbeQuick(binaryPath, args, env, execImpl, timeoutMs = 3000) {
+  if (!binaryPath) return null;
+  if (execImpl && execImpl !== execFileAsync) {
+    try {
+      const res = await execImpl(binaryPath, args, {
+        env,
+        timeout: timeoutMs,
+        maxBuffer: 64 * 1024,
+        ...childIdentity(),
+      });
+      return { exitCode: 0, stdout: String(res?.stdout || ''), stderr: String(res?.stderr || '') };
+    } catch (err) {
+      return {
+        exitCode: typeof err?.code === 'number' ? err.code : 1,
+        stdout: String(err?.stdout || ''),
+        stderr: String(err?.stderr || ''),
+      };
+    }
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let child;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child && child.exitCode === null) {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      child = nodeSpawn(binaryPath, args, {
+        cwd: existsSync(ROOT) ? ROOT : env.HOME || os.tmpdir(),
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...childIdentity(),
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 64 * 1024) stdout += String(chunk || '');
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 64 * 1024) stderr += String(chunk || '');
+    });
+    child.on('error', () => finish(null));
+    child.on('close', (exitCode) => finish({ exitCode: exitCode ?? 1, stdout, stderr }));
+  });
+}
+
+async function readCodexFileAccount(homeDir) {
+  const authPath = path.join(homeDir, '.codex', 'auth.json');
+  try {
+    const raw = await readFile(authPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { hasFile: true, valid: false, account: null };
+    const authMode = typeof parsed.auth_mode === 'string' ? parsed.auth_mode : null;
+    const hasApiKey = typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim().length > 0;
+    const tokens = parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : null;
+    const hasTokens = Boolean(
+      tokens &&
+        ((typeof tokens.access_token === 'string' && tokens.access_token.trim().length > 0) ||
+          (typeof tokens.refresh_token === 'string' && tokens.refresh_token.trim().length > 0) ||
+          (typeof tokens.id_token === 'string' && tokens.id_token.trim().length > 0)),
+    );
+    const hasGenericKeys = Object.keys(parsed).length > 0;
+    const payload = decodeJwtPayloadBestEffort(tokens?.id_token);
+    const authClaims =
+      payload && typeof payload['https://api.openai.com/auth'] === 'object'
+        ? payload['https://api.openai.com/auth']
+        : null;
+    const email = payload?.email || null;
+    const plan = authClaims?.chatgpt_plan_type || null;
+    const authMethod = authMode || (hasTokens ? 'chatgpt' : hasApiKey ? 'api_key' : null);
+    return {
+      hasFile: true,
+      valid: hasTokens || hasApiKey || hasGenericKeys,
+      account: formatAccountSummary({ email, plan, authMethod }),
+    };
+  } catch {
+    return { hasFile: false, valid: false, account: null };
+  }
+}
+
+async function inspectAuthDetails(
+  spec,
+  homeDir,
+  installed,
+  { binaryPath = null, env = null, execImpl = execFileAsync } = {},
+) {
+  if (!installed) return { authState: 'not_installed', account: null };
+
+  let hasCredentialFile = false;
   for (const rel of spec.credentialPaths) {
     const full = path.join(homeDir, rel);
     try {
       const info = await stat(full);
       if (info.isFile() && info.size > 2) {
-        return 'logged_in';
+        hasCredentialFile = true;
+        break;
       }
     } catch {
       // missing credential file
     }
   }
-  return 'needs_auth';
+
+  if (spec.id === 'claude' && binaryPath && env) {
+    const probe = await runCliProbeQuick(binaryPath, ['auth', 'status', '--json'], env, execImpl, 3000);
+    if (probe && probe.stdout.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(probe.stdout.trim());
+        if (typeof parsed.loggedIn === 'boolean') {
+          if (parsed.loggedIn) {
+            return {
+              authState: 'logged_in',
+              account: formatAccountSummary({
+                email: parsed.email || null,
+                plan: parsed.subscriptionType || parsed.orgName || null,
+                authMethod: parsed.authMethod || 'claudeai',
+              }),
+            };
+          }
+          return {
+            authState: hasCredentialFile ? 'expired' : 'needs_auth',
+            account: null,
+          };
+        }
+      } catch {
+        // fall through to file-based detection for mock/older binaries
+      }
+    }
+  }
+
+  if (spec.id === 'codex') {
+    const fileInfo = await readCodexFileAccount(homeDir);
+    if (binaryPath && env && (hasCredentialFile || fileInfo.hasFile)) {
+      const probe = await runCliProbeQuick(binaryPath, ['login', 'status'], env, execImpl, 3000);
+      if (probe) {
+        const combined = stripAnsi(`${probe.stdout}\n${probe.stderr}`);
+        if (/\bNot logged in\b/i.test(combined)) {
+          return { authState: 'expired', account: null };
+        }
+        if (/\bLogged in\b/i.test(combined)) {
+          const methodFromStatus = /ChatGPT/i.test(combined)
+            ? 'chatgpt'
+            : /API key/i.test(combined)
+              ? 'api_key'
+              : null;
+          return {
+            authState: 'logged_in',
+            account:
+              fileInfo.account ||
+              formatAccountSummary({ authMethod: methodFromStatus || 'chatgpt' }),
+          };
+        }
+      }
+    }
+    if (hasCredentialFile || fileInfo.valid) {
+      return { authState: 'logged_in', account: fileInfo.account };
+    }
+    return { authState: 'needs_auth', account: null };
+  }
+
+  return {
+    authState: hasCredentialFile ? 'logged_in' : 'needs_auth',
+    account: null,
+  };
+}
+
+async function detectAuthState(spec, homeDir, installed, opts = {}) {
+  const { authState } = await inspectAuthDetails(spec, homeDir, installed, opts);
+  return authState;
 }
 
 async function readVersion(binaryPath, env, execImpl = execFileAsync) {
@@ -181,7 +406,11 @@ export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execF
     const binaryPath = await findBinary(spec.binary, env);
     const installed = Boolean(binaryPath);
     const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
-    const authState = await detectAuthState(spec, homeDir, installed);
+    const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
+      binaryPath,
+      env,
+      execImpl,
+    });
     agents.push({
       id: spec.id,
       name: spec.name,
@@ -191,6 +420,8 @@ export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execF
       binary_path: binaryPath,
       version,
       auth_state: authState,
+      auth_methods: spec.authMethods || ['loopback'],
+      ...(account ? { account } : {}),
     });
   }
   return { agents };
@@ -443,7 +674,11 @@ export async function inspectAgent(
   const binaryPath = await findBinary(spec.binary, env);
   const installed = Boolean(binaryPath);
   const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
-  const authState = await detectAuthState(spec, homeDir, installed);
+  const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
+    binaryPath,
+    env,
+    execImpl,
+  });
   const models =
     installed && authState === 'logged_in'
       ? await probeLiveModels(agentId, binaryPath, { env, spawnImpl })
@@ -457,6 +692,8 @@ export async function inspectAgent(
     binary_path: binaryPath,
     version,
     auth_state: authState,
+    auth_methods: spec.authMethods || ['loopback'],
+    ...(account ? { account } : {}),
     models,
     modes: spec.modes,
   };
@@ -521,8 +758,28 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
   return inspectAgent(agentId, { env: effectiveEnv, execImpl });
 }
 
+function extractDeviceUserCode(cleanedText, authUrl) {
+  const isDeviceFlow =
+    Boolean(authUrl && /\/device(?:[/?#]|$)|\/codex\/device/i.test(authUrl)) ||
+    /device\s+code|one-time\s+code|enter\s+(?:this\s+)?code/i.test(cleanedText);
+  if (!isDeviceFlow) return null;
+  const lines = cleanedText.split(/\r?\n/).map((line) => line.trim());
+  for (const line of lines) {
+    if (!line || /^https?:\/\//i.test(line)) continue;
+    const standalone = line.match(/^([A-Z0-9]{4,5}-[A-Z0-9]{4,5})$/);
+    if (standalone) return standalone[1];
+  }
+  for (const line of lines) {
+    if (!line || /^https?:\/\//i.test(line)) continue;
+    const inline = line.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/);
+    if (inline) return inline[1];
+  }
+  return null;
+}
+
 export function extractAuthChallenge(text) {
-  const urls = String(text || '').match(/https:\/\/[^\s"'<>)\]]+/g) || [];
+  const cleanedText = stripAnsi(text);
+  const urls = cleanedText.match(/https:\/\/[^\s"'<>)\]]+/g) || [];
   let authUrl = null;
   let callbackPort = null;
   for (const raw of urls) {
@@ -542,7 +799,7 @@ export function extractAuthChallenge(text) {
           break;
         }
       }
-      if (!authUrl && /oauth|authorize|login|auth/i.test(parsed.pathname + parsed.search)) {
+      if (!authUrl && /oauth|authorize|login|auth|device/i.test(parsed.pathname + parsed.search)) {
         authUrl = cleaned;
       }
     } catch {
@@ -553,14 +810,92 @@ export function extractAuthChallenge(text) {
     authUrl = urls[0].replace(/[.,;]+$/, '');
   }
   if (!callbackPort) {
-    const portMatch = String(text || '').match(/http:\/\/(?:127\.0\.0\.1|localhost):(\d{2,5})/i);
+    const portMatch = cleanedText.match(/http:\/\/(?:127\.0\.0\.1|localhost):(\d{2,5})/i);
     if (portMatch) callbackPort = Number(portMatch[1]);
+  }
+  const userCode = extractDeviceUserCode(cleanedText, authUrl);
+  const validPort =
+    Number.isInteger(callbackPort) && callbackPort > 0 && callbackPort <= 65535
+      ? callbackPort
+      : null;
+  if (userCode && !validPort) {
+    return {
+      auth_url: authUrl,
+      callback_port: null,
+      user_code: userCode,
+      mode: 'device_code',
+    };
   }
   return {
     auth_url: authUrl,
-    callback_port: Number.isInteger(callbackPort) && callbackPort > 0 && callbackPort <= 65535 ? callbackPort : null,
-    mode: callbackPort ? 'loopback' : 'code_paste',
+    callback_port: validPort,
+    user_code: null,
+    mode: validPort ? 'loopback' : 'code_paste',
   };
+}
+
+/**
+ * Best-effort Linux-only lookup for an ephemeral loopback TCP LISTEN port bound
+ * by `pid` (e.g. `claude auth login`, which prints a shortened OAuth URL without
+ * plaintext `redirect_uri` while listening on `127.0.0.1:<ephemeral>`).
+ */
+async function findPidLoopbackListenPort(pid) {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    // Collect pid plus any direct descendants (in case the binary is a thin wrapper).
+    const pids = new Set([pid]);
+    try {
+      const taskDirs = await readdir(`/proc/${pid}/task`);
+      for (const tid of taskDirs) {
+        const children = await readFile(`/proc/${pid}/task/${tid}/children`, 'utf8').catch(() => '');
+        for (const token of children.trim().split(/\s+/)) {
+          const childPid = Number(token);
+          if (Number.isInteger(childPid) && childPid > 0) pids.add(childPid);
+        }
+      }
+    } catch {
+      // ignore if task/children is unavailable
+    }
+    const socketInodes = new Set();
+    for (const targetPid of pids) {
+      const fdDir = `/proc/${targetPid}/fd`;
+      let entries = [];
+      try {
+        entries = await readdir(fdDir);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        try {
+          const target = await readlink(path.join(fdDir, entry));
+          const match = target.match(/^socket:\[(\d+)\]$/);
+          if (match) socketInodes.add(match[1]);
+        } catch {
+          // fd closed concurrently
+        }
+      }
+    }
+    if (socketInodes.size === 0) return null;
+    const tcpTable = await readFile(`/proc/${pid}/net/tcp`, 'utf8');
+    for (const line of tcpTable.split('\n').slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 10) continue;
+      const localAddr = cols[1];
+      const state = cols[3];
+      const inode = cols[9];
+      if (state !== '0A' || !socketInodes.has(inode)) continue;
+      const [hexIp, hexPort] = localAddr.split(':');
+      // 0100007F == 127.0.0.1 in little-endian /proc/net/tcp, 00000000 == 0.0.0.0
+      if (hexIp !== '0100007F' && hexIp !== '00000000') continue;
+      const port = Number.parseInt(hexPort, 16);
+      if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
+        return port;
+      }
+    }
+  } catch {
+    // non-Linux or process exited
+  }
+  return null;
 }
 
 export const DEFAULT_AUTH_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-auth');
@@ -616,7 +951,11 @@ async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_A
     try {
       const raw = await readFile(path.join(sessionDir, name), 'utf8');
       const entry = JSON.parse(raw);
-      if (!entry || entry.expiresAt <= now || (entry.pid && !isPidAlive(entry.pid))) {
+      // Keep exited `device_code` sessions until polled or expired so the caller
+      // can read their final `logged_in` / sanitized error outcome.
+      const deadNonDevice =
+        entry?.mode !== 'device_code' && entry?.pid && !isPidAlive(entry.pid);
+      if (!entry || entry.expiresAt <= now || deadNonDevice) {
         killPidBestEffort(entry?.pid);
         await cleanupSessionFiles(sessionDir, id);
       }
@@ -688,19 +1027,35 @@ async function loadPersistedAuthSession(sessionDir, sessionId) {
 export async function startAgentAuth(
   agentId,
   {
+    method = null,
     env = resolveAgentEnv(),
     spawnImpl = nodeSpawn,
     timeoutMs = 15000,
-    ttlMs = DEFAULT_AUTH_TTL_MS,
+    ttlMs = null,
     sessionDir = DEFAULT_AUTH_SESSION_DIR,
   } = {},
 ) {
   await pruneExpiredAuthSessions(Date.now(), sessionDir);
   const spec = AGENT_CATALOG[agentId];
   if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
+  const requestedMethod = method ? String(method).trim().toLowerCase() : null;
+  if (requestedMethod && requestedMethod !== 'loopback' && requestedMethod !== 'device_code') {
+    throw new Error(`Unsupported auth method: ${requestedMethod}`);
+  }
+  if (requestedMethod === 'device_code' && !spec.deviceAuthArgs) {
+    throw new Error(`Device code authorization is not supported for ${agentId}`);
+  }
   await supersedeAgentAuthSessions(agentId, sessionDir);
   const binaryPath = await findBinary(spec.binary, env);
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
+
+  const args = requestedMethod === 'device_code' ? spec.deviceAuthArgs : spec.authArgs;
+  const effectiveTtlMs =
+    ttlMs ?? (requestedMethod === 'device_code' ? 15 * 60 * 1000 : DEFAULT_AUTH_TTL_MS);
+  const challengeReady = (parsed) =>
+    requestedMethod === 'device_code'
+      ? Boolean(parsed.auth_url && parsed.user_code && parsed.mode === 'device_code')
+      : Boolean(parsed.auth_url);
 
   const sessionId = randomUUID();
   const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
@@ -709,17 +1064,18 @@ export async function startAgentAuth(
 
   let child;
   let challenge;
+  let capturedOutput = '';
 
   if (useDetachedPersistence) {
     // Each control RPC runs in a short-lived SSH workbench-lifecycle.mjs process.
     // Spawn the CLI login process detached with file-backed stdio so its loopback
-    // OAuth listener stays alive after workbench-lifecycle.mjs exits, ready for
-    // the subsequent POST .../auth/callback invocation.
+    // OAuth listener or RFC 8628 device-code poller stays alive after
+    // workbench-lifecycle.mjs exits.
     await ensureAuthSessionDir(sessionDir);
     const logPath = path.join(sessionDir, `${sessionId}.log`);
     const logFd = openSync(logPath, 'w', 0o600);
     try {
-      child = spawnImpl(binaryPath, spec.authArgs, {
+      child = spawnImpl(binaryPath, args, {
         cwd: homeDir,
         env: effectiveEnv,
         stdio: ['ignore', logFd, logFd],
@@ -744,14 +1100,15 @@ export async function startAgentAuth(
         throw spawnErr;
       }
       const text = await readFile(logPath, 'utf8').catch(() => '');
+      capturedOutput = text;
       const parsed = extractAuthChallenge(text);
-      if (parsed.auth_url) {
+      if (challengeReady(parsed)) {
         challenge = parsed;
         break;
       }
       if (exited) {
         await cleanupSessionFiles(sessionDir, sessionId);
-        const tail = text.trim().split(/\r?\n/).slice(-4).join(' | ').slice(0, 240);
+        const tail = sanitizeAuthDiagnostic(text);
         throw new Error(`Agent login exited before emitting auth URL (code ${exitCode})${tail ? `: ${tail}` : ''}`);
       }
       await new Promise((r) => setTimeout(r, 100));
@@ -759,10 +1116,20 @@ export async function startAgentAuth(
     if (!challenge) {
       killPidBestEffort(child.pid);
       await cleanupSessionFiles(sessionDir, sessionId);
-      throw new Error('Timed out waiting for agent CLI OAuth URL');
+      throw new Error(
+        requestedMethod === 'device_code'
+          ? 'Timed out waiting for agent CLI device authorization code'
+          : 'Timed out waiting for agent CLI OAuth URL',
+      );
+    }
+    if (challenge.mode === 'code_paste' && !challenge.callback_port && child.pid) {
+      const listenPort = await findPidLoopbackListenPort(child.pid);
+      if (listenPort) {
+        challenge = { ...challenge, callback_port: listenPort, mode: 'loopback' };
+      }
     }
   } else {
-    child = spawnImpl(binaryPath, spec.authArgs, {
+    child = spawnImpl(binaryPath, args, {
       cwd: homeDir,
       env: effectiveEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -776,19 +1143,26 @@ export async function startAgentAuth(
         if (settled) return;
         settled = true;
         const parsed = extractAuthChallenge(buffer);
-        if (parsed.auth_url) {
+        if (challengeReady(parsed)) {
           resolve(parsed);
         } else {
           try { child.kill('SIGTERM'); } catch {}
-          reject(new Error('Timed out waiting for agent CLI OAuth URL'));
+          reject(
+            new Error(
+              requestedMethod === 'device_code'
+                ? 'Timed out waiting for agent CLI device authorization code'
+                : 'Timed out waiting for agent CLI OAuth URL',
+            ),
+          );
         }
       }, timeoutMs);
 
       const onChunk = (chunk) => {
         buffer += String(chunk || '');
+        capturedOutput = buffer;
         if (settled) return;
         const parsed = extractAuthChallenge(buffer);
-        if (parsed.auth_url) {
+        if (challengeReady(parsed)) {
           settled = true;
           clearTimeout(timer);
           resolve(parsed);
@@ -807,18 +1181,23 @@ export async function startAgentAuth(
         settled = true;
         clearTimeout(timer);
         const parsed = extractAuthChallenge(buffer);
-        if (parsed.auth_url) resolve(parsed);
-        else reject(new Error(`Agent login exited before emitting auth URL (code ${code})`));
+        if (challengeReady(parsed)) resolve(parsed);
+        else {
+          const tail = sanitizeAuthDiagnostic(buffer);
+          reject(new Error(`Agent login exited before emitting auth URL (code ${code})${tail ? `: ${tail}` : ''}`));
+        }
       });
     });
   }
 
-  const expiresAt = Date.now() + ttlMs;
+  const expiresAt = Date.now() + effectiveTtlMs;
   const sessionRecord = {
     sessionId,
     agentId,
     pid: child.pid || null,
     callbackPort: challenge.callback_port,
+    userCode: challenge.user_code || null,
+    authUrl: challenge.auth_url,
     mode: challenge.mode,
     expiresAt,
     homeDir,
@@ -833,19 +1212,165 @@ export async function startAgentAuth(
     child.unref?.();
   }
 
-  pendingAuthSessions.set(sessionId, {
+  const memEntry = {
     ...sessionRecord,
     child,
     env: effectiveEnv,
-  });
+    outputBuffer: capturedOutput,
+  };
+  if (!useDetachedPersistence && child) {
+    const appendOutput = (chunk) => {
+      if (memEntry.outputBuffer.length < 32 * 1024) {
+        memEntry.outputBuffer += String(chunk || '');
+      }
+    };
+    child.stdout?.on('data', appendOutput);
+    child.stderr?.on('data', appendOutput);
+  }
+  pendingAuthSessions.set(sessionId, memEntry);
 
   return {
     session_id: sessionId,
     agent_id: agentId,
     auth_url: challenge.auth_url,
     callback_port: challenge.callback_port,
+    user_code: challenge.user_code || null,
     mode: challenge.mode,
     expires_at: new Date(expiresAt).toISOString(),
+  };
+}
+
+export async function pollAgentAuth(
+  { session_id: sessionId },
+  { env = resolveAgentEnv(), execImpl = execFileAsync, sessionDir = DEFAULT_AUTH_SESSION_DIR } = {},
+) {
+  await pruneExpiredAuthSessions(Date.now(), sessionDir);
+  let session = pendingAuthSessions.get(sessionId);
+  const fromMemory = Boolean(session);
+  if (!session) {
+    session = await loadPersistedAuthSession(sessionDir, sessionId);
+  }
+  if (!session) {
+    throw new Error('Unknown or expired auth session');
+  }
+  if (session.expiresAt <= Date.now()) {
+    try { session.child?.kill('SIGTERM'); } catch {}
+    killPidBestEffort(session.pid);
+    pendingAuthSessions.delete(sessionId);
+    await cleanupSessionFiles(sessionDir, sessionId);
+    return {
+      status: 'expired',
+      agent_id: session.agentId,
+      mode: session.mode,
+      auth_state: 'needs_auth',
+      error: 'Authorization session expired. Please start sign-in again.',
+    };
+  }
+
+  const spec = AGENT_CATALOG[session.agentId];
+  if (!spec) {
+    pendingAuthSessions.delete(sessionId);
+    await cleanupSessionFiles(sessionDir, sessionId);
+    throw new Error(`Unsupported agent_id: ${session.agentId}`);
+  }
+  const homeDir = session.homeDir || session.env?.HOME || env.HOME || DEFAULT_AGENT_HOME;
+  const effectiveEnv =
+    session.env || (homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir));
+  const binaryPath = await findBinary(spec.binary, effectiveEnv);
+  const alive = fromMemory && session.child
+    ? session.child.exitCode === null
+    : isPidAlive(session.pid);
+
+  const { authState, account } = await inspectAuthDetails(spec, homeDir, true, {
+    binaryPath,
+    env: effectiveEnv,
+    execImpl,
+  });
+
+  if (authState === 'logged_in') {
+    if (alive) {
+      await waitPidExitBestEffort(session.pid, 400);
+      if (isPidAlive(session.pid)) {
+        try { session.child?.kill('SIGTERM'); } catch {}
+        killPidBestEffort(session.pid);
+      }
+    }
+    pendingAuthSessions.delete(sessionId);
+    await cleanupSessionFiles(sessionDir, sessionId);
+    return {
+      status: 'logged_in',
+      agent_id: session.agentId,
+      mode: session.mode,
+      auth_state: 'logged_in',
+      ...(account ? { account } : {}),
+    };
+  }
+
+  if (alive) {
+    return {
+      status: 'pending',
+      agent_id: session.agentId,
+      mode: session.mode,
+      auth_state: authState,
+      auth_url: session.authUrl || null,
+      user_code: session.userCode || null,
+    };
+  }
+
+  // Child process exited without achieving logged_in state.
+  let rawLog = '';
+  if (SESSION_ID_RE.test(String(sessionId || ''))) {
+    rawLog = await readFile(path.join(sessionDir, `${sessionId}.log`), 'utf8').catch(() => '');
+  }
+  if (!rawLog) {
+    rawLog = session.outputBuffer || '';
+  }
+  const diagnostic = sanitizeAuthDiagnostic(rawLog);
+  pendingAuthSessions.delete(sessionId);
+  await cleanupSessionFiles(sessionDir, sessionId);
+  return {
+    status: 'failed',
+    agent_id: session.agentId,
+    mode: session.mode,
+    auth_state: authState,
+    error: diagnostic || 'Authorization did not complete. Please try again.',
+  };
+}
+
+export async function logoutAgent(
+  agentId,
+  { env = resolveAgentEnv(), execImpl = execFileAsync, sessionDir = DEFAULT_AUTH_SESSION_DIR } = {},
+) {
+  const spec = AGENT_CATALOG[agentId];
+  if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
+  await supersedeAgentAuthSessions(agentId, sessionDir);
+
+  const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
+  const effectiveEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
+  const binaryPath = await findBinary(spec.binary, effectiveEnv);
+
+  if (binaryPath && Array.isArray(spec.logoutArgs) && spec.logoutArgs.length > 0) {
+    await runCliProbeQuick(binaryPath, spec.logoutArgs, effectiveEnv, execImpl, 5000);
+  }
+
+  const normalizedHome = path.resolve(homeDir);
+  for (const rel of spec.credentialPaths) {
+    const full = path.resolve(normalizedHome, rel);
+    if (full.startsWith(normalizedHome + path.sep)) {
+      await rm(full, { force: true }).catch(() => {});
+    }
+  }
+
+  const installed = Boolean(binaryPath);
+  const { authState } = await inspectAuthDetails(spec, homeDir, installed, {
+    binaryPath,
+    env: effectiveEnv,
+    execImpl,
+  });
+  return {
+    status: authState === 'logged_in' ? 'failed' : 'logged_out',
+    agent_id: agentId,
+    auth_state: authState,
   };
 }
 
@@ -877,9 +1402,15 @@ export async function completeAgentAuth(
   await pruneExpiredAuthSessions(Date.now(), sessionDir);
   let session = pendingAuthSessions.get(sessionId);
   if (session) {
+    if (session.mode === 'device_code') {
+      return pollAgentAuth({ session_id: sessionId }, { env: session.env, sessionDir });
+    }
     pendingAuthSessions.delete(sessionId);
   } else {
     session = await loadPersistedAuthSession(sessionDir, sessionId);
+    if (session?.mode === 'device_code') {
+      return pollAgentAuth({ session_id: sessionId }, { sessionDir });
+    }
   }
   if (!session || session.expiresAt <= Date.now()) {
     killPidBestEffort(session?.pid);
@@ -976,11 +1507,17 @@ export async function completeAgentAuth(
       }
     }
 
-    const authState = await detectAuthState(spec, homeDir, true);
+    const effectiveEnv = session.env || resolveAgentEnv(process.env, homeDir);
+    const binaryPath = await findBinary(spec.binary, effectiveEnv);
+    const { authState, account } = await inspectAuthDetails(spec, homeDir, true, {
+      binaryPath,
+      env: effectiveEnv,
+    });
     return {
       status: authState === 'logged_in' ? 'logged_in' : 'failed',
       agent_id: session.agentId,
       auth_state: authState,
+      ...(account ? { account } : {}),
       exit_code: exitCode,
     };
   } finally {

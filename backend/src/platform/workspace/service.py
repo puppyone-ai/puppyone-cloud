@@ -567,7 +567,9 @@ class WorkbenchService(WorkbenchAdmission):
             "agent-inspect",
             "agent-install",
             "agent-auth-start",
+            "agent-auth-status",
             "agent-auth-callback",
+            "agent-auth-logout",
             "agent-run",
             "agent-stop",
         }

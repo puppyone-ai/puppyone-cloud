@@ -65,6 +65,46 @@ if (args[0] === '--version') {
   process.exit(0);
 }
 
+if (args[0] === 'login' && args[1] === 'status') {
+  const authPath = path.join(process.env.HOME || '/home/node', '.codex', 'auth.json');
+  if (fs.existsSync(authPath)) {
+    console.log('Logged in using ChatGPT');
+    process.exit(0);
+  }
+  console.log('Not logged in');
+  process.exit(1);
+}
+
+if (args[0] === 'logout') {
+  const authPath = path.join(process.env.HOME || '/home/node', '.codex', 'auth.json');
+  fs.rmSync(authPath, { force: true });
+  process.exit(0);
+}
+
+if (args[0] === 'login' && args[1] === '--device-auth') {
+  console.log('Follow these steps to sign in with ChatGPT using device code authorization:');
+  console.log('1. Open this link in your browser and sign in to your account');
+  console.log('   https://auth.openai.com/codex/device');
+  console.log('2. Enter this one-time code (expires in 15 minutes)');
+  console.log('   DOCK-12345');
+  const approvePath = path.join(process.env.HOME || '/home/node', '.codex', 'approve-device');
+  const timer = setInterval(() => {
+    if (fs.existsSync(approvePath)) {
+      clearInterval(timer);
+      const dir = path.join(process.env.HOME || '/home/node', '.codex');
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.rmSync(approvePath, { force: true });
+      fs.writeFileSync(
+        path.join(dir, 'auth.json'),
+        JSON.stringify({ auth_mode: 'chatgpt', access_token: 'e2e-device-secret-never-leak' }),
+        { mode: 0o600 }
+      );
+      process.exit(0);
+    }
+  }, 50);
+  return;
+}
+
 if (args[0] === 'login') {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -667,13 +707,61 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                 assert by_id[cli_id]["installed"] is True, f"{cli_id} not detected as installed"
             codex_entry = by_id["codex"]
             assert codex_entry["auth_state"] == "needs_auth"
+            assert "device_code" in codex_entry.get("auth_methods", [])
 
-            auth_start = await ch.control("agent-auth-start", {"agent_id": "codex"})
+            # 3a. Verify REAL RFC 8628 device-code OAuth (`codex login --device-auth`) + cross-process polling + logout
+            dev_start = await ch.control(
+                "agent-auth-start", {"agent_id": "codex", "method": "device_code"}
+            )
+            assert dev_start["mode"] == "device_code"
+            assert dev_start["auth_url"] == "https://auth.openai.com/codex/device"
+            assert dev_start["user_code"] == "DOCK-12345"
+            assert dev_start["callback_port"] is None
+        finally:
+            await ch.close()
+
+        # Poll from a fresh WorkbenchChannel: pending -> approve -> logged_in -> logout
+        ch_dev = WorkbenchChannel(row, purpose="lifecycle")
+        await ch_dev.connect()
+        try:
+            dev_pending = await ch_dev.control(
+                "agent-auth-status",
+                {"agent_id": "codex", "session_id": dev_start["session_id"]},
+            )
+            assert dev_pending["status"] == "pending"
+            assert dev_pending["user_code"] == "DOCK-12345"
+
+            _docker_exec(
+                container,
+                "sh",
+                "-c",
+                "mkdir -p /home/node/.codex && touch /home/node/.codex/approve-device && chown -R 1000:1000 /home/node/.codex",
+            )
+            dev_done = None
+            for _ in range(40):
+                dev_done = await ch_dev.control(
+                    "agent-auth-status",
+                    {"agent_id": "codex", "session_id": dev_start["session_id"]},
+                )
+                if dev_done["status"] != "pending":
+                    break
+                await asyncio.sleep(0.08)
+            assert dev_done is not None
+            assert dev_done["status"] == "logged_in"
+            assert dev_done["auth_state"] == "logged_in"
+            assert "e2e-device-secret-never-leak" not in json.dumps(dev_done)
+
+            logged_out = await ch_dev.control("agent-auth-logout", {"agent_id": "codex"})
+            assert logged_out["status"] == "logged_out"
+            assert logged_out["auth_state"] == "needs_auth"
+
+            # 3b. Now verify cross-process loopback PKCE OAuth inside container
+            auth_start = await ch_dev.control("agent-auth-start", {"agent_id": "codex"})
             assert auth_start["mode"] == "loopback"
             assert isinstance(auth_start["callback_port"], int)
             callback_url = f"http://127.0.0.1:{auth_start['callback_port']}/auth/callback?code=docker_ok&state=e2e"
         finally:
-            await ch.close()
+            await ch_dev.close()
 
         # Complete OAuth from a BRAND-NEW WorkbenchChannel (proving detached loopback persistence)
         ch2 = WorkbenchChannel(row, purpose="lifecycle")

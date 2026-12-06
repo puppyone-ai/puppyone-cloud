@@ -672,6 +672,28 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert personal_agent_exec["schemas"] == {}
     assert not expected["contract"]["paths"].keys() & personal_agent_exec["paths"].keys()
     expected["contract"]["paths"].update(personal_agent_exec["paths"])
+    # Personal BYO Agent OAuth lifecycle adds RFC 8628 device-code start method,
+    # status polling, and explicit cloud-VM logout without altering unrelated routes.
+    oauth_lifecycle = json.loads(
+        Path(__file__)
+        .with_name("personal_agent_oauth_lifecycle_contract_delta.json")
+        .read_text()
+    )
+    assert set(oauth_lifecycle["added_paths"]) == {
+        "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/status",
+        "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/logout",
+    }
+    assert set(oauth_lifecycle["paths"]) == {
+        "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/start",
+    }
+    assert set(oauth_lifecycle["added_schemas"]) == {"PersonalAgentAuthStartRequest"}
+    assert not expected["contract"]["paths"].keys() & oauth_lifecycle["added_paths"].keys()
+    expected["contract"]["paths"].update(oauth_lifecycle["added_paths"])
+    for name, change in oauth_lifecycle["paths"].items():
+        assert expected["contract"]["paths"][name] == change["before"]
+        expected["contract"]["paths"][name] = change["after"]
+    assert not expected["contract"]["schemas"].keys() & oauth_lifecycle["added_schemas"].keys()
+    expected["contract"]["schemas"].update(oauth_lifecycle["added_schemas"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

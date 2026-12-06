@@ -920,3 +920,97 @@ async def test_fly_replace_compute_refuses_to_delete_machine_on_suspended_app(mo
         await provider.replace_compute(host)
     assert exc.value.code == "workbench_provider_app_suspended"
     assert calls == [("GET", "")]
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_device_code_poll_and_logout_endpoints_bind_caller():
+    from fastapi import Response
+    from src.platform.access.adapters.api.workbench_router import (
+        PersonalAgentAuthStartRequest,
+        logout_personal_agent_auth,
+        poll_personal_agent_auth,
+        start_personal_agent_auth,
+    )
+
+    alice = SimpleNamespace(user_id="user-alice")
+    svc = SimpleNamespace(
+        personal_agent_control=AsyncMock(
+            side_effect=[
+                {
+                    "session_id": "sess-dev-1",
+                    "agent_id": "codex",
+                    "mode": "device_code",
+                    "auth_url": "https://auth.openai.com/codex/device",
+                    "user_code": "N0MH-PGNC8",
+                    "callback_port": None,
+                },
+                {
+                    "status": "logged_in",
+                    "agent_id": "codex",
+                    "mode": "device_code",
+                    "auth_state": "logged_in",
+                    "account": {"label": "alice@puppyone.dev (Plus)", "email": "alice@puppyone.dev"},
+                },
+                {
+                    "status": "logged_out",
+                    "agent_id": "codex",
+                    "auth_state": "needs_auth",
+                },
+            ]
+        )
+    )
+
+    resp1 = Response()
+    started = await start_personal_agent_auth(
+        "proj-1",
+        "codex",
+        resp1,
+        body=PersonalAgentAuthStartRequest(method="device_code"),
+        user=alice,
+        service=svc,
+    )
+    assert resp1.headers["Cache-Control"] == "no-store"
+    assert started["mode"] == "device_code"
+    assert started["user_code"] == "N0MH-PGNC8"
+
+    resp2 = Response()
+    polled = await poll_personal_agent_auth(
+        "proj-1",
+        "codex",
+        resp2,
+        session_id="sess-dev-1",
+        user=alice,
+        service=svc,
+    )
+    assert resp2.headers["Cache-Control"] == "no-store"
+    assert polled["status"] == "logged_in"
+
+    resp3 = Response()
+    logged_out = await logout_personal_agent_auth(
+        "proj-1",
+        "codex",
+        resp3,
+        user=alice,
+        service=svc,
+    )
+    assert resp3.headers["Cache-Control"] == "no-store"
+    assert logged_out["status"] == "logged_out"
+
+    assert svc.personal_agent_control.await_args_list[0].args == (
+        "user-alice",
+        "proj-1",
+        "agent-auth-start",
+        {"agent_id": "codex", "method": "device_code"},
+    )
+    assert svc.personal_agent_control.await_args_list[1].args == (
+        "user-alice",
+        "proj-1",
+        "agent-auth-status",
+        {"agent_id": "codex", "session_id": "sess-dev-1"},
+    )
+    assert svc.personal_agent_control.await_args_list[2].args == (
+        "user-alice",
+        "proj-1",
+        "agent-auth-logout",
+        {"agent_id": "codex"},
+    )

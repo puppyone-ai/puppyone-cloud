@@ -18,6 +18,8 @@ import {
   discoverAgents,
   inspectAgent,
   installAgent,
+  logoutAgent,
+  pollAgentAuth,
   runAgentTurn,
   startAgentAuth,
   stopAgentRun,
@@ -77,9 +79,14 @@ control.dispatch(frame => {
       } else if (frame.action === 'agent-install') {
         result = await installAgent((frame.value || {}).agent_id);
       } else if (frame.action === 'agent-auth-start') {
-        result = await startAgentAuth((frame.value || {}).agent_id);
+        const params = frame.value || {};
+        result = await startAgentAuth(params.agent_id, { method: params.method });
+      } else if (frame.action === 'agent-auth-status') {
+        result = await pollAgentAuth(frame.value || {});
       } else if (frame.action === 'agent-auth-callback') {
         result = await completeAgentAuth(frame.value || {});
+      } else if (frame.action === 'agent-auth-logout') {
+        result = await logoutAgent((frame.value || {}).agent_id);
       } else if (frame.action === 'agent-run') {
         await requireWorkspace({ workbench, generation });
         result = await runAgentTurn(frame.value || {});
