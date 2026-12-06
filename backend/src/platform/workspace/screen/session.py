@@ -10,7 +10,7 @@ from src.platform.sandbox import binding_profile, resolve_features
 from src.shared_types.grants import ProjectAction
 
 from ..errors import WorkspaceError
-from .ice import build_ice_servers, resolve_region
+from .ice import resolve_ice_servers, resolve_region
 from .tickets import SIGNAL_SUBPROTOCOL, SUBPROTOCOL, TICKET_PREFIX, ScreenTickets
 from .vnc_bridge import bridge_vnc
 from .webrtc_signaling import bridge_signal
@@ -145,7 +145,7 @@ class WorkspaceScreen:
         }
         if "webrtc" in transports:
             payload["signal_protocol"] = SIGNAL_SUBPROTOCOL
-            payload["ice_servers"] = build_ice_servers(user_id=user, region=region)
+            payload["ice_servers"] = await resolve_ice_servers(user_id=user, region=region)
         return payload
 
     async def admit(
@@ -214,7 +214,7 @@ class WorkspaceScreen:
         initial_config = {
             "type": "config",
             "region": region,
-            "ice_servers": build_ice_servers(user_id=viewer, region=region),
+            "ice_servers": await resolve_ice_servers(user_id=viewer, region=region),
         }
         await bridge_signal(
             self.service,

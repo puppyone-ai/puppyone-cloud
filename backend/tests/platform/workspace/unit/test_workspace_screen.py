@@ -321,3 +321,74 @@ async def test_signal_relays_ndjson_sdp_and_injects_initial_ice_config(streaming
     assert written_msgs[0]["region"] == "nrt"
     assert written_msgs[1] == {"type": "offer", "sdp": "v=0"}
     assert [json.loads(msg) for msg in socket.sent] == [{"type": "answer", "sdp": "v=0"}]
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
+    from src.config import settings
+    from src.platform.workspace.screen import (
+        clear_cloudflare_turn_cache,
+        resolve_ice_servers,
+    )
+
+    clear_cloudflare_turn_cache()
+    clock = Clock()
+    calls: list[dict] = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "iceServers": [
+                    {"urls": ["stun:stun.cloudflare.com:3478"]},
+                    {
+                        "urls": [
+                            "turn:turn.cloudflare.com:3478?transport=udp",
+                            "turn:turn.cloudflare.com:443?transport=udp",
+                            "turns:turn.cloudflare.com:443?transport=tcp",
+                        ],
+                        "username": "cf-ephemeral-user",
+                        "credential": "cf-ephemeral-cred",
+                    },
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *, fail: bool = False):
+            self.fail = fail
+
+        async def post(self, url, *, headers=None, json=None, timeout=None):
+            calls.append({"url": url, "headers": headers, "json": json})
+            if self.fail:
+                raise RuntimeError("network timeout")
+            return FakeResponse()
+
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_CF_TURN_KEY_ID", "3ccc963ffe0d8c58c8c8e85e83ff4994")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_CF_TURN_API_TOKEN", "secret-cf-token")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_TTL_SECONDS", 3600)
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_URLS", "")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_REGIONAL_URLS", "")
+    monkeypatch.setattr(settings, "CLOUD_SCREEN_STUN_URLS", "stun:stun.cloudflare.com:3478")
+
+    client = FakeClient()
+    first = await resolve_ice_servers(user_id="u1", region="hkg", clock=clock, http_client=client)
+    second = await resolve_ice_servers(user_id="u1", region="hkg", clock=clock, http_client=client)
+
+    assert len(calls) == 1
+    assert calls[0]["url"].endswith("/3ccc963ffe0d8c58c8c8e85e83ff4994/credentials/generate-ice-servers")
+    assert calls[0]["headers"]["Authorization"] == "Bearer secret-cf-token"
+    assert calls[0]["json"] == {"ttl": 3600}
+    assert first == second
+    assert first[1]["username"] == "cf-ephemeral-user"
+    assert first[1]["credential"] == "cf-ephemeral-cred"
+    assert "turn:turn.cloudflare.com:443?transport=udp" in first[1]["urls"]
+
+    # After cache expiry + API error, gracefully falls back to static STUN without breaking screen.
+    clock.now += 2000
+    fallback = await resolve_ice_servers(
+        user_id="u1", region="hkg", clock=clock, http_client=FakeClient(fail=True)
+    )
+    assert fallback == [{"urls": ["stun:stun.cloudflare.com:3478"]}]
+    clear_cloudflare_turn_cache()
