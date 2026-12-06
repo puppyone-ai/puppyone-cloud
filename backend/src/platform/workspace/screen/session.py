@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import time
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
@@ -18,17 +17,6 @@ from .vnc_bridge import bridge_vnc
 from .webrtc_signaling import bridge_signal
 
 logger = logging.getLogger(__name__)
-
-# Cooldown for failed best-effort stale-image refreshes so a non-upgradeable
-# workspace (e.g. provider 403 on legacy app token) never pays repeated channel
-# invalidations on every screen reconnect.
-_IMAGE_REFRESH_COOLDOWN_SECONDS = 600.0
-_FAILED_IMAGE_REFRESHES: dict[tuple[str, str], float] = {}
-
-
-def clear_screen_image_refresh_cooldown() -> None:
-    """Clear the best-effort stale-image refresh cooldown cache (used in tests)."""
-    _FAILED_IMAGE_REFRESHES.clear()
 
 
 def _runtime_provider(name: str | None):
@@ -114,50 +102,6 @@ class WorkspaceScreen:
             transports.append(base_transport)
         return transports
 
-    async def _maybe_refresh_stale_image(self, user: str, row: dict) -> dict:
-        """Best-effort upgrade of an idle Cloud Computer pinned to an older sandbox
-        image digest in place (preserving `/data` volume).
-
-        Strictly fail-open: any refresh error (busy task, provider auth 403 on a
-        legacy dedicated Fly app, transient timeout, etc.) is logged and ignored so
-        an optional WebRTC upgrade can NEVER prevent opening a working screen.
-        """
-        lifecycle = getattr(self.service, "lifecycle", None)
-        artifact = (row.get("binding") or {}).get("artifact")
-        workbench_id = str(row.get("id") or "")
-        if (
-            not settings.CLOUD_SCREEN_WEBRTC_ENABLED
-            or lifecycle is None
-            or not callable(getattr(lifecycle, "apply_profile", None))
-            or row.get("state") != "running"
-            or not row.get("resource")
-            or not artifact
-        ):
-            return row
-        cooldown_key = (workbench_id, str(artifact))
-        now = time.monotonic()
-        if _FAILED_IMAGE_REFRESHES.get(cooldown_key, 0.0) > now:
-            return row
-        try:
-            return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            code = detail.get("code") if isinstance(detail, dict) else str(exc) or type(exc).__name__
-            if code != "workbench_busy":
-                # Keep cache bounded while cooling down non-busy failures (e.g. provider 403).
-                if len(_FAILED_IMAGE_REFRESHES) > 512:
-                    _FAILED_IMAGE_REFRESHES.clear()
-                _FAILED_IMAGE_REFRESHES[cooldown_key] = now + _IMAGE_REFRESH_COOLDOWN_SECONDS
-            logger.warning(
-                "screen_image_refresh_skipped",
-                extra={
-                    "workbench_id": workbench_id,
-                    "reason": type(exc).__name__,
-                    "code": code,
-                },
-            )
-            return row
-
     async def session(
         self,
         user: str,
@@ -169,12 +113,11 @@ class WorkspaceScreen:
         row, _, grant = await self._admitted(user, project)
         await self._require_desktop_entitled(user, grant)
         self._require_stream(row)
-        # Upgrade idle legacy workspaces pinned to pre-WebRTC image digests in place
-        # (preserving `/data` disk; safely skipped if an Agent run is active).
-        row = await self._maybe_refresh_stale_image(user, row)
-        # The running image must declare the capability, not only the Profile.
-        # Legacy pre-unified workspaces missing `screen_stream` self-heal once in
-        # place while preserving their persistent workspace disk.
+        # Never perform unleased destructive compute replacement synchronously
+        # inside `POST /screen/session`: stale paused VMs upgrade safely under
+        # the exclusive `begin_open` lease inside `agent-worker` (`_resume_or_upgrade`).
+        # The running image must declare `screen_stream`; legacy images missing
+        # it self-heal once via `apply_profile` (persisted via SECURITY DEFINER RPC).
         try:
             await self.service.connection(row, capabilities={"screen_stream"})
         except WorkspaceError as exc:

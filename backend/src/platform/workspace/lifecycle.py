@@ -148,8 +148,6 @@ class WorkbenchLifecycle:
         self.checked_until = {}
         self.preflight_lock = asyncio.Lock()
         self.active = {}
-        # Bounded cooldown for best-effort background stale-image upgrades.
-        self._stale_upgrade_cooldowns: dict[tuple[str, str], float] = {}
         # Last poll of this pool's open queue: (pending requests, oldest age in seconds).
         self.pending_snapshot = (0, 0.0)
 
@@ -750,8 +748,34 @@ class WorkbenchLifecycle:
         }
         upgraded_host = self.channel_factory(upgraded_row)
         try:
-            with workspace_stage("opening.upgrade_compute"):
-                await upgraded_host.runtime.replace_compute(upgraded_host)
+            try:
+                with workspace_stage("opening.upgrade_compute"):
+                    await upgraded_host.runtime.replace_compute(upgraded_host)
+            except WorkspaceUnavailable as exc:
+                # Non-destructive pre-flight rejections (e.g. suspended Fly app or
+                # read-only provider token) happen before deleting compute; fall
+                # back cleanly to resuming the existing machine.
+                if exc.code in {
+                    "workbench_provider_app_suspended",
+                    "workbench_provider_authentication",
+                }:
+                    logger.warning(
+                        "workbench_resume_upgrade_skipped",
+                        extra={
+                            "workbench_open": {
+                                "stage": "resume_upgrade",
+                                "project_id": row.get("project_id"),
+                                "workbench_id": row["id"],
+                                "code": exc.code,
+                            }
+                        },
+                    )
+                    try:
+                        await host.runtime.resume(host)
+                    except WorkerLost:
+                        row = await self._recreate(row, host)
+                    return row
+                raise
             row = await run_blocking(
                 update_binding,
                 row,
@@ -893,6 +917,13 @@ class WorkbenchLifecycle:
         if row["state"] == "running" and not _is_fly_host_export(row):
             with suppress(Exception):
                 await self._save_work(row, on_pause=False)
+            get_row = getattr(self.repository, "get", None)
+            if callable(get_row):
+                refreshed = await run_blocking(get_row, row["id"])
+                if isinstance(refreshed, dict) and refreshed.get("generation") == row.get(
+                    "generation"
+                ):
+                    row = refreshed
         await self.channels.invalidate(row["id"])
 
         upgraded_resource = {
@@ -1298,77 +1329,6 @@ class WorkbenchLifecycle:
         if claimed and claimed.get("acquired"):
             await self._save_work(claimed["workbench"], on_pause=False)
 
-    async def _maybe_upgrade_stale_running(self, row):
-        """Best-effort in-place upgrade of an idle running Cloud Computer pinned
-        to an older sandbox image digest from inside the lifecycle worker.
-
-        Executing image replacement in `agent-worker` (instead of the read-only
-        public API process) preserves least-privilege separation: only the
-        lifecycle worker holds provider create/delete permissions for dedicated
-        Fly apps. Strictly fail-open with a bounded 10-minute cooldown.
-        """
-        if (
-            not settings.CLOUD_SCREEN_WEBRTC_ENABLED
-            or not row.get("resource")
-            or _is_fly_host_export(row)
-            or not callable(getattr(self.repository, "update_binding_and_resource", None))
-        ):
-            return
-        binding = row.get("binding") or {}
-        artifact = binding.get("artifact")
-        if not isinstance(artifact, str) or not artifact:
-            return
-        cooldown_key = (str(row.get("id") or ""), artifact)
-        now = time.monotonic()
-        if self._stale_upgrade_cooldowns.get(cooldown_key, 0.0) > now:
-            return
-        provider = self.providers(None)
-        try:
-            target = new_binding(provider, row)
-        except Exception:
-            return
-        finally:
-            with suppress(Exception):
-                await provider.aclose()
-        target_artifact = target.get("artifact") if isinstance(target, dict) else None
-        if (
-            not isinstance(target_artifact, str)
-            or not target_artifact
-            or target.get("provider") != binding.get("provider")
-            or target_artifact == artifact
-        ):
-            return
-        busy_check = getattr(self.repository, "has_active_occupants", None) or getattr(
-            self.repository, "has_active_runs", None
-        )
-        if callable(busy_check) and await run_blocking(busy_check, row):
-            return
-        try:
-            await self.apply_profile(row, user=row.get("user_id"), refresh_artifact=True)
-            logger.info(
-                "workbench_stale_image_upgraded",
-                extra={"workbench_id": row["id"], "target_artifact": target_artifact},
-            )
-        except Exception as exc:
-            detail = getattr(exc, "detail", None)
-            code = (
-                detail.get("code")
-                if isinstance(detail, dict)
-                else str(exc) or type(exc).__name__
-            )
-            if code != "workbench_busy":
-                if len(self._stale_upgrade_cooldowns) > 512:
-                    self._stale_upgrade_cooldowns.clear()
-                self._stale_upgrade_cooldowns[cooldown_key] = now + 600.0
-            logger.warning(
-                "workbench_stale_image_upgrade_skipped",
-                extra={
-                    "workbench_id": row["id"],
-                    "reason": type(exc).__name__,
-                    "code": code,
-                },
-            )
-
     async def pause(self, row):
         await self._save_work(row, on_pause=True)
         await self.channels.invalidate(row["id"])
@@ -1477,7 +1437,6 @@ class WorkbenchLifecycle:
                         finally:
                             await host.runtime.aclose()
                         await self._maybe_backup_running(row)
-                        await self._maybe_upgrade_stale_running(row)
                     except Exception as exc:
                         # Revoked access and lost compute both end the session.
                         # Pausing lost compute verifies the disk survives; the

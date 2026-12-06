@@ -449,6 +449,11 @@ class FlyRuntimeProvider:
         """Replace the Fly Machine in place with ``host``'s new image/guest while
         preserving and re-attaching the exact same persistent ``/data`` Fly Volume."""
         resource = host.resource
+        # Pre-flight check: never delete the existing machine on a suspended Fly
+        # app (creating the replacement would fail with 412 and strand the volume).
+        app_info = await self._request(resource, "GET", "")
+        if isinstance(app_info, dict) and app_info.get("status") == "suspended":
+            raise WorkspaceUnavailable("workbench_provider_app_suspended", retryable=False)
         old_machine_id = resource.get("resource_id")
         if old_machine_id:
             try:

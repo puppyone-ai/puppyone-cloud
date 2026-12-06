@@ -557,10 +557,20 @@ class WorkbenchService(WorkbenchAdmission):
             return row
         try:
             return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
-        except Exception as exc:
+        except WorkspaceError as exc:
             detail = getattr(exc, "detail", None)
             code = detail.get("code") if isinstance(detail, dict) else type(exc).__name__
             stage = detail.get("stage") if isinstance(detail, dict) else None
+            # Only swallow pre-delete / non-mutating rejections; never hide DB
+            # persistence failures after compute was already replaced.
+            if code not in {
+                "workbench_busy",
+                "workbench_provider_authentication",
+                "workbench_provider_app_suspended",
+                "workbench_provider_upgrade_unsupported",
+                "workbench_desktop_image_unavailable",
+            }:
+                raise
             if code != "workbench_busy":
                 if len(failed_refreshes) > 512:
                     failed_refreshes.clear()

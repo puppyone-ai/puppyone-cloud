@@ -396,78 +396,37 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_refreshes_stale_image_in_place_and_fails_open(streaming_provider):
-    from src.platform.sandbox.errors import WorkspaceUnavailable
-    from src.platform.workspace.screen.session import clear_screen_image_refresh_cooldown
-
-    clear_screen_image_refresh_cooldown()
+async def test_screen_session_never_replaces_running_compute_synchronously(streaming_provider):
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     stale_row = workspace(
         binding={**DESKTOP, "artifact": "registry.fly.io/app@sha256:old"},
         resource={"provider": "fly", "resource_id": "m-old"},
     )
-    upgraded_row = {
-        **stale_row,
-        "binding": {**DESKTOP, "artifact": "registry.fly.io/app@sha256:new"},
-        "resource": {"provider": "fly", "resource_id": "m-new"},
-    }
     service = service_for(stale_row)
-    service.lifecycle = SimpleNamespace(
-        apply_profile=AsyncMock(return_value=upgraded_row)
-    )
+    service.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
     screen = WorkspaceScreen(service, ScreenTickets("secret"))
     session = await screen.session("u1", "p1", client_country="CN")
 
-    service.lifecycle.apply_profile.assert_awaited_once_with(
-        stale_row, user="u1", refresh_artifact=True
-    )
+    # Opening Screen must NEVER run unleased destructive compute replacement on a
+    # running VM; paused VMs upgrade safely under `begin_open` in `agent-worker`.
+    service.lifecycle.apply_profile.assert_not_awaited()
+    assert session["ticket"]
     assert session["transports"] == ["webrtc", "vnc"]
-
-    # If an Agent task is running (`workbench_busy`), skip refresh gracefully without failing screen.
-    busy_service = service_for(stale_row)
-    busy_service.lifecycle = SimpleNamespace(
-        apply_profile=AsyncMock(
-            side_effect=WorkspaceError(409, {"code": "workbench_busy"})
-        )
-    )
-    busy_screen = WorkspaceScreen(busy_service, ScreenTickets("secret"))
-    busy_session = await busy_screen.session("u1", "p1", client_country="CN")
-    assert busy_session["ticket"]
-
-    # If Fly provider rejects replace_compute with 403 (`WorkspaceUnavailable`), fail open
-    # so the working screen still opens AND cool down subsequent attempts.
-    auth_service = service_for(stale_row)
-    auth_service.lifecycle = SimpleNamespace(
-        apply_profile=AsyncMock(
-            side_effect=WorkspaceUnavailable("workbench_provider_authentication")
-        )
-    )
-    auth_screen = WorkspaceScreen(auth_service, ScreenTickets("secret"))
-    first = await auth_screen.session("u1", "p1", client_country="CN")
-    second = await auth_screen.session("u1", "p1", client_country="CN")
-    assert first["ticket"] and second["ticket"]
-    assert auth_service.lifecycle.apply_profile.await_count == 1
-    clear_screen_image_refresh_cooldown()
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_worker_upgrades_stale_running_workspace_and_fails_open(monkeypatch):
-    from src.config import settings
+async def test_resume_or_upgrade_falls_back_to_resume_on_suspended_fly_app(monkeypatch):
     from src.platform.sandbox.errors import WorkspaceUnavailable
     from src.platform.workspace import lifecycle as lifecycle_mod
     from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
-    monkeypatch.setattr(settings, "CLOUD_SCREEN_WEBRTC_ENABLED", True)
-
-    stale_row = workspace(
+    row = workspace(
+        state="resuming",
+        version=10,
+        operation_id="op-1",
         binding={"provider": "fly", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:old"},
-        resource={"provider": "fly", "resource_id": "m-old"},
+        resource={"provider": "fly", "resource_id": "m-old", "volume_id": "vol-1"},
     )
-    current_row = workspace(
-        binding={"provider": "fly", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:new"},
-        resource={"provider": "fly", "resource_id": "m-new"},
-    )
-    fake_provider = SimpleNamespace(name="fly", aclose=AsyncMock())
     monkeypatch.setattr(
         lifecycle_mod,
         "new_binding",
@@ -477,46 +436,33 @@ async def test_lifecycle_worker_upgrades_stale_running_workspace_and_fails_open(
             "artifact": "registry.fly.io/app@sha256:new",
         },
     )
-
-    def make_lc(busy=False):
-        svc = SimpleNamespace(
-            repository=SimpleNamespace(
-                update_binding_and_resource=Mock(),
-                has_active_occupants=Mock(return_value=busy),
-            ),
-            transport=Mock(),
-            filesystem=Mock(),
-            billing=Mock(),
-            channel_factory=Mock(),
-            providers=Mock(return_value=fake_provider),
-            channels=Mock(),
-            check=AsyncMock(),
-        )
-        lc = WorkbenchLifecycle(svc)
-        lc.apply_profile = AsyncMock(return_value=current_row)
-        return lc
-
-    # 1. Idle stale running workbench -> upgraded in place by lifecycle worker.
-    lc = make_lc(busy=False)
-    await lc._maybe_upgrade_stale_running(stale_row)
-    lc.apply_profile.assert_awaited_once_with(stale_row, user="u1", refresh_artifact=True)
-
-    # 2. Already up-to-date workbench -> skipped with zero apply_profile call.
-    lc_current = make_lc(busy=False)
-    await lc_current._maybe_upgrade_stale_running(current_row)
-    lc_current.apply_profile.assert_not_awaited()
-
-    # 3. Busy workbench (active Agent task) -> skipped cleanly without cooling down.
-    lc_busy = make_lc(busy=True)
-    await lc_busy._maybe_upgrade_stale_running(stale_row)
-    lc_busy.apply_profile.assert_not_awaited()
-    assert not lc_busy._stale_upgrade_cooldowns
-
-    # 4. Provider error -> fail-open + 10-minute cooldown prevents thrashing.
-    lc_err = make_lc(busy=False)
-    lc_err.apply_profile = AsyncMock(
-        side_effect=WorkspaceUnavailable("workbench_provider_authentication")
+    existing_runtime = SimpleNamespace(
+        name="fly",
+        replace_compute=AsyncMock(),
+        resume=AsyncMock(),
     )
-    await lc_err._maybe_upgrade_stale_running(stale_row)
-    await lc_err._maybe_upgrade_stale_running(stale_row)
-    assert lc_err.apply_profile.await_count == 1
+    upgraded_runtime = SimpleNamespace(
+        name="fly",
+        replace_compute=AsyncMock(
+            side_effect=WorkspaceUnavailable("workbench_provider_app_suspended", retryable=False)
+        ),
+        aclose=AsyncMock(),
+    )
+    host = SimpleNamespace(runtime=existing_runtime, resource=dict(row["resource"]))
+    svc = SimpleNamespace(
+        repository=SimpleNamespace(update_binding_and_resource=Mock()),
+        transport=Mock(),
+        filesystem=Mock(),
+        billing=Mock(),
+        channel_factory=lambda r: SimpleNamespace(resource=dict(r["resource"]), runtime=upgraded_runtime),
+        providers=Mock(),
+        channels=SimpleNamespace(invalidate=AsyncMock()),
+        check=AsyncMock(),
+    )
+    lc = WorkbenchLifecycle(svc)
+    result = await lc._resume_or_upgrade(row, host)
+
+    assert result == row
+    upgraded_runtime.replace_compute.assert_awaited_once()
+    existing_runtime.resume.assert_awaited_once_with(host)
+    svc.repository.update_binding_and_resource.assert_not_called()

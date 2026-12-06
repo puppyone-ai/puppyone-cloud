@@ -908,6 +908,8 @@ async def test_fly_replace_compute_adopts_orphaned_target_replacement_machine(mo
 
     async def fake_request(resource, method, suffix, **kwargs):
         calls.append((method, suffix))
+        if method == "GET" and suffix == "":
+            return {"name": resource["app"], "status": "deployed"}
         if method == "DELETE" and suffix == "/machines/m-old":
             return None
         if method == "GET" and suffix == "/volumes/vol-1":
@@ -940,3 +942,29 @@ async def test_fly_replace_compute_adopts_orphaned_target_replacement_machine(mo
     assert host.resource["image_id"] == target_image
     assert host.attached is True
     assert ("GET", "/machines/m-adopted/wait") in calls
+
+
+@pytest.mark.asyncio
+async def test_fly_replace_compute_refuses_to_delete_machine_on_suspended_app(monkeypatch):
+    from src.platform.sandbox.errors import WorkspaceUnavailable
+    from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
+
+    provider = FlyRuntimeProvider()
+    calls = []
+
+    async def fake_request(resource, method, suffix, **kwargs):
+        calls.append((method, suffix))
+        if method == "GET" and suffix == "":
+            return {"name": resource["app"], "status": "suspended"}
+        raise AssertionError(f"Must not mutate suspended app: {method} {suffix}")
+
+    monkeypatch.setattr(provider, "_request", fake_request)
+    host = SimpleNamespace(
+        artifact="registry.fly.io/app@sha256:" + "b" * 64,
+        resource={"app": "pw-suspended", "resource_id": "m-old", "volume_id": "vol-1"},
+        attached=False,
+    )
+    with pytest.raises(WorkspaceUnavailable) as exc:
+        await provider.replace_compute(host)
+    assert exc.value.code == "workbench_provider_app_suspended"
+    assert calls == [("GET", "")]

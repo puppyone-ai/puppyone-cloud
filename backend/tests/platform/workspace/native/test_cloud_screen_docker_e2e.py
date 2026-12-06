@@ -41,11 +41,9 @@ from fastapi.responses import JSONResponse
 from src.config import settings
 from src.platform.access.adapters.api import workbench_router
 from src.platform.auth.dependencies import get_current_user
-from src.platform.sandbox.errors import WorkspaceUnavailable
 from src.platform.sandbox.providers.docker.provider import DockerRuntimeProvider
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
-from src.platform.workspace.screen.session import clear_screen_image_refresh_cooldown
 from src.platform.workspace.service import WorkbenchService
 
 DOCKER_IMAGE = os.environ.get("PUPPYONE_E2E_SANDBOX_IMAGE", "puppyone-cloud-agent:webrtc-local")
@@ -198,7 +196,6 @@ _SAMPLE_WEBRTC_OFFER_SDP = "\r\n".join(
 
 @pytest.mark.asyncio
 async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgrade(monkeypatch):
-    clear_screen_image_refresh_cooldown()
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "docker")
     monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", DOCKER_IMAGE)
     monkeypatch.setattr(settings, "CLOUD_SCREEN_WEBRTC_ENABLED", True)
@@ -290,6 +287,13 @@ async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgra
         app.state.workbench_service = svc
         app.include_router(workbench_router.router)
 
+        @app.post("/_test/apply-profile")
+        async def _apply_profile_in_server_loop():
+            updated = await svc.lifecycle.apply_profile(
+                current_row_box["row"], user=row["user_id"], refresh_artifact=True
+            )
+            return {"artifact": updated["binding"]["artifact"]}
+
         port = _free_port()
         server = _LiveUvicornServer(app, port)
         server.start()
@@ -297,22 +301,22 @@ async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgra
         base_ws = f"ws://127.0.0.1:{port}"
 
         async with httpx.AsyncClient(base_url=base_http, timeout=30.0) as client:
-            # 2. Prove fail-open when provider rejects replace_compute with 403 (`WorkspaceUnavailable`)
+            # 2. Prove POST /screen/session NEVER runs unleased replace_compute on a running VM
             real_apply = svc.lifecycle.apply_profile
             svc.lifecycle.apply_profile = AsyncMock(
-                side_effect=WorkspaceUnavailable("workbench_provider_authentication")
+                side_effect=AssertionError("screen/session must not call apply_profile on running VM")
             )
-            r_failopen = await client.post(f"/api/v1/projects/{row['project_id']}/workbench/screen/session")
-            assert r_failopen.status_code == 200, r_failopen.text
-            r_cooldown = await client.post(f"/api/v1/projects/{row['project_id']}/workbench/screen/session")
-            assert r_cooldown.status_code == 200, r_cooldown.text
-            assert svc.lifecycle.apply_profile.await_count == 1
+            r_open = await client.post(f"/api/v1/projects/{row['project_id']}/workbench/screen/session")
+            assert r_open.status_code == 200, r_open.text
+            svc.lifecycle.apply_profile.assert_not_awaited()
             svc.lifecycle.apply_profile = real_apply
-            clear_screen_image_refresh_cooldown()
 
-            # 3. Prove REAL in-place upgrade via DockerRuntimeProvider.replace_compute preserves `/workspace/repo`
+            # 3. Prove explicit in-place upgrade via DockerRuntimeProvider.replace_compute preserves `/workspace/repo`
             subprocess.run(["docker", "tag", DOCKER_IMAGE, upgraded_tag], check=True)
             monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", upgraded_tag)
+            r_apply = await client.post("/_test/apply-profile")
+            assert r_apply.status_code == 200, r_apply.text
+            assert r_apply.json()["artifact"] == upgraded_tag
             r_upgrade = await client.post(f"/api/v1/projects/{row['project_id']}/workbench/screen/session")
             assert r_upgrade.status_code == 200, r_upgrade.text
             session_body = r_upgrade.json()
@@ -365,7 +369,6 @@ async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgra
     finally:
         if server is not None:
             server.stop()
-        clear_screen_image_refresh_cooldown()
         subprocess.run(["docker", "rmi", "-f", upgraded_tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         _cleanup_docker(container, generation)
         await provider.aclose()

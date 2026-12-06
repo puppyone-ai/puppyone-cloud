@@ -270,28 +270,35 @@ class WorkbenchRepository:
             return False
 
     def update_binding_and_resource(self, row, binding, resource):
-        """Persist an in-place profile upgrade (same generation & state, bumped version)."""
-        from datetime import UTC, datetime
-
-        rows = (
-            self.client.table("cloud_workbenches")
-            .update(
-                {
-                    "binding": binding,
-                    "resource": resource,
-                    "version": int(row["version"]) + 1,
-                    "updated_at": datetime.now(UTC).isoformat(),
-                }
+        """Persist an in-place compute/profile upgrade through the fenced SQL RPC."""
+        try:
+            updated = self.command(
+                "update_binding",
+                workbench=row["id"],
+                generation=row["generation"],
+                version=row["version"],
+                binding=binding,
+                resource=resource,
+                operation=row.get("operation_id"),
             )
-            .eq("id", row["id"])
-            .eq("generation", row["generation"])
-            .eq("version", row["version"])
-            .execute()
-            .data
-        )
-        if not rows:
+        except Exception as exc:
+            message = str(exc)
+            if any(
+                code in message
+                for code in (
+                    "workbench_version_conflict",
+                    "workbench_transition_invalid",
+                    "workbench_fenced",
+                )
+            ):
+                raise WorkspaceError(
+                    409,
+                    {"code": "workbench_transition_in_progress", "retryable": True},
+                ) from exc
+            raise
+        if not updated:
             raise WorkspaceError(409, {"code": "workbench_transition_in_progress", "retryable": True})
-        return rows[0]
+        return updated
 
     def expire_open(self, row):
         return self.command("expire_open", workbench=row["id"], deadline=row["open_deadline"])
