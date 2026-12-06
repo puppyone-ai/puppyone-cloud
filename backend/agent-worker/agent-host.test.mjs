@@ -12,6 +12,8 @@ import {
   extractAuthChallenge,
   inspectAgent,
   installAgent,
+  logoutAgent,
+  pollAgentAuth,
   resolveAgentEnv,
   resolveSafeCwd,
   runAgentTurn,
@@ -536,4 +538,200 @@ test('completeAgentAuth includes response body snippet on HTTP >= 400 and wraps 
     ),
     /Local CLI OAuth callback request failed: connect ECONNREFUSED/,
   );
+  await rm(tmp, { recursive: true, force: true });
+});
+
+test('extractAuthChallenge parses ANSI-colored codex device-code authorization challenge', () => {
+  const output = [
+    '\u001b[1mWelcome to Codex [v0.174.0]\u001b[0m',
+    'Follow these steps to sign in with ChatGPT using device code authorization:',
+    '1. Open this link in your browser and sign in to your account',
+    '   \u001b[36mhttps://auth.openai.com/codex/device\u001b[0m',
+    '2. Enter this one-time code (expires in 15 minutes)',
+    '   \u001b[1;32mN0MH-PGNC8\u001b[0m',
+  ].join('\n');
+  const parsed = extractAuthChallenge(output);
+  assert.equal(parsed.mode, 'device_code');
+  assert.equal(parsed.auth_url, 'https://auth.openai.com/codex/device');
+  assert.equal(parsed.user_code, 'N0MH-PGNC8');
+  assert.equal(parsed.callback_port, null);
+});
+
+test('device-code OAuth polls pending -> logged_in with non-secret account summary and logout wipes credentials', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-device-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const triggerFile = path.join(tmp, 'approve-now');
+
+    // Build an unsigned test JWT payload containing OIDC profile claims ONLY.
+    const jwtHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const jwtBody = Buffer.from(
+      JSON.stringify({
+        email: 'alice@puppyone.dev',
+        'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' },
+      }),
+    ).toString('base64url');
+    const fakeIdToken = `${jwtHeader}.${jwtBody}.sig`;
+    const secretAccess = 'secret-cloud-oauth-access-token-xyz';
+    const secretRefresh = 'secret-cloud-oauth-refresh-token-xyz';
+
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const authPath = path.join(process.env.HOME, '.codex', 'auth.json');
+if (args[0] === '--version') {
+  console.log('codex-cli 0.174.0');
+  process.exit(0);
+}
+if (args[0] === 'login' && args[1] === 'status') {
+  if (fs.existsSync(authPath)) {
+    const parsed = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+    if (parsed.expired) {
+      console.log('Not logged in');
+      process.exit(1);
+    }
+    console.log('Logged in using ChatGPT');
+    process.exit(0);
+  }
+  console.log('Not logged in');
+  process.exit(1);
+}
+if (args[0] === 'logout') {
+  fs.rmSync(authPath, { force: true });
+  process.exit(0);
+}
+if (args[0] === 'login' && args[1] === '--device-auth') {
+  console.log('Follow these steps to sign in with ChatGPT using device code authorization:');
+  console.log('1. Open this link in your browser');
+  console.log('   https://auth.openai.com/codex/device');
+  console.log('2. Enter this one-time code');
+  console.log('   QWER-98765');
+  const timer = setInterval(() => {
+    if (fs.existsSync(${JSON.stringify(triggerFile)})) {
+      clearInterval(timer);
+      fs.mkdirSync(path.dirname(authPath), { recursive: true });
+      fs.writeFileSync(authPath, JSON.stringify({
+        auth_mode: 'chatgpt',
+        tokens: {
+          id_token: ${JSON.stringify(fakeIdToken)},
+          access_token: ${JSON.stringify(secretAccess)},
+          refresh_token: ${JSON.stringify(secretRefresh)},
+        },
+      }));
+      process.exit(0);
+    }
+  }, 40);
+  return;
+}
+process.exit(1);
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const started = await startAgentAuth('codex', {
+      method: 'device_code',
+      env,
+      sessionDir,
+      timeoutMs: 5000,
+    });
+    assert.equal(started.mode, 'device_code');
+    assert.equal(started.auth_url, 'https://auth.openai.com/codex/device');
+    assert.equal(started.user_code, 'QWER-98765');
+    assert.equal(started.callback_port, null);
+
+    // 1. Before user approves in browser: poll returns pending.
+    const pending = await pollAgentAuth({ session_id: started.session_id }, { env, sessionDir });
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.user_code, 'QWER-98765');
+
+    // 2. Simulate user completing ChatGPT device-code approval.
+    await writeFile(triggerFile, 'approved');
+    let finalPoll = null;
+    for (let i = 0; i < 40; i++) {
+      finalPoll = await pollAgentAuth({ session_id: started.session_id }, { env, sessionDir });
+      if (finalPoll.status !== 'pending') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(finalPoll.status, 'logged_in');
+    assert.equal(finalPoll.auth_state, 'logged_in');
+    assert.equal(finalPoll.account.email, 'alice@puppyone.dev');
+    assert.equal(finalPoll.account.plan, 'plus');
+    assert.equal(finalPoll.account.label, 'alice@puppyone.dev (Plus)');
+
+    // Security invariant: raw tokens NEVER leave the VM over control responses.
+    const serialized = JSON.stringify(finalPoll);
+    assert.ok(!serialized.includes(secretAccess));
+    assert.ok(!serialized.includes(secretRefresh));
+    assert.ok(!serialized.includes(fakeIdToken));
+
+    // 3. discoverAgents surfaces account metadata + supported auth methods without leaking secrets.
+    const discovered = await discoverAgents({ env });
+    const codex = discovered.agents.find((a) => a.id === 'codex');
+    assert.equal(codex.auth_state, 'logged_in');
+    assert.equal(codex.account.email, 'alice@puppyone.dev');
+    assert.deepEqual(codex.auth_methods, ['device_code', 'loopback']);
+    assert.ok(!JSON.stringify(discovered).includes(secretAccess));
+
+    // 4. Expired / revoked session detected via `codex login status`.
+    await writeFile(path.join(tmp, '.codex', 'auth.json'), JSON.stringify({ expired: true }));
+    const expiredDiscovered = await discoverAgents({ env });
+    assert.equal(expiredDiscovered.agents.find((a) => a.id === 'codex').auth_state, 'expired');
+
+    // 5. Logout runs `codex logout`, wipes auth.json, and returns needs_auth.
+    const loggedOut = await logoutAgent('codex', { env, sessionDir });
+    assert.equal(loggedOut.status, 'logged_out');
+    assert.equal(loggedOut.auth_state, 'needs_auth');
+    const afterLogout = await discoverAgents({ env });
+    assert.equal(afterLogout.agents.find((a) => a.id === 'codex').auth_state, 'needs_auth');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pollAgentAuth reports sanitized error when device-code login exits with failure', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-device-fail-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!${process.execPath}
+console.log('Open https://auth.openai.com/codex/device');
+console.log('ABCD-12345');
+setTimeout(() => {
+  console.error('Device code authorization is disabled in ChatGPT security settings (Bearer tok_should_be_redacted)');
+  process.exit(1);
+}, 150);
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const started = await startAgentAuth('codex', {
+      method: 'device_code',
+      env,
+      sessionDir,
+      timeoutMs: 5000,
+    });
+    let outcome = null;
+    for (let i = 0; i < 30; i++) {
+      outcome = await pollAgentAuth({ session_id: started.session_id }, { env, sessionDir });
+      if (outcome.status !== 'pending') break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error, /Device code authorization is disabled/);
+    assert.ok(!outcome.error.includes('tok_should_be_redacted'));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });
