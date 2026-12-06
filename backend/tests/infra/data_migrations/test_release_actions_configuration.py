@@ -214,6 +214,7 @@ def test_images_job_builds_once_and_publishes_with_the_workflow_token_only():
     configuration = next(s for s in jobs["release"]["steps"] if s.get("id") == "configuration")
     assert configuration["env"]["RELEASE_BACKEND_IMAGE"] == "${{ needs.images.outputs.backend }}"
     assert configuration["env"]["RAILWAY_SSH_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}"
+    assert configuration["env"]["RAILWAY_CHAT_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_CHAT_GATEWAY_SERVICE_ID }}"
     assert configuration["env"]["RELEASE_BILLING_READS_REQUIRED"] == "${{ vars.RELEASE_BILLING_READS_REQUIRED }}"
 
 
@@ -230,6 +231,7 @@ def test_workflows_fetch_the_postgresql_signing_key_from_its_published_location(
     ({"ssh_gateway": {"id": "gateway"}}, True),
     ({"device_gateway": {"id": "devices"}}, True),
     ({"ssh_gateway": {"id": "gateway"}, "device_gateway": {"id": "devices"}}, True),
+    ({"chat_gateway": {"id": "chats"}}, True),
     ({"unknown": {"id": "x"}}, False),
 ])
 def test_inventory_accepts_only_known_optional_roles(source, extra, accepted):
@@ -309,3 +311,26 @@ def test_invalid_billing_acceptance_flag_fails_before_credentials_are_written(so
     with pytest.raises(ValueError, match="Billing read acceptance"):
         module.prepare(source)
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
+
+
+@pytest.mark.parametrize("environment,branch", [("staging", "qubits"), ("production", "main")])
+def test_active_chat_gateway_joins_the_environment_release_inventory(source, environment, branch):
+    config = json.loads(source["RELEASE_CONFIG_JSON"])
+    config["environment"] = environment
+    source.update(TARGET_ENVIRONMENT=environment, GITHUB_REF="refs/heads/" + branch,
+                  RELEASE_CONFIG_JSON=json.dumps(config),
+                  RAILWAY_CHAT_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000002")
+    prepared = json.loads(module.prepare(source).read_text())
+    assert prepared["railway"]["services"]["chat_gateway"] == {
+        "id": source["RAILWAY_CHAT_GATEWAY_SERVICE_ID"],
+    }
+    assert set(prepared["railway"]["services"]) == module.ROLES | {"chat_gateway"}
+
+
+def test_chat_gateway_binding_must_not_reuse_another_role(source):
+    config = json.loads(source["RELEASE_CONFIG_JSON"])
+    service = "00000000-0000-0000-0000-000000000003"
+    config["railway"]["services"]["api"]["id"] = service
+    source.update(RELEASE_CONFIG_JSON=json.dumps(config), RAILWAY_CHAT_GATEWAY_SERVICE_ID=service)
+    with pytest.raises(ValueError, match="Chat gateway service binding duplicates"):
+        module.prepare(source)

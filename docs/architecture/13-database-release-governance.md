@@ -335,6 +335,9 @@ following infrastructure contract:
   that environment's coordinated image deployment. A conflicting existing
   binding or an ID already assigned to another role fails before credentials
   are materialized. An unset variable preserves the original inventory.
+- An active Chat Apps gateway joins the same way through
+  `RAILWAY_CHAT_GATEWAY_SERVICE_ID` (role `chat_gateway`, no ingress; a
+  breaking release stops it with the workers).
 - Environments serving Plan also set `RELEASE_BILLING_READS_REQUIRED=true`.
   Their owned acceptance account signs in normally and reads the public
   catalog, its organization summary and usage through the human API. The
