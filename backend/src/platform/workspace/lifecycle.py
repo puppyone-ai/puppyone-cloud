@@ -829,17 +829,36 @@ class WorkbenchLifecycle:
             await host.runtime.aclose()
 
         if updated.get("state") == "running":
-            if _is_fly_host_export(updated):
-                host_row = await self.ensure_host_running(updated)
-                mount_receipt = await self.ensure_host_export_mounted(updated, host_row=host_row)
-                remounted_resource = {**(updated.get("resource") or {}), "host_export": mount_receipt}
-                updated = await run_blocking(
-                    self.repository.update_binding_and_resource,
-                    updated,
-                    target_binding,
-                    remounted_resource,
-                )
-            await self.ready(updated)
+            # A freshly replaced Fly Machine reaches "started" before sshd and
+            # fly-init.mjs finish booting. Retry transient transport errors on
+            # the idempotent host-export remount and file-service readiness check
+            # so callers do not receive spurious 503s or leave /workspace/repo
+            # unmounted after an in-place image upgrade.
+            settle_delays = (0.0, 1.0, 2.0, 3.0)
+            for idx, delay in enumerate(settle_delays):
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                try:
+                    if _is_fly_host_export(updated):
+                        host_row = await self.ensure_host_running(updated)
+                        mount_receipt = await self.ensure_host_export_mounted(
+                            updated, host_row=host_row
+                        )
+                        remounted_resource = {
+                            **(updated.get("resource") or {}),
+                            "host_export": mount_receipt,
+                        }
+                        updated = await run_blocking(
+                            self.repository.update_binding_and_resource,
+                            updated,
+                            target_binding,
+                            remounted_resource,
+                        )
+                    await self.ready(updated)
+                    break
+                except (ConnectionError, WorkerDisconnected, TimeoutError, OSError):
+                    if idx + 1 == len(settle_delays):
+                        raise
         elif updated.get("state") == "paused":
             updated = await self.service.request_open(
                 user or updated["user_id"], updated["project_id"], updated

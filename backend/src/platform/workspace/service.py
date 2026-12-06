@@ -621,11 +621,62 @@ class WorkbenchService(WorkbenchAdmission):
                 with suppress(Exception):
                     await _touch_activity()
 
+        async def _connect_channel(target_row: dict):
+            last_exc: Exception | None = None
+            for delay in (0.0, 0.75, 1.5):
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                ch = WorkbenchChannel(target_row, purpose="lifecycle")
+                try:
+                    await ch.connect()
+                    return ch
+                except WorkerLost as exc:
+                    await ch.close()
+                    logger.warning(
+                        "personal_agent_machine_lost",
+                        extra={
+                            "project_id": project,
+                            "workbench_id": target_row["id"],
+                            "action": action,
+                            "error": str(exc)[:200],
+                        },
+                    )
+                    # Pause lost compute so the caller's immediate auto-wake
+                    # recreates the machine on the persistent /home/node disk.
+                    claim_fn = getattr(self.repository, "lifecycle_claim", None)
+                    pause_fn = getattr(getattr(self, "lifecycle", None), "pause", None)
+                    if callable(claim_fn) and callable(pause_fn):
+                        with suppress(Exception):
+                            claimed = await run_blocking(claim_fn, target_row, suspend=True)
+                            if claimed and claimed.get("acquired"):
+                                await pause_fn(claimed["workbench"])
+                    raise WorkspaceError(
+                        409,
+                        {"code": "personal_agent_not_running", "state": "stopped"},
+                    ) from exc
+                except (WorkerDisconnected, ConnectionError, TimeoutError, OSError) as exc:
+                    await ch.close()
+                    last_exc = exc
+            logger.warning(
+                "personal_agent_connect_failed",
+                extra={
+                    "project_id": project,
+                    "workbench_id": target_row["id"],
+                    "action": action,
+                    "error_type": type(last_exc).__name__ if last_exc else None,
+                    "error": str(last_exc)[:300] if last_exc else None,
+                },
+            )
+            raise WorkspaceError(
+                503,
+                {"code": "personal_agent_connection_unavailable", "retryable": True},
+            ) from last_exc
+
         keepalive_task = asyncio.create_task(_keepalive())
-        channel = WorkbenchChannel(row, purpose="lifecycle")
+        channel = None
         try:
             async with asyncio.timeout(timeout_seconds):
-                await channel.connect()
+                channel = await _connect_channel(row)
                 cap = await channel.control("capabilities")
                 needs_upgrade = cap.get("agent_host") != 1 or (
                     action not in {"agent-stop", "agent-auth-callback"}
@@ -641,8 +692,7 @@ class WorkbenchService(WorkbenchAdmission):
                     if upgraded is not row and (new_artifact != prev_artifact or new_image != prev_image):
                         row = upgraded
                         await channel.close()
-                        channel = WorkbenchChannel(row, purpose="lifecycle")
-                        await channel.connect()
+                        channel = await _connect_channel(row)
                         cap = await channel.control("capabilities")
                 if cap.get("agent_host") != 1:
                     raise WorkspaceError(503, {"code": "personal_agent_host_unsupported"})
@@ -669,4 +719,5 @@ class WorkbenchService(WorkbenchAdmission):
         finally:
             keepalive_task.cancel()
             await asyncio.gather(keepalive_task, return_exceptions=True)
-            await channel.close()
+            if channel is not None:
+                await channel.close()

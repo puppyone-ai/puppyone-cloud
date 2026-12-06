@@ -542,3 +542,163 @@ async def test_personal_agent_control_never_replaces_vm_mid_auth_callback(monkey
     )
     assert res["auth_state"] == "logged_in"
     svc.lifecycle.apply_profile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fly_ssh_open_retries_transient_boot_connection_errors_but_not_permission_error():
+    from src.platform.sandbox.providers.fly.ssh import FlySSHConnections
+
+    pool = FlySSHConnections(
+        "pw-app",
+        "tok",
+        "flyctl",
+        {},
+        connect_retry_delays=(0.0, 0.0, 0.0),
+    )
+    resource = {"app": "pw-app", "workbench_id": str(uuid4()), "workbench_generation": str(uuid4())}
+    address = "fdaa:0:1::2"
+
+    attempts = {"count": 0}
+    fake_proc = object()
+    fake_ssh = SimpleNamespace(
+        is_closed=lambda: False,
+        create_process=AsyncMock(return_value=fake_proc),
+        close=Mock(),
+        wait_closed=AsyncMock(),
+    )
+
+    async def flaky_connect(entry, addr):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise ConnectionRefusedError("sshd booting")
+        entry.ssh = fake_ssh
+
+    pool._connect = flaky_connect
+    lease = await pool.open(resource, address, "echo ok")
+    assert lease.process is fake_proc
+    assert attempts["count"] == 3
+    lease.release()
+
+    # PermissionError must fail immediately with zero retries.
+    perm_attempts = {"count": 0}
+
+    async def denied_connect(entry, addr):
+        perm_attempts["count"] += 1
+        raise PermissionError("bad cert")
+
+    pool._connect = denied_connect
+    with pytest.raises(PermissionError):
+        await pool.open(resource, "fdaa:0:1::3", "echo ok")
+    assert perm_attempts["count"] == 1
+    await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_apply_profile_retries_transient_remount_errors_after_replace_compute(monkeypatch):
+    from src.platform.workspace.lifecycle import WorkbenchLifecycle
+
+    old_vm = {
+        **_personal_row(user_id="user-alice", state="running"),
+        "version": 3,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+    }
+    replaced_vm = {
+        **old_vm,
+        "version": 4,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+    }
+    mount_receipt = {"host_workbench_id": "wb-host", "protocol": "nfs_ganesha", "fstype": "nfs4"}
+    remounted_vm = {
+        **replaced_vm,
+        "version": 5,
+        "resource": {**replaced_vm["resource"], "host_export": mount_receipt},
+    }
+
+    fake_provider = SimpleNamespace(name="fly", preflight=AsyncMock(), replace_compute=AsyncMock(), aclose=AsyncMock())
+    fake_host_runtime = SimpleNamespace(
+        replace_compute=AsyncMock(side_effect=lambda h: h.resource.update(resource_id="m-new")),
+        aclose=AsyncMock(),
+    )
+    repo = SimpleNamespace(
+        has_active_occupants=Mock(return_value=False),
+        update_binding_and_resource=Mock(side_effect=[replaced_vm, remounted_vm]),
+    )
+    svc = SimpleNamespace(
+        repository=repo,
+        channels=SimpleNamespace(invalidate=AsyncMock()),
+        check=AsyncMock(),
+        providers=Mock(return_value=fake_provider),
+        channel_factory=Mock(side_effect=lambda r: SimpleNamespace(resource=dict(r["resource"]), runtime=fake_host_runtime)),
+        transport=Mock(),
+        filesystem=Mock(),
+        billing=Mock(),
+    )
+    lc = WorkbenchLifecycle(svc)
+    lc._save_work = AsyncMock()
+    lc.ensure_host_running = AsyncMock(return_value={"id": "wb-host", "state": "running"})
+    lc.ensure_host_export_mounted = AsyncMock(
+        side_effect=[ConnectionRefusedError("sshd booting"), mount_receipt]
+    )
+    lc.ready = AsyncMock()
+
+    monkeypatch.setattr("src.platform.workspace.lifecycle.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr(
+        "src.platform.workspace.lifecycle.new_binding",
+        lambda provider, row: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+    )
+
+    updated = await lc.apply_profile(old_vm, user="user-alice", refresh_artifact=True)
+    assert updated["resource"]["host_export"] == mount_receipt
+    assert lc.ensure_host_export_mounted.await_count == 2
+    lc.ready.assert_awaited_once_with(remounted_vm)
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_control_retries_connect_and_maps_worker_lost_to_409(monkeypatch):
+    from src.platform.workspace.execution.worker_port import WorkerLost
+
+    vm = {
+        **_personal_row(user_id="user-alice", state="running"),
+        "resource": {"provider": "fly", "resource_id": "m-1", "image_id": "img@sha256:new"},
+    }
+    repo = SimpleNamespace(personal_agent_get=Mock(return_value=vm), activity=Mock(return_value=vm))
+    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
+    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {"version": 1}}, object()))
+    monkeypatch.setattr("src.platform.workspace.service.asyncio.sleep", AsyncMock())
+
+    # 1. Transient ConnectionRefusedError on first connect recovers on retry.
+    connect_calls = {"n": 0}
+
+    def make_flaky_channel(row, purpose="lifecycle"):
+        connect_calls["n"] += 1
+        if connect_calls["n"] == 1:
+            return SimpleNamespace(connect=AsyncMock(side_effect=ConnectionRefusedError("booting")), close=AsyncMock())
+        return SimpleNamespace(
+            connect=AsyncMock(),
+            control=AsyncMock(
+                side_effect=[
+                    {"workbench_lifecycle": 1, "agent_host": 1, "agent_host_version": 2},
+                    {"agents": [{"id": "codex", "installed": True}]},
+                ]
+            ),
+            close=AsyncMock(),
+        )
+
+    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", make_flaky_channel)
+    res = await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
+    assert res["agents"][0]["id"] == "codex"
+    assert connect_calls["n"] == 2
+
+    # 2. WorkerLost maps cleanly to 409 personal_agent_not_running so client auto-wakes.
+    monkeypatch.setattr(
+        "src.platform.workspace.service.WorkbenchChannel",
+        lambda row, purpose="lifecycle": SimpleNamespace(
+            connect=AsyncMock(side_effect=WorkerLost("destroyed")), close=AsyncMock()
+        ),
+    )
+    with pytest.raises(WorkspaceError) as exc:
+        await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "personal_agent_not_running"
