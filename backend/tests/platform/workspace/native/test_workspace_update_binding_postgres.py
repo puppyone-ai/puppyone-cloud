@@ -39,6 +39,12 @@ def test_service_role_cannot_direct_update_but_can_call_update_binding_rpc(pg: N
         pg.sql(f"SELECT to_jsonb(w) FROM public.cloud_workbenches w WHERE id = {literal(wb['id'])};")
     )
 
+    # 0. Verify strict RPC privilege confinement: service_role only (never anon/authenticated).
+    sig = "public.cloud_workbench_update_binding(uuid,uuid,bigint,jsonb,jsonb,uuid)"
+    assert pg.sql(f"SELECT has_function_privilege('anon', '{sig}', 'EXECUTE');") == "f"
+    assert pg.sql(f"SELECT has_function_privilege('authenticated', '{sig}', 'EXECUTE');") == "f"
+    assert pg.sql(f"SELECT has_function_privilege('service_role', '{sig}', 'EXECUTE');") == "t"
+
     # 1. Reproduce P0 root cause: direct UPDATE as service_role MUST fail with permission denied (42501).
     with pytest.raises(RuntimeError, match="permission denied for table cloud_workbenches"):
         _as_service_role(

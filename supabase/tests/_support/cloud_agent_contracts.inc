@@ -50,7 +50,6 @@ BEGIN
         'public.cloud_workbench_maintenance(integer)',
         'public.cloud_workbench_acquire(uuid,uuid,text,jsonb)',
         'public.cloud_workbench_transition(uuid,uuid,bigint,uuid,text,jsonb)',
-        'public.cloud_workbench_update_binding(uuid,uuid,bigint,jsonb,jsonb,uuid)',
         'public.cloud_workbench_reconcile_claim(uuid,uuid,bigint)',
         'public.cloud_workbench_suspend(uuid,uuid,bigint)',
         'public.cloud_workbench_reclaim_claim(uuid,uuid,bigint)',

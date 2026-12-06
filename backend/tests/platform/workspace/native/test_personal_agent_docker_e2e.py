@@ -1113,11 +1113,12 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
         try:
             base = f"http://127.0.0.1:{port}/api/v1/projects/{row['project_id']}/workbench/personal-agent"
             async with httpx.AsyncClient(trust_env=False, timeout=30.0) as http_client:
-                # 1. `POST /personal-agent/open` auto-upgrades stale image in place and returns 200
+                # 1. `POST /personal-agent/open` leaves existing running container untouched (never deletes/upgrades it)
+                original_artifact = state_box["row"]["binding"]["artifact"]
                 opened = await http_client.post(f"{base}/open")
                 assert opened.status_code == 200, opened.text
                 assert opened.json()["personal_agent"]["state"] == "running"
-                assert state_box["row"]["binding"]["artifact"] == upgraded_tag
+                assert state_box["row"]["binding"]["artifact"] == original_artifact
                 await asyncio.sleep(0.5)
 
                 # 2. `GET /personal-agent/agents` sees the preserved `/home/node/.local/bin/codex`!
