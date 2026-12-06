@@ -148,6 +148,7 @@ class WorkbenchService(WorkbenchAdmission):
         self.git = WorkspaceGit(self)
         # Completion/rejection audits run off the reply path; close() drains them.
         self.audits: set[asyncio.Task] = set()
+        self._failed_image_refreshes: dict[tuple[str, str], float] = {}
 
     async def current(self, user, project):
         context, _ = await run_blocking(
@@ -521,35 +522,63 @@ class WorkbenchService(WorkbenchAdmission):
         return row
 
     REQUIRED_PERSONAL_AGENT_HOST_VERSION = 2
+    _IMAGE_REFRESH_COOLDOWN_SECONDS = 300.0
 
     async def _maybe_refresh_personal_agent_image(self, user: str, row: dict) -> dict:
-        """Upgrade an idle/stale Personal Agent VM sandbox image in place while
-        preserving its persistent `/data` (`/home/node`) volume."""
+        """Best-effort in-place upgrade of a running Personal Agent VM pinned to
+        an older sandbox image digest (preserving `/data` / `/home/node`).
+
+        Paused VMs are NEVER replaced synchronously from the public API process;
+        instead `request_open` delegates wake + image replacement to the
+        lifecycle worker (`agent-worker`), which holds provider mutation rights.
+        On running VMs, refresh failures (e.g. read-only API Fly token returning
+        `workbench_provider_authentication`, busy tasks, or transient errors)
+        fail open with a bounded cooldown so opening a healthy VM is never
+        blocked.
+        """
         lifecycle = getattr(self, "lifecycle", None)
+        artifact = (row.get("binding") or {}).get("artifact")
+        workbench_id = str(row.get("id") or "")
         if (
             lifecycle is None
             or not callable(getattr(lifecycle, "apply_profile", None))
-            or row.get("state") not in {"running", "paused"}
+            or row.get("state") != "running"
             or not row.get("resource")
-            or not row.get("binding")
+            or not artifact
         ):
+            return row
+        cooldown_key = (workbench_id, str(artifact))
+        now = time.monotonic()
+        failed_refreshes = getattr(self, "_failed_image_refreshes", None)
+        if failed_refreshes is None:
+            failed_refreshes = {}
+            self._failed_image_refreshes = failed_refreshes
+        if failed_refreshes.get(cooldown_key, 0.0) > now:
             return row
         try:
             return await lifecycle.apply_profile(row, user=user, refresh_artifact=True)
-        except WorkspaceError as exc:
-            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
-            if code in {
-                "workbench_busy",
-                "workbench_transition_in_progress",
-                "workbench_provider_upgrade_unsupported",
-                "workbench_desktop_image_unavailable",
-            }:
-                logger.info(
-                    "personal_agent_image_refresh_skipped",
-                    extra={"workbench_id": row.get("id"), "code": code},
-                )
-                return row
-            raise
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            code = detail.get("code") if isinstance(detail, dict) else type(exc).__name__
+            stage = detail.get("stage") if isinstance(detail, dict) else None
+            if code != "workbench_busy":
+                if len(failed_refreshes) > 512:
+                    failed_refreshes.clear()
+                failed_refreshes[cooldown_key] = now + self._IMAGE_REFRESH_COOLDOWN_SECONDS
+            logger.warning(
+                "personal_agent_image_refresh_skipped",
+                extra={
+                    "workbench_open": {
+                        "stage": stage or "personal_agent_image_refresh",
+                        "project_id": row.get("project_id"),
+                        "workbench_id": workbench_id,
+                        "code": code,
+                        "error_type": type(exc).__name__,
+                        "request_id": request_id_var.get(),
+                    }
+                },
+            )
+            return row
 
     async def open_personal_agent(self, user: str, project: str):
         """Lazily create and wake the caller's own Personal BYO Agent VM on Tier 2."""
@@ -562,7 +591,7 @@ class WorkbenchService(WorkbenchAdmission):
             host_row = await run_blocking(self.repository.get, host_id)
             if host_row and host_row.get("state") != "running" and not host_row.get("open_requested"):
                 await self.request_open(user, project, host_row)
-        if row.get("state") in {"running", "paused"} and row.get("resource"):
+        if row.get("state") == "running" and row.get("resource"):
             row = await self._maybe_refresh_personal_agent_image(user, row)
         if row.get("state") != "running":
             row = await self.request_open(user, project, row)
@@ -658,13 +687,15 @@ class WorkbenchService(WorkbenchAdmission):
                     logger.warning(
                         "personal_agent_machine_lost",
                         extra={
-                            "project_id": project,
-                            "workbench_id": target_row["id"],
-                            "action": action,
-                            "stage": f"{stage}_worker_lost",
-                            "request_id": request_id_var.get(),
-                            "elapsed_ms": int((time.monotonic() - started) * 1000),
-                            "error": str(exc)[:200],
+                            "workbench_open": {
+                                "project_id": project,
+                                "workbench_id": target_row["id"],
+                                "action": action,
+                                "stage": f"{stage}_worker_lost",
+                                "request_id": request_id_var.get(),
+                                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                                "error": str(exc)[:200],
+                            }
                         },
                     )
                     # Pause lost compute so the caller's immediate auto-wake
@@ -685,14 +716,16 @@ class WorkbenchService(WorkbenchAdmission):
             logger.warning(
                 "personal_agent_connect_failed",
                 extra={
-                    "project_id": project,
-                    "workbench_id": target_row["id"],
-                    "action": action,
-                    "stage": stage,
-                    "request_id": request_id_var.get(),
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "error_type": type(last_exc).__name__ if last_exc else None,
-                    "error": str(last_exc)[:300] if last_exc else None,
+                    "workbench_open": {
+                        "project_id": project,
+                        "workbench_id": target_row["id"],
+                        "action": action,
+                        "stage": stage,
+                        "request_id": request_id_var.get(),
+                        "elapsed_ms": int((time.monotonic() - started) * 1000),
+                        "error_type": type(last_exc).__name__ if last_exc else None,
+                        "error": str(last_exc)[:300] if last_exc else None,
+                    }
                 },
             )
             raise WorkspaceError(

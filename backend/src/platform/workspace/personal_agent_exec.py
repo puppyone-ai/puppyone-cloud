@@ -243,12 +243,14 @@ class PersonalAgentExecBridge:
                 logger.warning(
                     "personal_agent_exec_machine_lost",
                     extra={
-                        "project_id": row.get("project_id"),
-                        "workbench_id": row.get("id"),
-                        "stage": f"{stage}_worker_lost",
-                        "request_id": request_id_var.get(),
-                        "elapsed_ms": int((time.monotonic() - started) * 1000),
-                        "error": str(exc)[:200],
+                        "workbench_open": {
+                            "project_id": row.get("project_id"),
+                            "workbench_id": row.get("id"),
+                            "stage": f"{stage}_worker_lost",
+                            "request_id": request_id_var.get(),
+                            "elapsed_ms": int((time.monotonic() - started) * 1000),
+                            "error": str(exc)[:200],
+                        }
                     },
                 )
                 pause_lost = getattr(self.service, "_pause_lost_personal_agent", None)
@@ -270,13 +272,15 @@ class PersonalAgentExecBridge:
         logger.warning(
             "personal_agent_exec_probe_failed",
             extra={
-                "project_id": row.get("project_id"),
-                "workbench_id": row.get("id"),
-                "stage": stage,
-                "request_id": request_id_var.get(),
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "error_type": type(last_exc).__name__ if last_exc else None,
-                "error": str(last_exc)[:300] if last_exc else None,
+                "workbench_open": {
+                    "project_id": row.get("project_id"),
+                    "workbench_id": row.get("id"),
+                    "stage": stage,
+                    "request_id": request_id_var.get(),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error_type": type(last_exc).__name__ if last_exc else None,
+                    "error": str(last_exc)[:300] if last_exc else None,
+                }
             },
         )
         raise WorkspaceError(

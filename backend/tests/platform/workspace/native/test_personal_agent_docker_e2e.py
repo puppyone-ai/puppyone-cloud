@@ -1160,3 +1160,140 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
         )
         await provider.aclose()
         _cleanup_docker(container, generation)
+
+
+@pytest.mark.asyncio
+async def test_real_docker_paused_personal_agent_upgrades_on_worker_resume_with_readonly_api(monkeypatch):
+    """Real Docker E2E reproducing Qubits's least-privilege `api` vs `agent-worker` split:
+    1. Start a real Docker container on `DOCKER_IMAGE`, install `codex` in `/home/node`,
+       and pause it (`state='paused'`).
+    2. Roll out a new image tag (`upgraded_tag`).
+    3. `api` service holds a read-only provider (its `replace_compute` raises 403
+       `WorkspaceUnavailable('workbench_provider_authentication')`).
+       `POST /personal-agent/open` MUST NOT fail with 503; it enqueues `request_open`.
+    4. Privileged `agent-worker` (`WorkbenchLifecycle._resume_or_upgrade`) runs real
+       `DockerRuntimeProvider.replace_compute` on the paused container, upgrades it in
+       place to `upgraded_tag`, preserves `/home/node/.local/bin/codex`, and `GET /agents`
+       discovers `codex` on the upgraded container!
+    """
+    from src.platform.sandbox.errors import WorkspaceUnavailable
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "docker")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", DOCKER_IMAGE)
+    monkeypatch.setattr(settings, "JWT_SECRET", "docker-e2e-secret-key-at-least-32-bytes")
+
+    row = _make_personal_row(DOCKER_IMAGE)
+    container = row["resource"]["resource_id"]
+    generation = row["generation"]
+    upgraded_tag = f"puppyone-cloud-agent:e2e-worker-resume-{generation[:8]}"
+
+    provider = DockerRuntimeProvider()
+    host = WorkbenchChannel(row, purpose="lifecycle")
+    try:
+        await provider.allocate(host)
+        row["resource"]["image_id"] = host.resource["image_id"]
+        row["binding"]["artifact"] = host.resource["image_id"]
+        _install_fake_codex(container)
+        await provider.pause(host)
+        row["state"] = "paused"
+
+        subprocess.run(["docker", "tag", DOCKER_IMAGE, upgraded_tag], check=True)
+        monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", upgraded_tag)
+
+        state_box = {"row": row, "open_requested": False}
+
+        def update_binding_and_resource(current, binding, resource):
+            updated = {
+                **current,
+                "binding": binding,
+                "resource": dict(resource),
+                "version": int(current["version"]) + 1,
+            }
+            state_box["row"] = updated
+            return updated
+
+        def request_open(current, binding, _revision, _pool, **_kw):
+            assert binding == current["binding"], "request_open must preserve existing binding"
+            state_box["open_requested"] = True
+            updated = {
+                **current,
+                "state": "resuming",
+                "open_requested": True,
+                "operation_phase": "queued",
+            }
+            state_box["row"] = updated
+            return updated
+
+        fake_repo = SimpleNamespace(
+            has_active_occupants=Mock(return_value=False),
+            update_binding_and_resource=update_binding_and_resource,
+            request_open=request_open,
+            personal_agent=lambda _u, _p: state_box["row"],
+            personal_agent_get=lambda _u, p: state_box["row"] if p == row["project_id"] else None,
+            get=lambda _id: None,
+            activity=Mock(side_effect=lambda r, *_a, **_kw: r),
+        )
+
+        class _ReadOnlyApiDockerProvider(DockerRuntimeProvider):
+            async def replace_compute(self, _host):
+                raise WorkspaceUnavailable("workbench_provider_authentication", retryable=False)
+
+        api_svc = WorkbenchService(
+            Mock(),
+            Mock(),
+            Mock(),
+            repository=fake_repo,
+            authorization=Mock(),
+            providers=lambda _name=None: _ReadOnlyApiDockerProvider(),
+        )
+        api_svc.context = Mock(
+            return_value=({"workbench": None, "revision": {"version": 1}}, SimpleNamespace(org_id="org-1"))
+        )
+
+        # 1. Public `api` calls `open_personal_agent` on paused stale VM: must delegate to worker!
+        queued = await api_svc.open_personal_agent("user-alice", row["project_id"])
+        assert state_box["open_requested"] is True
+        assert queued["state"] == "resuming"
+
+        # 2. Privileged `agent-worker` resumes & upgrades the real Docker container in place!
+        worker_svc = WorkbenchService(
+            Mock(),
+            Mock(),
+            Mock(),
+            repository=fake_repo,
+            authorization=Mock(),
+            providers=lambda _name=None: DockerRuntimeProvider(),
+        )
+        worker_host = WorkbenchChannel(state_box["row"], purpose="lifecycle")
+        try:
+            resumed = await worker_svc.lifecycle._resume_or_upgrade(state_box["row"], worker_host)
+        finally:
+            await worker_host.close()
+
+        assert resumed["binding"]["artifact"] == upgraded_tag
+        assert resumed["resource"]["image_id"].startswith("sha256:")
+        assert worker_host.artifact == upgraded_tag
+        state_box["row"] = {**resumed, "state": "running", "open_requested": False}
+        await asyncio.sleep(0.5)
+
+        # 3. `api` discovers preserved `/home/node/.local/bin/codex` on the upgraded container!
+        discovered = await api_svc.personal_agent_control("user-alice", row["project_id"], "agent-discover")
+        codex = next(a for a in discovered["agents"] if a["id"] == "codex")
+        assert codex["installed"] is True
+
+        # 4. Also verify a stale *running* VM on read-only `api` fails open without 503!
+        stale_running = {
+            **state_box["row"],
+            "binding": {**state_box["row"]["binding"], "artifact": DOCKER_IMAGE},
+        }
+        state_box["row"] = stale_running
+        opened_running = await api_svc.open_personal_agent("user-alice", row["project_id"])
+        assert opened_running["state"] == "running"
+    finally:
+        subprocess.run(
+            ["docker", "rmi", "-f", upgraded_tag],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        await provider.aclose()
+        _cleanup_docker(container, generation)
