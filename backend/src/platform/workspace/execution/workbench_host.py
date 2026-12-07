@@ -32,6 +32,11 @@ class WorkbenchChannel(ControlChannel):
             self.workspace_mount_env = {
                 "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
                 "PUPPYONE_HOST_EXPORT_PROTOCOL": settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+                **(
+                    {"PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal"}
+                    if binding.get("provider") == "sprites"
+                    else {}
+                ),
             }
         else:
             self.host_workbench_id = None

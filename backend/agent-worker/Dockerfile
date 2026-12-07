@@ -81,7 +81,7 @@ COPY --from=cua-driver-fetcher /out/cua-driver /usr/local/libexec/cua-driver
 # instead of bloating the base image by ~1.27 GB. Keep the optional system bin
 # directory so PATH resolution stays backward-compatible.
 RUN mkdir -p /opt/puppyone/agents/bin
-COPY sprites-init.mjs sprites-control.py ./
+COPY sprites-init.mjs sprites-mount.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/verify.mjs /opt/puppyone-agent/screen/

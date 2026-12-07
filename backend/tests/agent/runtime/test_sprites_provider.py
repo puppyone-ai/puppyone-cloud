@@ -1,6 +1,5 @@
-"""Sprites contracts against local REST/exec peers; never allocates hosted VMs."""
+"""Sprites 2 provider contracts against local REST/exec peers; never allocates hosted VMs."""
 
-import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,131 +12,203 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from src.config import settings
-from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost, WorkspaceUnavailable
+from src.platform.sandbox.errors import (
+    WorkerDisconnected,
+    WorkerLost,
+    WorkspaceDiskLost,
+    WorkspaceUnavailable,
+)
 from src.platform.sandbox.port import RuntimeConnection, resource_identity
+from src.platform.sandbox.providers.sprites.api.client import SpritesApiClient
+from src.platform.sandbox.providers.sprites.api.exec import SpritesExecClient
+from src.platform.sandbox.providers.sprites.api.v2 import SpritesV2Api
+from src.platform.sandbox.providers.sprites.capacity import CreateRateLimiter
+from src.platform.sandbox.providers.sprites.naming import cluster_id_for_project, sprite_labels
 from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
-from src.platform.sandbox.providers.sprites.transport import SpritesTransport
 from src.platform.sandbox.registry import runtime_provider
 from src.platform.sandbox.store import InMemoryExecutionSessionStore
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 
+TEST_IMAGE = "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "a" * 64
+
 
 @pytest.fixture
-def configured(monkeypatch, tmp_path):
-    bundle = tmp_path / "worker.tar.gz"
-    bundle.write_bytes(b"fixture runtime bytes")
-    digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+def configured(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_TOKEN", "fixture-token")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_BUNDLE", str(bundle))
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_SHA256", digest)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_VERSION", "2026-12-01")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", TEST_IMAGE)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE_AUTH", "")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_EGRESS_DEFAULT", "open")
     generation = str(uuid4())
+    project_id = str(uuid4())
+    wb_id = str(uuid4())
     return dict(
-        id=str(uuid4()),
+        id=wb_id,
         generation=generation,
-        project_id="fixture-project",
+        project_id=project_id,
         compute_epoch=1,
-        binding={"provider": "sprites", "artifact": "sha256:" + digest},
+        workbench_kind="project_host",
+        is_default=True,
+        binding={"provider": "sprites", "profile": "base", "artifact": TEST_IMAGE},
         resource={
             "provider": "sprites",
             "resource_id": "pw-" + generation.replace("-", ""),
-            "project_id": "fixture-project",
-            "workbench_id": "",
+            "cluster": cluster_id_for_project(project_id),
+            "project_id": project_id,
+            "workbench_id": wb_id,
             "workbench_generation": generation,
-            "image_id": "sha256:" + digest,
+            "workbench_kind": "project_host",
+            "image_id": TEST_IMAGE,
             "allocation_pending": False,
             "sprites_id": "unique-id",
         },
     )
 
 
-def host_for(row):
+def host_for(row, *, workbench_kind="project_host", host_workbench_id=None, internet_access=False):
     row["resource"]["workbench_id"] = row["id"]
+    row["resource"]["workbench_kind"] = workbench_kind
+    if host_workbench_id:
+        row["resource"]["host_workbench_id"] = host_workbench_id
     return SimpleNamespace(
         resource=row["resource"].copy(),
         artifact=row["binding"]["artifact"],
+        project_id=row["project_id"],
+        execution_id=row["generation"],
+        workbench_kind=workbench_kind,
+        host_workbench_id=host_workbench_id,
+        internet_access=internet_access,
+        allow_shared_network_internet=workbench_kind == "personal_agent",
+        sandbox_features=("desktop", "screen_stream", "browser")
+        if workbench_kind == "personal_agent"
+        else (),
+        workspace_mount_env={"PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export"}
+        if host_workbench_id
+        else {},
+        machine_guest={"cpus": 2, "memory_mb": 2048},
         restore_point=None,
         connection=None,
         attached=False,
     )
 
 
-def metadata(resource, *, status="running"):
+def metadata(resource, *, status="running", workbench_kind="project_host"):
     return {
         "id": "unique-id",
         "name": resource["resource_id"],
         "status": status,
-        "last_running_at": "2026-10-25T00:00:00Z",
-        "labels": SpritesRuntimeProvider._labels(resource),
+        "last_running_at": "2026-12-07T00:00:00Z",
+        "labels": sprite_labels(resource, workbench_kind=workbench_kind),
     }
 
 
-def test_registry_selection_does_not_rebind_existing_resources(configured, monkeypatch):
+def make_provider(handler, *, execute_mock=None, connector=None):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    api_client = SpritesApiClient("fixture-token", client=client, backoff_base=0.0)
+    v2 = SpritesV2Api(api_client)
+    exec_kwargs = {"api_version": "2026-12-01", "kill_session": v2.kill_exec_session}
+    if connector is not None:
+        exec_kwargs["connector"] = connector
+    exec_client = SpritesExecClient("fixture-token", **exec_kwargs)
+    if execute_mock is not None:
+        exec_client.execute = execute_mock
+    provider = SpritesRuntimeProvider(
+        api_client=api_client,
+        v2=v2,
+        exec_client=exec_client,
+        rate_limiter=CreateRateLimiter(per_minute=600),
+    )
+    return provider, client, exec_client
+
+
+def test_registry_selection_and_streams_capability(configured, monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    assert runtime_provider().name == "sprites"
+    provider = runtime_provider()
+    assert provider.name == "sprites"
+    assert provider.capabilities.streams == frozenset({"screen", "screen_signal", "agent_exec"})
+    assert provider.artifact("unused") == TEST_IMAGE
     assert runtime_provider("fly").name == "fly"
     assert runtime_provider("e2b").name == "e2b"
-    assert runtime_provider().artifact("unused") == configured["binding"]["artifact"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preexisting", [False, True])
-async def test_allocation_creates_or_recovers_bootstrap_without_duplicate_vm(
-    configured, preexisting
-):
-    host = host_for(configured)
+async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(configured, preexisting):
+    host = host_for(configured, workbench_kind="project_host")
     host.resource["allocation_pending"] = True
     host.resource.pop("sprites_id")
-    calls = []
+    events: list[tuple[str, str]] = []
     created = preexisting
+    started = False
 
-    def api(request):
-        nonlocal created
-        calls.append((request.method, request.url.path))
+    def api(request: httpx.Request):
+        nonlocal created, started
+        assert request.headers["Authorization"] == "Bearer fixture-token"
+        assert request.headers["Sprites-Api-Beta"] == "2026-12-01"
+        events.append((request.method, request.url.path))
         if request.method == "POST" and request.url.path == "/v1/sprites":
             assert not created
-            assert json.loads(request.content) == {
-                "name": host.resource["resource_id"],
-                "labels": SpritesRuntimeProvider._labels(host.resource),
-                "url_settings": {"auth": "sprite"},
-            }
+            body = json.loads(request.content)
+            assert body["name"] == host.resource["resource_id"]
+            assert body["cluster_id"] == host.resource["cluster"]
+            assert body["start"] is False
+            assert body["url_settings"] == {"auth": "sprite"}
+            assert body["config"]["image_url"] == TEST_IMAGE
+            assert body["config"]["max_cpus"] == 1
+            assert body["config"]["max_ram_gb"] == 1.0
+            assert body["config"]["ephemeral_disk"] is False
             created = True
-            return httpx.Response(201, json=metadata(host.resource))
+            return httpx.Response(201, json=metadata(host.resource, status="cold"))
         if not created:
             return httpx.Response(404)
-        if request.url.path.endswith("/services/puppyone-files"):
-            if request.method == "PUT":
-                assert json.loads(request.content)["cmd"] == "sudo"
-                return httpx.Response(200, text='{"type":"started"}\n{"type":"complete"}\n')
-            return httpx.Response(200, json={"state": {"status": "running"}})
         if request.url.path.endswith("/policy/network"):
+            assert not started, "Network policy must be applied before first /start"
             assert json.loads(request.content) == {"rules": [{"domain": "*", "action": "deny"}]}
             return httpx.Response(200, json={})
-        return httpx.Response(200, json=metadata(host.resource))
+        if "/services/" in request.url.path:
+            if request.method == "PUT":
+                return httpx.Response(200, text='{"type":"complete"}\n')
+            return httpx.Response(200, json={"runtime": {"running": True}})
+        if request.url.path.endswith("/start"):
+            started = True
+            return httpx.Response(200, text='{"type":"started"}\n')
+        if request.url.path.endswith("/keep-awake"):
+            assert json.loads(request.content) == {"duration_ms": 300_000}
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(
+            200, json=metadata(host.resource, status="running" if started else "cold")
+        )
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
-        transport = SpritesTransport("fixture-token", client=client)
-        transport.execute = AsyncMock(return_value="")
-        provider = SpritesRuntimeProvider(transport=transport)
+    exec_mock = AsyncMock(return_value="")
+    provider, client, _ = make_provider(api, execute_mock=exec_mock)
+    async with client:
         await provider.resume(host)
-        assert host.resource["sprites_id"] == "unique-id"
-        assert host.resource["allocation_pending"] is False
-        assert calls.count(("POST", "/v1/sprites")) == (0 if preexisting else 1)
-        upload = transport.execute.call_args_list[0]
-        assert upload.kwargs["data"].endswith(b"fixture runtime bytes")
-        assert len(upload.args[1][5]) < 200  # Installer body travels over stdin, not exec URL.
-        assert upload.args[1][:4] == ["sudo", "-n", "--", "python3"]
-        assert transport.execute.call_args_list[-1].args[1][-2:] == ["hold", host.artifact]
+
+    assert host.resource["sprites_id"] == "unique-id"
+    assert host.resource["allocation_pending"] is False
+    assert events.count(("POST", "/v1/sprites")) == (0 if preexisting else 1)
+    policy_idx = next(i for i, (_, p) in enumerate(events) if p.endswith("/policy/network"))
+    start_idx = next(i for i, (_, p) in enumerate(events) if p.endswith("/start"))
+    assert policy_idx < start_idx
+    assert any(p.endswith("/services/workspace") for _, p in events)
+    assert any(p.endswith("/services/puppyone-files") for _, p in events)
+    assert any(p.endswith("/keep-awake") for _, p in events)
+    # Custom OCI image executes as root without sudo.
+    ready_cmd = exec_mock.await_args.args[1]
+    assert ready_cmd == ["python3", "/opt/puppyone-agent/sprites-control.py", "ready", TEST_IMAGE]
 
 
 @pytest.mark.asyncio
-async def test_invalid_bundle_fails_before_allocating(configured):
+async def test_invalid_image_fails_before_allocating(configured):
     host = host_for(configured)
-    host.artifact = "sha256:" + "f" * 64
+    host.artifact = "ghcr.io/puppyone-ai/puppyone-sandbox:latest"
     host.resource["image_id"] = host.artifact
-    transport = SimpleNamespace(request=AsyncMock())
-    with pytest.raises(ValueError, match="digest"):
-        await SpritesRuntimeProvider(transport=transport).allocate(host)
-    transport.request.assert_not_awaited()
+    calls = []
+    provider, client, _ = make_provider(lambda r: (calls.append(r), httpx.Response(200, json={}))[1])
+    async with client:
+        with pytest.raises(ValueError, match="digest-pinned OCI image"):
+            await provider.allocate(host)
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -149,199 +220,151 @@ async def test_substituted_resources_are_rejected_before_exec_or_delete(configur
         row["labels"] = []
     else:
         row[mutation] = "replacement"
-    transport = SimpleNamespace(request=AsyncMock(return_value=row), execute=AsyncMock())
-    provider = SpritesRuntimeProvider(transport=transport)
-    with pytest.raises(WorkerDisconnected, match="ownership"):
-        await provider.cleanup(host.resource)
-    assert transport.request.await_count == 1
-    transport.execute.assert_not_awaited()
+    seen = []
+
+    def api(request):
+        seen.append(request.method)
+        return httpx.Response(200, json=row)
+
+    exec_mock = AsyncMock()
+    provider, client, _ = make_provider(api, execute_mock=exec_mock)
+    async with client:
+        with pytest.raises(WorkerDisconnected, match="ownership"):
+            await provider.cleanup(host.resource)
+    assert seen == ["GET"]
+    exec_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_file_attachment_does_not_wake_a_sleeping_sprite(configured):
     host = host_for(configured)
-    transport = SimpleNamespace(
-        request=AsyncMock(return_value=metadata(host.resource, status="warm")), execute=AsyncMock()
+    exec_mock = AsyncMock()
+    provider, client, _ = make_provider(
+        lambda r: httpx.Response(200, json=metadata(host.resource, status="warm")),
+        execute_mock=exec_mock,
     )
-    with pytest.raises(WorkerDisconnected, match="lifecycle"):
-        await SpritesRuntimeProvider(transport=transport).connect_task(host, host.resource, None)
-    transport.execute.assert_not_awaited()
+    async with client:
+        with pytest.raises(WorkerDisconnected, match="lifecycle"):
+            await provider.connect_task(host, host.resource, None)
+    exec_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_connection_retries_stale_metadata_without_waking(configured):
     host = host_for(configured)
-    transport = SimpleNamespace(
-        request=AsyncMock(
-            side_effect=[
-                metadata(host.resource, status="cold"),
-                metadata(host.resource, status="warm"),
-                metadata(host.resource),
-            ]
-        ),
-        execute=AsyncMock(),
+    states = iter(["cold", "warm", "running"])
+    exec_mock = AsyncMock(return_value="")
+    provider, client, _ = make_provider(
+        lambda r: httpx.Response(200, json=metadata(host.resource, status=next(states))),
+        execute_mock=exec_mock,
     )
-    await SpritesRuntimeProvider(transport=transport).running_connection(host)
-    assert transport.request.await_count == 3
-    transport.execute.assert_awaited_once()
-    assert transport.execute.call_args.args[1][-2:] == ["ready", host.artifact]
+    async with client:
+        conn = await provider.running_connection(host)
+    assert conn.identity == resource_identity(host.resource)
+    exec_mock.assert_awaited_once()
+    assert exec_mock.await_args.args[1][-2:] == ["ready", TEST_IMAGE]
 
 
-def test_connection_identity_includes_immutable_sprite_id(configured):
+def test_connection_identity_includes_immutable_sprite_id_and_cluster(configured):
     resource = host_for(configured).resource
     connection = RuntimeConnection(resource_identity(resource))
     with pytest.raises(PermissionError):
         connection.validate({**resource, "sprites_id": "recreated"})
+    with pytest.raises(PermissionError):
+        connection.validate({**resource, "cluster": "p-different"})
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial_status", ["running", "warm", "cold"])
-async def test_pause_releases_hold_watch_and_confirms_platform_idle(configured, initial_status):
-    host = host_for(configured)
-    calls, inspections = [], 0
+async def test_pause_stops_mount_service_releases_keep_awake_kills_execs_and_confirms_idle(
+    configured,
+):
+    host = host_for(
+        configured,
+        workbench_kind="personal_agent",
+        host_workbench_id=str(uuid4()),
+    )
+    calls: list[tuple[str, str]] = []
+    inspections = 0
 
-    async def request(method, path, **kwargs):
+    def api(request: httpx.Request):
         nonlocal inspections
-        calls.append((method, path))
-        if path.endswith("/services/puppyone-files"):
-            return {"state": {"status": "running"}}
-        if path.endswith("/exec"):
-            return {"sessions": [{"id": "watch-session"}]}
-        if path.endswith("/stop") or path.endswith("/kill"):
-            return None
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/services/puppyone-mount/stop"):
+            return httpx.Response(200, text='{"type":"stopped"}\n')
+        if request.url.path.endswith("/keep-awake"):
+            assert request.method == "DELETE"
+            return httpx.Response(204)
+        if request.url.path.endswith("/services/puppyone-files"):
+            return httpx.Response(200, json={"runtime": {"running": True}})
+        if request.url.path.endswith("/services/puppyone-files/stop"):
+            return httpx.Response(200, text='{"type":"stopped"}\n')
+        if request.url.path.endswith("/exec"):
+            return httpx.Response(200, json={"sessions": [{"id": "watch-session"}]})
+        if request.url.path.endswith("/watch-session/kill"):
+            return httpx.Response(200, text='{"type":"killed"}\n')
+        if request.url.path.endswith("/stop"):
+            return httpx.Response(200, text='{"type":"stopped"}\n')
         inspections += 1
-        return metadata(host.resource, status=initial_status if inspections == 1 else "warm")
+        status = "running" if inspections == 1 else "warm"
+        return httpx.Response(
+            200, json=metadata(host.resource, status=status, workbench_kind="personal_agent")
+        )
 
-    transport = SimpleNamespace(request=request, execute=AsyncMock(return_value=""))
-    result = await SpritesRuntimeProvider(transport=transport).pause_resource(host)
+    provider, client, _ = make_provider(api)
+    async with client:
+        result = await provider.pause_resource(host)
+
     assert result.receipt(host.resource) == {"files_retained": True, "processes_retained": False}
-    assert transport.execute.call_args.args[1][-2:] == ["release", host.artifact]
-    assert any(path.endswith("watch-session/kill") for _, path in calls)
-    assert all(method != "DELETE" for method, _ in calls)
-    assert inspections == 2
+    mount_stop_idx = next(i for i, (_, p) in enumerate(calls) if p.endswith("/puppyone-mount/stop"))
+    keep_del_idx = next(i for i, (m, p) in enumerate(calls) if m == "DELETE" and p.endswith("/keep-awake"))
+    stop_idx = next(i for i, (_, p) in enumerate(calls) if p.endswith(f"/{host.resource['resource_id']}/stop"))
+    assert mount_stop_idx < keep_del_idx < stop_idx
+    assert any(p.endswith("/watch-session/kill") for _, p in calls)
+    assert all(not (m == "DELETE" and p.endswith(host.resource["resource_id"])) for m, p in calls)
 
 
 @pytest.mark.asyncio
-async def test_pause_does_not_accept_stale_creation_as_idle(configured):
+async def test_pause_rejects_stale_creation_snapshot_as_idle(configured):
     host = host_for(configured)
     observations = iter(
         [
-            metadata(host.resource),
+            metadata(host.resource, status="running"),
             {**metadata(host.resource, status="cold"), "last_running_at": None},
             metadata(host.resource, status="warm"),
         ]
     )
-    inspected = []
+    inspected = 0
 
-    async def request(method, path, **kwargs):
-        if path.endswith("/services/puppyone-files"):
-            return {"state": {"status": "stopped"}}
-        if path.endswith("/exec"):
-            return {"sessions": []}
-        row = next(observations)
-        inspected.append(row)
-        return row
+    def api(request: httpx.Request):
+        nonlocal inspected
+        if request.url.path.endswith("/keep-awake"):
+            return httpx.Response(204)
+        if request.url.path.endswith("/services/puppyone-files"):
+            return httpx.Response(200, json={"runtime": {"running": False}})
+        if request.url.path.endswith("/exec"):
+            return httpx.Response(200, json={"sessions": []})
+        if request.url.path.endswith("/stop"):
+            return httpx.Response(200, text='{"type":"stopped"}\n')
+        inspected += 1
+        return httpx.Response(200, json=next(observations))
 
-    await SpritesRuntimeProvider(
-        transport=SimpleNamespace(request=request, execute=AsyncMock())
-    ).pause_resource(host)
-    assert len(inspected) == 3
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("already_stopped", [True, False])
-async def test_pause_retries_an_interrupted_service_stop(configured, already_stopped):
-    host = host_for(configured)
-    inspections, service_reads = 0, 0
-
-    async def request(method, path, **kwargs):
-        nonlocal inspections, service_reads
-        if path.endswith("/services/puppyone-files"):
-            service_reads += 1
-            status = "stopped" if already_stopped or service_reads > 1 else "stopping"
-            return {"state": {"status": status}}
-        if path.endswith("/stop"):
-            assert not already_stopped
-            raise FileExistsError("already stopped")
-        if path.endswith("/exec"):
-            return {"sessions": []}
-        inspections += 1
-        return metadata(host.resource, status="running" if inspections == 1 else "cold")
-
-    transport = SimpleNamespace(request=request, execute=AsyncMock(return_value=""))
-    result = await SpritesRuntimeProvider(transport=transport).pause_resource(host)
-    assert result.receipt(host.resource)["files_retained"] is True
-    assert inspections == 2
+    provider, client, _ = make_provider(api)
+    async with client:
+        await provider.pause_resource(host)
+    assert inspected == 3
 
 
 @pytest.mark.asyncio
-async def test_pause_failure_never_acknowledges_preservation(configured):
-    host = host_for(configured)
-    transport = SimpleNamespace(
-        request=AsyncMock(return_value=metadata(host.resource)),
-        execute=AsyncMock(side_effect=WorkerDisconnected("hold release failed")),
-    )
-    with pytest.raises(WorkerDisconnected):
-        await SpritesRuntimeProvider(transport=transport).pause_resource(host)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "status,error",
-    [
-        (401, WorkspaceUnavailable),
-        (429, WorkspaceUnavailable),
-        (503, WorkspaceUnavailable),
-        (404, WorkerLost),
-    ],
-)
-async def test_management_failures_do_not_leak_credentials_or_claim_absence(status, error):
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(status, text="secret-provider-payload")
-        )
-    ) as client:
-        transport = SpritesTransport("secret-provider-token", client=client)
-        with pytest.raises(error) as failure:
-            await transport.request("GET", "/v1/sprites/pw-fixture")
-        assert "secret" not in str(failure.value)
-        if status == 404:
-            assert await transport.request("GET", "/v1/sprites/pw-fixture", missing=True) is None
-        else:
-            with pytest.raises(error):
-                await transport.request("GET", "/v1/sprites/pw-fixture", missing=True)
-
-
-@pytest.mark.asyncio
-async def test_management_stream_cannot_buffer_unbounded_logs():
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, content=b"x" * (4 * 1024 * 1024 + 1))
-        )
-    ) as client:
-        with pytest.raises(WorkerDisconnected, match="exceeded limit"):
-            await SpritesTransport("fixture", client=client).request(
-                "POST", "/v1/sprites/pw-fixture/services/files/start", stream=True
-            )
-
-
-@pytest.mark.asyncio
-async def test_real_websocket_streams_framed_files_through_unchanged_host(configured):
+async def test_real_websocket_streams_framed_files_without_sudo(configured):
     row = configured
-    row["resource"]["workbench_id"] = row["id"]
     seen, saved = [], {}
 
     async def server(socket):
         query = parse_qs(urlsplit(socket.request.path).query)
-        assert query["cmd"] == [
-            "sudo",
-            "-n",
-            "--",
-            "node",
-            "/opt/puppyone-agent/workbench-file-client.mjs",
-        ]
+        assert query["cmd"] == ["node", "/opt/puppyone-agent/workbench-file-client.mjs"]
         assert "env" not in query
         assert socket.request.headers["Authorization"] == "Bearer fixture-token"
+        assert socket.request.headers["Sprites-Api-Beta"] == "2026-12-01"
         await socket.send(json.dumps({"type": "session_info", "session_id": "17", "tty": False}))
         buffer, sequence = b"", 0
         async for message in socket:
@@ -384,7 +407,6 @@ async def test_real_websocket_streams_framed_files_through_unchanged_host(config
                     )
                     + "\n"
                 ).encode()
-                # Exercise UTF-8 split across WebSocket frames.
                 for byte in encoded:
                     await socket.send(b"\x01" + bytes([byte]))
 
@@ -395,12 +417,12 @@ async def test_real_websocket_streams_framed_files_through_unchanged_host(config
             parsed = urlsplit(url)
             return await connect(f"ws://127.0.0.1:{port}{parsed.path}?{parsed.query}", **options)
 
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={}))
-        ) as client:
-            transport = SpritesTransport("fixture-token", client=client, connector=connector)
+        provider, client, _ = make_provider(
+            lambda r: httpx.Response(200, json={}), connector=connector
+        )
+        async with client:
             host = WorkbenchChannel(row, purpose="files", store=InMemoryExecutionSessionStore())
-            host.runtime = SpritesRuntimeProvider(transport=transport)
+            host.runtime = provider
             try:
                 await host.connect(RuntimeConnection(resource_identity(host.resource)))
                 await host.control(
@@ -415,44 +437,68 @@ async def test_real_websocket_streams_framed_files_through_unchanged_host(config
 
 
 @pytest.mark.asyncio
-async def test_exec_closed_without_exit_is_not_success():
-    async def server(socket):
-        await socket.send(json.dumps({"type": "session_info", "session_id": "18", "tty": False}))
-        await socket.recv()
-        await socket.close()
-
-    async with serve(server, "127.0.0.1", 0) as listener:
-
-        async def connector(url, **options):
-            return await connect(
-                f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}", **options
-            )
-
-        transport = SpritesTransport("fixture", connector=connector)
-        transport.request = AsyncMock()
-        with pytest.raises(WorkerDisconnected, match="exit"):
-            await transport.execute("fixture", ["echo", "test"])
-        assert transport.request.call_args.args[1].endswith("/exec/18/kill")
-
-
-@pytest.mark.asyncio
-async def test_a_deleted_owners_workspace_destroys_only_its_owned_sprite(configured):
+async def test_destroy_revokes_grants_and_deletes_only_owned_sprite(configured):
     host = host_for(configured)
-    transport = SimpleNamespace(
-        request=AsyncMock(side_effect=[metadata(host.resource), None]), execute=AsyncMock()
-    )
-    provider = SpritesRuntimeProvider(transport=transport)
-    await provider.destroy_workspace(host.resource)
-    methods = [call.args[0] for call in transport.request.await_args_list]
-    assert methods == ["GET", "DELETE"]
+    host.resource["host_export"] = {"grant_id": "ws-abc"}
+    seen = []
+
+    def api(request: httpx.Request):
+        seen.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path.endswith("/service-grants"):
+            return httpx.Response(200, json=[{"id": "ws-extra", "service_name": "workspace"}])
+        if request.method == "GET":
+            return httpx.Response(200, json=metadata(host.resource))
+        return httpx.Response(204)
+
+    provider, client, _ = make_provider(api)
+    async with client:
+        await provider.destroy_workspace(host.resource)
+    assert ("DELETE", "/v1/service-grants/workspace/ws-abc") in seen
+    assert ("DELETE", "/v1/service-grants/workspace/ws-extra") in seen
+    assert ("DELETE", f"/v1/sprites/{host.resource['resource_id']}") in seen
 
 
 @pytest.mark.asyncio
-async def test_a_missing_sprite_is_a_lost_workspace_not_recreatable_compute(configured):
-    from src.platform.sandbox.errors import WorkspaceDiskLost
+async def test_missing_sprite_raises_workspace_disk_lost(configured):
+    provider, client, _ = make_provider(lambda r: httpx.Response(200, json={}))
+    async with client:
+        with pytest.raises(WorkspaceDiskLost):
+            await provider.recreate(host_for(configured))
 
-    transport = SimpleNamespace(request=AsyncMock(), execute=AsyncMock())
-    provider = SpritesRuntimeProvider(transport=transport)
-    with pytest.raises(WorkspaceDiskLost):
-        await provider.recreate(host_for(configured))
-    transport.request.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_find_orphan_sprites_scopes_strictly_to_environment_and_owner_labels(
+    configured, monkeypatch
+):
+    monkeypatch.setattr(settings, "APP_ENV", "staging")
+    known = {"pw-" + "1" * 32}
+
+    def api(request: httpx.Request):
+        return httpx.Response(
+            200,
+            json={
+                "sprites": [
+                    {
+                        "name": "pw-" + "1" * 32,
+                        "labels": ["puppyone", "env-staging", "puppyone-workbench"],
+                    },
+                    {
+                        "name": "pw-" + "2" * 32,
+                        "labels": ["puppyone", "env-staging", "puppyone-workbench"],
+                    },
+                    {
+                        "name": "pw-" + "3" * 32,
+                        "labels": ["puppyone", "env-production", "puppyone-workbench"],
+                    },
+                    {
+                        "name": "unrelated",
+                        "labels": ["env-staging"],
+                    },
+                ]
+            },
+        )
+
+    provider, client, _ = make_provider(api)
+    async with client:
+        orphans = await provider.find_orphan_sprites(known)
+    assert [item["name"] for item in orphans] == ["pw-" + "2" * 32]

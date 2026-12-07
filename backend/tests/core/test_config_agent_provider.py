@@ -1,5 +1,7 @@
 """A Fly-only Agent deployment must not enable Docker or require unused E2B."""
 
+import base64
+
 import pytest
 
 from src.config import Settings
@@ -41,12 +43,16 @@ def test_sprites_only_hosted_agent_validates_its_own_credentials():
     with pytest.raises(ValueError, match="SPRITES_TOKEN"):
         value.enforce_hosted_sandbox_safety()
     value.CLOUD_AGENT_SPRITES_TOKEN = "fixture"
-    value.CLOUD_AGENT_SPRITES_BUNDLE = "/opt/runtime/worker.tar.gz"
-    with pytest.raises(ValueError, match="SHA256"):
+    with pytest.raises(ValueError, match="CLOUD_AGENT_SPRITES_IMAGE"):
         value.enforce_hosted_sandbox_safety()
-    value.CLOUD_AGENT_SPRITES_SHA256 = "a" * 64
+    value.CLOUD_AGENT_SPRITES_IMAGE = "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "a" * 64
     assert value.enforce_hosted_sandbox_safety() is value
     assert value.E2B_API_KEY == ""
+    value.CLOUD_AGENT_SPRITES_IMAGE_AUTH = "not-valid-base64!!!"
+    with pytest.raises(ValueError, match="CLOUD_AGENT_SPRITES_IMAGE_AUTH"):
+        value.enforce_hosted_sandbox_safety()
+    value.CLOUD_AGENT_SPRITES_IMAGE_AUTH = base64.b64encode(b"fixture-user:fixture-pass").decode()
+    assert value.enforce_hosted_sandbox_safety() is value
     value.SANDBOX_REAPER_ENABLED = False
     with pytest.raises(ValueError, match="SANDBOX_REAPER_ENABLED"):
         value.enforce_hosted_sandbox_safety()

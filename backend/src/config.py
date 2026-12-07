@@ -462,10 +462,24 @@ class Settings(BaseSettings):
                 if not re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", self.CLOUD_AGENT_FLY_IMAGE):
                     raise ValueError("CLOUD_AGENT_FLY_IMAGE must be pinned by digest")
             elif self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites":
-                if not self.CLOUD_AGENT_SPRITES_TOKEN or not self.CLOUD_AGENT_SPRITES_BUNDLE:
-                    raise ValueError("Sprites requires CLOUD_AGENT_SPRITES_TOKEN and worker bundle")
-                if not re.fullmatch(r"[a-f0-9]{64}", self.CLOUD_AGENT_SPRITES_SHA256):
-                    raise ValueError("CLOUD_AGENT_SPRITES_SHA256 must pin the worker bundle")
+                if not self.CLOUD_AGENT_SPRITES_TOKEN:
+                    raise ValueError("Sprites requires CLOUD_AGENT_SPRITES_TOKEN")
+                if not re.fullmatch(r"[^\s@]+@sha256:[a-f0-9]{64}", self.CLOUD_AGENT_SPRITES_IMAGE):
+                    raise ValueError("CLOUD_AGENT_SPRITES_IMAGE must be pinned by digest")
+                if self.CLOUD_AGENT_SPRITES_IMAGE_AUTH.strip():
+                    import base64
+
+                    try:
+                        decoded = base64.b64decode(
+                            self.CLOUD_AGENT_SPRITES_IMAGE_AUTH.strip().encode("ascii"),
+                            validate=True,
+                        ).decode("utf-8")
+                    except Exception as exc:
+                        raise ValueError(
+                            "CLOUD_AGENT_SPRITES_IMAGE_AUTH must be valid base64 USER:TOKEN"
+                        ) from exc
+                    if ":" not in decoded:
+                        raise ValueError("CLOUD_AGENT_SPRITES_IMAGE_AUTH must encode USER:TOKEN")
             elif not self.E2B_API_KEY:
                 raise ValueError("E2B_API_KEY is required for hosted E2B Cloud Agent execution")
             if self.APP_ENV == "production" and self.CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES.strip():
@@ -480,11 +494,11 @@ class Settings(BaseSettings):
         if self.APP_ENV in {"staging", "production"} and self.SERVICE_ROLE in WORKSPACE_ROLES:
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
-                and self.CLOUD_AGENT_SANDBOX_PROVIDER != "fly"
+                and self.CLOUD_AGENT_SANDBOX_PROVIDER not in {"fly", "sprites"}
             ):
                 raise ValueError(
                     "CLOUD_AGENT_COLLAB_MODE='fly_host_export' requires "
-                    "CLOUD_AGENT_SANDBOX_PROVIDER='fly'"
+                    "CLOUD_AGENT_SANDBOX_PROVIDER='fly' or 'sprites'"
                 )
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "juicefs_shared"
@@ -613,7 +627,17 @@ class Settings(BaseSettings):
     # Optional JSON map of ISO country/continent -> Fly region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
     CLOUD_SCREEN_FLY_REGION_MAP: str = ""
     CLOUD_AGENT_SPRITES_TOKEN: str = ""
-    # Immutable Linux worker bundle, built by agent-worker/build_sprites_bundle.py.
+    # Fly Sprites 2 Beta API version header value.
+    CLOUD_AGENT_SPRITES_API_VERSION: str = "2026-12-01"
+    # Unified digest-pinned OCI image for all new Sprites 2 Cloud Computers (repo@sha256:...).
+    CLOUD_AGENT_SPRITES_IMAGE: str = ""
+    # Optional base64-encoded USER:TOKEN read-only registry credential for private OCI pulls.
+    CLOUD_AGENT_SPRITES_IMAGE_AUTH: str = ""
+    # Default Sprites 2 egress profile for Personal/External Agent Sprites ("open" or "standard").
+    CLOUD_AGENT_SPRITES_EGRESS_DEFAULT: Literal["open", "standard"] = "open"
+    # Per-minute token-bucket rate limit for new Sprite allocations.
+    CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE: int = Field(default=10, ge=1, le=600)
+    # Archived Sprites 1 worker bundle settings (legacy fallback only; unused by Sprites 2).
     CLOUD_AGENT_SPRITES_BUNDLE: str = ""
     CLOUD_AGENT_SPRITES_SHA256: str = ""
     CLOUD_AGENT_IMAGE: str = "puppyone-cloud-agent:workspace-v3"

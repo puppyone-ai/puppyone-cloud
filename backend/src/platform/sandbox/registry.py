@@ -40,6 +40,25 @@ def workspace_providers(default: str | None = None) -> tuple[str, ...]:
     return tuple(dict.fromkeys([selected, *existing]))
 
 
+def project_provider(host_row: dict | None = None, default: str | None = None) -> str:
+    """Resolve the compute provider for a workbench under project-host affinity.
+
+    All new Project Hosts select the deployment default (``sprites``). Non-Host
+    workbenches (Personal Agent, External Agent) inherit their Project Host's
+    persisted provider so legacy Fly Projects remain cleanly on ``fly`` with
+    zero cross-provider mounts or unintended Fly mutations.
+    """
+    if isinstance(host_row, dict):
+        host_binding = host_row.get("binding") or {}
+        host_resource = host_row.get("resource") or {}
+        bound = host_binding.get("provider") or host_resource.get("provider")
+        if bound:
+            if bound not in PROVIDERS:
+                raise ValueError(f"Unsupported Agent sandbox provider: {bound}")
+            return str(bound)
+    return default if default is not None else default_provider()
+
+
 def runtime_provider(name: str | None = None) -> RuntimeProvider:
     selected = name if name is not None else default_provider()
     if selected not in PROVIDERS:

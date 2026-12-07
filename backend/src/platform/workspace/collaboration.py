@@ -276,9 +276,31 @@ class FlyHostExportTopology(_BaseTopology):
                 {"code": "agent_collaboration_host_missing", "mode": self.mode},
             )
         resource = storage_row.get("resource") or {}
-        host_app = resource.get("app") or settings.CLOUD_AGENT_FLY_APP
+        binding = storage_row.get("binding") or {}
+        host_provider = binding.get("provider") or resource.get("provider") or "fly"
         host_machine = resource.get("resource_id") or ""
         protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
+        if host_provider == "sprites":
+            target = f"workspace--{host_machine}.sprite.internal" if host_machine else ""
+            return WorkspaceMountSpec(
+                mode="fly_host_export",
+                target_path="/workspace/repo",
+                protocol=protocol,
+                env={
+                    "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol,
+                    "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
+                    "PUPPYONE_HOST_EXPORT_TARGET": target,
+                },
+                metadata={
+                    "host_workbench_id": storage_row["id"],
+                    "host_generation": storage_row.get("generation"),
+                    "host_machine_id": host_machine,
+                    "host_cluster": resource.get("cluster"),
+                    "transport": "sprites_internal",
+                    "port": 2222,
+                },
+            )
+        host_app = resource.get("app") or settings.CLOUD_AGENT_FLY_APP
         target = f"{host_machine}.vm.{host_app}.internal" if host_machine and host_app else ""
         return WorkspaceMountSpec(
             mode="fly_host_export",
@@ -293,6 +315,7 @@ class FlyHostExportTopology(_BaseTopology):
                 "host_generation": storage_row.get("generation"),
                 "host_machine_id": host_machine,
                 "host_app": host_app,
+                "transport": "fly_6pn",
             },
         )
 

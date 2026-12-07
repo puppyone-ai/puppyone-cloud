@@ -58,6 +58,7 @@ from .registry import (
     PROVIDERS,
     close_provider_transports,
     default_provider,
+    project_provider,
     runtime_provider,
     workspace_providers,
 )
@@ -97,6 +98,7 @@ __all__ = [
     "enabled_features",
     "profile_artifact",
     "profile_provider",
+    "project_provider",
     "reclamation_passes",
     "require_binding",
     "resolve_features",

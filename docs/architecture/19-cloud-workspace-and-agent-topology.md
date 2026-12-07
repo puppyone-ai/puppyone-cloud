@@ -238,3 +238,140 @@ To implement this cleanly on `qubits` following existing repository conventions 
 
 1. **Shared Read-Only CLI Runtime Layer**: Mount centrally updated `/opt/puppyone/runtimes` into Agent VMs to eliminate base-image churn for weekly CLI updates.
 2. **Tier 3 `juicefs_shared` Activation**: Implement `JuiceFsSharedTopology` in `collaboration.py` and `fly-mount.mjs` so Project storage no longer depends on the Project Host VM staying awake as an NFS server, unlocking optional single-login global Personal Agent VMs across Projects.
+
+---
+
+## 6. Fly Sprites 2 Cloud Computer Architecture (All New Projects)
+
+To eliminate Fly Machines' hard per-organization total Machine count limit (`workbench_provider_capacity` / `422 machine limit`, where even stopped Machines count toward the quota), **all newly created Projects** run on **Fly Sprites 2** (`https://api.sprites.dev`, `Sprites-Api-Beta: 2026-12-01`), while **all previously created Fly Machine Projects remain frozen and untouched** on `fly` (`CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly`).
+
+### 6.1 Key Architectural Decisions (Best-Practice Fusion)
+
+1. **Zero Database Schema Migration & Zero Client Breaking Changes**:
+   - Preserve `cloud_workbenches.collaboration_mode = 'fly_host_export'` as the canonical Tier 2 host-export collaboration mode (avoiding breaking Postgres `CHECK` constraints and `SECURITY DEFINER` RPCs).
+   - Dispatch the underlying private transport dynamically by the Project Host's bound provider: `fly` uses Fly 6pn IPv6 (`fdaa::/16`), while `sprites` uses Sprites 2 Per-Project Cluster internal TCP (`workspace--<host>.sprite.internal:2222`).
+   - Rust GPUI Desktop, Web client, and all public `/workbench/*` OpenAPI endpoints remain unchanged.
+2. **Provider Follows the Project Host (Legacy Fly Coexistence)**:
+   - New Project Hosts bind to `CLOUD_AGENT_SANDBOX_PROVIDER` (`sprites`).
+   - Non-Host workbenches (`personal_agent`, `external_agent` with `host_workbench_id`) **inherit their Project Host's provider** (`resolve_workbench_provider()`). Legacy Fly Projects continue working on `fly` untouched — zero cross-provider mount attempts and zero deletion/modification of existing Fly Machines.
+3. **Single Unified Private OCI Image (`USER root`, Lazy Screen)**:
+   - One digest-pinned OCI image (`CLOUD_AGENT_SPRITES_IMAGE`) serves every new Sprite (Node 22 + `agent-worker` + TigerVNC + XFCE4 + Chromium CDP + `puppyone-stream` + `cua-driver 0.73.1` pure CLI + `nfs-ganesha` + `openssh-server` + `sshfs` + `fuse3`).
+   - Sprites 2 pulls the image once per organization (and optionally supports `image -> template -> checkpoint -> fork`).
+   - `screen/supervisor.mjs` lazy-starts GUI processes on demand (0 MB GUI RAM on Project Host Sprites and idle Personal Agent Sprites).
+   - Because the custom OCI image defaults to `USER root` without `sudo`, Sprites 2 exec commands invoke binaries directly without `sudo -n --`.
+4. **Per-Project Cluster + Per-Agent Exact `ServiceGrant` (Dual-Layer Isolation & Revocation)**:
+   - Each new Project gets a dedicated Sprites 2 `cluster_id = p-<project_hex>`.
+   - Project Host Sprite registers internal TCP service `workspace` on port `2222` (no public URL).
+   - Each Personal/External Agent Sprite receives an **exact `source_ref` `ServiceGrant`** (`source_ref=<agent_name>` -> `target_ref=<host_name>/workspace`) plus a per-Agent Ed25519 key pinned on Host `sshd` (`permitopen="127.0.0.1:2049"` or `internal-sftp`) and Host key pinning (`StrictHostKeyChecking=yes`).
+   - Removing a Project member or deleting an Agent revokes **both** the Sprites 2 `ServiceGrant` (host fabric cut) and the Host VM SSH key + live tunnel.
+5. **Full Three-Stream Binary Multiplexing (`screen`, `screen_signal`, `agent_exec`)**:
+   - `SpritesRuntimeProvider.capabilities.streams = frozenset({"screen", "screen_signal", "agent_exec"})`.
+   - `ByteExecChannel` streams raw un-decoded bytes over Sprites 2 non-TTY WebSocket `/exec` frames (`0x00` stdin, `0x04` EOF, `0x01` stdout, `0x02` stderr, `0x03` exit) and **always invokes `POST /exec/{session_id}/kill` on close** so detached exec sessions never leak the 32-session per-Sprite cap.
+6. **Network Policy Cold-Restart Avoidance & Pause Anti-Wake Discipline**:
+   - Sprites are created with `start: false`, receive their `NetworkPolicy` before the first start (`host` = `deny *`; `personal_agent` = `open` or `standard` policy profile), register managed services, and then `POST /start`.
+   - Inside the VM, `sprites-init.mjs` enforces `nftables` UID 1000 egress rules sealing `*.sprite.internal`, private/link-local CIDRs, and loopback export ports (`127.0.0.1:{2049,2222,2223}`), plus bind-masking `/.sprite/api.sock` when present.
+   - During `pause_resource`, Agent Sprites stop `puppyone-mount` first (cleanly severing the TCP tunnel to Host so Host is never kept awake), delete `keep-awake`, kill remaining exec sessions, and `POST /stop` until `warm`/`cold`/`suspended` is confirmed.
+
+### 6.2 Final Unified System Architecture Diagram
+
+```text
++=====================================================================================================+
+| Clients (Zero Breaking Changes — OpenAPI & Protocols 100% Preserved)                                |
+|  [PuppyOne Desktop (Rust GPUI)]   [Web Client]   [External SSH / CLI Agents]                        |
++=======================================+======================================+======================+
+                                        | HTTPS / WSS                          | WebRTC H.264 Media
+                                        v                                      | (UDP/TLS via TURN)
++========================================================================+     |
+| Control Plane (Railway: puppyone-cloud Backend + Sandbox Worker)       |     |
+|                                                                        |     |
+|  [Workspace API / Access SSH Gateway / Screen Session / Pi Dispatcher] |     |
+|                                  |                                     |     |
+|  [Lifecycle & Collaboration]     v                                     |     |
+|   * Zero DB Migration: reuses collaboration_mode='fly_host_export'     |     |
+|   * Dispatches 6pn (fly) vs internal TCP (sprites) by Host provider    |     |
+|                                  |                                     |     |
+|  [Provider Router (registry.py) — Provider Follows Project Host]       |     |
+|   * New Project Host  ──────────► sprites (Fly Sprites 2)              |     |
+|   * Personal / Ext Agent ───────► inherits Project Host's provider     |     |
+|   * Legacy Fly Projects ────────► fly (frozen, untouched, never deleted)     |
++================+=====================================+=================+     |
+                 | (Legacy Fly Projects)               | (All New Projects)    |
+                 v                                     v                       |
++---------------------------------+   +----------------------------------------+
+| Legacy Fly Machines (Frozen)    |   | Single Unified Private OCI Image       |
+|  - provider='fly' rows intact   |   |  GHCR: puppyone-sandbox@sha256:...     |
+|  - 6pn + fly_host_export active |   |   (Node22 + worker + Xvnc/XFCE/Chromium|
+|  - No new Projects allocated    |   |    + puppyone-stream + cua-driver CLI  |
++---------------------------------+   |    + nfs-ganesha/sshfs/fuse3; USER root)|
+                                      +--------------------+-------------------+
+                                                           |
+                                                           v
++=====================================================================================================+
+| Fly Sprites 2 (api.sprites.dev, Sprites-Api-Beta: 2026-12-01)                                       |
+|                                                                                                     |
+|  +-----------------------------------------------------------------------------------------------+  |
+|  | Per-Project Cluster: cluster_id = p-<project_hex>                                             |  |
+|  |                                                                                               |  |
+|  |  +------------------------------------+   Sprites 2 Internal TCP      +--------------------+  |  |
+|  |  | Project Host Sprite (1 / Project)  |   Per-Agent Exact Grant       | Personal Agent     |  |  |
+|  |  |  profile='base', is_default=true   | <===========================> | Sprite (1 / Member)|  |  |
+|  |  |  Guest: 1 vCPU / 1 GB RAM / 100 GB |  1) Platform: ServiceGrant    |  profile=          |  |  |
+|  |  |  FlyFS: /workspace/repo (SoT)      |     source_ref=<agent_name>   |   'personal_agent' |  |  |
+|  |  |  Services:                         |     target_ref=<host>/workspace  Guest: 2C / 4 GB  |  |  |
+|  |  |   - puppyone-init                  |     workspace--<host>         |  Mount:            |  |  |
+|  |  |   - puppyone-files                 |     .sprite.internal:2222     |   /workspace/repo  |  |  |
+|  |  |   - workspace (TCP :2222 internal) |  2) VM: Per-Agent Ed25519 +   |   (puppyone-mount) |  |  |
+|  |  |     sshd -> 127.0.0.1:2049 ganesha |     Host Key Pinning          |  FlyFS: /home/node |  |  |
+|  |  |  Constraints:                      |  3) Protocol: NFSv4.1 / SSHFS |  Harnesses:        |  |  |
+|  |  |   - NO desktop, NO Agent harnesses |                               |   Cloud Pi + BYO   |  |  |
+|  |  |   - NetworkPolicy: deny *          |                               |   CLIs (execd)     |  |  |
+|  |  |   - NO public URL                  |                               |  Lazy Screen:      |  |  |
+|  |  +-----------------+------------------+                               |   Xvnc+XFCE+CDP    |  |  |
+|  |                    ^                  <========= Same Mount ========= |   +puppyone-stream |==+==+
+|  |                    |                  +----------------------------+  |   +cua-driver CLI  |  |
+|  |                    |                  | External Agent Sprite      |  |  Egress:           |  |
+|  |                    |                  | (2C / 2G, /workspace/repo) |  |   Policy + nft     |  |
+|  |                    |                  +-------------+--------------+  |   sealing internal |  |
+|  |                    +----------------+---------------+                 +--------------------+  |  |
+|  |                                     |                                                         |  |
+|  |       Control Plane WSS /exec (TextChannel: control/files;                                    |  |
+|  |        ByteChannel: screen / screen_signal / agent_exec; kill on close)                       |  |
+|  +-----------------------------------------------------------------------------------------------+  |
++=====================================================================================================+
+```
+
+### 6.3 Codebase Hierarchy & Strict Unidirectional Dependency Layers
+
+```text
+Level 0 · API & Gateway (routers / SSH gateway / screen / pi_worker / personal_agent_exec)
+            │  Business services only; zero provider SDK knowledge
+            ▼
+Level 1 · Workspace Orchestration (workspace/service.py, lifecycle.py, collaboration.py, workbench_host.py)
+            │  Depends only on RuntimeProvider contract + registry.py + catalog.py
+            ▼
+Level 2 · Sandbox Contract & Routing (sandbox/port.py, registry.py, catalog.py, reaper.py)
+            │  Routes by Project Host provider
+            ├───────────────────────────────────────────┐
+            ▼                                           ▼
+Level 3 · Provider Orchestration                        [providers/fly/ (Frozen)]
+          providers/sprites/provider.py
+            │  Composes single-responsibility domain modules (acyclic)
+            ▼
+Level 4 · Sprites Domain Submodules
+          naming.py │ images.py │ services.py │ grants.py │ policy.py │ keepalive.py │ streams.py │ capacity.py
+            │  All external I/O goes through api/
+            ▼
+Level 5 · Sprites API Transport & Version Isolation
+          providers/sprites/api/v2.py ──► api/client.py (REST+NDJSON) & api/exec.py (Text+Byte WS)
+          providers/sprites/api/v1.py (Archived Sprites 1 fallback)
+            │
+            ▼
+External · Fly Sprites 2 API (https://api.sprites.dev, wss://api.sprites.dev)
+```
+
+Key file map:
+- **Sandbox (`backend/src/platform/sandbox/`)**: `port.py`, `registry.py`, `catalog.py`, `reaper.py`, `providers/sprites/{provider,naming,images,services,grants,policy,keepalive,streams,capacity}.py`, `providers/sprites/api/{client,exec,v2,v1}.py`, `providers/fly/` (frozen).
+- **Workspace & Access (`backend/src/platform/workspace/`, `access/`)**: `collaboration.py`, `lifecycle.py`, `service.py`, `execution/workbench_host.py`, `access/adapters/ssh/hosted.py`, `config.py`.
+- **In-Sandbox Runtime (`backend/agent-worker/`)**: unified `Dockerfile`, `sprites-init.mjs`, `sprites-mount.mjs`, `workbench-host-export.mjs`, `screen/supervisor.mjs` (lazy Screen), `fly-*.mjs` (frozen).
+- **Release & Verification**: `backend/scripts/sprites_image_release.py`, `.github/workflows/_environment-release.yml`, `backend/tests/platform/sandbox/unit/test_sprites_*.py`, `backend/tests/agent/workbench_acceptance/{probe_sprites2_p0,accept_sprites}.py`.
+- **Phase 2 (Post-Cutover Hardening)**: in-place code hot-upgrade (`runtime_release.py` / `runtime-release.mjs`), scheduled checkpoints (`checkpoints.py`), and optional desktop wake-copy polish.

@@ -1,157 +1,92 @@
-# Sprites runtime provider
+# Fly Sprites 2 Runtime Provider
 
-`sprites` implements the existing `RuntimeProvider` boundary. Agent tasks,
-shells, live file reads/writes and file events use the same worker and native
-workspace directory as the other providers. No published Git/S3 copy substitutes
-for live files. The database schema and public file APIs are unchanged.
+`sprites` implements `RuntimeProvider` (`backend/src/platform/sandbox/port.py`) for
+**Fly Sprites 2** (`https://api.sprites.dev`, `Sprites-Api-Beta: 2026-12-01`).
+All newly created Cloud Computers (Project Host, Personal Agent, and External Agent
+VMs) run on Sprites 2, while legacy Fly Machine Projects remain frozen and operable
+through `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly` without moving or deleting any
+Fly resources.
 
-Sprites is the source and example-environment default for new workspaces.
-Hosted acceptance is required before enabling it in a deployment.
+## Architecture Summary
 
-## Build and configure
+- **Single unified OCI image**: `backend/agent-worker/Dockerfile` builds one
+  digest-pinned `linux/amd64` image (`CLOUD_AGENT_SPRITES_IMAGE`) containing Node 22,
+  `agent-worker`, TigerVNC, XFCE4, Chromium CDP (`127.0.0.1:9222`),
+  `puppyone-stream` (WebRTC H.264), `cua-driver` pure CLI, `nfs-ganesha`,
+  `openssh-server`, `sshfs`, and `fuse3`.
+- **Per-Project Cluster**: Each Project receives a dedicated Sprites 2 `cluster_id`
+  (`p-<hex>`). Project Host runs headless (`1 vCPU / 1 GB RAM`, `deny *` egress, no
+  desktop, no Agent harnesses) and exports `/workspace/repo` over internal TCP
+  service `workspace` (`port 2222`).
+- **Per-Agent Exact `ServiceGrant` + Ed25519 Pinning**: Each Personal Agent (`2 vCPU / 4 GB RAM`)
+  and External Agent (`2 vCPU / 2 GB RAM`) gets an exact `source_ref` grant targeting
+  `<host>/workspace`, connects via `workspace--<host>.sprite.internal:2222`, and
+  mounts `/workspace/repo` using Kernel NFSv4.1 over SSH tunnel (or `sshfs` fallback).
+  Member offboarding revokes both the platform `ServiceGrant` and the Host SSH key.
+- **Full Three-Stream Binary Exec**: `open_stream` supports `screen`,
+  `screen_signal`, and `agent_exec` (`execd`) over un-decoded binary WebSocket `/exec`
+  frames (`ByteExecChannel`), explicitly calling `POST /exec/{session_id}/kill` on
+  close to prevent leaking the 32-session per-Sprite limit.
+- **Cold-Restart-Safe Egress & Pause**: New Sprites are created with `start: false`,
+  configured with `NetworkPolicy` prior to first start, and supervised via native
+  `POST/DELETE /keep-awake` and `POST /stop`. On pause, Agent Sprites stop
+  `puppyone-mount` before releasing `keep-awake` so the Host Sprite can idle cleanly.
 
-From `backend/`, build the worker and export its Node binary, worker code and
-installed dependencies as a digest-pinned bundle:
+## Configuration
+
+| Variable | Description |
+|---|---|
+| `CLOUD_AGENT_SANDBOX_PROVIDER` | `sprites` for all new Projects |
+| `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` | `fly` to keep legacy Fly Projects running untouched |
+| `CLOUD_AGENT_SPRITES_TOKEN` | Fly Sprites 2 organization token (backend only; never enters Sprites) |
+| `CLOUD_AGENT_SPRITES_API_VERSION` | Beta header value (default `2026-12-01`) |
+| `CLOUD_AGENT_SPRITES_IMAGE` | Digest-pinned unified OCI image (`ghcr.io/...@sha256:...`) |
+| `CLOUD_AGENT_SPRITES_IMAGE_AUTH` | Optional base64 `USER:TOKEN` read-only registry credential (backend only) |
+| `CLOUD_AGENT_SPRITES_EGRESS_DEFAULT` | Default Agent network policy profile (`open` or `standard`) |
+| `CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE` | Token-bucket create rate limit (default `10`) |
+
+Legacy Sprites 1 bundle settings (`CLOUD_AGENT_SPRITES_BUNDLE`,
+`CLOUD_AGENT_SPRITES_SHA256`) remain accepted only by the archived `api/v1.py`
+fallback when explicitly configured.
+
+## Image Release
 
 ```sh
-docker build --platform linux/amd64 -t puppyone-sprites:local agent-worker
-uv run python agent-worker/build_sprites_bundle.py \
-  --image puppyone-sprites:local --output /absolute/path/sprites-worker.tar.gz
+docker build --platform linux/amd64 -t puppyone-sandbox:local backend/agent-worker
+python3 backend/scripts/sprites_image_release.py \
+  --image puppyone-sandbox:local \
+  --registry-repo ghcr.io/puppyone-ai/puppyone-sandbox
 ```
-
-The export prints `bundle` and `sha256`. Install that bundle in the API and sandbox
-worker deployments and configure both with:
-
-```dotenv
-CLOUD_AGENT_SANDBOX_PROVIDER=sprites
-CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly
-CLOUD_AGENT_SPRITES_TOKEN=<Sprites organization token>
-CLOUD_AGENT_SPRITES_BUNDLE=/absolute/path/sprites-worker.tar.gz
-CLOUD_AGENT_SPRITES_SHA256=<64 hex characters printed by the build>
-SANDBOX_REAPER_ENABLED=true
-SANDBOX_REAPER_INTERVAL_S=120
-```
-
-Credentials stay in the backend. Sprites does not use `CLOUD_AGENT_FLY_*`, Fly
-Machines, Fly Volumes, or an E2B API key for this workspace path. The separate
-legacy `SANDBOX_TYPE` setting is unchanged. Existing Fly workspace bindings remain
-pinned and are served through `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` (default
-`fly`). Keep their original `CLOUD_AGENT_FLY_*` credentials and transport available.
-API admission, Agent capability checks, pending-open dispatch and maintenance
-honor that retained-provider list. New workspaces always use the default; an error
-never falls back to Fly. Add `e2b` to the comma-separated retained-provider list
-only if existing E2B workspaces must also be served. Remove a retained provider
-only after its bindings are retired or migrated. No files are moved automatically.
-Local Docker development must explicitly set `CLOUD_AGENT_SANDBOX_PROVIDER=docker`.
-For a rolling deployment, update the sandbox and Agent workers with this provider,
-bundle and credentials before switching the API's default; older workers cannot
-execute Sprites bindings.
-
-Fresh allocation uploads and verifies the bundle before admitting tasks. A root
-bootstrap installs missing system tools, then seals task egress with the existing
-UID firewall and a Sprites network policy. Runtime code and Node are pinned by the
-bundle; the provider base OS and apt system packages are not part of that digest.
-The bundle is limited to 256 MiB. The first boot must support root `sudo`, nftables,
-bind mounts and the Sprites management socket; failures leave admission closed.
-The management directory must be root-owned and not user-writable. The platform
-socket is mounted read-only: startup preserves it at a root-only bind alias under
-`/run/puppyone-sprites`, then masks the original path with an inaccessible file.
-Lifecycle calls use the private alias; ordinary tasks can access neither path.
-Startup restores these mounts after cold boot before admitting any task.
-Subsequent wakes reuse the installed artifact and files, without package downloads.
-
-Worker source fixes require a newly built, digest-pinned bundle. Merging backend
-code does not update the worker already installed in a Sprite. Existing
-workspaces retain their recorded artifact; changing the default bundle selects
-new allocations and is not an in-place upgrade. Do not replace their runtime or
-delete/recreate them to pick up a fix: an upgrade must first preserve live files
-and native Git history, quiesce tasks, and coordinate the persisted binding.
-
-## Lifecycle and preservation
-
-- One deterministic Sprite name per workspace generation; labels and the immutable
-  Sprite ID fence attachment, deletion and retries after an interrupted allocation.
-- `/workspace` and root-owned lifecycle state use durable directories in the
-  Sprite filesystem. Cold wakes restart the file service. Files are retained;
-  running processes and memory are **not** promised to survive a pause.
-- The existing lifecycle owner renews a five-minute Sprites task hold. There is
-  no independent heartbeat that keeps an abandoned workspace alive indefinitely.
-  The sandbox worker's workspace maintenance runs every 30 seconds; the separate
-  `SANDBOX_REAPER_INTERVAL_S` setting controls legacy cleanup, not this hold.
-- Pause releases the hold, stops the managed file service, terminates remaining
-  exec bridges, and waits up to two minutes for platform status `warm` or `cold`.
-  Real metadata reads can briefly return an older cold/warm observation. Active
-  attachment retries metadata without waking compute; pause always performs the
-  release/stop protocol and rejects a stale creation snapshot as its idle ACK.
-  An error or timeout does not report a successful pause. Resume explicitly wakes
-  the Sprite and verifies the file service before admitting requests.
-- Existing idle policy is unchanged. Saving a file does not immediately suspend
-  the workspace. An open file watcher may keep an exec connection active until
-  lifecycle pause closes it. This adapter does not establish a pricing or scale
-  guarantee; account quotas and billing must be verified with Sprites.
-- Legacy Agent snapshot recovery is unsupported, as with the Fly volume provider.
 
 ## Verification
 
-Local contract tests use an HTTP peer and a real localhost WebSocket server:
+Unit and contract tests (no hosted compute created):
 
 ```sh
-uv run pytest -q tests/agent/runtime/test_sprites_provider.py \
-  tests/agent/runtime/test_provider_extension.py \
-  tests/agent/runtime/test_runtime_providers.py \
-  tests/agent/runtime/test_workspace_provider_cutover.py tests/core/test_config_agent_provider.py
+cd backend && uv run pytest -q \
+  tests/platform/sandbox/unit/ \
+  tests/agent/runtime/test_sprites_provider.py \
+  tests/agent/runtime/test_workspace_provider_cutover.py \
+  tests/core/test_config_agent_provider.py
+node --test agent-worker/workbench-host-export.test.mjs \
+  agent-worker/sprites-mount.test.mjs \
+  agent-worker/sprites-init.test.mjs
 ```
 
-The built bundle also has a network-isolated Linux-container check. It exercises
-the actual installer, native file service, UID permissions, hold protocol and file
-preservation after service restart/remount. It emulates the management socket;
-it does not substitute for hosted warm/cold or HTTP API acceptance. Its receipt is
-`tests/agent/workbench_acceptance/sprites-local-receipt.json`.
-
-```sh
-docker run --rm --platform linux/amd64 --network none \
-  --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
-  --mount type=bind,source=/absolute/path/sprites-worker.tar.gz,target=/test/worker.tar.gz,readonly \
-  --mount type=bind,source="$PWD/tests/agent/workbench_acceptance/sprites_local.py",target=/test/accept.py,readonly \
-  --mount type=bind,source="$PWD/src/platform/sandbox/providers/sprites/bootstrap.py",target=/test/bootstrap.py,readonly \
-  --entrypoint python3 puppyone-sprites:local \
-  /test/accept.py /test/worker.tar.gz /test/bootstrap.py
-```
-
-Hosted acceptance is explicit and **creates billable Sprites**, then deletes only
-the test Project's owned resources. With the configuration above and the existing
-local Docker/Postgres acceptance prerequisites:
+Hosted Phase 0 live capability probe (creates temporary Sprites in a staging org and
+cleans them up):
 
 ```sh
 CLOUD_AGENT_TEST_SPRITES=1 \
-CLOUD_AGENT_TEST_SPRITES_COLD=restore \
-CLOUD_AGENT_SPRITES_TEST_RECEIPT=/tmp/sprites-acceptance.json \
-uv run pytest -q -s tests/agent/workbench_acceptance/accept_sprites.py
+CLOUD_AGENT_SPRITES_TOKEN=... \
+CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/puppyone-ai/puppyone-sandbox@sha256:... \
+uv run pytest -q -s tests/agent/workbench_acceptance/probe_sprites2_p0.py
 ```
 
-This reuses the Fly/E2B product scenario: authenticated Agent execution, concurrent
-editor read/write, file watch, task egress isolation, Git publication, workspace
-reuse, pause, and reopen with the same files. Model responses are scripted;
-provider, worker, file APIs and persistence are real. It is not billing or load
-acceptance. Initial hosted checks exposed read-only socket and stale metadata
-compatibility issues, both covered by the implementation and regression checks.
-The committed `sprites-hosted-warm-receipt.json` and
-`sprites-hosted-restore-receipt.json` passed against clean source `3f1dd2b8` and
-the bundle digest in `sprites-local-receipt.json`. Both verified cleanup. This
-establishes functional acceptance, not billing or load acceptance.
+Full hosted acceptance:
 
-`restore` runs two owned
-fixtures: ordinary warm pause/reopen, and an official checkpoint restore of the
-already-paused fixture before product reopen. The latter verifies that an
-unrelated process was lost and the saved live files remain usable after runtime
-reconstruction. This is a deterministic recovery test, not evidence of the
-platform's natural cold-eviction timing; checkpoints are not used by the runtime
-provider's normal pause/resume path. Receipts get `-warm` and `-restore` suffixes.
-`CLOUD_AGENT_TEST_SPRITES_COLD=1` separately opts into waiting up to 30 minutes for
-natural cold eviction and checking a changed kernel boot ID. The platform does
-not promise a bounded warm-to-cold interval. Omitting the setting exercises
-ordinary pause/reopen only.
-
-API references: [WebSocket exec](https://docs.fly.io/sprites/api/websockets/execute-command),
-[task holds](https://docs.fly.io/sprites/keeping-sprites-running),
-[services](https://docs.fly.io/sprites/api/services/create-service).
+```sh
+CLOUD_AGENT_TEST_SPRITES=1 \
+CLOUD_AGENT_SPRITES_TEST_RECEIPT=/tmp/sprites2-acceptance.json \
+uv run pytest -q -s tests/agent/workbench_acceptance/accept_sprites.py
+```
