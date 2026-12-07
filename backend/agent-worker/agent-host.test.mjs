@@ -6,11 +6,15 @@ import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AGENT_CATALOG,
+  AUTH_PROBE_TIMEOUT_MS,
+  AUTH_STATES,
   buildCliRunArgs,
   completeAgentAuth,
   discoverAgents,
   extractAuthChallenge,
   inspectAgent,
+  inspectAuthDetails,
   installAgent,
   logoutAgent,
   pollAgentAuth,
@@ -65,11 +69,29 @@ test('discoverAgents & inspectAgent report installed binaries, local override pr
     await mkdir(path.join(tmp, '.claude'), { recursive: true });
 
     const fakeClaude = path.join(localBin, 'claude');
-    await writeFile(fakeClaude, '#!/bin/sh\necho "2.1.0 (Claude Code)"\n');
+    await writeFile(
+      fakeClaude,
+      `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{"loggedIn":true,"email":"alice@example.com","subscriptionType":"pro","authMethod":"claudeai"}'
+  exit 0
+fi
+echo "2.1.0 (Claude Code)"
+`,
+    );
     await chmod(fakeClaude, 0o755);
 
     const fakeCodex = path.join(localBin, 'codex');
-    await writeFile(fakeCodex, '#!/bin/sh\necho "codex-cli 0.99.0"\n');
+    await writeFile(
+      fakeCodex,
+      `#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "status" ]; then
+  echo "Not logged in"
+  exit 1
+fi
+echo "codex-cli 0.99.0"
+`,
+    );
     await chmod(fakeCodex, 0o755);
 
     await writeFile(path.join(tmp, '.claude', '.credentials.json'), JSON.stringify({ accessToken: 'fixture-local-oauth-placeholder' }));
@@ -96,6 +118,10 @@ test('discoverAgents & inspectAgent report installed binaries, local override pr
 const readline = require('node:readline');
 if (process.argv[2] === '--version') {
   console.log('2.1.0 (Claude Code)');
+  process.exit(0);
+}
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true, email: 'alice@example.com', subscriptionType: 'pro' }));
   process.exit(0);
 }
 const rl = readline.createInterface({ input: process.stdin });
@@ -138,6 +164,10 @@ rl.on('line', (line) => {
 const readline = require('node:readline');
 if (process.argv[2] === '--version') {
   console.log('codex-cli 0.100.0');
+  process.exit(0);
+}
+if (process.argv[2] === 'login' && process.argv[3] === 'status') {
+  console.log('Logged in using ChatGPT');
   process.exit(0);
 }
 const rl = readline.createInterface({ input: process.stdin });
@@ -194,6 +224,13 @@ test('startAgentAuth + completeAgentAuth relays loopback OAuth callback locally 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  const credPath = path.join(process.env.HOME, '.claude', '.credentials.json');
+  const loggedIn = fs.existsSync(credPath);
+  console.log(JSON.stringify({ loggedIn }));
+  process.exit(loggedIn ? 0 : 1);
+}
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -292,7 +329,7 @@ test('installAgent installs only the requested CLI into ~/.local, clears npm cac
         const prefix = args[args.indexOf('--prefix') + 1];
         const binPath = path.join(prefix, 'bin', 'opencode');
         await mkdir(path.dirname(binPath), { recursive: true });
-        await writeFile(binPath, '#!/bin/sh\necho "opencode 1.19.6"\n');
+        await writeFile(binPath, '#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "list" ]; then echo "0 credentials"; exit 0; fi\necho "opencode 1.19.6"\n');
         await chmod(binPath, 0o755);
         const mods = path.join(prefix, 'lib', 'node_modules', 'opencode-ai', 'node_modules');
         await mkdir(path.join(mods, 'opencode-linux-x64'), { recursive: true });
@@ -300,6 +337,9 @@ test('installAgent installs only the requested CLI into ~/.local, clears npm cac
         await mkdir(env.npm_config_cache, { recursive: true });
         await writeFile(path.join(env.npm_config_cache, 'tarball.tgz'), 'cached');
         return { stdout: 'added 3 packages', stderr: '' };
+      }
+      if (args[0] === 'auth' && args[1] === 'list') {
+        return { stdout: '0 credentials\n', stderr: '' };
       }
       return { stdout: 'opencode 1.19.6\n', stderr: '' };
     };
@@ -346,6 +386,15 @@ test('startAgentAuth persists detached loopback session so completeAgentAuth suc
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv[2] === 'login' && process.argv[3] === 'status') {
+  const authPath = path.join(process.env.HOME, '.codex', 'auth.json');
+  if (fs.existsSync(authPath)) {
+    console.log('Logged in using ChatGPT');
+    process.exit(0);
+  }
+  console.log('Not logged in');
+  process.exit(1);
+}
 const server = http.createServer((req, res) => {
   const credDir = path.join(process.env.HOME, '.codex');
   fs.mkdirSync(credDir, { recursive: true });
@@ -415,6 +464,15 @@ test('startAgentAuth supersedes an existing pending auth session for the same ag
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv[2] === 'login' && process.argv[3] === 'status') {
+  const authPath = path.join(process.env.HOME, '.codex', 'auth.json');
+  if (fs.existsSync(authPath)) {
+    console.log('Logged in using ChatGPT');
+    process.exit(0);
+  }
+  console.log('Not logged in');
+  process.exit(1);
+}
 const server = http.createServer((req, res) => {
   const credDir = path.join(process.env.HOME, '.codex');
   fs.mkdirSync(credDir, { recursive: true });
@@ -731,6 +789,313 @@ setTimeout(() => {
     assert.equal(outcome.status, 'failed');
     assert.match(outcome.error, /Device code authorization is disabled/);
     assert.ok(!outcome.error.includes('tok_should_be_redacted'));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('auth catalog omits all config files from credentialPaths and uses 10s probe timeout', () => {
+  assert.equal(AUTH_PROBE_TIMEOUT_MS, 10_000);
+  assert.deepEqual(AUTH_STATES, ['not_installed', 'needs_auth', 'logged_in', 'expired', 'unknown']);
+  assert.ok(!AGENT_CATALOG.claude.credentialPaths.includes('.claude.json'));
+  assert.ok(!AGENT_CATALOG.opencode.credentialPaths.includes('.config/opencode/opencode.json'));
+  assert.ok(!AGENT_CATALOG.pi.credentialPaths.includes('.pi/settings.json'));
+});
+
+test('T1: claude status probe timeout with ~/.claude.json present returns unknown, not logged_in', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t1-claude-timeout-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await writeFile(path.join(tmp, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true }));
+
+    const slowClaude = path.join(localBin, 'claude');
+    await writeFile(
+      slowClaude,
+      `#!${process.execPath}
+if (process.argv[2] === '--version') { console.log('2.1.337 (Claude Code)'); process.exit(0); }
+setTimeout(() => {}, 30000);
+`,
+    );
+    await chmod(slowClaude, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const details = await inspectAuthDetails(AGENT_CATALOG.claude, tmp, true, {
+      binaryPath: slowClaude,
+      env,
+      probeTimeoutMs: 120,
+    });
+    assert.equal(details.authState, 'unknown');
+    assert.equal(details.account, null);
+
+    const { agents } = await discoverAgents({ env, probeTimeoutMs: 120 });
+    assert.equal(agents.find((a) => a.id === 'claude').auth_state, 'unknown');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T2: claude auth status loggedIn=false with credential file present returns expired (and needs_auth when absent)', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t2-claude-expired-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const fakeClaude = path.join(localBin, 'claude');
+    await writeFile(
+      fakeClaude,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
+echo '{"loggedIn":false,"authMethod":"none"}'
+exit 1
+`,
+    );
+    await chmod(fakeClaude, 0o755);
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+
+    // Only ~/.claude.json (config file) -> needs_auth, NOT expired and NOT logged_in.
+    await writeFile(path.join(tmp, '.claude.json'), JSON.stringify({ theme: 'dark' }));
+    const configOnly = await inspectAuthDetails(AGENT_CATALOG.claude, tmp, true, {
+      binaryPath: fakeClaude,
+      env,
+    });
+    assert.equal(configOnly.authState, 'needs_auth');
+
+    // Actual credential file present -> expired.
+    await mkdir(path.join(tmp, '.claude'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-fake-secret-t2' } }),
+    );
+    const expired = await inspectAuthDetails(AGENT_CATALOG.claude, tmp, true, {
+      binaryPath: fakeClaude,
+      env,
+    });
+    assert.equal(expired.authState, 'expired');
+    assert.equal(expired.account, null);
+    assert.ok(!JSON.stringify(expired).includes('sk-ant-oat01-fake-secret-t2'));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T3: claude auth status loggedIn=true returns logged_in with non-secret account summary', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t3-claude-ok-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const fakeClaude = path.join(localBin, 'claude');
+    await writeFile(
+      fakeClaude,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
+echo '{"loggedIn":true,"email":"dev@puppyone.ai","subscriptionType":"max","authMethod":"claudeai"}'
+exit 0
+`,
+    );
+    await chmod(fakeClaude, 0o755);
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const details = await inspectAuthDetails(AGENT_CATALOG.claude, tmp, true, {
+      binaryPath: fakeClaude,
+      env,
+    });
+    assert.equal(details.authState, 'logged_in');
+    assert.equal(details.account.email, 'dev@puppyone.ai');
+    assert.equal(details.account.plan, 'max');
+    assert.equal(details.account.auth_method, 'claudeai');
+    assert.equal(details.account.label, 'dev@puppyone.ai (Max)');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T4: codex login status "Not logged in" returns expired when auth.json exists, needs_auth when absent, and unknown on probe timeout', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t4-codex-status-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    const fakeCodex = path.join(localBin, 'codex');
+    await writeFile(
+      fakeCodex,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi
+echo "Not logged in"
+exit 1
+`,
+    );
+    await chmod(fakeCodex, 0o755);
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+
+    // Without auth.json -> needs_auth
+    const noFile = await inspectAuthDetails(AGENT_CATALOG.codex, tmp, true, {
+      binaryPath: fakeCodex,
+      env,
+    });
+    assert.equal(noFile.authState, 'needs_auth');
+
+    // With auth.json -> expired (T4)
+    await mkdir(path.join(tmp, '.codex'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.codex', 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'codex-secret-token-t4' } }),
+    );
+    const expired = await inspectAuthDetails(AGENT_CATALOG.codex, tmp, true, {
+      binaryPath: fakeCodex,
+      env,
+    });
+    assert.equal(expired.authState, 'expired');
+    assert.ok(!JSON.stringify(expired).includes('codex-secret-token-t4'));
+
+    // Timeout even when auth.json exists -> unknown, NOT logged_in
+    const timeoutRes = await inspectAuthDetails(AGENT_CATALOG.codex, tmp, true, {
+      binaryPath: fakeCodex,
+      env,
+      execImpl: async () => {
+        const err = new Error('Command timed out');
+        err.killed = true;
+        err.code = 'ETIMEDOUT';
+        throw err;
+      },
+    });
+    assert.equal(timeoutRes.authState, 'unknown');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T5: opencode.json and pi settings.json config files never produce logged_in', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t5-config-only-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(path.join(tmp, '.config', 'opencode'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.config', 'opencode', 'opencode.json'),
+      JSON.stringify({ model: 'openai/gpt-5' }),
+    );
+    await mkdir(path.join(tmp, '.pi'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.pi', 'settings.json'),
+      JSON.stringify({ theme: 'dark' }),
+    );
+
+    const fakeOpenCode = path.join(localBin, 'opencode');
+    await writeFile(
+      fakeOpenCode,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.19.6"; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  echo "┌  Credentials ~/.local/share/opencode/auth.json"
+  echo "└  0 credentials"
+  exit 0
+fi
+exit 1
+`,
+    );
+    await chmod(fakeOpenCode, 0o755);
+
+    const fakePi = path.join(localBin, 'pi');
+    await writeFile(
+      fakePi,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.73.1"; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "check" ]; then
+  echo '{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}'
+  exit 1
+fi
+exit 1
+`,
+    );
+    await chmod(fakePi, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const { agents } = await discoverAgents({ env });
+    const oc = agents.find((a) => a.id === 'opencode');
+    const pi = agents.find((a) => a.id === 'pi');
+    assert.notEqual(oc.auth_state, 'logged_in');
+    assert.equal(oc.auth_state, 'needs_auth');
+    assert.notEqual(pi.auth_state, 'logged_in');
+    assert.equal(pi.auth_state, 'needs_auth');
+
+    // When opencode/pi status commands confirm ready/credentials -> logged_in
+    await writeFile(
+      fakeOpenCode,
+      `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  echo "●  Anthropic api"
+  echo "└  1 credentials"
+  exit 0
+fi
+echo "1.19.6"
+`,
+    );
+    await chmod(fakeOpenCode, 0o755);
+    await mkdir(path.join(tmp, '.pi', 'agent'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.pi', 'agent', 'auth.json'),
+      JSON.stringify({ anthropic: { type: 'api_key', key: 'pi-secret-token-t5' } }),
+    );
+    await writeFile(
+      fakePi,
+      `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "check" ]; then
+  echo '{"status":"ready","provider":"anthropic","authType":"api_key"}'
+  exit 0
+fi
+echo "0.73.1"
+`,
+    );
+    await chmod(fakePi, 0o755);
+
+    const ready = await discoverAgents({ env });
+    assert.equal(ready.agents.find((a) => a.id === 'opencode').auth_state, 'logged_in');
+    assert.equal(ready.agents.find((a) => a.id === 'pi').auth_state, 'logged_in');
+    assert.ok(!JSON.stringify(ready).includes('pi-secret-token-t5'));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T9: discoverAgents, inspectAgent, errors, and status responses never leak credential token strings', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t9-no-secret-leak-'));
+  const sentinelToken = 'sk-ant-oat01-SENTINEL-DO-NOT-LEAK-99887766';
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(path.join(tmp, '.claude'), { recursive: true });
+    await writeFile(
+      path.join(tmp, '.claude', '.credentials.json'),
+      JSON.stringify({ access_token: sentinelToken, refresh_token: sentinelToken }),
+    );
+    const fakeClaude = path.join(localBin, 'claude');
+    await writeFile(
+      fakeClaude,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{"loggedIn":true,"email":"safe@puppyone.ai","subscriptionType":"pro"}'
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
+  echo "Auth failed with Bearer ${sentinelToken}" >&2
+  exit 1
+fi
+exit 0
+`,
+    );
+    await chmod(fakeClaude, 0o755);
+
+    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
+    const discovered = await discoverAgents({ env });
+    assert.ok(!JSON.stringify(discovered).includes(sentinelToken));
+    const inspected = await inspectAgent('claude', { env });
+    assert.ok(!JSON.stringify(inspected).includes(sentinelToken));
+    await assert.rejects(
+      startAgentAuth('claude', { env, timeoutMs: 3000 }),
+      (err) => {
+        assert.ok(!String(err.message).includes(sentinelToken));
+        return true;
+      },
+    );
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

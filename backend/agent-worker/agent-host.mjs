@@ -27,6 +27,14 @@ export const DEFAULT_AGENT_HOME = '/home/node';
 export const SYSTEM_AGENTS_BIN = '/opt/puppyone/agents/bin';
 export const DEFAULT_AUTH_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+export const AUTH_PROBE_TIMEOUT_MS = 10_000;
+export const AUTH_STATES = Object.freeze([
+  'not_installed',
+  'needs_auth',
+  'logged_in',
+  'expired',
+  'unknown',
+]);
 
 export const AGENT_CATALOG = Object.freeze({
   claude: Object.freeze({
@@ -35,7 +43,8 @@ export const AGENT_CATALOG = Object.freeze({
     tier: 1,
     binary: 'claude',
     npmPackage: '@anthropic-ai/claude-code',
-    credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json', '.claude.json'],
+    credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json'],
+    statusCommand: ['auth', 'status', '--json'],
     authArgs: ['auth', 'login'],
     logoutArgs: ['auth', 'logout'],
     authMethods: ['loopback', 'code_paste'],
@@ -48,6 +57,7 @@ export const AGENT_CATALOG = Object.freeze({
     binary: 'codex',
     npmPackage: '@openai/codex',
     credentialPaths: ['.codex/auth.json', '.codex/credentials.json'],
+    statusCommand: ['login', 'status'],
     authArgs: ['login'],
     deviceAuthArgs: ['login', '--device-auth'],
     logoutArgs: ['logout'],
@@ -60,7 +70,8 @@ export const AGENT_CATALOG = Object.freeze({
     tier: 1,
     binary: 'opencode',
     npmPackage: 'opencode-ai',
-    credentialPaths: ['.local/share/opencode/auth.json', '.config/opencode/opencode.json'],
+    credentialPaths: ['.local/share/opencode/auth.json'],
+    statusCommand: ['auth', 'list'],
     authArgs: ['auth', 'login'],
     logoutArgs: ['auth', 'logout'],
     authMethods: ['loopback', 'code_paste'],
@@ -72,8 +83,10 @@ export const AGENT_CATALOG = Object.freeze({
     tier: 2,
     binary: 'pi',
     npmPackage: '@mariozechner/pi-coding-agent',
-    credentialPaths: ['.pi/agent/auth.json', '.pi/settings.json'],
+    credentialPaths: ['.pi/agent/auth.json'],
+    statusCommand: ['auth', 'check', '--json', '--no-refresh'],
     authArgs: ['auth', 'login'],
+    logoutArgs: ['auth', 'logout'],
     authMethods: ['loopback', 'code_paste'],
     modes: ['agent'],
   }),
@@ -204,7 +217,13 @@ function formatAccountSummary({ email = null, plan = null, authMethod = null } =
   };
 }
 
-async function runCliProbeQuick(binaryPath, args, env, execImpl, timeoutMs = 3000) {
+async function runCliProbeQuick(
+  binaryPath,
+  args,
+  env,
+  execImpl,
+  timeoutMs = AUTH_PROBE_TIMEOUT_MS,
+) {
   if (!binaryPath) return null;
   if (execImpl && execImpl !== execFileAsync) {
     try {
@@ -216,6 +235,17 @@ async function runCliProbeQuick(binaryPath, args, env, execImpl, timeoutMs = 300
       });
       return { exitCode: 0, stdout: String(res?.stdout || ''), stderr: String(res?.stderr || '') };
     } catch (err) {
+      if (
+        err?.killed ||
+        err?.signal === 'SIGTERM' ||
+        err?.signal === 'SIGKILL' ||
+        err?.code === 'ETIMEDOUT' ||
+        err?.code === 'ENOENT' ||
+        err?.name === 'TimeoutError' ||
+        /timed?\s*out/i.test(String(err?.message || ''))
+      ) {
+        return null;
+      }
       return {
         exitCode: typeof err?.code === 'number' ? err.code : 1,
         stdout: String(err?.stdout || ''),
@@ -294,16 +324,38 @@ async function readCodexFileAccount(homeDir) {
   }
 }
 
-async function inspectAuthDetails(
+async function readPiConfiguredProviders(homeDir) {
+  const authPath = path.join(homeDir, '.pi', 'agent', 'auth.json');
+  try {
+    const raw = await readFile(authPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    return Object.keys(parsed)
+      .filter((key) => /^[a-z0-9._-]{1,64}$/i.test(key))
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+export async function inspectAuthDetails(
   spec,
   homeDir,
   installed,
-  { binaryPath = null, env = null, execImpl = execFileAsync } = {},
+  {
+    binaryPath = null,
+    env = null,
+    execImpl = execFileAsync,
+    probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
+  } = {},
 ) {
   if (!installed) return { authState: 'not_installed', account: null };
+  if (!binaryPath || !env) return { authState: 'unknown', account: null };
 
+  // Credential files ONLY distinguish `expired` from `needs_auth` when the CLI
+  // itself reports not logged in. They NEVER grant `logged_in` on their own.
   let hasCredentialFile = false;
-  for (const rel of spec.credentialPaths) {
+  for (const rel of spec.credentialPaths || []) {
     const full = path.join(homeDir, rel);
     try {
       const info = await stat(full);
@@ -316,67 +368,127 @@ async function inspectAuthDetails(
     }
   }
 
-  if (spec.id === 'claude' && binaryPath && env) {
-    const probe = await runCliProbeQuick(binaryPath, ['auth', 'status', '--json'], env, execImpl, 3000);
-    if (probe && probe.stdout.trim().startsWith('{')) {
-      try {
-        const parsed = JSON.parse(probe.stdout.trim());
-        if (typeof parsed.loggedIn === 'boolean') {
-          if (parsed.loggedIn) {
-            return {
-              authState: 'logged_in',
-              account: formatAccountSummary({
-                email: parsed.email || null,
-                plan: parsed.subscriptionType || parsed.orgName || null,
-                authMethod: parsed.authMethod || 'claudeai',
-              }),
-            };
-          }
+  if (spec.id === 'claude') {
+    const statusArgs = spec.statusCommand || ['auth', 'status', '--json'];
+    const probe = await runCliProbeQuick(binaryPath, statusArgs, env, execImpl, probeTimeoutMs);
+    if (!probe) return { authState: 'unknown', account: null };
+    const trimmed = stripAnsi(probe.stdout).trim();
+    if (!trimmed.startsWith('{')) return { authState: 'unknown', account: null };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed.loggedIn === 'boolean') {
+        if (parsed.loggedIn) {
           return {
-            authState: hasCredentialFile ? 'expired' : 'needs_auth',
-            account: null,
+            authState: 'logged_in',
+            account: formatAccountSummary({
+              email: parsed.email || null,
+              plan: parsed.subscriptionType || parsed.orgName || null,
+              authMethod: parsed.authMethod || 'claudeai',
+            }),
           };
         }
-      } catch {
-        // fall through to file-based detection for mock/older binaries
+        return {
+          authState: hasCredentialFile ? 'expired' : 'needs_auth',
+          account: null,
+        };
       }
+    } catch {
+      return { authState: 'unknown', account: null };
     }
+    return { authState: 'unknown', account: null };
   }
 
   if (spec.id === 'codex') {
-    const fileInfo = await readCodexFileAccount(homeDir);
-    if (binaryPath && env && (hasCredentialFile || fileInfo.hasFile)) {
-      const probe = await runCliProbeQuick(binaryPath, ['login', 'status'], env, execImpl, 3000);
-      if (probe) {
-        const combined = stripAnsi(`${probe.stdout}\n${probe.stderr}`);
-        if (/\bNot logged in\b/i.test(combined)) {
-          return { authState: 'expired', account: null };
-        }
-        if (/\bLogged in\b/i.test(combined)) {
-          const methodFromStatus = /ChatGPT/i.test(combined)
-            ? 'chatgpt'
-            : /API key/i.test(combined)
-              ? 'api_key'
-              : null;
-          return {
-            authState: 'logged_in',
-            account:
-              fileInfo.account ||
-              formatAccountSummary({ authMethod: methodFromStatus || 'chatgpt' }),
-          };
-        }
-      }
+    const statusArgs = spec.statusCommand || ['login', 'status'];
+    const probe = await runCliProbeQuick(binaryPath, statusArgs, env, execImpl, probeTimeoutMs);
+    if (!probe) return { authState: 'unknown', account: null };
+    const combined = stripAnsi(`${probe.stdout}\n${probe.stderr}`);
+    if (/\bNot logged in\b/i.test(combined)) {
+      return { authState: hasCredentialFile ? 'expired' : 'needs_auth', account: null };
     }
-    if (hasCredentialFile || fileInfo.valid) {
-      return { authState: 'logged_in', account: fileInfo.account };
+    if (/\bLogged in\b/i.test(combined)) {
+      const fileInfo = await readCodexFileAccount(homeDir);
+      const methodFromStatus = /ChatGPT/i.test(combined)
+        ? 'chatgpt'
+        : /API key/i.test(combined)
+          ? 'api_key'
+          : null;
+      return {
+        authState: 'logged_in',
+        account:
+          fileInfo.account ||
+          formatAccountSummary({ authMethod: methodFromStatus || 'chatgpt' }),
+      };
     }
-    return { authState: 'needs_auth', account: null };
+    return { authState: 'unknown', account: null };
   }
 
-  return {
-    authState: hasCredentialFile ? 'logged_in' : 'needs_auth',
-    account: null,
-  };
+  if (spec.id === 'opencode') {
+    const statusArgs = spec.statusCommand || ['auth', 'list'];
+    const probe = await runCliProbeQuick(binaryPath, statusArgs, env, execImpl, probeTimeoutMs);
+    if (!probe) return { authState: 'unknown', account: null };
+    const combined = stripAnsi(`${probe.stdout}\n${probe.stderr}`);
+    const match = combined.match(/\b(\d+)\s+credentials?\b/i);
+    if (!match) return { authState: 'unknown', account: null };
+    const count = Number(match[1]);
+    if (count > 0 && probe.exitCode === 0) {
+      return { authState: 'logged_in', account: null };
+    }
+    if (count === 0) {
+      return { authState: hasCredentialFile ? 'expired' : 'needs_auth', account: null };
+    }
+    return { authState: 'unknown', account: null };
+  }
+
+  if (spec.id === 'pi') {
+    const providers = await readPiConfiguredProviders(homeDir);
+    const targets = providers.length > 0 ? providers : ['anthropic'];
+    const baseArgs = spec.statusCommand || ['auth', 'check', '--json', '--no-refresh'];
+    let sawDefinitiveNotReady = false;
+    let sawUnknown = false;
+    for (const provider of targets) {
+      const probe = await runCliProbeQuick(
+        binaryPath,
+        [...baseArgs, '--provider', provider],
+        env,
+        execImpl,
+        probeTimeoutMs,
+      );
+      if (!probe) {
+        sawUnknown = true;
+        continue;
+      }
+      const trimmed = stripAnsi(probe.stdout).trim();
+      if (!trimmed.startsWith('{')) {
+        sawUnknown = true;
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed?.status === 'ready') {
+          return {
+            authState: 'logged_in',
+            account: formatAccountSummary({
+              authMethod: parsed.authType || parsed.provider || 'pi',
+            }),
+          };
+        }
+        if (parsed?.status === 'not_ready' || parsed?.status === 'invalid') {
+          sawDefinitiveNotReady = true;
+        } else {
+          sawUnknown = true;
+        }
+      } catch {
+        sawUnknown = true;
+      }
+    }
+    if (sawDefinitiveNotReady && !sawUnknown) {
+      return { authState: hasCredentialFile ? 'expired' : 'needs_auth', account: null };
+    }
+    return { authState: 'unknown', account: null };
+  }
+
+  return { authState: 'unknown', account: null };
 }
 
 async function detectAuthState(spec, homeDir, installed, opts = {}) {
@@ -399,7 +511,11 @@ async function readVersion(binaryPath, env, execImpl = execFileAsync) {
   }
 }
 
-export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
+export async function discoverAgents({
+  env = resolveAgentEnv(),
+  execImpl = execFileAsync,
+  probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
+} = {}) {
   const homeDir = env.HOME || '/home/node';
   const agents = [];
   for (const spec of Object.values(AGENT_CATALOG)) {
@@ -410,6 +526,7 @@ export async function discoverAgents({ env = resolveAgentEnv(), execImpl = execF
       binaryPath,
       env,
       execImpl,
+      probeTimeoutMs,
     });
     agents.push({
       id: spec.id,
@@ -664,7 +781,12 @@ export async function probeLiveModels(
 
 export async function inspectAgent(
   agentId,
-  { env = resolveAgentEnv(), execImpl = execFileAsync, spawnImpl = nodeSpawn } = {},
+  {
+    env = resolveAgentEnv(),
+    execImpl = execFileAsync,
+    spawnImpl = nodeSpawn,
+    probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
+  } = {},
 ) {
   const spec = AGENT_CATALOG[agentId];
   if (!spec) {
@@ -678,6 +800,7 @@ export async function inspectAgent(
     binaryPath,
     env,
     execImpl,
+    probeTimeoutMs,
   });
   const models =
     installed && authState === 'logged_in'
@@ -1487,14 +1610,21 @@ export async function completeAgentAuth(
       });
     } else {
       // Cross-process completion: poll until the detached login process exits
-      // or writes the persisted credential file.
+      // or the CLI itself confirms logged_in.
+      const pollEnv = session.env || resolveAgentEnv(process.env, homeDir);
+      const pollBinary = await findBinary(spec.binary, pollEnv);
       const deadline = Date.now() + exitTimeoutMs;
       while (Date.now() < deadline) {
         if (!isPidAlive(session.pid)) {
           exitCode = 0;
           break;
         }
-        if (await detectAuthState(spec, homeDir, true) === 'logged_in') {
+        if (
+          (await detectAuthState(spec, homeDir, true, {
+            binaryPath: pollBinary,
+            env: pollEnv,
+          })) === 'logged_in'
+        ) {
           break;
         }
         await new Promise((r) => setTimeout(r, 150));
