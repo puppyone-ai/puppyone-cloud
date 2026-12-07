@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends
 from src.platform.auth.dependencies import get_current_user
 from src.platform.authorization.dependencies import require_project_action
 from src.platform.chat_apps.dependencies import get_chat_app_service
-from src.platform.chat_apps.schemas import ChangeChat, ConnectBot, Decision, StartLink
+from src.platform.chat_apps.schemas import (
+    ChangeChat,
+    ConnectBot,
+    Decision,
+    SetSessionSync,
+    StartLink,
+)
 from src.shared_types.grants import ProjectAction
 
 router = APIRouter(prefix="/projects/{project_id}/chat-apps", tags=["chat-apps"])
@@ -18,6 +24,22 @@ MANAGE = Depends(require_project_action(ProjectAction.AGENT_MANAGE))
 @router.get("", dependencies=[READ])
 def chats(project_id: str, user=Depends(get_current_user), service=Depends(get_chat_app_service)):
     return service.list(user.user_id, project_id)
+
+
+@router.get("/sessions", dependencies=[READ])
+def sessions(project_id: str, user=Depends(get_current_user), service=Depends(get_chat_app_service)):
+    return service.list_sessions(user.user_id, project_id)
+
+
+@router.patch("/sessions/{session_id}/sync", dependencies=[MANAGE])
+def set_session_sync(
+    project_id: str,
+    session_id: str,
+    body: SetSessionSync,
+    user=Depends(get_current_user),
+    service=Depends(get_chat_app_service),
+):
+    return service.set_sync(user.user_id, project_id, session_id, body)
 
 
 @router.post("/links", dependencies=[MANAGE])

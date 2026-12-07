@@ -387,9 +387,14 @@ class TelegramPlatform:
             payload["entities"] = entities
         if markup:
             payload["reply_markup"] = markup
-        if target.reply_to and target.chat_kind == "group":
+        reply_id = target.reply_to or (
+            target.external_thread_key
+            if target.external_thread_key and target.external_thread_key.isdigit()
+            else None
+        )
+        if reply_id and target.chat_kind == "group":
             payload["reply_parameters"] = {
-                "message_id": int(target.reply_to),
+                "message_id": int(reply_id),
                 "allow_sending_without_reply": True,
             }
         result = await self._call_with_links("sendMessage", payload)

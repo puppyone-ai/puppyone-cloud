@@ -10,6 +10,7 @@ import pytest
 from src.platform.chat_apps.platforms import build_platforms
 from src.platform.chat_apps.platforms.slack import SlackPlatform
 from src.platform.chat_apps.ports import (
+    AttachmentRef,
     Message,
     MessageGone,
     NotVerified,
@@ -305,7 +306,9 @@ def test_authorize_url_carries_scopes_redirect_and_state():
     query = parse_qs(url.query)
     assert f"{url.scheme}://{url.netloc}{url.path}" == "https://slack.test/oauth/v2/authorize"
     assert query["client_id"] == ["cid"]
-    assert query["scope"] == ["app_mentions:read,chat:write,im:history,channels:read,groups:read"]
+    assert query["scope"] == [
+        "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write"
+    ]
     assert query["redirect_uri"] == [
         "https://api.puppyone.test/api/v1/chat-apps/slack/oauth/callback"
     ]
@@ -597,3 +600,176 @@ async def test_an_answer_rewritten_behind_the_stream_is_said_again_in_full():
         "Draft one",
         "Final answer",
     ]
+
+
+# -- Phase 2 media: files parsing, private download, v2 external upload ------
+
+
+def test_app_mention_and_dm_file_share_parse_slack_files_into_attachments():
+    files = [
+        {
+            "id": "F1",
+            "name": "bug.png",
+            "mimetype": "image/png",
+            "size": 1234,
+            "url_private_download": "https://files.slack.com/files-pri/T1-F1/download/bug.png",
+        },
+        {
+            "id": "F2",
+            "title": "spec.pdf",
+            "mimetype": "application/pdf",
+            "size": 9999,
+            "url_private": "https://files.slack.com/files-pri/T1-F2/spec.pdf",
+        },
+    ]
+    [mention] = parse({**MENTION, "files": files})
+    assert mention.has_attachments is True
+    assert len(mention.attachments) == 2
+    assert mention.attachments[0] == AttachmentRef(
+        id="F1",
+        name="bug.png",
+        mime_type="image/png",
+        size=1234,
+        url="https://files.slack.com/files-pri/T1-F1/download/bug.png",
+    )
+    assert mention.attachments[1].name == "spec.pdf"
+    assert mention.attachments[1].url == "https://files.slack.com/files-pri/T1-F2/spec.pdf"
+
+    dm_share = {
+        "type": "message",
+        "subtype": "file_share",
+        "channel_type": "im",
+        "channel": "D1",
+        "user": "U1",
+        "text": "",
+        "ts": "1700000002.000100",
+        "files": [files[0]],
+    }
+    [dm] = parse(dm_share)
+    assert dm.chat_kind == "dm"
+    assert dm.text == ""
+    assert len(dm.attachments) == 1 and dm.attachments[0].id == "F1"
+
+
+async def test_download_file_sends_bearer_token_and_detects_missing_scope():
+    import httpx
+
+    seen_auth: list[str | None] = []
+    png = b"\x89PNG\r\n\x1a\n1234"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        if "missing-scope" in str(request.url):
+            return httpx.Response(200, content=b"<html>login</html>", headers={"content-type": "text/html"})
+        if "huge" in str(request.url):
+            return httpx.Response(200, content=b"x" * 100, headers={"content-type": "image/png"})
+        return httpx.Response(200, content=png, headers={"content-type": "image/png; charset=binary"})
+
+    platform = SlackPlatform(
+        "cid",
+        "csecret",
+        SIGNING,
+        "https://api.puppyone.test",
+        "https://slack.test/api",
+        "https://slack.test/oauth/v2/authorize",
+        transport=httpx.MockTransport(handler),
+        clock=FakeClock(NOW),
+    )
+    ref = AttachmentRef(
+        id="F1",
+        name="bug.png",
+        mime_type="image/png",
+        size=len(png),
+        url="https://files.slack.com/files-pri/T1/bug.png",
+    )
+    media = await platform.download_file(target(), ref, max_bytes=50)
+    assert media.data == png and media.mime_type == "image/png"
+    assert seen_auth == ["Bearer xoxb-1"]
+
+    with pytest.raises(PlatformError, match="missing_scope"):
+        await platform.download_file(
+            target(),
+            AttachmentRef(id="F2", name="x.png", mime_type="image/png", url="https://files.slack.com/missing-scope"),
+            max_bytes=50,
+        )
+
+    with pytest.raises(PlatformError, match="exceeds limit"):
+        await platform.download_file(
+            target(),
+            AttachmentRef(id="F3", name="big.png", mime_type="image/png", url="https://files.slack.com/huge"),
+            max_bytes=50,
+        )
+
+    with pytest.raises(PlatformError, match="rejected"):
+        await platform.download_file(
+            target(),
+            AttachmentRef(id="F4", name="evil.png", mime_type="image/png", url="https://evil.example/a.png"),
+            max_bytes=50,
+        )
+
+
+async def test_upload_image_uses_slack_external_upload_three_step_flow():
+    import httpx
+
+    seen: list[tuple[str, str, str | None, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("content-type", ""),
+                request.headers.get("authorization"),
+                request.content,
+            )
+        )
+        if request.url.path.endswith("/files.getUploadURLExternal"):
+            return httpx.Response(
+                200,
+                json={"ok": True, "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F99"},
+            )
+        if str(request.url) == "https://files.slack.com/upload/v1/abc":
+            return httpx.Response(200, text="OK")
+        if request.url.path.endswith("/files.completeUploadExternal"):
+            return httpx.Response(200, json={"ok": True, "files": [{"id": "F99"}]})
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    platform = SlackPlatform(
+        "cid",
+        "csecret",
+        SIGNING,
+        "https://api.puppyone.test",
+        "https://slack.test/api",
+        "https://slack.test/oauth/v2/authorize",
+        transport=httpx.MockTransport(handler),
+        clock=FakeClock(NOW),
+    )
+    png = b"\x89PNG\r\n\x1a\nSCREEN"
+    file_id = await platform.upload_image(
+        target(), filename="screenshot.png", mime_type="image/png", data=png
+    )
+    assert file_id == "F99"
+    assert len(seen) == 3
+
+    # Step 1: form-encoded with Bearer auth.
+    url1, ct1, auth1, body1 = seen[0]
+    assert url1.endswith("/files.getUploadURLExternal")
+    assert "application/x-www-form-urlencoded" in ct1
+    assert auth1 == "Bearer xoxb-1"
+    assert dict(httpx.QueryParams(body1.decode())) == {"filename": "screenshot.png", "length": str(len(png))}
+
+    # Step 2: raw binary POST to signed upload_url WITHOUT Slack Authorization header.
+    url2, ct2, auth2, body2 = seen[1]
+    assert url2 == "https://files.slack.com/upload/v1/abc"
+    assert ct2 == "image/png"
+    assert auth2 is None
+    assert body2 == png
+
+    # Step 3: JSON completeUploadExternal into target channel & thread.
+    url3, ct3, auth3, body3 = seen[2]
+    assert url3.endswith("/files.completeUploadExternal")
+    assert ct3.startswith("application/json")
+    assert auth3 == "Bearer xoxb-1"
+    completed = json.loads(body3)
+    assert completed["files"] == [{"id": "F99", "title": "screenshot.png"}]
+    assert completed["channel_id"] == "C1"
+    assert completed["thread_ts"] == "1700000000.000100"

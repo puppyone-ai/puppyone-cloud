@@ -18,6 +18,35 @@ ChatKind = Literal["group", "dm"]
 
 
 @dataclass(frozen=True)
+class AttachmentRef:
+    """Metadata of an inbound file attached to a chat message (never file bytes)."""
+
+    id: str
+    name: str
+    mime_type: str
+    size: int | None = None
+    url: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "mime_type": self.mime_type,
+            "size": self.size,
+            "url": self.url,
+        }
+
+
+@dataclass(frozen=True)
+class DownloadedMedia:
+    """Raw bytes of an image downloaded from or ready to upload to a chat platform."""
+
+    name: str
+    mime_type: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Inbound:
     """One thing a platform told us. Only events addressed to the agent exist."""
 
@@ -40,6 +69,8 @@ class Inbound:
     #: Knock code from ``/start@bot <code>`` or ``@bot 482731``.
     code: str | None = None
     has_attachments: bool = False
+    #: Structured inbound file references (currently Slack `event.files`).
+    attachments: tuple[AttachmentRef, ...] = ()
     #: Platform message id of this event (to reply under or to edit later).
     message_id: str | None = None
     #: For a Stop click: the reply id carried by the button.
@@ -56,7 +87,12 @@ class Inbound:
             "chat_kind": self.chat_kind,
             "chat_title": self.chat_title,
             "trust": self.asker_trust,
-            "has_attachments": self.has_attachments,
+            "has_attachments": self.has_attachments or bool(self.attachments),
+            **(
+                {"attachments": [item.to_dict() for item in self.attachments]}
+                if self.attachments
+                else {}
+            ),
             "message_id": self.message_id,
             "action_value": self.action_value,
             "account_id": self.account_id,
@@ -171,6 +207,24 @@ class ChatPlatform(Protocol):
 
     async def leave(self, target: Target) -> None:
         """Leave the chat if the platform allows; otherwise do nothing."""
+
+
+class MediaPlatform(Protocol):
+    """Optional capability for platforms that download inbound attachments and upload images."""
+
+    async def download_file(
+        self, target: Target, attachment: AttachmentRef, *, max_bytes: int
+    ) -> DownloadedMedia: ...
+
+    async def upload_image(
+        self,
+        target: Target,
+        *,
+        filename: str,
+        mime_type: str,
+        data: bytes,
+        comment: str | None = None,
+    ) -> str | None: ...
 
 
 class NotHere(PlatformError):

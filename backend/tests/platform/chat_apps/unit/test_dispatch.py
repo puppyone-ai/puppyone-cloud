@@ -197,3 +197,66 @@ def test_a_knocking_chat_is_named_by_its_title_or_its_person():
 def test_new_in_a_direct_chat_starts_over_and_says_so():
     d = decide(event(kind="new_thread"), situation(), NOW)
     assert (d.action, d.notice, d.values["thread_key"]) == ("new_thread", "new_thread", "dm")
+
+
+def test_session_visibility_is_project_for_groups_and_private_for_dms():
+    group = decide(event(), situation(), NOW)
+    assert group.action == "submit"
+    assert group.values["session_visibility"] == "project"
+
+    dm = decide(
+        event(payload={"chat_kind": "dm"}),
+        situation(conversation=chat(chat_kind="dm")),
+        NOW,
+    )
+    assert dm.action == "submit"
+    assert dm.values["session_visibility"] == "private"
+
+
+def test_image_only_message_submits_with_default_prompt_and_attachments():
+    img = {
+        "id": "F1",
+        "name": "bug.png",
+        "mime_type": "image/png",
+        "size": 1024,
+        "url": "https://files.slack.com/bug.png",
+    }
+    decision = decide(
+        event(platform="slack", payload={"text": "", "has_attachments": True, "attachments": [img]}),
+        situation(),
+        NOW,
+    )
+    assert decision.action == "submit"
+    assert decision.values["has_user_text"] is False
+    assert len(decision.values["attachments"]) == 1
+    assert decision.values["attachments"][0]["name"] == "bug.png"
+    assert "attached image" in decision.values["prompt"]
+
+
+def test_text_plus_unsupported_file_submits_and_reports_skipped_file():
+    pdf = {
+        "id": "F2",
+        "name": "spec.pdf",
+        "mime_type": "application/pdf",
+        "size": 2048,
+        "url": "https://files.slack.com/spec.pdf",
+    }
+    decision = decide(
+        event(
+            platform="slack",
+            payload={"text": "summarize this", "has_attachments": True, "attachments": [pdf]},
+        ),
+        situation(),
+        NOW,
+    )
+    assert decision.action == "submit"
+    assert "attachments" not in decision.values
+    assert decision.values["unsupported_names"] == ["spec.pdf"]
+
+    only_pdf = decide(
+        event(platform="slack", payload={"text": "", "has_attachments": True, "attachments": [pdf]}),
+        situation(),
+        NOW,
+    )
+    assert (only_pdf.action, only_pdf.notice) == ("notice", "attachments")
+    assert only_pdf.values["unsupported_names"] == ["spec.pdf"]

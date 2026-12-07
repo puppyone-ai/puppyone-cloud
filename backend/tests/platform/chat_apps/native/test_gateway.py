@@ -447,3 +447,27 @@ def test_only_a_question_that_will_run_wakes_the_workspace(world):
     w["ask"](92)
     w["drain"](g)
     assert woken == [(w["owner"], w["project_id"])]
+
+
+def test_group_chat_creates_project_visible_session_readable_by_teammates(world, db):
+    w = world
+    g = w["gateway"]()
+    teammate = member(db, w["project_id"], w["org"], "editor")
+
+    w["ask"](101, text="update README")
+    w["drain"](g)
+    [run] = w["runs_of_project"]()
+    session_id = run["session_id"]
+    assert db.sql(f"SELECT visibility FROM chat_sessions WHERE id='{session_id}'") == "project"
+    # Teammate in the same project can read the session created from the group chat.
+    runs = w["agents"].session_runs(teammate, session_id)
+    assert [r["id"] for r in runs] == [run["id"]]
+
+    # If the owner manually locks the session to private, a follow-up in the same
+    # thread must not flip it back to project.
+    db.sql(f"UPDATE chat_sessions SET visibility='private' WHERE id='{session_id}';")
+    w["move"](run["id"], "succeeded", text="Done")
+    w["drain"](g)
+    w["ask"](102, text="follow up", reply_to="101")
+    w["drain"](g)
+    assert db.sql(f"SELECT visibility FROM chat_sessions WHERE id='{session_id}'") == "private"

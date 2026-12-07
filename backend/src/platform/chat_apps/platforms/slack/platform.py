@@ -15,11 +15,13 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
 from ...ports import (
+    AttachmentRef,
+    DownloadedMedia,
     Inbound,
     Message,
     MessageGone,
@@ -32,7 +34,7 @@ from ...ports import (
 )
 from .._common import Clock, TokenBucket, header, safe_equal
 
-SCOPES = "app_mentions:read,chat:write,im:history,channels:read,groups:read"
+SCOPES = "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write"
 _STREAM_SECONDS = 9 * 60
 _STREAM_CHARS = 11_000
 _MAX_TEXT = 12_000
@@ -172,6 +174,95 @@ class SlackPlatform:
     async def leave(self, target: Target) -> None:
         return None  # leaving needs a scope we do not request
 
+    # -- MediaPlatform -----------------------------------------------------
+
+    @staticmethod
+    def _allowed_download_url(url: str) -> bool:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (
+            host == "files.slack.com"
+            or host.endswith(".slack.com")
+            or host == "slack.test"
+            or host.endswith(".slack.test")
+        ):
+            return True
+        return parsed.scheme == "http" and host in {"127.0.0.1", "localhost"}
+
+    async def download_file(
+        self, target: Target, attachment: AttachmentRef, *, max_bytes: int
+    ) -> DownloadedMedia:
+        if not target.credential:
+            raise PlatformError("slack download without a bot token")
+        url = (attachment.url or "").strip()
+        if not url or not self._allowed_download_url(url):
+            raise PlatformError("slack download url rejected")
+        try:
+            response = await self._http().get(
+                url,
+                headers={"Authorization": f"Bearer {target.credential}"},
+                follow_redirects=True,
+            )
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"slack file download: {type(exc).__name__}") from None
+        if response.status_code == 429:
+            raise RateLimited(_retry_after(response))
+        if response.status_code != 200:
+            raise PlatformError(f"slack file download failed: {response.status_code}")
+        content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        # Slack redirects unauthorized file downloads (missing files:read scope) to an HTML login page.
+        if content_type == "text/html":
+            raise PlatformError("slack file download failed: missing_scope")
+        data = response.content
+        if not data or len(data) > max_bytes:
+            raise PlatformError("slack file download empty or exceeds limit")
+        mime = content_type if content_type.startswith("image/") else attachment.mime_type
+        return DownloadedMedia(name=attachment.name, mime_type=mime, data=data)
+
+    async def upload_image(
+        self,
+        target: Target,
+        *,
+        filename: str,
+        mime_type: str,
+        data: bytes,
+        comment: str | None = None,
+    ) -> str | None:
+        """Upload an image to a Slack channel/thread using the v2 external upload API."""
+        if not data:
+            return None
+        # Step 1: request an external upload URL (form-encoded per Slack docs).
+        ticket = await self._call(
+            "files.getUploadURLExternal",
+            target,
+            {"filename": filename, "length": str(len(data))},
+            form=True,
+        )
+        upload_url = ticket.get("upload_url")
+        file_id = ticket.get("file_id")
+        if not upload_url or not file_id:
+            raise PlatformError("slack getUploadURLExternal missing upload_url or file_id")
+        # Step 2: POST raw bytes to the signed upload_url (no Slack Authorization header).
+        try:
+            put = await self._http().post(
+                str(upload_url),
+                content=data,
+                headers={"Content-Type": mime_type},
+            )
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"slack upload binary: {type(exc).__name__}") from None
+        if not (200 <= put.status_code < 300):
+            raise PlatformError(f"slack upload binary failed: {put.status_code}")
+        # Step 3: complete upload and share into the target channel / thread.
+        complete_body: dict[str, Any] = {
+            "files": [{"id": str(file_id), "title": filename}],
+            "channel_id": target.external_chat_id,
+            "thread_ts": self._thread_ts(target),
+            "initial_comment": comment,
+        }
+        await self._call("files.completeUploadExternal", target, complete_body)
+        return str(file_id)
+
     # -- InstallPlatform ---------------------------------------------------
 
     def authorize_url(self, state: str) -> str:
@@ -243,6 +334,18 @@ class SlackPlatform:
         return "member"
 
     def _fields(self, payload: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+        files = event.get("files") or []
+        attachments = tuple(
+            AttachmentRef(
+                id=str(item.get("id") or ""),
+                name=str(item.get("name") or item.get("title") or "file"),
+                mime_type=str(item.get("mimetype") or "application/octet-stream").lower(),
+                size=item.get("size") if isinstance(item.get("size"), int) else None,
+                url=item.get("url_private_download") or item.get("url_private"),
+            )
+            for item in files
+            if isinstance(item, dict)
+        )
         return {
             "platform": self.name,
             "via": "message",
@@ -250,7 +353,8 @@ class SlackPlatform:
             "external_event_id": payload.get("event_id"),
             "asker_external_id": event.get("user"),
             "asker_trust": self._trust(payload, event),
-            "has_attachments": bool(event.get("files")),
+            "has_attachments": bool(files),
+            "attachments": attachments,
             "message_id": event.get("ts"),
         }
 

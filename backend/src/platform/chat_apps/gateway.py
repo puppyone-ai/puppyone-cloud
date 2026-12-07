@@ -27,10 +27,16 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
-from src.platform.agent.runtime.control.models import SubmitRun
+from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES, SubmitRun
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.dispatch import decide, thread_key
+from src.platform.chat_apps.media import (
+    encode_image_attachment,
+    extract_last_screenshot,
+    unsupported_files_notice,
+)
 from src.platform.chat_apps.ports import (
+    AttachmentRef,
     Inbound,
     Message,
     MessageGone,
@@ -50,6 +56,7 @@ from src.platform.chat_apps.relay import (
     stop_refusal,
     welcome_code,
 )
+from src.platform.chat_apps.sync import ade_attribution, is_ade_origin
 from src.platform.chat_apps.repository import ChatAppRepository, StaleFence
 
 logger = logging.getLogger(__name__)
@@ -111,7 +118,7 @@ class Gateway:
         # Wake the project's workspace while the question is admitted: resuming a
         # paused machine is the slow part of the first answer. Async (user, project).
         self.prewake = prewake
-        self._woken: dict[str, float] = {}
+        self._woken: dict[tuple[str, str], float] = {}
         self._wakes: set[asyncio.Task] = set()
         # How people mention the bot in each app (Telegram: the bot's username).
         self.mentions = {"slack": "@PuppyOne", "wecom": "@PuppyOne", **(mentions or {})}
@@ -221,7 +228,15 @@ class Gateway:
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action == "notice":
             target = await self._target(conversation, row)
-            await self._say(platform, target, notice_text(decision.notice, **names))
+            text = (
+                unsupported_files_notice(
+                    decision.values.get("unsupported_names") or (),
+                    ignored_images=int(decision.values.get("ignored_images") or 0),
+                )
+                if decision.notice == "attachments"
+                else None
+            ) or notice_text(decision.notice, **names)
+            await self._say(platform, target, text)
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action == "knock":
             await self._knock(row, decision, payload)
@@ -250,6 +265,17 @@ class Gateway:
             target = await self._target(conversation, row)
             await self._say(platform, target, notice_text(decision.notice, **names))
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
+        elif action in ("unsync", "mute", "unmute"):
+            flag_key = decision.values.get("thread_key") or key
+            flags = {"synced": False} if action == "unsync" else {"muted": action == "mute"}
+            thread = await self._db(
+                "thread", conversation_id=chat, external_thread_key=flag_key, **flags
+            )
+            target = await self._target(conversation, row, thread)
+            await self._say(platform, target, notice_text(decision.notice, **names))
+            await self._finish(
+                row, "done", decision.outcome, conversation_id=chat, thread_id=thread["id"]
+            )
         elif action == "wait":
             thread = await self._db("thread", conversation_id=chat, external_thread_key=key)
             sent = await self._say(
@@ -267,17 +293,18 @@ class Gateway:
             await self._submit(row, conversation, decision, names, platform)
 
     def _wake(self, conversation) -> None:
-        """Resume the project's workspace in the background, once a minute per project."""
+        """Resume the owner's Personal Agent VM in the background, once a minute per (owner, project)."""
         if self.prewake is None or not conversation:
             return
-        project, now = conversation["project_id"], time.monotonic()
-        if now - self._woken.get(project, -PREWAKE_SECONDS) < PREWAKE_SECONDS:
+        owner, project = conversation["owner_user_id"], conversation["project_id"]
+        key, now = (owner, project), time.monotonic()
+        if now - self._woken.get(key, -PREWAKE_SECONDS) < PREWAKE_SECONDS:
             return
-        self._woken[project] = now
+        self._woken[key] = now
 
         async def wake():
             try:
-                await self.prewake(conversation["owner_user_id"], project)
+                await self.prewake(owner, project)
                 self.stats["prewoken"] += 1
             except Exception:
                 # Only a head start: the Run opens the workspace itself anyway.
@@ -396,11 +423,80 @@ class Gateway:
             external_thread_key=values["thread_key"],
             reset_session=values.get("fresh_session", False),
         )
+        existing_session = thread.get("agent_session_id")
+        raw_attachments = values.get("attachments") or []
+        unsupported_names = list(values.get("unsupported_names") or ())
+        ignored_images = int(values.get("ignored_images") or 0)
+        encoded_images = []
+        missing_scope = False
+        target = None
+        if raw_attachments or unsupported_names or ignored_images:
+            target = await self._target(conversation, row, thread)
+        if raw_attachments:
+            download = getattr(platform, "download_file", None)
+            for item in raw_attachments:
+                ref = AttachmentRef(
+                    id=str(item.get("id") or ""),
+                    name=str(item.get("name") or "image"),
+                    mime_type=str(item.get("mime_type") or ""),
+                    size=item.get("size"),
+                    url=item.get("url"),
+                )
+                if download is None:
+                    unsupported_names.append(ref.name)
+                    continue
+                try:
+                    downloaded = await download(
+                        target, ref, max_bytes=MAX_IMAGE_ATTACHMENT_BYTES
+                    )
+                except PlatformError as exc:
+                    if "missing_scope" in str(exc):
+                        missing_scope = True
+                    else:
+                        unsupported_names.append(ref.name)
+                    logger.warning(
+                        "chat_app_attachment_download_failed",
+                        extra={"chat_app": {"platform": row["platform"], "error": str(exc)[:300]}},
+                    )
+                    continue
+                encoded = encode_image_attachment(downloaded)
+                if encoded is None:
+                    unsupported_names.append(ref.name)
+                else:
+                    encoded_images.append(encoded)
+            if not encoded_images and not values.get("has_user_text", True):
+                notice = (
+                    notice_text("slack_media_scope")
+                    if missing_scope
+                    else unsupported_files_notice(
+                        unsupported_names, ignored_images=ignored_images
+                    )
+                    or notice_text("attachments")
+                )
+                await self._say(platform, target, notice)
+                await self._finish(
+                    row,
+                    "done",
+                    "media_scope" if missing_scope else "attachments",
+                    conversation_id=conversation["id"],
+                    thread_id=thread["id"],
+                )
+                return
+        if missing_scope and target is not None:
+            await self._say(platform, target, notice_text("slack_media_scope"))
+        elif (unsupported_names or ignored_images) and target is not None:
+            skip_notice = unsupported_files_notice(
+                unsupported_names, ignored_images=ignored_images
+            )
+            if skip_notice:
+                await self._say(platform, target, skip_notice)
         request = SubmitRun(
             project_id=conversation["project_id"],
-            session_id=thread.get("agent_session_id"),
+            session_id=existing_session,
+            session_visibility=values.get("session_visibility") if not existing_session else None,
             request_id=values["request_id"],
             prompt=values["prompt"],
+            attachments=encoded_images,
         )
         try:
             run = await run_blocking(
@@ -448,7 +544,15 @@ class Gateway:
         self.stats["submitted"] += 1
 
     # --- replies --------------------------------------------------------
+    async def sync_once(self) -> int:
+        result = await self._db("sync_runs")
+        count = int((result or {}).get("synced") or 0)
+        if count:
+            self.stats["synced"] += count
+        return count
+
     async def reply_once(self) -> bool:
+        await self.sync_once()
         claimed = await self._db("claim_reply", lease_seconds=LEASE_SECONDS)
         if not claimed:
             return False
@@ -504,6 +608,11 @@ class Gateway:
             return
         now = self.clock()
         pacing = platform.pacing(target)
+        attribution = (
+            ade_attribution(run.get("sender_name"), run.get("prompt"))
+            if is_ade_origin(reply)
+            else ""
+        )
         rendered = render(
             run,
             reply_id=reply["id"],
@@ -515,6 +624,7 @@ class Gateway:
             follow_up=notice_text("continue_slack", mention=names["mention"])
             if conversation["platform"] == "slack" and conversation["chat_kind"] != "dm"
             else "",
+            attribution=attribution,
         )
         payload = reply.get("payload") or {}
         sent_json = payload.get("sent")
@@ -576,12 +686,32 @@ class Gateway:
             )
             return
         values = {
-            "payload": {"sent": self._sent_json(sent), "edited_at": now.isoformat()},
+            "payload": {**payload, "sent": self._sent_json(sent), "edited_at": now.isoformat()},
             "rendered_digest": fingerprint,
             "external_message_id": sent.message_id,
             "attempts": 0,
         }
         if rendered.finished:
+            if (
+                run.get("state") == "succeeded"
+                and not payload.get("screenshot_sent")
+                and hasattr(platform, "upload_image")
+            ):
+                shot = extract_last_screenshot(run)
+                if shot is not None:
+                    try:
+                        await platform.upload_image(
+                            target,
+                            filename=shot.name,
+                            mime_type=shot.mime_type,
+                            data=shot.data,
+                        )
+                        values["payload"]["screenshot_sent"] = True
+                    except PlatformError as exc:
+                        logger.warning(
+                            "chat_app_screenshot_upload_failed",
+                            extra={"chat_app": {"reply": reply["id"], "error": str(exc)[:300]}},
+                        )
             if rendered.done_notice and not reply.get("done_notice_sent") and target.via != "guest":
                 with suppress(PlatformError):
                     asker = (inbox or {}).get("asker_label") or ""
@@ -736,8 +866,8 @@ def preflight(repository: ChatAppRepository) -> None:
 
 
 def workbench_waker():
-    """The project's shared workspace: record an open intent (paused) or touch
-    its activity (running). The sandbox worker does the actual resume."""
+    """The owner's Personal Agent VM for this project: lazily ensure and wake it
+    (and its Project Host VM) while the question is admitted."""
     from src.platform.access.composition import build_workbench_service
 
     service = None
@@ -745,7 +875,7 @@ def workbench_waker():
     async def wake(user, project):
         nonlocal service
         service = service or build_workbench_service()
-        await service.request_open(user, project)
+        await service.open_personal_agent(user, project)
 
     return wake
 

@@ -10,12 +10,15 @@
       "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}/decision": "4061e3676e8f207883f6594ebec6b39ed0f5560d23dd00eabd74b265a471e78d",
       "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}/owner": "655a02cb3ec9cdf2f8390bf4892d84e01290a2aa16765827ef62e28ca7b1becf",
       "/api/v1/projects/{project_id}/chat-apps/links": "361b3a1a479a6f125aa7085c5f06419c260c77ee9b9c23720b8d5024161a73d5",
-      "/api/v1/projects/{project_id}/chat-apps/links/{link_id}": "15619946542e75a1113a15bcd8a19ce8679fb4e697f9d2a6ccbdf8b79ff2c335"
+      "/api/v1/projects/{project_id}/chat-apps/links/{link_id}": "15619946542e75a1113a15bcd8a19ce8679fb4e697f9d2a6ccbdf8b79ff2c335",
+      "/api/v1/projects/{project_id}/chat-apps/sessions": "65f3b73e16d73cbb18b862ada55291e0a2a0441b0921560ecf7e398bc1a5af24",
+      "/api/v1/projects/{project_id}/chat-apps/sessions/{session_id}/sync": "d39173d0c57b6c73eb3e3f055218298e94623329106e7b56dfa2ef755e9297ce"
     },
     "schemas": {
       "ChangeChat": "a23587d86d80bfdc0b189b9b5fce937f3d583bc9a35b333b06d319c9f532aadd",
       "ConnectBot": "99f6c18fd46665b9d15eec4bb6ea03de94813f1bbfc59ff1608aaae104e13dd9",
       "Decision": "fd4085a6c2905db6bb6e0011d9784e131be57068735110f57eb8346e5e99b633",
+      "SetSessionSync": "85e265236ec070b261616882d3d884cb15b209320b7fb498ea3d53bd3149158a",
       "StartLink": "e23c5b647e9106ad344289a7b3b840daee9dee9f56510137f8442c2d44f5a59d"
     }
   }
