@@ -229,7 +229,8 @@ def test_workflows_fetch_the_postgresql_signing_key_from_its_published_location(
 @pytest.mark.parametrize("extra,accepted", [
     ({"ssh_gateway": {"id": "gateway"}}, True),
     ({"device_gateway": {"id": "devices"}}, True),
-    ({"ssh_gateway": {"id": "gateway"}, "device_gateway": {"id": "devices"}}, True),
+    ({"chat_gateway": {"id": "chat"}}, True),
+    ({"ssh_gateway": {"id": "gateway"}, "device_gateway": {"id": "devices"}, "chat_gateway": {"id": "chat"}}, True),
     ({"unknown": {"id": "x"}}, False),
 ])
 def test_inventory_accepts_only_known_optional_roles(source, extra, accepted):

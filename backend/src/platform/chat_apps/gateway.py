@@ -111,7 +111,7 @@ class Gateway:
         # Wake the project's workspace while the question is admitted: resuming a
         # paused machine is the slow part of the first answer. Async (user, project).
         self.prewake = prewake
-        self._woken: dict[str, float] = {}
+        self._woken: dict[tuple[str, str], float] = {}
         self._wakes: set[asyncio.Task] = set()
         # How people mention the bot in each app (Telegram: the bot's username).
         self.mentions = {"slack": "@PuppyOne", "wecom": "@PuppyOne", **(mentions or {})}
@@ -267,17 +267,18 @@ class Gateway:
             await self._submit(row, conversation, decision, names, platform)
 
     def _wake(self, conversation) -> None:
-        """Resume the project's workspace in the background, once a minute per project."""
+        """Resume the owner's Personal Agent VM in the background, once a minute per (owner, project)."""
         if self.prewake is None or not conversation:
             return
-        project, now = conversation["project_id"], time.monotonic()
-        if now - self._woken.get(project, -PREWAKE_SECONDS) < PREWAKE_SECONDS:
+        owner, project = conversation["owner_user_id"], conversation["project_id"]
+        key, now = (owner, project), time.monotonic()
+        if now - self._woken.get(key, -PREWAKE_SECONDS) < PREWAKE_SECONDS:
             return
-        self._woken[project] = now
+        self._woken[key] = now
 
         async def wake():
             try:
-                await self.prewake(conversation["owner_user_id"], project)
+                await self.prewake(owner, project)
                 self.stats["prewoken"] += 1
             except Exception:
                 # Only a head start: the Run opens the workspace itself anyway.
@@ -396,9 +397,11 @@ class Gateway:
             external_thread_key=values["thread_key"],
             reset_session=values.get("fresh_session", False),
         )
+        existing_session = thread.get("agent_session_id")
         request = SubmitRun(
             project_id=conversation["project_id"],
-            session_id=thread.get("agent_session_id"),
+            session_id=existing_session,
+            session_visibility=values.get("session_visibility") if not existing_session else None,
             request_id=values["request_id"],
             prompt=values["prompt"],
         )
@@ -736,8 +739,8 @@ def preflight(repository: ChatAppRepository) -> None:
 
 
 def workbench_waker():
-    """The project's shared workspace: record an open intent (paused) or touch
-    its activity (running). The sandbox worker does the actual resume."""
+    """The owner's Personal Agent VM for this project: lazily ensure and wake it
+    (and its Project Host VM) while the question is admitted."""
     from src.platform.access.composition import build_workbench_service
 
     service = None
@@ -745,7 +748,7 @@ def workbench_waker():
     async def wake(user, project):
         nonlocal service
         service = service or build_workbench_service()
-        await service.request_open(user, project)
+        await service.open_personal_agent(user, project)
 
     return wake
 

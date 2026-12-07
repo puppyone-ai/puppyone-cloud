@@ -163,12 +163,14 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
             return Decision("notice", "too_many", "too_many")
         return Decision("wait", "queued", "queued", values={"thread_key": key})
     # 11. Submit as the owner.
+    visibility = "private" if conversation["chat_kind"] == "dm" else "project"
     return Decision(
         "submit",
         "submitted",
         values={
             "thread_key": key,
             "fresh_session": fresh,
+            "session_visibility": visibility,
             "request_id": str(request_id(platform, event["message_key"])),
             "prompt": prompt(
                 platform, conversation["display_name"], event.get("asker_label"), text

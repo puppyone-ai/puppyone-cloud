@@ -197,3 +197,17 @@ def test_a_knocking_chat_is_named_by_its_title_or_its_person():
 def test_new_in_a_direct_chat_starts_over_and_says_so():
     d = decide(event(kind="new_thread"), situation(), NOW)
     assert (d.action, d.notice, d.values["thread_key"]) == ("new_thread", "new_thread", "dm")
+
+
+def test_session_visibility_is_project_for_groups_and_private_for_dms():
+    group = decide(event(), situation(), NOW)
+    assert group.action == "submit"
+    assert group.values["session_visibility"] == "project"
+
+    dm = decide(
+        event(payload={"chat_kind": "dm"}),
+        situation(conversation=chat(chat_kind="dm")),
+        NOW,
+    )
+    assert dm.action == "submit"
+    assert dm.values["session_visibility"] == "private"
