@@ -127,11 +127,25 @@ def _short(text: str) -> str:
     return text if len(text) <= _DETAILS_MAX else text[: _DETAILS_MAX - 1] + "…"
 
 
+#: Where the Agent's tools start: listing it is looking through the whole project.
+_ROOTS = frozenset({"", ".", "/workspace", "/workspace/repo"})
+
+
 def _step_line(tool: dict, locale: str) -> tuple[str, str]:
     """A tool call as (title, details), worded the same while it runs and after."""
     name = str(tool.get("name") or "")
     data = tool.get("input") or {}
     path = posixpath.basename(str(data.get("path") or "")) or word("a_file", locale)
+    if name == "ls":
+        folder = str(data.get("path") or "").rstrip("/")
+        if folder in _ROOTS:
+            return word("step_list_all", locale), ""
+        return word("step_list", locale, path=posixpath.basename(folder)), ""
+    if name in ("grep", "find"):
+        pattern = _short(str(data.get("pattern") or data.get("query") or "")) or "?"
+        where = str(data.get("path") or "").rstrip("/")
+        found = word("step_search" if name == "grep" else "step_find", locale, pattern=pattern)
+        return found, ("" if where in _ROOTS else posixpath.basename(where))
     if name == "read":
         return word("step_read", locale, path=path), ""
     if name == "write":
@@ -174,6 +188,8 @@ class Render:
     units: int = 0
     #: Say "Done · {asker}" in a new message (edits notify nobody).
     done_notice: bool = False
+    #: Which words that new message says: done, or that it did not finish.
+    notice_word: str = "done_notice"
 
 
 def truncate(text: str, pacing: Pacing, tail: str) -> str:
@@ -267,6 +283,8 @@ def render(
         body = word("lost", locale)
     elif code == "runtime_credit_unavailable":
         body = notice_text("no_hours", locale, name=owner)
+    elif code == "ai_balance_insufficient":
+        body = notice_text("no_credit", locale, name=owner)
     elif files:
         body = word("partway", locale) + " " + _changed_line(files, word("changed_so_far", locale))
     else:
@@ -289,6 +307,8 @@ def render(
         True,
         units=max(1, -(-int(seconds) // 60)),
         done_notice=(ended - started) > DONE_NOTICE_AFTER and not attribution,
+        # A Run that ended any other way must not be announced as done.
+        notice_word="done_notice" if state == "succeeded" else "ended_notice",
     )
 
 

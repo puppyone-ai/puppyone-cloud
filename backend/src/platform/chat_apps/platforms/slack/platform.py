@@ -682,7 +682,7 @@ class SlackPlatform:
         if target.asker_external_id:
             body["recipient_user_id"] = target.asker_external_id
         listed = message is not None and self._planned(target, message)
-        ref = {key: value for key, value in ref.items() if key not in ("tasks", "title")}
+        ref = {key: value for key, value in ref.items() if key not in ("tasks", "title", "said")}
         data = None
         chunks = self._plan_chunks(target, message, ref) + _words(text) if message else []
         if listed and not chunks:
@@ -728,6 +728,7 @@ class SlackPlatform:
         if ref.get("tasks_off") or message.steps_title is None or not message.steps:
             return []
         shown = ref.get("tasks") or {}
+        said = ref.get("said") or {}
         chunks: list[dict[str, Any]] = []
         if message.steps_title != ref.get("title"):
             chunks.append({"type": "plan_update", "title": message.steps_title[:_TITLE_MAX]})
@@ -740,8 +741,11 @@ class SlackPlatform:
                 "title": step.title[:_TITLE_MAX],
                 "status": step.status,
             }
-            if step.details:
-                chunk["details"] = step.details
+            # Slack adds a step's details to what it already shows (a status
+            # change resent them as "/repo/repo"): say each line once, a new
+            # one under the last.
+            if step.details and said.get(step.id) != _said(step.details):
+                chunk["details"] = ("\n" if step.id in said else "") + step.details
             chunks.append(chunk)
         return chunks
 
@@ -750,8 +754,13 @@ class SlackPlatform:
         """Remember the step list this stream now shows."""
         if not message.steps:
             return
+        listed = _tasks(message.steps, target.locale)
         ref["title"] = message.steps_title
-        ref["tasks"] = {step.id: _seen(step) for step in _tasks(message.steps, target.locale)}
+        ref["tasks"] = {step.id: _seen(step) for step in listed}
+        ref["said"] = {
+            **(ref.get("said") or {}),
+            **{step.id: _said(step.details) for step in listed if step.details},
+        }
 
     async def _append(
         self, target: Target, ref: dict[str, Any], message: Message, text: str
@@ -1046,8 +1055,14 @@ def _tasks(steps: tuple[Step, ...], locale: str) -> list[Step]:
     if len(steps) <= _MAX_TASKS:
         return list(steps)
     rest = steps[_MAX_TASKS - 1 :]
-    more = Step("more", word("step_more", locale, count=len(rest)), rest[-1].status, rest[-1].title)
+    # No details: Slack would pile each newest title under the last.
+    more = Step("more", word("step_more", locale, count=len(rest)), rest[-1].status)
     return [*steps[: _MAX_TASKS - 1], more]
+
+
+def _said(details: str) -> str:
+    """A short fingerprint of a step's details line, once Slack shows it."""
+    return hashlib.sha256(details.encode()).hexdigest()[:12]
 
 
 def _seen(step: Step) -> str:

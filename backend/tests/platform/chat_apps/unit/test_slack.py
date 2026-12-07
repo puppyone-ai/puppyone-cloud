@@ -1183,4 +1183,28 @@ async def test_more_than_fifty_steps_keep_forty_nine_and_count_the_rest():
     shown = calls.of("chat.startStream")[0]["chunks"][1:]
     assert len(shown) == 50
     assert shown[-1]["id"] == "more" and shown[-1]["title"] == "11 more steps"
-    assert shown[-1]["details"] == "Read c59.md"
+    # Its count changes with each step; details would pile up under it.
+    assert "details" not in shown[-1]
+
+
+async def test_a_steps_details_are_said_once_and_a_new_line_goes_under_them():
+    # Slack adds a step's details to what it already shows: resending them on
+    # a status change showed "/workspace/repo/workspace/repo" in a real workspace.
+    calls = Calls(stream_reply)
+    platform = make(calls)
+
+    def working(status, details):
+        step = Step("c1", "Run a command", status, details)
+        return Message(
+            "Working…", stop_reply_id="r1", status=True, steps=(step,), steps_title="Working…"
+        )
+
+    sent = await platform.send(target(), working("in_progress", "ls -la"))
+    [start] = calls.of("chat.startStream")
+    assert start["chunks"][1]["details"] == "ls -la"
+    sent = await platform.edit(target(), sent, working("complete", "ls -la"))
+    [done] = [c for c in calls.of("chat.appendStream")[-1]["chunks"] if c["type"] == "task_update"]
+    assert done["status"] == "complete" and "details" not in done
+    await platform.edit(target(), sent, working("error", "Lin said no."))
+    [note] = [c for c in calls.of("chat.appendStream")[-1]["chunks"] if c["type"] == "task_update"]
+    assert note["details"] == "\nLin said no."

@@ -102,6 +102,18 @@ def test_finished_runs():
     assert (
         hours.message.text == "This space has no Agent hours left. Alex can add more in PuppyOne."
     )
+    # Out of AI credit: say so, not "ask again" (a real Slack run said that).
+    credit = show(run("failed", code="ai_balance_insufficient"))
+    assert credit.message.text == "Alex is out of AI credit. Add some in PuppyOne, then ask again."
+    assert long.notice_word == "done_notice"
+
+
+def test_a_long_run_that_did_not_finish_is_never_announced_as_done():
+    for state in ("failed", "stopped", "outcome_unknown"):
+        ended = show(run(state, seconds=70))
+        assert ended.done_notice and ended.notice_word == "ended_notice"
+    zh = notice_text("no_credit", "zh", name="小林")
+    assert zh == "小林 的 AI 额度用完了。在 PuppyOne 里加一点，再来问我。"
 
 
 def test_changed_files_prefer_the_publication_then_tool_paths():
@@ -308,13 +320,34 @@ def test_a_step_list_names_each_tool_call_the_same_before_and_after():
         ("c1", "Read 行程.md", "complete", ""),
         ("c2", "Edit 行程.md", "in_progress", ""),
         ("c3", "Run a command", "in_progress", "ls -la /workspace"),
-        ("c4", "Use grep", "in_progress", "岚山"),
+        ("c4", "Search for 岚山", "in_progress", ""),
     ]
     zh = render(
         run("running", tools=tools[:1]),
         reply_id="rep", owner="小林", asker="阿杰", open_url="u", pacing=SLACK, now=NOW, locale="zh",
     ).message
     assert (zh.steps_title, zh.steps[0].title) == ("正在干活…", "读 行程.md")
+
+
+def test_listing_and_searching_read_as_what_the_agent_looks_at():
+    tools = [
+        call("c1", "ls", "completed", path="/workspace/repo"),
+        call("c2", "ls", "completed", path="/workspace/repo/Learn more/"),
+        call("c3", "find", "completed", pattern="*.md", path="/workspace/repo/Context"),
+        call("c4", "grep", "completed", pattern="京都", path="."),
+    ]
+    steps = show(run("running", tools=tools), pacing=SLACK).message.steps
+    assert [(s.title, s.details) for s in steps] == [
+        ("Look through the project", ""),
+        ("Look in Learn more", ""),
+        ("Find *.md", "Context"),
+        ("Search for 京都", ""),
+    ]
+    zh = render(
+        run("running", tools=tools[:2]),
+        reply_id="rep", owner="小林", asker="阿杰", open_url="u", pacing=SLACK, now=NOW, locale="zh",
+    ).message.steps
+    assert [s.title for s in zh] == ["看项目里有什么", "看 Learn more 文件夹"]
 
 
 def test_platforms_without_a_step_list_get_none_and_keep_their_digest():
