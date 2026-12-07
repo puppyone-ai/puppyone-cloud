@@ -7,10 +7,14 @@ certificate here and the host verifies it. Device sockets are served by the
 ``device_gateway`` role (see ``routing.py``), or in-process in development.
 """
 
+import asyncio
+import json
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import settings
@@ -24,7 +28,10 @@ from .routing import ForwardingRoute, LocalRoute, forward_websocket
 from .service import HostService
 from .socket_auth import is_person
 from .ssh_authority import device_host_key, host_ssh_authority
+from .status_events import HostStatusBroadcaster, get_status_broadcaster
 from .tunnel import serve_tunnel
+
+SSE_HEARTBEAT_SECONDS = 20.0
 
 
 def require_host_devices_enabled():
@@ -81,6 +88,39 @@ class HostFolderUpdate(BaseModel):
     terminal: bool = False
     git: bool = False
     agent: bool = False
+
+
+SessionStatusState = Literal["running", "needs_approval", "needs_answer", "finished", "failed", "closed"]
+ActiveSessionStatusState = Literal["running", "needs_approval", "needs_answer", "finished", "failed"]
+
+
+class SessionStatusReport(BaseModel):
+    """Opaque session status transition reported by Machine A's Window.
+
+    Never accepts titles, filesystem paths, prompts, or conversation content.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    folder_id: UUID
+    session_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9:._-]+$")
+    state: SessionStatusState
+    revision: int = Field(ge=0)
+    occurred_at: datetime
+
+
+class SessionStatusSnapshotEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder_id: UUID
+    session_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9:._-]+$")
+    state: ActiveSessionStatusState
+    revision: int = Field(ge=0)
+    occurred_at: datetime
+
+
+class SessionStatusSnapshotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    complete: bool
+    sessions: list[SessionStatusSnapshotEntry] = Field(default_factory=list, max_length=512)
 
 
 def get_host_service() -> HostService:
@@ -220,12 +260,14 @@ def update_folder(device_id: UUID, folder_id: UUID, body: HostFolderUpdate,
 
 @router.delete("/devices/{device_id}")
 async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_person),
-                        service: HostService = Depends(get_host_service), route=Depends(get_file_route)):
+                        service: HostService = Depends(get_host_service), route=Depends(get_file_route),
+                        broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster)):
     revoked = bool(await run_blocking(service.revoke_device, user.user_id, device_id))
     if revoked:
         # New requests are already denied by the database; this closes the live
         # socket now, on the gateway and (via Redis) on every other instance.
         await route.revoked(device_id)
+        await broadcaster.publish_device(user.user_id, str(device_id), online=False)
     return {"revoked": revoked}
 
 
@@ -234,3 +276,109 @@ def remove_folder(device_id: UUID, folder_id: UUID, user: CurrentUser = Depends(
                   service: HostService = Depends(get_host_service)):
     # Admission rechecks the folder on every request and every watch keepalive.
     return {"removed": bool(service.remove_folder(user.user_id, device_id, folder_id))}
+
+
+@router.post("/devices/{device_id}/sessions/status")
+async def report_session_status(
+    device_id: UUID,
+    body: SessionStatusReport,
+    user: CurrentUser = Depends(get_person),
+    service: HostService = Depends(get_host_service),
+    broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster),
+):
+    result = await run_blocking(
+        service.report_session_status,
+        user.user_id,
+        device_id,
+        body.folder_id,
+        body.session_id,
+        body.state,
+        body.revision,
+        body.occurred_at.isoformat(),
+    )
+    if isinstance(result, dict) and result.get("applied"):
+        await broadcaster.publish_status(user.user_id, {
+            "device_id": str(result["device_id"]),
+            "folder_id": str(result["folder_id"]),
+            "session_id": result["session_id"],
+            "state": result["state"],
+            "revision": result["revision"],
+            "occurred_at": result["occurred_at"],
+        })
+    return result
+
+
+@router.put("/devices/{device_id}/sessions/snapshot")
+async def report_session_snapshot(
+    device_id: UUID,
+    body: SessionStatusSnapshotRequest,
+    user: CurrentUser = Depends(get_person),
+    service: HostService = Depends(get_host_service),
+    broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster),
+):
+    entries = [
+        {
+            "folder_id": str(entry.folder_id),
+            "session_id": entry.session_id,
+            "state": entry.state,
+            "revision": entry.revision,
+            "occurred_at": entry.occurred_at.isoformat(),
+        }
+        for entry in body.sessions
+    ]
+    result = await run_blocking(
+        service.report_session_snapshot,
+        user.user_id,
+        device_id,
+        entries,
+        body.complete,
+    )
+    if isinstance(result, dict):
+        for event in result.get("applied") or []:
+            await broadcaster.publish_status(user.user_id, event)
+        for event in result.get("removed") or []:
+            await broadcaster.publish_status(user.user_id, event)
+    return result
+
+
+@router.get("/statuses")
+def list_session_statuses(
+    response: Response,
+    user: CurrentUser = Depends(get_person),
+    service: HostService = Depends(get_host_service),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return {"devices": service.list_session_statuses(user.user_id)}
+
+
+@router.get("/statuses/stream")
+async def stream_host_events(
+    request: Request,
+    user: CurrentUser = Depends(get_person),
+    broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster),
+):
+    """Owner-scoped SSE stream pushing ``status`` and ``device`` events + keepalive."""
+
+    async def sse():
+        yield ": connected\n\n"
+        stream = broadcaster.subscribe(user.user_id)
+        try:
+            while True:
+                if await request.is_disconnected():
+                    return
+                try:
+                    event = await asyncio.wait_for(anext(stream), timeout=SSE_HEARTBEAT_SECONDS)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                except StopAsyncIteration:
+                    return
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
+        finally:
+            await stream.aclose()
+
+    return StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

@@ -25,8 +25,9 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from src.infra.execution.runner import run_blocking
 
 from .connection_auth import HostConnectionAuth
-from .tunnel import TunnelRelay, device_tunnel_frame, end_tunnels
 from .repository import HostRepository
+from .status_events import get_status_broadcaster
+from .tunnel import TunnelRelay, device_tunnel_frame, end_tunnels
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class DeviceConnection:
     device: UUID
     epoch: UUID
     websocket: WebSocket
+    owner: str = ""
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     tunnels: dict = field(default_factory=dict)
     closed: bool = False
@@ -113,13 +115,15 @@ class HostGateway:
                                hello["nonce"], hello["signature"], GATEWAY_INSTANCE,
                                protocol=hello["protocol"], boot_id=hello["boot_id"],
                                app_version=hello["app_version"])
-            connection = DeviceConnection(device, epoch, websocket, protocol=hello["protocol"],
-                                          boot_id=hello["boot_id"])
+            connection = DeviceConnection(device, epoch, websocket, owner=hello["owner"],
+                                          protocol=hello["protocol"], boot_id=hello["boot_id"])
             previous = self.connections.get(device)
             self.connections[device] = connection
             if previous:
                 await _close(previous.websocket, CLOSE_REPLACED)
             await connection.send({"type": "ready", "epoch": str(epoch)})
+            with suppress(Exception):
+                await get_status_broadcaster().publish_device(hello["owner"], str(device), online=True)
             logger.info("host_device_connected", extra={
                 "device": str(device), "protocol": hello["protocol"], "boot_id": str(hello["boot_id"]),
                 "app_version": hello["app_version"]})
@@ -149,7 +153,8 @@ class HostGateway:
         finally:
             if connection:
                 connection.closed = True
-                if self.connections.get(device) is connection:
+                still_latest = self.connections.get(device) is connection
+                if still_latest:
                     del self.connections[device]
                 end_tunnels(connection)
                 logger.info("host_device_disconnected", extra={"device": str(device)})
@@ -157,6 +162,9 @@ class HostGateway:
                 with suppress(Exception):
                     await run_blocking(self.repository.command, "host_connection_close", p_device=str(device),
                                        p_epoch=str(connection.epoch), p_gateway=GATEWAY_INSTANCE)
+                if still_latest and connection.owner:
+                    with suppress(Exception):
+                        await get_status_broadcaster().publish_device(connection.owner, str(device), online=False)
 
     async def disconnect(self, device: UUID):
         """Close this process's socket for a revoked device; new requests are already denied."""

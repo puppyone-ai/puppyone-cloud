@@ -190,7 +190,7 @@ def test_every_host_rpc_is_service_only(database, repository):
             f"WHERE n.nspname='public' AND p.proname='{name}';")
         assert privileges == "anon=false,authenticated=false,service_role=true", name
     for table in ("host_devices", "host_folders", "host_connections",
-                  "host_connection_challenges", "host_file_events"):
+                  "host_connection_challenges", "host_file_events", "host_session_statuses"):
         assert database.sql(
             f"SELECT has_table_privilege('service_role','public.{table}','SELECT');") == "f", table
 

@@ -64,3 +64,44 @@ class HostService:
     def remove_folder(self, owner: str, device: UUID, folder: UUID):
         return self._command(self.repository, "host_folder_remove", p_owner=owner,
                              p_device=str(device), p_folder=str(folder))
+
+    def report_session_status(
+        self,
+        owner: str,
+        device: UUID,
+        folder: UUID,
+        session_id: str,
+        state: str,
+        revision: int,
+        occurred_at: str,
+    ):
+        return self._command(
+            self.repository,
+            "host_session_status_report",
+            p_owner=owner,
+            p_device=str(device),
+            p_folder=str(folder),
+            p_session_id=session_id,
+            p_state=state,
+            p_revision=revision,
+            p_occurred_at=occurred_at,
+        )
+
+    def report_session_snapshot(
+        self,
+        owner: str,
+        device: UUID,
+        entries: list[dict],
+        complete: bool,
+    ):
+        return self._command(
+            self.repository,
+            "host_session_status_snapshot",
+            p_owner=owner,
+            p_device=str(device),
+            p_entries=entries,
+            p_complete=complete,
+        )
+
+    def list_session_statuses(self, owner: str):
+        return self._command(self.repository, "host_session_statuses_list", p_owner=owner)
