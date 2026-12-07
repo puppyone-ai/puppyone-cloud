@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.platform.hosts.connection_auth import device_request_message, proof_message
+from tests.platform.hosts.native.support import caller_headers
 
 MARKER = "folder-content-" + uuid4().hex
 
@@ -122,21 +123,24 @@ class Device:
         process.exit(7)
 
 
-async def ssh(address, http, device, folder, *, host_key=None, certificate_for=None):
+async def ssh(address, http, owner, caller_device, caller_key, device, folder, *, host_key=None, certificate_for=None):
     """The accessing computer: a fresh key, a certificate from the API, the device's pinned host key."""
     client_key = asyncssh.generate_private_key("ssh-ed25519")
     public_key = client_key.export_public_key("openssh").decode().strip()
 
     def certificate(target):
-        issued = http.post(f"/hosts/devices/{target}/ssh-certificate", json={"public_key": public_key})
+        hdrs = caller_headers(owner, caller_device, caller_key, "ssh-certificate", target)
+        issued = http.post(f"/hosts/devices/{target}/ssh-certificate", json={"public_key": public_key}, headers=hdrs)
         assert issued.status_code == 200, issued.text
         return issued.json()
 
     issued = certificate(certificate_for or device)
     # The host key always comes from the computer being opened.
     pinned = asyncssh.import_public_key(host_key or (certificate(device) if certificate_for else issued)["host_key"])
+    tunnel_hdrs = caller_headers(owner, caller_device, caller_key, "tunnel", folder)
     tunnel = await websockets.connect(f"ws://{address}/api/v1/hosts/folders/{folder}/tunnel",
-                                      subprotocols=["version.v1", "version.bearer.owner-token"], proxy=None)
+                                      subprotocols=["version.v1", "version.bearer.owner-token"],
+                                      additional_headers=tunnel_hdrs, proxy=None)
     assert json.loads(await tunnel.recv()) == {"type": "ready"}
     ours, theirs = socket.socketpair()
     ours.setblocking(False)
@@ -177,7 +181,7 @@ def test_one_computer_opens_another_computers_folder_over_ssh_end_to_end(deploye
         sharing = Device(await online(http, address, owner, device, key), key, device, authority)
         serving = asyncio.create_task(sharing.serve())
         try:
-            result = await asyncio.wait_for(ssh(address, http, device, folder), 60)
+            result = await asyncio.wait_for(ssh(address, http, owner, other_device, other_key, device, folder), 60)
             assert result.exit_status == 7
             assert result.stdout == f"{MARKER} ran `echo $((6*7))` for {folder}\n"
             assert sharing.logins == [folder]
@@ -189,14 +193,16 @@ def test_one_computer_opens_another_computers_folder_over_ssh_end_to_end(deploye
             # Any other host key is refused, even through the right tunnel.
             impostor = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode()
             try:
-                await asyncio.wait_for(ssh(address, http, device, folder, host_key=impostor), 60)
+                await asyncio.wait_for(
+                    ssh(address, http, owner, other_device, other_key, device, folder, host_key=impostor), 60)
                 raise AssertionError("an unpinned host key was accepted")
             except asyncssh.HostKeyNotVerifiable:
                 pass
 
             # A certificate for the owner's other computer does not open this one.
             try:
-                await asyncio.wait_for(ssh(address, http, device, folder, certificate_for=other_device), 60)
+                await asyncio.wait_for(
+                    ssh(address, http, owner, other_device, other_key, device, folder, certificate_for=other_device), 60)
                 raise AssertionError("a certificate for another computer was accepted")
             except asyncssh.PermissionDenied:
                 pass

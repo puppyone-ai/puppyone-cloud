@@ -706,6 +706,29 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert agent_compute["schemas"] == {}
     assert not expected["contract"]["paths"].keys() & agent_compute["paths"].keys()
     expected["contract"]["paths"].update(agent_compute["paths"])
+    # Cross-machine Agents: a computer reports its Agent conversations' states
+    # (ids and state only) and its window lease; the owner's other computers
+    # read them and follow them live. Additive only.
+    host_statuses = json.loads(
+        Path(__file__).with_name("host_session_statuses_contract_delta.json").read_text()
+    )
+    assert set(host_statuses["added_paths"]) == {
+        "/api/v1/hosts/statuses",
+        "/api/v1/hosts/statuses/stream",
+        "/api/v1/hosts/devices/{device_id}/sessions/status",
+        "/api/v1/hosts/devices/{device_id}/sessions/snapshot",
+        "/api/v1/hosts/devices/{device_id}/window/heartbeat",
+    }
+    assert set(host_statuses["added_schemas"]) == {
+        "SessionStatusReport",
+        "SessionStatusSnapshotEntry",
+        "SessionStatusSnapshotRequest",
+        "WindowHeartbeatRequest",
+    }
+    assert not expected["contract"]["paths"].keys() & host_statuses["added_paths"].keys()
+    expected["contract"]["paths"].update(host_statuses["added_paths"])
+    assert not expected["contract"]["schemas"].keys() & host_statuses["added_schemas"].keys()
+    expected["contract"]["schemas"].update(host_statuses["added_schemas"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

@@ -21,6 +21,7 @@ from src.platform.hosts.connection_auth import (
     device_request_message,
     proof_message,
 )
+from tests.platform.hosts.native.support import caller_headers
 
 
 def test_device_sockets_tunnels_and_revocation_cross_the_api_to_the_gateway(deployed):
@@ -54,8 +55,10 @@ def test_device_sockets_tunnels_and_revocation_cross_the_api_to_the_gateway(depl
             assert missing.status_code == 404
 
             # A tunnel: bytes cross both forwarded sockets untouched, as binary.
+            tunnel_headers = caller_headers(owner, device, key, "tunnel", folder)
             async with websockets.connect(f"ws://{address}/api/v1/hosts/folders/{folder}/tunnel",
-                                          subprotocols=["version.v1", "version.bearer.owner-token"], proxy=None) as tunnel:
+                                          subprotocols=["version.v1", "version.bearer.owner-token"],
+                                          additional_headers=tunnel_headers, proxy=None) as tunnel:
                 opened = __import__("json").loads(await host.recv())
                 assert opened["type"] == "tunnel_open" and opened["folder_id"] == folder
                 await host.send(__import__("json").dumps({"type": "tunnel_opened", "stream": opened["stream"]}))
