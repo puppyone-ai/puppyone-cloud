@@ -2,8 +2,13 @@
 
 Progress is a stream (``chat.startStream`` / ``appendStream`` / ``stopStream``)
 in the question's thread. A stream message cannot carry buttons, so the Stop
-button lives in a small companion message that is deleted when the stream ends.
-``Sent.ref`` keeps what was already streamed so only the new suffix is appended.
+button lives in a small companion message that is deleted when the stream ends;
+while a step waits for the owner, that message also says what and carries
+Approve / Deny. ``Sent.ref`` keeps what was already streamed so only the new
+suffix is appended.
+
+Desktop also reads the workspace here: its channels (to pick one), joins a
+public one, and finds a person's account by email.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
+from ...words import word
 from ...ports import (
     AttachmentRef,
     DownloadedMedia,
@@ -35,7 +41,15 @@ from ...ports import (
 )
 from .._common import Clock, TokenBucket, header, safe_equal
 
-SCOPES = "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write"
+SCOPES = (
+    "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write,"
+    # Pick a channel in PuppyOne and join it; continue a thread without a mention;
+    # match people to PuppyOne accounts by email ("project members can ask").
+    "channels:join,channels:history,groups:history,users:read,users:read.email"
+)
+#: A workspace installed before these were asked for shows "Reconnect Slack".
+REQUIRED_SCOPES = frozenset(SCOPES.split(","))
+_MAX_CHANNEL_PAGES = 5
 _STREAM_SECONDS = 9 * 60
 _STREAM_CHARS = 11_000
 _MAX_TEXT = 12_000
@@ -45,6 +59,7 @@ _IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted"}
 
 class SlackPlatform:
     name = "slack"
+    required_scopes = REQUIRED_SCOPES
 
     def __init__(
         self,
@@ -120,9 +135,11 @@ class SlackPlatform:
         if kind == "app_mention":
             found = self._mention(payload, event)
         elif kind == "message":
-            found = self._direct_message(payload, event)
+            found = self._direct_message(payload, event) or self._thread_reply(payload, event)
         elif kind == "member_joined_channel":
             found = self._joined(payload, event)
+        elif kind in {"member_left_channel", "channel_left", "group_left"}:
+            found = self._left(payload, event)
         else:
             found = None
         return [found] if found else []
@@ -402,6 +419,57 @@ class SlackPlatform:
             **self._fields(payload, event),
         )
 
+    def _thread_reply(self, payload: dict[str, Any], event: dict[str, Any]) -> Inbound | None:
+        """A reply in a channel thread that does not mention the Agent (a mention
+        arrives as ``app_mention``). Kept only where the Agent already works."""
+        if event.get("channel_type") not in ("channel", "group"):
+            return None
+        if event.get("subtype") not in (None, "file_share"):
+            return None
+        team, channel, ts, user = (
+            payload.get("team_id"),
+            event.get("channel"),
+            event.get("ts"),
+            event.get("user"),
+        )
+        thread = event.get("thread_ts")
+        bot = self._bot_user(payload)
+        if not (team and channel and ts and user and thread) or thread == ts or user == bot:
+            return None
+        text = event.get("text") or ""
+        if bot and f"<@{bot}" in text:
+            return None
+        return Inbound(
+            message_key=f"{team}:{channel}:{ts}",
+            kind="question",
+            external_chat_id=channel,
+            chat_kind="group",
+            external_thread_key=thread,
+            text=text.strip(),
+            unaddressed=True,
+            **self._fields(payload, event),
+        )
+
+    def _left(self, payload: dict[str, Any], event: dict[str, Any]) -> Inbound | None:
+        """Removed from a channel: by someone (``member_left_channel`` naming the
+        bot) or when it was archived or kicked (``channel_left`` / ``group_left``)."""
+        team, channel, event_id = payload.get("team_id"), event.get("channel"), payload.get("event_id")
+        if isinstance(channel, dict):
+            channel = channel.get("id")
+        if not (team and channel and event_id):
+            return None
+        if event.get("type") == "member_left_channel" and event.get("user") != self._bot_user(payload):
+            return None
+        return Inbound(
+            platform=self.name,
+            message_key=f"{team}:{event_id}",
+            via="membership",
+            kind="left",
+            external_chat_id=channel,
+            account_id=team,
+            external_event_id=event_id,
+        )
+
     def _joined(self, payload: dict[str, Any], event: dict[str, Any]) -> Inbound | None:
         bot = self._bot_user(payload)
         team, channel = payload.get("team_id"), event.get("channel")
@@ -443,7 +511,12 @@ class SlackPlatform:
         if not isinstance(payload, dict) or payload.get("type") != "block_actions":
             return []
         action = next(
-            (a for a in payload.get("actions") or [] if a.get("action_id") == "stop"), None
+            (
+                a
+                for a in payload.get("actions") or []
+                if a.get("action_id") in ("stop", "approve", "deny")
+            ),
+            None,
         )
         user = payload.get("user") or {}
         channel = (payload.get("channel") or {}).get("id")
@@ -452,12 +525,16 @@ class SlackPlatform:
         if not (action and channel and team and trigger and user.get("id")):
             return []
         message = payload.get("message") or {}
+        pressed = action.get("action_id")
+        value = action.get("value")
+        if pressed != "stop":
+            value = f"{'allow' if pressed == 'approve' else 'deny'}|{value or ''}"
         return [
             Inbound(
                 platform=self.name,
                 message_key=f"act:{trigger}",
                 via="action",
-                kind="stop",
+                kind="stop" if pressed == "stop" else "approve",
                 external_chat_id=channel,
                 chat_kind="dm" if channel.startswith("D") else "group",
                 account_id=team,
@@ -465,7 +542,7 @@ class SlackPlatform:
                 asker_external_id=user["id"],
                 asker_label=user.get("username") or user.get("name"),
                 message_id=message.get("ts"),
-                action_value=action.get("value"),
+                action_value=value,
                 handle={"response_url": payload.get("response_url")},
             )
         ]
@@ -495,14 +572,16 @@ class SlackPlatform:
         if text:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
         buttons: list[dict[str, Any]] = []
+        if message.approval and not message.final:
+            buttons.extend(_approval_buttons(message.approval, target.locale))
         if message.stop_reply_id and not message.final:
-            buttons.append(_stop_button(message.stop_reply_id))
+            buttons.append(_stop_button(message.stop_reply_id, target.locale))
         if message.button:
             buttons.append(_link_button(*message.button))
         if buttons:
             blocks.append({"type": "actions", "elements": buttons})
         if message.open_url:
-            blocks.append(_open_context(message.open_url))
+            blocks.append(_open_context(message.open_url, target.locale))
         if len(blocks) > (1 if text else 0):
             body["blocks"] = blocks
         return body
@@ -516,10 +595,13 @@ class SlackPlatform:
                 target,
                 {
                     "channel": target.external_chat_id,
-                    "text": "Stop",
+                    "text": word("stop", target.locale),
                     "thread_ts": self._thread_ts(target),
                     "blocks": [
-                        {"type": "actions", "elements": [_stop_button(message.stop_reply_id)]}
+                        {
+                            "type": "actions",
+                            "elements": [_stop_button(message.stop_reply_id, target.locale)],
+                        }
                     ],
                 },
             )
@@ -545,10 +627,37 @@ class SlackPlatform:
             opened["sha"] = _sha(text)
         return opened
 
+    async def _companion(self, target: Target, ref: dict[str, Any], message: Message) -> None:
+        """While the answer streams, the Stop message also asks the owner to
+        approve a step, and goes back to just Stop once that is decided."""
+        shown = ref.get("approval")
+        wanted = message.approval[1] if message.approval else None
+        if shown == wanted or not ref.get("stop_ts") or not message.stop_reply_id:
+            return
+        text = message.text if wanted else ""
+        body = self._post_body(
+            target,
+            text,
+            Message(text, stop_reply_id=message.stop_reply_id, approval=message.approval),
+            update=True,
+        )
+        if not text:
+            body["text"] = word("stop", target.locale)
+        self._take(target, "update", 50)
+        with contextlib.suppress(MessageGone):
+            await self._call("chat.update", target, {**body, "ts": ref["stop_ts"]})
+        if wanted:
+            ref["approval"] = wanted
+        else:
+            ref.pop("approval", None)
+
     async def _edit_stream(self, target: Target, sent: Sent, message: Message) -> Sent:
         ref = dict(sent.ref)
+        if not message.final:
+            await self._companion(target, ref, message)
         if message.status and not message.final:
-            return sent  # a stream only grows; the status line has nowhere to go
+            # A stream only grows; the status line has nowhere to go.
+            return Sent(sent.message_id, ref)
         full = message.text
         channel = target.external_chat_id
         done = int(ref.get("offset", 0)) + int(ref.get("streamed", 0))
@@ -594,9 +703,9 @@ class SlackPlatform:
                     target,
                     {
                         "channel": channel,
-                        "text": "Open in PuppyOne",
+                        "text": word("open", target.locale),
                         "thread_ts": self._thread_ts(target),
-                        "blocks": [_open_context(message.open_url)],
+                        "blocks": [_open_context(message.open_url, target.locale)],
                     },
                 )
             await self._drop_companion(target, ref)
@@ -607,7 +716,7 @@ class SlackPlatform:
     async def _stop_stream(self, target: Target, ref: dict[str, Any], open_url: str | None) -> None:
         body: dict[str, Any] = {"channel": target.external_chat_id, "ts": ref["ts"]}
         if open_url:
-            body["blocks"] = [_open_context(open_url)]
+            body["blocks"] = [_open_context(open_url, target.locale)]
         # MessageGone: Slack's own timeout already closed it; what was streamed is kept.
         with contextlib.suppress(MessageGone):
             await self._call("chat.stopStream", target, body)
@@ -648,6 +757,67 @@ class SlackPlatform:
             return None
         name = (data.get("channel") or {}).get("name")
         return f"#{name}" if name else None
+
+    # -- the workspace, for Desktop and for "members" -----------------------
+
+    async def user_email(self, target: Target, user: str) -> str | None:
+        """A person's confirmed email (``users:read.email``); None for bots,
+        deactivated accounts and people without one."""
+        data = await self._call("users.info", target, {"user": user}, form=True)
+        person = data.get("user") or {}
+        if person.get("is_bot") or person.get("deleted"):
+            return None
+        email = (person.get("profile") or {}).get("email")
+        return str(email).strip().lower() if email else None
+
+    async def find_user(self, credential: str, team: str, email: str) -> str | None:
+        """The Slack account with this email, or None."""
+        try:
+            data = await self._call(
+                "users.lookupByEmail", _workspace(credential, team), {"email": email}, form=True
+            )
+        except PlatformError as exc:
+            if "users_not_found" in str(exc):
+                return None
+            raise
+        return (data.get("user") or {}).get("id")
+
+    async def list_channels(self, credential: str, team: str) -> tuple[list[dict[str, Any]], bool]:
+        """Public channels and the private ones it is already in, not archived.
+        Returns (channels, complete); a very large workspace is cut at 1,000."""
+        found: list[dict[str, Any]] = []
+        cursor = None
+        for _ in range(_MAX_CHANNEL_PAGES):
+            data = await self._call(
+                "conversations.list",
+                _workspace(credential, team),
+                {
+                    "types": "public_channel,private_channel",
+                    "exclude_archived": "true",
+                    "limit": "200",
+                    "cursor": cursor,
+                },
+                form=True,
+            )
+            found.extend(_channel(item) for item in data.get("channels") or [])
+            cursor = (data.get("response_metadata") or {}).get("next_cursor") or None
+            if not cursor:
+                return found, True
+        return found, False
+
+    async def channel_info(self, credential: str, team: str, channel: str) -> dict[str, Any]:
+        data = await self._call(
+            "conversations.info", _workspace(credential, team), {"channel": channel}, form=True
+        )
+        return _channel(data.get("channel") or {}) | {
+            "archived": bool((data.get("channel") or {}).get("is_archived"))
+        }
+
+    async def join(self, credential: str, team: str, channel: str) -> None:
+        """Join a public channel (``channels:join``). A private one needs /invite."""
+        await self._call(
+            "conversations.join", _workspace(credential, team), {"channel": channel}, form=True
+        )
 
     async def _call(
         self, method: str, target: Target, body: dict[str, Any], *, form: bool = False
@@ -700,21 +870,54 @@ def _retry_after(response: httpx.Response) -> float:
         return 1.0
 
 
-def _stop_button(reply_id: str) -> dict[str, Any]:
+def _workspace(credential: str, team: str) -> Target:
+    return Target(platform="slack", external_chat_id="-", account_id=team, credential=credential)
+
+
+def _channel(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(item.get("id") or ""),
+        "name": str(item.get("name") or ""),
+        "private": bool(item.get("is_private")),
+        "member": bool(item.get("is_member")),
+        "members": item.get("num_members") if isinstance(item.get("num_members"), int) else None,
+    }
+
+
+def _stop_button(reply_id: str, locale: str = "en") -> dict[str, Any]:
     return {
         "type": "button",
         "action_id": "stop",
         "value": reply_id,
-        "text": {"type": "plain_text", "text": "Stop"},
+        "text": {"type": "plain_text", "text": word("stop", locale)},
     }
+
+
+def _approval_buttons(approval: tuple[str, str], locale: str = "en") -> list[dict[str, Any]]:
+    value = f"{approval[0]}|{approval[1]}"[:2000]
+    return [
+        {
+            "type": "button",
+            "action_id": "approve",
+            "style": "primary",
+            "value": value,
+            "text": {"type": "plain_text", "text": word("approve", locale)},
+        },
+        {
+            "type": "button",
+            "action_id": "deny",
+            "value": value,
+            "text": {"type": "plain_text", "text": word("deny", locale)},
+        },
+    ]
 
 
 def _link_button(label: str, url: str) -> dict[str, Any]:
     return {"type": "button", "text": {"type": "plain_text", "text": label}, "url": url}
 
 
-def _open_context(url: str) -> dict[str, Any]:
+def _open_context(url: str, locale: str = "en") -> dict[str, Any]:
     return {
         "type": "context",
-        "elements": [{"type": "mrkdwn", "text": f"<{url}|Open in PuppyOne>"}],
+        "elements": [{"type": "mrkdwn", "text": f"<{url}|{word('open', locale)}>"}],
     }

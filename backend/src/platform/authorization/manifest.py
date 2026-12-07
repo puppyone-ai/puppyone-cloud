@@ -351,6 +351,9 @@ PROJECT_ROUTE_AUTHORIZATION.update({
     ("POST", "/api/v1/projects/{project_id}/chat-apps/links"): _human(ProjectAction.AGENT_MANAGE),
     ("GET", "/api/v1/projects/{project_id}/chat-apps/links/{link_id}"): _human(ProjectAction.AGENT_MANAGE),
     ("POST", "/api/v1/projects/{project_id}/chat-apps/connections"): _human(ProjectAction.AGENT_MANAGE),
+    ("GET", "/api/v1/projects/{project_id}/chat-apps/connections/{connection_id}/channels"):
+        _human(ProjectAction.AGENT_MANAGE),
+    ("POST", "/api/v1/projects/{project_id}/chat-apps/conversations"): _human(ProjectAction.AGENT_MANAGE),
     ("POST", "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}/decision"):
         _human(ProjectAction.AGENT_MANAGE),
     ("PATCH", "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}"):

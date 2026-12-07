@@ -21,6 +21,7 @@ Action = Literal[
     "submit",
     "wait",
     "stop",
+    "approve",
     "removed_there",
     "revoke",
     "new_thread",
@@ -35,7 +36,7 @@ WECOM_THREAD_IDLE = timedelta(minutes=30)
 DM_THREAD_IDLE = timedelta(days=1)
 MAX_WAITING = 5
 MAX_PER_HOUR = 60
-ONCE_AN_HOUR = frozenset({"paused", "limit", "only_owner"})
+ONCE_AN_HOUR = frozenset({"paused", "limit", "only_owner", "only_members"})
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,35 @@ def _once(notice: str, situation: dict) -> Decision:
     return Decision("notice", notice, notice)
 
 
+def approval(value: str | None) -> dict[str, Any] | None:
+    """A Slack Approve / Deny press: ``allow|deny`` + reply id + tool call id."""
+    parts = (value or "").split("|", 2)
+    if len(parts) != 3 or parts[0] not in ("allow", "deny") or not parts[1] or not parts[2]:
+        return None
+    return {"allow": parts[0] == "allow", "reply_id": parts[1], "call_id": parts[2]}
+
+
+def may_ask(conversation: dict, asker: str | None, person: dict | None) -> bool:
+    """The owner always; "members": a project member matched by email; "anyone":
+    everyone the chat app lets speak."""
+    if asker and asker == conversation.get("owner_external_id"):
+        return True
+    rule = conversation.get("who_can_ask")
+    if rule == "anyone":
+        return True
+    return rule == "members" and bool((person or {}).get("member"))
+
+
 def decide(event: dict, situation: dict, now: datetime) -> Decision:
+    decision = _decide(event, situation, now)
+    if (event.get("payload") or {}).get("unaddressed") and decision.action == "notice":
+        # People talking to each other in a thread the Agent works in are not
+        # told why it stays quiet; it answers only who may ask.
+        return Decision("drop", decision.outcome)
+    return decision
+
+
+def _decide(event: dict, situation: dict, now: datetime) -> Decision:
     payload = event.get("payload") or {}
     kind = event["kind"]
     conversation = situation.get("conversation")
@@ -123,6 +152,11 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
         return Decision("joined", "inviter_missing")
     if kind == "stop":
         return Decision("stop", "stop", values={"reply_id": payload.get("action_value")})
+    if kind == "approve":
+        pressed = approval(payload.get("action_value"))
+        if pressed is None:
+            return Decision("drop", "invalid")
+        return Decision("approve", "allow" if pressed["allow"] else "deny", values=pressed)
 
     # 1. Is the speaker trusted?
     trust = payload.get("trust", "member")
@@ -154,12 +188,14 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
         return _once("paused", situation)
     # 5. Plan and Agent hours: checked by AgentService.submit (see gateway).
     # 6. May this person ask? The owner is the chat account that brought the
-    # chat in with its code; "anyone" is everyone the chat app lets speak.
+    # chat in (or picked it in Desktop); "members" are the project's people,
+    # matched by email; "anyone" is everyone the chat app lets speak.
     asker = event.get("asker_external_id")
-    if conversation["who_can_ask"] != "anyone" and not (
-        asker and asker == conversation.get("owner_external_id")
-    ):
-        return _once("only_owner", situation)
+    if not may_ask(conversation, asker, situation.get("asker_person")):
+        return _once(
+            "only_members" if conversation.get("who_can_ask") == "members" else "only_owner",
+            situation,
+        )
     # 6b. Thread control words (!aside, unsync, mute, unmute) and muted threads.
     text = (payload.get("text") or "").strip()
     thread = situation.get("thread")

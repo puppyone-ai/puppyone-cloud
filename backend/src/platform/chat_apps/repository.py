@@ -12,6 +12,7 @@ ACTIONABLE = frozenset(
         "chat_app_connection_taken",
         "chat_app_connection_not_ready",
         "chat_app_link_expired",
+        "chat_app_channel_taken",
     }
 )
 STATUS = {"42501": 403, "22023": 422, "55000": 409, "53400": 409, "23505": 409}

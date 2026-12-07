@@ -1,6 +1,7 @@
 """A Run as it is now -> what its one chat message says. Pure; no I/O.
 
-Copy is the English original of 09-chat-apps.md "What the Agent says".
+The words are in ``words`` (English original of 09-chat-apps.md "What the Agent
+says", and Chinese); each chat speaks its own ``locale``.
 """
 
 from __future__ import annotations
@@ -10,62 +11,20 @@ import posixpath
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from src.platform.chat_apps.words import NOTICES as COPY_NOTICES
+from src.platform.chat_apps.words import notice_text, word
 from src.platform.chat_apps.ports import Message, Pacing
 from src.platform.chat_apps.sync import prepend_attribution
+
+__all__ = ["NOTICES", "notice_text", "render", "digest", "due", "welcome_code", "stop_refusal"]
 
 ACTIVE = frozenset({"queued", "running", "waiting_approval", "publishing"})
 DONE_NOTICE_AFTER = timedelta(seconds=60)
 WORKSPACE_PREFIX = "/workspace/repo/"
 FAILED_GIVE_UP = 5
-OPEN = "Open in PuppyOne"
 
-NOTICES = {
-    "welcome": "I'm in. Mention {mention} to ask. I only read messages that mention me. "
-    "Only {name} can ask for now.",
-    # Telegram keeps privacy mode on: a plain @mention does not reach a bot that
-    # is in the group, so only promise what arrives (replies and /ask@bot).
-    "welcome_telegram": "I'm in. Reply to me or send /ask{mention} to ask. "
-    "I only read messages meant for me. Only {name} can ask for now.",
-    "welcome_dm": "I'm in. Send me a message to ask.",
-    # Slack only delivers mentions, in a thread too; a thread is one conversation.
-    "welcome_slack": "I'm in. Mention {mention} to ask, and mention me in the same thread "
-    "to continue. I only read messages that mention me. Only {name} can ask for now.",
-    "continue_slack": "Mention {mention} in this thread to continue.",
-    "new_thread": "New conversation. Ask away.",
-    "only_owner": "Only {name} can ask me here.",
-    "outsider": "Only people in {workspace} can ask me.",
-    "not_your_stop": "Only {asker} or {name} can stop this.",
-    "not_your_stop_one": "Only {name} can stop this.",
-    "stopping": "Stopping…",
-    "finished": "Already finished.",
-    "queued": "I'll get to this next.",
-    "too_many": "Too many waiting. Ask again in a bit.",
-    "limit": "Today's limit here is used up. I'll answer again tomorrow.",
-    "no_hours": "This space has no Agent hours left. {name} can add more in PuppyOne.",
-    "failed": "Something went wrong on our side. Nothing was changed. Ask again.",
-    "paused": "I'm paused here. {name} can turn me back on in PuppyOne.",
-    "removed": "I've been removed from this chat.",
-    "attachments": "I can only read images (PNG, JPEG, GIF, WebP up to 10 MB) here. "
-    "Put other files in the project.",
-    "slack_media_scope": "I couldn't read the attached image. Reconnect Slack in "
-    "PuppyOne → Agents → chat settings so PuppyOne can access files.",
-    "not_connected": "This chat isn't connected to a project yet. "
-    "Open PuppyOne → Agents → Add to chat.",
-    "stale": "Something went wrong on our side. Nothing was changed. Ask again.",
-    "unconfigured": "The agent isn't set up for this project yet. {name} can set it up in PuppyOne.",
-    "link_expired": "This link has expired or was already used. "
-    "Open PuppyOne → Agents → Add to chat for a new one.",
-    "code_expired": "This code has expired or was already used. "
-    "Open PuppyOne → Agents → Add to chat for a new one.",
-    "already_added": "This chat is already added to PuppyOne.",
-    "unsynced": "Sync turned off for this thread. Messages from PuppyOne won't be posted here.",
-    "muted": 'Muted in this thread. Mention me with "unmute" to start again.',
-    "unmuted": "Unmuted in this thread. I'm listening again.",
-}
-
-
-def notice_text(code: str, **values: str) -> str:
-    return NOTICES[code].format_map({key: value or "" for key, value in values.items()})
+#: The English notices, kept under their old name.
+NOTICES = COPY_NOTICES["en"]
 
 
 def knock_refusal(platform: str, result: dict) -> str:
@@ -78,17 +37,33 @@ def knock_refusal(platform: str, result: dict) -> str:
 
 def welcome_code(platform: str, chat_kind: str) -> str:
     """The hello that says how to ask: every message in a direct chat; in a
-    group a mention, and on Telegram a reply too."""
+    group a mention, and on Telegram a reply too. A Slack channel gets a card:
+    where it works, how to call it, who may, who approves."""
     if chat_kind == "dm":
         return "welcome_dm"
-    return {"telegram": "welcome_telegram", "slack": "welcome_slack"}.get(platform, "welcome")
+    return {"telegram": "welcome_telegram", "slack": "welcome_slack_card"}.get(platform, "welcome")
 
 
-def stop_refusal(asker: str, owner: str) -> str:
+def welcome_values(conversation: dict, names: dict, *, thread_replies: bool) -> dict[str, str]:
+    """The card's blanks: who may ask, and how a thread continues."""
+    locale = conversation.get("locale")
+    who = {"members": "who_members", "anyone": "who_anyone"}.get(
+        conversation.get("who_can_ask") or "owner", "who_owner"
+    )
+    return {
+        "who": notice_text(who, locale, name=names.get("name") or ""),
+        "thread_line": notice_text(
+            "thread_line_reply" if thread_replies else "thread_line_mention", locale
+        ),
+        "project": conversation.get("project_name") or "PuppyOne",
+    }
+
+
+def stop_refusal(asker: str, owner: str, locale: str | None = "en") -> str:
     """Who may press Stop, naming one person once when the asker owns the chat."""
     if asker == owner:
-        return notice_text("not_your_stop_one", name=owner)
-    return notice_text("not_your_stop", asker=asker, name=owner)
+        return notice_text("not_your_stop_one", locale, name=owner)
+    return notice_text("not_your_stop", locale, asker=asker, name=owner)
 
 
 def changed_files(run: dict) -> list[str]:
@@ -120,17 +95,19 @@ def _what(tool: dict) -> str:
     return f"{tool.get('name')} {target}".strip()[:200]
 
 
-def _step(tools: list[dict]) -> str:
+def _step(tools: list[dict], locale: str = "en") -> str:
     for tool in reversed(tools):
         name = tool.get("name")
-        path = posixpath.basename(str((tool.get("input") or {}).get("path") or "")) or "a file"
+        path = posixpath.basename(str((tool.get("input") or {}).get("path") or "")) or word(
+            "a_file", locale
+        )
         if name == "read":
-            return f"Reading {path}…"
+            return word("reading", locale, path=path)
         if name in ("write", "edit"):
-            return f"Editing {path}…"
+            return word("editing", locale, path=path)
         if name == "bash":
-            return "Running a command…"
-    return "Working…"
+            return word("running", locale)
+    return word("working", locale)
 
 
 @dataclass(frozen=True)
@@ -164,56 +141,81 @@ def render(
     now: datetime,
     follow_up: str = "",
     attribution: str = "",
+    locale: str = "en",
+    approvals: bool = False,
 ) -> Render:
+    """``approvals``: the owner can approve right in this chat (Slack buttons)."""
     state = run["state"]
     snapshot = run.get("snapshot") or {}
     tools = run.get("tools") or []
     text = (snapshot.get("text") or "").strip()
     files = changed_files(run)
+    tail = word("open", locale)
     if state in ACTIVE:
+        approval = None
         if state == "waiting_approval":
             waiting = next((t for t in reversed(tools) if t.get("state") == "waiting"), {})
-            raw_body = f"Waiting for {owner} to approve in PuppyOne: {_what(waiting)}"
+            if approvals and waiting.get("call_id"):
+                approval = (reply_id, str(waiting["call_id"]))
+            raw_body = word(
+                "approve_here" if approval else "approve_in_app",
+                locale,
+                owner=owner,
+                what=_what(waiting),
+            )
         elif state == "queued":
-            raw_body = "Starting up…"
+            raw_body = word("starting", locale)
         else:
             last = tools[-1] if tools else {}
             if last.get("state") == "rejected":
-                raw_body = f"Denied by {owner}."
+                raw_body = word("denied", locale, owner=owner)
             else:
-                raw_body = text or _step(tools)
+                raw_body = text or _step(tools, locale)
         status = raw_body != text
         body = prepend_attribution(raw_body, attribution)
         return Render(
-            Message(truncate(body, pacing, OPEN), stop_reply_id=reply_id, status=status), False
+            Message(
+                truncate(body, pacing, tail),
+                stop_reply_id=reply_id,
+                status=status,
+                approval=approval,
+            ),
+            False,
         )
 
     code = snapshot.get("code")
     if state == "succeeded":
-        line = _changed_line(files, f"Changed {len(files)} file{'' if len(files) == 1 else 's'}")
-        body = "\n\n".join(part for part in (text or "Done.", line) if part)
+        line = _changed_line(
+            files,
+            word("changed_one", locale)
+            if len(files) == 1
+            else word("changed_many", locale, count=len(files)),
+        )
+        body = "\n\n".join(part for part in (text or word("done", locale), line) if part)
     elif state == "stopped" and code == "approval_expired":
-        body = "No answer in 30 minutes. Stopped."
+        body = word("approval_expired", locale)
     elif state == "stopped":
-        body = "Stopped." + (" " + _changed_line(files, "Changed so far") if files else "")
+        body = word("stopped", locale) + (
+            " " + _changed_line(files, word("changed_so_far", locale)) if files else ""
+        )
     elif state == "outcome_unknown":
-        body = "I lost track of this one. Check the files in PuppyOne before asking again."
+        body = word("lost", locale)
     elif code == "runtime_credit_unavailable":
-        body = notice_text("no_hours", name=owner)
+        body = notice_text("no_hours", locale, name=owner)
     elif files:
-        body = "Something went wrong partway. " + _changed_line(files, "Changed so far")
+        body = word("partway", locale) + " " + _changed_line(files, word("changed_so_far", locale))
     else:
-        body = notice_text("failed")
+        body = notice_text("failed", locale)
     body = prepend_attribution(body, attribution)
     started = datetime.fromisoformat(run["created_at"])
     ended = datetime.fromisoformat(run.get("updated_at") or run["created_at"])
     seconds = max(0.0, (ended - started).total_seconds())
     if follow_up and state == "succeeded":
         # Below the answer and within the platform's limit; cut the answer, not this.
-        body = truncate(body, replace(pacing, max_text=pacing.max_text - len(follow_up) - 2), OPEN)
+        body = truncate(body, replace(pacing, max_text=pacing.max_text - len(follow_up) - 2), tail)
         body = f"{body}\n\n{follow_up}"
     return Render(
-        Message(truncate(body, pacing, OPEN), open_url=open_url, final=True),
+        Message(truncate(body, pacing, tail), open_url=open_url, final=True),
         True,
         units=max(1, -(-int(seconds) // 60)),
         done_notice=(ended - started) > DONE_NOTICE_AFTER and not attribution,
@@ -222,7 +224,14 @@ def render(
 
 def digest(message: Message) -> str:
     raw = "\x1f".join(
-        str(part) for part in (message.text, message.stop_reply_id, message.open_url, message.final)
+        str(part)
+        for part in (
+            message.text,
+            message.stop_reply_id,
+            message.open_url,
+            message.final,
+            *((message.approval,) if message.approval else ()),
+        )
     )
     return hashlib.sha256(raw.encode()).hexdigest()
 

@@ -1,4 +1,8 @@
-"""What managers do in Desktop: add a chat, let it in, change it, take over, remove."""
+"""What managers do in Desktop: add a chat, let it in, change it, take over, remove.
+
+Slack channels are picked in Desktop: the API reads the workspace's channels
+with its bot token and joins the one picked, so nobody copies ``/invite``.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,17 @@ import logging
 
 from fastapi import HTTPException
 
+from src.infra.execution.runner import run_blocking
 from src.platform.chat_apps import codes, credentials
+from src.platform.chat_apps.ports import PlatformError, RateLimited
 from src.platform.chat_apps.repository import ChatAppRepository
-from src.platform.chat_apps.schemas import ChangeChat, ConnectBot, SetSessionSync, StartLink
+from src.platform.chat_apps.schemas import (
+    BindChannel,
+    ChangeChat,
+    ConnectBot,
+    SetSessionSync,
+    StartLink,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,9 +99,91 @@ class ChatAppService:
             secret=credentials.seal(body.secret.strip()),
         )
 
-    def decide(self, user: str, project: str, chat: str, decision: str):
+    def decide(self, user: str, project: str, chat: str, decision: str, locale: str | None = None):
+        values = {"locale": locale} if locale else {}
         return self.repository.human(
-            "decide", user, project_id=project, conversation_id=chat, decision=decision
+            "decide", user, project_id=project, conversation_id=chat, decision=decision, **values
+        )
+
+    # -- Slack: pick a channel ------------------------------------------------
+
+    async def _workspace(self, user: str, project: str, connection: str) -> dict:
+        return await run_blocking(
+            self.repository.human,
+            "slack_connection",
+            user,
+            project_id=project,
+            connection_id=connection,
+        )
+
+    async def channels(self, user: str, project: str, connection: str, query: str = ""):
+        """The workspace's channels to pick from, and which are taken already."""
+        slack = self._platform("slack")
+        workspace = await self._workspace(user, project, connection)
+        try:
+            found, complete = await slack.list_channels(
+                credentials.unseal(workspace["secret"]), workspace["external_id"]
+            )
+        except PlatformError as exc:
+            raise _slack_failed(exc) from None
+        bound = workspace.get("bound") or {}
+        needle = query.strip().lstrip("#").lower()
+        rows = sorted(
+            (
+                channel | {"bound": bound.get(channel["id"])}
+                for channel in found
+                if channel["id"] and (not needle or needle in channel["name"].lower())
+            ),
+            key=lambda channel: channel["name"],
+        )
+        return {
+            "connection_id": workspace["id"],
+            "workspace_name": workspace["display_name"],
+            "channels": rows,
+            "complete": complete,
+            "missing_scopes": sorted(
+                set(getattr(slack, "required_scopes", ()))
+                - set(workspace.get("granted_scopes") or ())
+            ),
+        }
+
+    async def bind(self, user: str, project: str, body: BindChannel):
+        """Join the picked channel (public) and let the Agent in there at once."""
+        slack = self._platform("slack")
+        connection = str(body.connection_id)
+        workspace = await self._workspace(user, project, connection)
+        taken = (workspace.get("bound") or {}).get(body.channel_id)
+        if taken and not taken.get("here"):
+            raise HTTPException(409, detail={"code": "chat_app_channel_taken"})
+        token, team = credentials.unseal(workspace["secret"]), workspace["external_id"]
+        try:
+            channel = await slack.channel_info(token, team, body.channel_id)
+            if channel["archived"]:
+                raise HTTPException(409, detail={"code": "chat_app_channel_archived"})
+            if not channel["member"]:
+                if channel["private"]:
+                    # Slack lets no app into a private channel by itself.
+                    raise HTTPException(409, detail={"code": "chat_app_channel_private"})
+                await slack.join(token, team, body.channel_id)
+            # Who the picker is in Slack: the installer is known; anyone else
+            # by their confirmed email. Unknown means nobody can ask as them.
+            owner = workspace.get("installer_external_id")
+            if not owner and workspace.get("email"):
+                owner = await slack.find_user(token, team, workspace["email"])
+        except PlatformError as exc:
+            raise _slack_failed(exc) from None
+        return await run_blocking(
+            self.repository.human,
+            "bind",
+            user,
+            project_id=project,
+            platform="slack",
+            connection_id=connection,
+            external_chat_id=body.channel_id,
+            display_name=f"#{channel['name']}" if channel["name"] else None,
+            owner_external_id=owner,
+            who_can_ask=body.who_can_ask,
+            locale=body.locale,
         )
 
     def change(self, user: str, project: str, chat: str, body: ChangeChat):
@@ -112,3 +206,18 @@ class ChatAppService:
             except HTTPException:
                 logger.info("chat_app_remove_stop_skipped", extra={"chat_app": {"run": run}})
         return value
+
+
+def _slack_failed(exc: PlatformError) -> HTTPException:
+    """What Desktop can act on: reconnect for a missing scope, wait when limited."""
+    if isinstance(exc, RateLimited):
+        return HTTPException(429, detail={"code": "chat_app_rate_limited"})
+    text = str(exc)
+    if "missing_scope" in text or "not_allowed_token_type" in text:
+        return HTTPException(409, detail={"code": "chat_app_reconnect_needed"})
+    if "channel_not_found" in text:
+        return HTTPException(404, detail={"code": "chat_app_channel_not_found"})
+    if "invalid_auth" in text or "token_revoked" in text or "account_inactive" in text:
+        return HTTPException(409, detail={"code": "chat_app_connection_not_ready"})
+    logger.warning("chat_app_slack_call_failed", extra={"chat_app": {"error": text[:200]}})
+    return HTTPException(502, detail={"code": "chat_app_unavailable"})

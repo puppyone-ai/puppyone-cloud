@@ -60,7 +60,8 @@ def store(repository, events: list[Inbound]) -> int:
             asker_label=event.asker_label,
             payload=event.payload(),
         )
-        stored += 0 if result["duplicate"] else 1
+        # A thread message nobody addressed to the Agent may be dropped unstored.
+        stored += 0 if result["duplicate"] or result.get("dropped") else 1
     return stored
 
 
