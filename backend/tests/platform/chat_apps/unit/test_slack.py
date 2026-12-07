@@ -17,6 +17,7 @@ from src.platform.chat_apps.ports import (
     PlatformError,
     RateLimited,
     Sent,
+    Step,
     Target,
 )
 
@@ -987,3 +988,199 @@ async def test_joining_finding_people_and_reading_a_channel():
 async def test_bots_and_deactivated_people_have_no_email():
     calls = Calls(lambda method, body: {"ok": True, "user": {"is_bot": True, "profile": {"email": "b@x.test"}}})
     assert await make(calls).user_email(target(), "U9") is None
+
+
+# -- the step list (Slack's plan) ----------------------------------------------
+
+
+def listed(text, *steps, status=True, final=False, title="Working…", **extra):
+    """A message with Slack's step list: ``steps`` are (id, status) pairs."""
+    return Message(
+        text,
+        stop_reply_id=None if final else "r1",
+        status=status and not final,
+        final=final,
+        steps=tuple(Step(i, f"Read {i}.md", state) for i, state in steps),
+        steps_title=title,
+        **extra,
+    )
+
+
+def tasks(body):
+    return [(c["id"], c["status"]) for c in body["chunks"] if c["type"] == "task_update"]
+
+
+def words_of(body):
+    return "".join(c["text"] for c in body["chunks"] if c["type"] == "markdown_text")
+
+
+async def test_steps_and_the_answer_stream_in_one_message_with_slacks_step_list():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    sent = await platform.send(target(), listed("Starting up…"))
+    # No step yet: a plain status message with Stop, as before.
+    assert calls.methods() == ["chat.postMessage"]
+    sent = await platform.edit(target(), sent, listed("Reading a.md…", ("c1", "in_progress")))
+    [start] = calls.of("chat.startStream")
+    assert start["task_display_mode"] == "plan" and "markdown_text" not in start
+    assert start["chunks"][0] == {"type": "plan_update", "title": "Working…"}
+    assert tasks(start) == [("c1", "in_progress")]
+    assert (start["thread_ts"], start["recipient_user_id"]) == ("1700000000.000100", "U1")
+    # The status message now holds only Stop.
+    assert calls.of("chat.update")[-1]["ts"] == "9.9"
+    assert "Reading" not in json.dumps(calls.of("chat.update")[-1])
+    sent = await platform.edit(
+        target(), sent, listed("Reading b.md…", ("c1", "complete"), ("c2", "in_progress"))
+    )
+    step = calls.of("chat.appendStream")[-1]
+    assert tasks(step) == [("c1", "complete"), ("c2", "in_progress")]
+    assert all(c["type"] == "task_update" for c in step["chunks"])  # the title is unchanged
+    sent = await platform.edit(
+        target(),
+        sent,
+        listed("The price", ("c1", "complete"), ("c2", "in_progress"), status=False),
+    )
+    assert calls.of("chat.appendStream")[-1]["chunks"] == [
+        {"type": "markdown_text", "text": "The price"}
+    ]
+    sent = await platform.edit(
+        target(),
+        sent,
+        listed(
+            "The price is 39.",
+            ("c1", "complete"),
+            ("c2", "complete"),
+            final=True,
+            title="2 steps",
+            open_url="https://x.test/o",
+        ),
+    )
+    last = calls.of("chat.appendStream")[-1]
+    assert last["chunks"][0] == {"type": "plan_update", "title": "2 steps"}
+    assert tasks(last) == [("c2", "complete")] and words_of(last) == " is 39."
+    assert calls.methods()[-2:] == ["chat.stopStream", "chat.delete"]
+    assert "Open in PuppyOne" in json.dumps(calls.of("chat.stopStream")[0]["blocks"])
+    assert len(calls.of("chat.startStream")) == 1  # one message all the way
+
+
+async def test_an_answer_without_steps_has_no_empty_list_above_it():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    sent = await platform.send(target(), listed("Hello", status=False))
+    [start] = calls.of("chat.startStream")
+    assert start["chunks"] == [{"type": "markdown_text", "text": "Hello"}]
+    await platform.edit(target(), sent, listed("Hello there", final=True, title="0 steps"))
+    assert calls.of("chat.appendStream")[0]["chunks"] == [
+        {"type": "markdown_text", "text": " there"}
+    ]
+
+
+async def test_a_step_waiting_for_the_owner_asks_in_the_stop_message_at_once():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    sent = await platform.send(
+        target(),
+        listed("Waiting for Alex to approve: bash rm a.md", ("c3", "pending"),
+               approval=("r1", "c3")),
+    )
+    assert tasks(calls.of("chat.startStream")[0]) == [("c3", "pending")]
+    [companion] = calls.of("chat.postMessage")
+    assert companion["text"].startswith("Waiting for Alex")
+    assert [b["action_id"] for b in companion["blocks"][-1]["elements"]] == [
+        "approve", "deny", "stop",
+    ]
+    assert sent.ref["approval"] == "c3"
+    # Approved: the Stop message goes back to just Stop; the step runs.
+    await platform.edit(target(), sent, listed("Running a command…", ("c3", "in_progress")))
+    assert "approve" not in json.dumps(calls.of("chat.update")[-1]["blocks"])
+    assert tasks(calls.of("chat.appendStream")[-1]) == [("c3", "in_progress")]
+
+
+async def test_a_workspace_that_refuses_the_list_streams_the_answer_alone_as_before():
+    def reply(method, body):
+        if method == "chat.startStream" and "chunks" in body:
+            return {"ok": False, "error": "invalid_arguments"}
+        return stream_reply(method, body)
+
+    calls = Calls(reply)
+    platform = make(calls)
+    sent = await platform.send(target(), listed("Starting up…"))
+    sent = await platform.edit(target(), sent, listed("Reading a.md…", ("c1", "in_progress")))
+    # Refused: the status line stays in its message, as before.
+    assert calls.of("chat.update")[-1]["text"] == "Reading a.md…"
+    assert sent.ref == {"mode": "message"}
+    sent = await platform.edit(
+        target(), sent, listed("The price", ("c1", "complete"), status=False)
+    )
+    # Not asked twice: the answer streams as markdown at once.
+    assert [("chunks" in b, b.get("markdown_text")) for b in calls.of("chat.startStream")] == [
+        (True, None),
+        (False, "The price"),
+    ]
+    await platform.edit(target(), sent, listed("The price is 39.", ("c1", "complete"), final=True))
+    assert calls.of("chat.appendStream")[-1] == {
+        "channel": "C1",
+        "ts": "5.5",
+        "markdown_text": " is 39.",
+    }
+    # An answer that was already there streams as markdown on refusal.
+    calls = Calls(reply)
+    sent = await make(calls).send(target(), listed("Hi", ("c1", "complete"), status=False))
+    assert calls.of("chat.startStream")[-1]["markdown_text"] == "Hi"
+    assert sent.ref["plan"] is False
+
+
+async def test_a_refused_step_drops_the_list_but_keeps_the_answer():
+    def reply(method, body):
+        if method == "chat.appendStream" and any(
+            c["type"] == "task_update" for c in body.get("chunks", [])
+        ):
+            return {"ok": False, "error": "invalid_chunks"}
+        return stream_reply(method, body)
+
+    calls = Calls(reply)
+    platform = make(calls)
+    sent = await platform.send(target(), listed("The", ("c1", "in_progress"), status=False))
+    sent = await platform.edit(
+        target(), sent, listed("The price", ("c1", "complete"), status=False)
+    )
+    assert calls.of("chat.appendStream")[-1]["chunks"] == [
+        {"type": "markdown_text", "text": " price"}
+    ]
+    assert sent.ref["tasks_off"] is True
+    await platform.edit(target(), sent, listed("The price!", ("c1", "complete"), final=True))
+    assert words_of(calls.of("chat.appendStream")[-1]) == "!"
+
+
+async def test_the_list_goes_on_in_a_new_message_when_the_stream_runs_out_of_time():
+    clock = FakeClock(NOW)
+    ts = iter(["5.5", "6.6"])
+
+    def reply(method, body):
+        if method == "chat.startStream":
+            return {"ok": True, "ts": next(ts)}
+        return {"ok": True, "ts": "9.9"}
+
+    calls = Calls(reply)
+    platform = make(calls, clock)
+    sent = await platform.send(target(), listed("Reading…", ("c1", "in_progress")))
+    clock.advance(541)
+    sent = await platform.edit(
+        target(), sent, listed("Reading…", ("c1", "complete"), ("c2", "in_progress"))
+    )
+    assert calls.of("chat.stopStream")[0]["ts"] == "5.5"
+    second = calls.of("chat.startStream")[1]
+    # The new message lists every step again, with the title.
+    assert second["chunks"][0]["type"] == "plan_update"
+    assert tasks(second) == [("c1", "complete"), ("c2", "in_progress")]
+    assert sent.message_id == "6.6"
+
+
+async def test_more_than_fifty_steps_keep_forty_nine_and_count_the_rest():
+    calls = Calls(stream_reply)
+    many = [(f"c{i}", "complete") for i in range(60)]
+    await make(calls).send(target(), listed("Working…", *many))
+    shown = calls.of("chat.startStream")[0]["chunks"][1:]
+    assert len(shown) == 50
+    assert shown[-1]["id"] == "more" and shown[-1]["title"] == "11 more steps"
+    assert shown[-1]["details"] == "Read c59.md"

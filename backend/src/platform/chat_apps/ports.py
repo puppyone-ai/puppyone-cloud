@@ -131,6 +131,18 @@ class Target:
 
 
 @dataclass(frozen=True)
+class Step:
+    """One tool call of the Run, as a line in a platform's own step list."""
+
+    id: str
+    title: str
+    #: "pending" (waiting for approval) | "in_progress" | "complete" | "error"
+    status: str
+    #: A second line: the command it runs, or why it waits or failed.
+    details: str = ""
+
+
+@dataclass(frozen=True)
 class Message:
     """What one chat message should say now."""
 
@@ -150,6 +162,10 @@ class Message:
     mention: str | None = None
     #: (reply id, tool call id): the owner can approve or deny this step here.
     approval: tuple[str, str] | None = None
+    #: The Run's steps so far, for a platform that shows a step list
+    #: (``Pacing.steps``); ``steps_title`` is None everywhere else.
+    steps: tuple[Step, ...] = ()
+    steps_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +189,8 @@ class Pacing:
     bytes_limit: bool = False
     #: Re-send unchanged progress this often (Telegram DM drafts expire after 30 s).
     keepalive_seconds: float | None = None
+    #: The platform shows the Run's steps as its own list (Slack's plan).
+    steps: bool = False
 
 
 class PlatformError(Exception):

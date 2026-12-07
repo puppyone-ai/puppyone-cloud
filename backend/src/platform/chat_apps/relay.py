@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from src.platform.chat_apps.words import NOTICES as COPY_NOTICES
 from src.platform.chat_apps.words import notice_text, word
-from src.platform.chat_apps.ports import Message, Pacing
+from src.platform.chat_apps.ports import Message, Pacing, Step
 from src.platform.chat_apps.sync import prepend_attribution
 
 __all__ = ["NOTICES", "notice_text", "render", "digest", "due", "welcome_code", "stop_refusal"]
@@ -110,6 +110,62 @@ def _step(tools: list[dict], locale: str = "en") -> str:
     return word("working", locale)
 
 
+#: A tool call's state -> its line in a step list.
+_STEP_STATUS = {
+    "waiting": "pending",
+    "approved": "in_progress",
+    "executing": "in_progress",
+    "completed": "complete",
+    "rejected": "error",
+    "failed": "error",
+}
+_DETAILS_MAX = 160
+
+
+def _short(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= _DETAILS_MAX else text[: _DETAILS_MAX - 1] + "…"
+
+
+def _step_line(tool: dict, locale: str) -> tuple[str, str]:
+    """A tool call as (title, details), worded the same while it runs and after."""
+    name = str(tool.get("name") or "")
+    data = tool.get("input") or {}
+    path = posixpath.basename(str(data.get("path") or "")) or word("a_file", locale)
+    if name == "read":
+        return word("step_read", locale, path=path), ""
+    if name == "write":
+        return word("step_write", locale, path=path), ""
+    if name == "edit":
+        return word("step_edit", locale, path=path), ""
+    if name == "bash":
+        return word("step_run", locale), _short(str(data.get("command") or ""))
+    target = data.get("path") or data.get("pattern") or data.get("query") or ""
+    return word("step_tool", locale, name=name or "?"), _short(str(target))
+
+
+def steps(tools: list[dict], state: str, locale: str, notes: dict[str, str]) -> tuple[Step, ...]:
+    """The Run's tool calls as a step list. A step the Run left unfinished
+    ends complete when it succeeded and as an error otherwise; ``notes`` adds
+    a second line to a step by call id (why it waits, who denied it)."""
+    ended = state not in ACTIVE
+    found = []
+    for index, tool in enumerate(tools):
+        status = _STEP_STATUS.get(str(tool.get("state")), "in_progress")
+        if ended and status in ("pending", "in_progress"):
+            status = "complete" if state == "succeeded" else "error"
+        title, details = _step_line(tool, locale)
+        call = str(tool.get("call_id") or f"step-{index}")
+        found.append(Step(call, title, status, notes.get(call) or details))
+    return tuple(found)
+
+
+def steps_title(state: str, count: int, locale: str) -> str:
+    if state in ACTIVE:
+        return word("working", locale)
+    return word("steps_one", locale) if count == 1 else word("steps_many", locale, count=count)
+
+
 @dataclass(frozen=True)
 class Render:
     message: Message
@@ -151,6 +207,11 @@ def render(
     text = (snapshot.get("text") or "").strip()
     files = changed_files(run)
     tail = word("open", locale)
+    # Why a step waits or failed, said on its own line in a step list.
+    notes: dict[str, str] = {}
+    for tool in tools:
+        if tool.get("state") == "rejected" and tool.get("call_id"):
+            notes[str(tool["call_id"])] = word("denied", locale, owner=owner)
     if state in ACTIVE:
         approval = None
         if state == "waiting_approval":
@@ -163,6 +224,9 @@ def render(
                 owner=owner,
                 what=_what(waiting),
             )
+            if waiting.get("call_id") and not approval:
+                # Nowhere to press Approve here: the step itself says where.
+                notes[str(waiting["call_id"])] = _short(raw_body)
         elif state == "queued":
             raw_body = word("starting", locale)
         else:
@@ -179,6 +243,7 @@ def render(
                 stop_reply_id=reply_id,
                 status=status,
                 approval=approval,
+                **_step_list(pacing, tools, state, locale, notes),
             ),
             False,
         )
@@ -215,14 +280,31 @@ def render(
         body = truncate(body, replace(pacing, max_text=pacing.max_text - len(follow_up) - 2), tail)
         body = f"{body}\n\n{follow_up}"
     return Render(
-        Message(truncate(body, pacing, tail), open_url=open_url, final=True),
+        Message(
+            truncate(body, pacing, tail),
+            open_url=open_url,
+            final=True,
+            **_step_list(pacing, tools, state, locale, notes),
+        ),
         True,
         units=max(1, -(-int(seconds) // 60)),
         done_notice=(ended - started) > DONE_NOTICE_AFTER and not attribution,
     )
 
 
+def _step_list(
+    pacing: Pacing, tools: list[dict], state: str, locale: str, notes: dict[str, str]
+) -> dict:
+    """The step list, for a platform that shows one."""
+    if not pacing.steps:
+        return {}
+    found = steps(tools, state, locale, notes)
+    return {"steps": found, "steps_title": steps_title(state, len(found), locale)}
+
+
 def digest(message: Message) -> str:
+    # Without a step list the digest is what it always was, so nothing in
+    # flight is sent again after a deploy.
     raw = "\x1f".join(
         str(part)
         for part in (
@@ -231,6 +313,8 @@ def digest(message: Message) -> str:
             message.open_url,
             message.final,
             *((message.approval,) if message.approval else ()),
+            *((message.steps_title,) if message.steps_title is not None else ()),
+            *(f"{s.id}\x1e{s.status}\x1e{s.title}\x1e{s.details}" for s in message.steps),
         )
     )
     return hashlib.sha256(raw.encode()).hexdigest()
