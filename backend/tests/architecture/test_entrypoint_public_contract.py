@@ -743,6 +743,34 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     expected["contract"]["paths"].update(host_statuses["added_paths"])
     assert not expected["contract"]["schemas"].keys() & host_statuses["added_schemas"].keys()
     expected["contract"]["schemas"].update(host_statuses["added_schemas"])
+    # Cloud Machine appearance persistence, optional agent_id on GET /agents/sessions,
+    # and user-scoped Personal BYO Agent session sync under /agent-compute/sessions.
+    sync_delta = json.loads(
+        Path(__file__)
+        .with_name("cloud_machine_appearance_and_session_sync_contract_delta.json")
+        .read_text()
+    )
+    assert set(sync_delta["added_paths"]) == {
+        "/api/v1/projects/{project_id}/agent-compute/sessions",
+        "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}",
+    }
+    assert set(sync_delta["paths"]) == {"/api/v1/agents/sessions"}
+    assert set(sync_delta["added_schemas"]) == {
+        "PersonalAgentSessionUpsert",
+        "ProjectAppearance",
+        "ProjectAppearanceBanner",
+    }
+    assert set(sync_delta["schemas"]) == {"ProjectCreate", "ProjectOut", "ProjectUpdate"}
+    assert not expected["contract"]["paths"].keys() & sync_delta["added_paths"].keys()
+    expected["contract"]["paths"].update(sync_delta["added_paths"])
+    for name, change in sync_delta["paths"].items():
+        assert expected["contract"]["paths"][name] == change["before"]
+        expected["contract"]["paths"][name] = change["after"]
+    assert not expected["contract"]["schemas"].keys() & sync_delta["added_schemas"].keys()
+    expected["contract"]["schemas"].update(sync_delta["added_schemas"])
+    for name, change in sync_delta["schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

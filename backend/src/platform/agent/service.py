@@ -112,7 +112,15 @@ class AgentService:
         self.authorize_view({**value, "run": rows[0]}, user_id)
         return [public_run(row) for row in rows]
 
-    def history(self, user_id, project_id, agent_id, limit=50):
+    def history(self, user_id, project_id, agent_id=None, limit=50):
+        if agent_id is None or not str(agent_id).strip():
+            value = self.repository.load_project_history_view(user_id, project_id, limit)
+            if not value:
+                return []
+            self.admission.authorization.authorize_facts(
+                value["facts"], project_id, user_id, ProjectAction.AGENT_READ
+            )
+            return value.get("sessions") or []
         value = self.repository.load_history_view(user_id, project_id, agent_id, limit)
         if not value:
             raise HTTPException(404, "Agent not found")

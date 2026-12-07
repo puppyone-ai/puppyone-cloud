@@ -5,6 +5,7 @@ Defines the data access interface and implementation for Project
 """
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from src.platform.project.models import Project
 
@@ -28,6 +29,7 @@ class ProjectRepositoryBase(ABC):
         description: str | None,
         visibility: str | None = None,
         bound_git_branch: str | None = None,
+        appearance: dict[str, Any] | None = None,
     ) -> Project | None:
         """Update a project"""
 
@@ -126,6 +128,7 @@ class ProjectRepositorySupabase(ProjectRepositoryBase):
         description: str | None,
         visibility: str | None = None,
         bound_git_branch: str | None = None,
+        appearance: dict[str, Any] | None = None,
         share_token: str | None = None,
     ) -> Project | None:
         """
@@ -137,6 +140,7 @@ class ProjectRepositorySupabase(ProjectRepositoryBase):
             description: Project description (optional, not updated if None)
             visibility: Visibility (optional)
             bound_git_branch: Default git branch for new bindings (optional)
+            appearance: Cloud Machine visual appearance JSON object (optional)
             share_token: Force-set share token (optional). Used by the
                 share-link rotate flow; everyday update calls leave it
                 alone.
@@ -154,6 +158,8 @@ class ProjectRepositorySupabase(ProjectRepositoryBase):
             update_data.visibility = visibility
         if bound_git_branch is not None:
             update_data.bound_git_branch = bound_git_branch
+        if appearance is not None:
+            update_data.appearance = appearance
         if share_token is not None:
             update_data.share_token = share_token
         project_response = self._project_repo.update(project_id, update_data)
@@ -178,6 +184,7 @@ class ProjectRepositorySupabase(ProjectRepositoryBase):
             org_id=project_response.org_id,
             visibility=getattr(project_response, "visibility", "org"),
             bound_git_branch=getattr(project_response, "bound_git_branch", "main"),
+            appearance=getattr(project_response, "appearance", None),
             created_by=project_response.created_by,
             created_at=project_response.created_at,
             updated_at=getattr(project_response, "updated_at", None),

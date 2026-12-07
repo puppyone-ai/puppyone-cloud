@@ -46,7 +46,7 @@ def session_runs(
 @router.get("/sessions")
 def history(
     project_id: str,
-    agent_id: str,
+    agent_id: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     user=Depends(get_current_user),
     service=Depends(get_agent_service),

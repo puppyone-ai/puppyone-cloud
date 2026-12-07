@@ -164,6 +164,9 @@ class RunQueries:
     def load_history_view(self, user, project, agent, limit=50):
         return self.rpc("history_view", user=user, project=project, agent=agent, limit=limit)
 
+    def load_project_history_view(self, user, project, limit=50):
+        return self.rpc("project_history_view", user=user, project=project, limit=limit)
+
     def load_session_view(self, user, session, limit=50, before=None):
         return self.rpc(
             "session_view",

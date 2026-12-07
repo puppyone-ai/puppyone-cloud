@@ -539,6 +539,7 @@ def _project_from_row(row: dict[str, Any]) -> Project:
         org_id=response.org_id,
         visibility=response.visibility,
         bound_git_branch=response.bound_git_branch,
+        appearance=response.appearance,
         created_by=response.created_by,
         created_at=response.created_at,
         updated_at=response.updated_at,

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 
-from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from src.platform.access.adapters.api.workbench_router import (
     _opening,
@@ -15,7 +15,9 @@ from src.platform.access.adapters.api.workbench_router import (
 )
 from src.platform.access.composition import build_workbench_service, get_workbench_service
 from src.platform.auth.dependencies import get_current_user
+from src.platform.authorization.dependencies import AuthorizedProject, require_project_action
 from src.platform.workspace.errors import WorkspaceError
+from src.shared_types.grants import ProjectAction
 
 from .exec_bridge import (
     SUBPROTOCOL as AGENT_EXEC_SUBPROTOCOL,
@@ -29,6 +31,11 @@ from .schemas import (
     PersonalAgentRunRequest,
 )
 from .service import AgentComputeService
+from .sessions import (
+    PersonalAgentSessionStore,
+    PersonalAgentSessionUpsert,
+    get_personal_agent_session_store,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +264,75 @@ async def issue_agent_compute_exec_ticket(
 @router.websocket("/exec/stream")
 async def agent_compute_exec_stream(websocket: WebSocket, project_id: str):
     await _serve_exec_stream(websocket, project_id)
+
+
+@router.get("/sessions")
+def list_agent_compute_sessions(
+    response: Response,
+    limit: int = Query(default=200, ge=1, le=200),
+    authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.AGENT_READ)),
+    user=Depends(get_current_user),
+    store: PersonalAgentSessionStore = Depends(get_personal_agent_session_store),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return store.list_sessions(
+        user_id=user.user_id,
+        project_id=str(authorized.project.id),
+        limit=limit,
+    )
+
+
+@router.get("/sessions/{session_id}")
+def get_agent_compute_session(
+    session_id: str,
+    response: Response,
+    authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.AGENT_READ)),
+    user=Depends(get_current_user),
+    store: PersonalAgentSessionStore = Depends(get_personal_agent_session_store),
+):
+    response.headers["Cache-Control"] = "no-store"
+    record = store.get_session(
+        user_id=user.user_id,
+        project_id=str(authorized.project.id),
+        session_id=session_id,
+    )
+    if record is None:
+        raise HTTPException(404, "Personal agent session not found")
+    return record
+
+
+@router.put("/sessions/{session_id}")
+def upsert_agent_compute_session(
+    session_id: str,
+    body: PersonalAgentSessionUpsert,
+    response: Response,
+    authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.AGENT_RUN)),
+    user=Depends(get_current_user),
+    store: PersonalAgentSessionStore = Depends(get_personal_agent_session_store),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return store.upsert_session(
+        user_id=user.user_id,
+        project_id=str(authorized.project.id),
+        session_id=session_id,
+        payload=body,
+    )
+
+
+@router.delete("/sessions/{session_id}")
+def delete_agent_compute_session(
+    session_id: str,
+    response: Response,
+    authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.AGENT_RUN)),
+    user=Depends(get_current_user),
+    store: PersonalAgentSessionStore = Depends(get_personal_agent_session_store),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return store.delete_session(
+        user_id=user.user_id,
+        project_id=str(authorized.project.id),
+        session_id=session_id,
+    )
 
 
 # ---------------------------------------------------------------------------
