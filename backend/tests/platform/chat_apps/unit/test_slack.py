@@ -323,11 +323,13 @@ async def test_exchange_returns_the_team_the_token_and_the_installer():
             "bot_user_id": BOT,
             "team": {"id": TEAM, "name": "Acme"},
             "authed_user": {"id": "U1"},
+            "scope": "app_mentions:read,chat:write,files:read,files:write",
         }
     )
     result = await make(calls).exchange("the-code")
     assert result["team_id"] == TEAM and result["team_name"] == "Acme"
     assert result["bot_token"] == "xoxb-1" and result["installer_user_id"] == "U1"
+    assert result["scopes"] == ["app_mentions:read", "chat:write", "files:read", "files:write"]
     [(method, body)] = calls.requests
     assert method == "oauth.v2.access"
     assert body["code"] == "the-code" and body["client_secret"] == "csecret"
@@ -700,12 +702,44 @@ async def test_download_file_sends_bearer_token_and_detects_missing_scope():
             max_bytes=50,
         )
 
-    with pytest.raises(PlatformError, match="rejected"):
-        await platform.download_file(
-            target(),
-            AttachmentRef(id="F4", name="evil.png", mime_type="image/png", url="https://evil.example/a.png"),
-            max_bytes=50,
-        )
+    for bad_url in (
+        "https://evil.example/a.png",
+        "http://files.slack.com/files-pri/T1/a.png",
+        "http://127.0.0.1:8080/a.png",
+        "http://localhost/a.png",
+        "https://slack.test/files/a.png",
+        "https://files.slack.test/a.png",
+    ):
+        with pytest.raises(PlatformError, match="rejected"):
+            await platform.download_file(
+                target(),
+                AttachmentRef(id="F4", name="bad.png", mime_type="image/png", url=bad_url),
+                max_bytes=50,
+            )
+
+    # Tests can inject a custom URL allowlist without loosening production defaults.
+    injected = SlackPlatform(
+        "cid",
+        "csecret",
+        SIGNING,
+        "https://api.puppyone.test",
+        "https://slack.test/api",
+        "https://slack.test/oauth/v2/authorize",
+        transport=httpx.MockTransport(handler),
+        clock=FakeClock(NOW),
+        download_url_allowed=lambda u: u.startswith("http://127.0.0.1:9999/"),
+    )
+    custom = await injected.download_file(
+        target(),
+        AttachmentRef(
+            id="F5",
+            name="local.png",
+            mime_type="image/png",
+            url="http://127.0.0.1:9999/local.png",
+        ),
+        max_bytes=50,
+    )
+    assert custom.data == png
 
 
 async def test_upload_image_uses_slack_external_upload_three_step_flow():

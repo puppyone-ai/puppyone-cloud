@@ -14,6 +14,7 @@ import hmac
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -57,6 +58,7 @@ class SlackPlatform:
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Clock = time.time,
         timeout: float = 15.0,
+        download_url_allowed: Callable[[str], bool] | None = None,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
@@ -67,6 +69,7 @@ class SlackPlatform:
         self._transport = transport
         self._clock = clock
         self._timeout = timeout
+        self._download_url_allowed = download_url_allowed or self._allowed_download_url
         self._client: httpx.AsyncClient | None = None
         self._buckets: dict[tuple[str, str], TokenBucket] = {}
 
@@ -180,14 +183,9 @@ class SlackPlatform:
     def _allowed_download_url(url: str) -> bool:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme == "https" and (
-            host == "files.slack.com"
-            or host.endswith(".slack.com")
-            or host == "slack.test"
-            or host.endswith(".slack.test")
-        ):
-            return True
-        return parsed.scheme == "http" and host in {"127.0.0.1", "localhost"}
+        return parsed.scheme == "https" and (
+            host == "files.slack.com" or host.endswith(".slack.com")
+        )
 
     async def download_file(
         self, target: Target, attachment: AttachmentRef, *, max_bytes: int
@@ -195,7 +193,7 @@ class SlackPlatform:
         if not target.credential:
             raise PlatformError("slack download without a bot token")
         url = (attachment.url or "").strip()
-        if not url or not self._allowed_download_url(url):
+        if not url or not self._download_url_allowed(url):
             raise PlatformError("slack download url rejected")
         try:
             response = await self._http().get(
@@ -276,7 +274,7 @@ class SlackPlatform:
         )
         return f"{self._authorize}?{query}"
 
-    async def exchange(self, code: str) -> dict[str, str]:
+    async def exchange(self, code: str) -> dict[str, Any]:
         client = self._http()
         try:
             response = await client.post(
@@ -295,12 +293,15 @@ class SlackPlatform:
             error = data.get("error", "unknown") if isinstance(data, dict) else "unknown"
             raise PlatformError(f"slack oauth failed: {error}")
         team = data.get("team") or {}
+        raw_scope = str(data.get("scope") or "")
+        scopes = list(dict.fromkeys(part.strip() for part in raw_scope.split(",") if part.strip()))
         return {
             "team_id": str(team.get("id", "")),
             "team_name": str(team.get("name", "")),
             "bot_token": str(data.get("access_token", "")),
             "installer_user_id": str((data.get("authed_user") or {}).get("id", "")),
             "bot_user_id": str(data.get("bot_user_id", "")),
+            "scopes": scopes,
         }
 
     async def aclose(self) -> None:

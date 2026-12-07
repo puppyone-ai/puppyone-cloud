@@ -423,6 +423,100 @@ def test_slack_install_and_uninstall(db):
     db.gateway("revoke_connection", platform="slack", external_id="T1")
     chat = db.human("list", user, project_id=project_id)["conversations"][0]
     assert chat["stopped_reason"] == "removed_there"
+
+
+def test_slack_install_records_and_refreshes_granted_scopes(db):
+    project_id, user, _ = project(db)
+    # 1. Legacy install without files:read / files:write.
+    db.human(
+        "start_link",
+        user,
+        project_id=project_id,
+        platform="slack",
+        purpose="slack_install",
+        code_hash=code(901),
+    )
+    installed = db.gateway(
+        "install_slack",
+        code_hash=code(901),
+        external_id="T-SCOPES",
+        display_name="Scope Corp",
+        secret="ciphertext-v1",
+        installer_external_id="U-alex",
+        scopes=["app_mentions:read", "chat:write"],
+    )
+    assert installed["granted_scopes"] == ["app_mentions:read", "chat:write"]
+
+    db.human(
+        "start_link",
+        user,
+        project_id=project_id,
+        platform="slack",
+        purpose="slack_wait",
+        connection_id=installed["id"],
+        code_hash=code(902),
+    )
+    knocked = db.gateway(
+        "knock",
+        platform="slack",
+        connection_id=installed["id"],
+        external_chat_id="C-SCOPES",
+        chat_kind="group",
+        display_name="#media",
+        owner_external_id="U-alex",
+    )
+    db.human(
+        "decide",
+        user,
+        project_id=project_id,
+        conversation_id=knocked["conversation_id"],
+        decision="allow",
+    )
+    listed = db.human("list", user, project_id=project_id)
+    assert "files:read" not in listed["connections"][0]["granted_scopes"]
+    assert "files:read" not in listed["conversations"][0]["granted_scopes"]
+
+    # 2. Reconnect with full media scopes updates in place and keeps the channel active.
+    db.human(
+        "start_link",
+        user,
+        project_id=project_id,
+        platform="slack",
+        purpose="slack_install",
+        code_hash=code(903),
+    )
+    reinstalled = db.gateway(
+        "install_slack",
+        code_hash=code(903),
+        external_id="T-SCOPES",
+        display_name="Scope Corp",
+        secret="ciphertext-v2",
+        installer_external_id="U-alex",
+        scopes=["app_mentions:read", "chat:write", "files:read", "files:write"],
+    )
+    assert reinstalled["id"] == installed["id"]
+    assert "files:read" in reinstalled["granted_scopes"]
+
+    refreshed = db.human("list", user, project_id=project_id)
+    assert refreshed["connections"][0]["granted_scopes"] == [
+        "app_mentions:read",
+        "chat:write",
+        "files:read",
+        "files:write",
+    ]
+    assert refreshed["conversations"][0]["granted_scopes"] == [
+        "app_mentions:read",
+        "chat:write",
+        "files:read",
+        "files:write",
+    ]
+    assert refreshed["conversations"][0]["state"] == "active"
+
+    # 3. Revoking clears granted_scopes and hides the revoked connection from list.
+    db.gateway("revoke_connection", platform="slack", external_id="T-SCOPES")
+    revoked = db.human("list", user, project_id=project_id)
+    assert revoked["connections"] == []
+    assert revoked["conversations"][0]["granted_scopes"] == []
     assert db.sql("SELECT secret IS NULL FROM chat_app_connections WHERE external_id='T1'") == "t"
 
 
