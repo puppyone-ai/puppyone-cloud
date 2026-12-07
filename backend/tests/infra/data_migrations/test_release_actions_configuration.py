@@ -214,6 +214,7 @@ def test_images_job_builds_once_and_publishes_with_the_workflow_token_only():
     configuration = next(s for s in jobs["release"]["steps"] if s.get("id") == "configuration")
     assert configuration["env"]["RELEASE_BACKEND_IMAGE"] == "${{ needs.images.outputs.backend }}"
     assert configuration["env"]["RAILWAY_SSH_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}"
+    assert configuration["env"]["RAILWAY_CHAT_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_CHAT_GATEWAY_SERVICE_ID }}"
     assert configuration["env"]["RELEASE_BILLING_READS_REQUIRED"] == "${{ vars.RELEASE_BILLING_READS_REQUIRED }}"
 
 
@@ -308,5 +309,44 @@ def test_false_environment_flag_does_not_weaken_existing_billing_acceptance(sour
 def test_invalid_billing_acceptance_flag_fails_before_credentials_are_written(source):
     source["RELEASE_BILLING_READS_REQUIRED"] = "typo"
     with pytest.raises(ValueError, match="Billing read acceptance"):
+        module.prepare(source)
+    assert not list(Path(source["RUNNER_TEMP"]).iterdir())
+
+
+GATEWAYS = [("ssh_gateway", "RAILWAY_SSH_GATEWAY_SERVICE_ID"), ("chat_gateway", "RAILWAY_CHAT_GATEWAY_SERVICE_ID")]
+
+
+@pytest.mark.parametrize("role,variable", GATEWAYS)
+def test_each_gateway_binds_its_own_environment_service(source, role, variable):
+    service = "00000000-0000-0000-0000-000000000009"
+    source[variable] = service
+    prepared = json.loads(module.prepare(source).read_text())
+    assert prepared["railway"]["services"][role] == {"id": service}
+    assert set(prepared["railway"]["services"]) == module.ROLES | {role}
+
+
+def test_ssh_and_chat_gateways_bind_together_to_different_services(source):
+    source.update(
+        RAILWAY_SSH_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000001",
+        RAILWAY_CHAT_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000002",
+    )
+    services = json.loads(module.prepare(source).read_text())["railway"]["services"]
+    assert services["ssh_gateway"]["id"].endswith("1") and services["chat_gateway"]["id"].endswith("2")
+
+
+@pytest.mark.parametrize("existing_role", ["api", "ssh_gateway"])
+def test_chat_gateway_binding_cannot_alias_another_role(source, existing_role):
+    service = "00000000-0000-0000-0000-000000000003"
+    config = json.loads(source["RELEASE_CONFIG_JSON"])
+    config["railway"]["services"][existing_role] = {"id": service}
+    source.update(RELEASE_CONFIG_JSON=json.dumps(config), RAILWAY_CHAT_GATEWAY_SERVICE_ID=service)
+    with pytest.raises(ValueError, match="duplicates"):
+        module.prepare(source)
+    assert not list(Path(source["RUNNER_TEMP"]).iterdir())
+
+
+def test_invalid_chat_gateway_binding_fails_before_materializing_credentials(source):
+    source["RAILWAY_CHAT_GATEWAY_SERVICE_ID"] = "../chat"
+    with pytest.raises(ValueError, match="Chat gateway service binding must be a UUID"):
         module.prepare(source)
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
