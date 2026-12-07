@@ -657,6 +657,13 @@ def create_app() -> FastAPI:
     from src.platform.access.adapters.api.workbench_router import router as workbench_router
 
     app.include_router(workbench_router)
+    from src.platform.agent_compute.router import (
+        legacy_router as agent_compute_legacy_router,
+        router as agent_compute_router,
+    )
+
+    app.include_router(agent_compute_router)
+    app.include_router(agent_compute_legacy_router)
     from src.platform.hosts.router import router as hosts_router
 
     app.include_router(hosts_router)

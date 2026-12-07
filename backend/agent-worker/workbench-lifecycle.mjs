@@ -13,17 +13,10 @@ import {
   startHostExport,
   unmountHostExport,
 } from './workbench-host-export.mjs';
-import {
-  completeAgentAuth,
-  discoverAgents,
-  inspectAgent,
-  installAgent,
-  logoutAgent,
-  pollAgentAuth,
-  runAgentTurn,
-  startAgentAuth,
-  stopAgentRun,
-} from './agent-host.mjs';
+import { discoverAgents, inspectAgent } from './agent-compute/status.mjs';
+import { installAgent } from './agent-compute/install.mjs';
+import { completeAgentAuth, logoutAgent, pollAgentAuth, startAgentAuth } from './agent-compute/login.mjs';
+import { runAgentTurn, stopAgentRun } from './agent-compute/runs.mjs';
 
 const [workbench, generation] = process.argv.slice(2);
 if (process.argv.length !== 4 || process.getuid() !== 0) throw new Error('Invalid workspace lifecycle controller');

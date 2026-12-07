@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-07",
+  "agents": {
+    "claude": {
+      "id": "claude",
+      "name": "Claude Code",
+      "tier": 1,
+      "package": "@anthropic-ai/claude-code",
+      "version": "2.1.337",
+      "integrity": "sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==",
+      "binary": "claude",
+      "credentialPaths": [
+        ".claude/.credentials.json",
+        ".claude/credentials.json"
+      ],
+      "authMethods": [
+        "loopback",
+        "code_paste"
+      ],
+      "statusCommand": [
+        "auth",
+        "status",
+        "--json"
+      ],
+      "loginArgs": [
+        "auth",
+        "login"
+      ],
+      "logoutArgs": [
+        "auth",
+        "logout"
+      ],
+      "modes": [
+        "agent",
+        "plan"
+      ]
+    },
+    "codex": {
+      "id": "codex",
+      "name": "Codex",
+      "tier": 1,
+      "package": "@openai/codex",
+      "version": "0.174.0",
+      "integrity": "sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==",
+      "binary": "codex",
+      "credentialPaths": [
+        ".codex/auth.json",
+        ".codex/credentials.json"
+      ],
+      "authMethods": [
+        "device_code",
+        "loopback"
+      ],
+      "statusCommand": [
+        "login",
+        "status"
+      ],
+      "loginArgs": [
+        "login"
+      ],
+      "deviceLoginArgs": [
+        "login",
+        "--device-auth"
+      ],
+      "logoutArgs": [
+        "logout"
+      ],
+      "modes": [
+        "agent",
+        "plan"
+      ]
+    },
+    "opencode": {
+      "id": "opencode",
+      "name": "OpenCode",
+      "tier": 1,
+      "package": "opencode-ai",
+      "version": "1.19.6",
+      "integrity": "sha512-x0yTvlq3Cyhp3z1IhsNlktLa9M/FSbpMWiDlcGljKMTlBKdHM/um/03JedJa71N2yNlHkOvOPI0H4tbyXuuGwA==",
+      "binary": "opencode",
+      "credentialPaths": [
+        ".local/share/opencode/auth.json"
+      ],
+      "authMethods": [
+        "loopback",
+        "code_paste"
+      ],
+      "statusCommand": [
+        "auth",
+        "list"
+      ],
+      "loginArgs": [
+        "auth",
+        "login"
+      ],
+      "logoutArgs": [
+        "auth",
+        "logout"
+      ],
+      "modes": [
+        "agent",
+        "plan"
+      ]
+    },
+    "pi": {
+      "id": "pi",
+      "name": "Pi Coding Agent",
+      "tier": 2,
+      "package": "@mariozechner/pi-coding-agent",
+      "version": "0.73.1",
+      "integrity": "sha512-gXQh3SaZmWTfVMc4Ao5+LGbVeKvzyO7tolok0nLsZgq9nGjZx/EEU3NM8C+qUnB4Nvs2rswG5qOVgLzQkq0fHQ==",
+      "binary": "pi",
+      "credentialPaths": [
+        ".pi/agent/auth.json"
+      ],
+      "authMethods": [
+        "loopback",
+        "code_paste"
+      ],
+      "statusCommand": [
+        "auth",
+        "check",
+        "--json",
+        "--no-refresh"
+      ],
+      "loginArgs": [
+        "auth",
+        "login"
+      ],
+      "logoutArgs": [
+        "auth",
+        "logout"
+      ],
+      "modes": [
+        "agent"
+      ]
+    }
+  }
+}
