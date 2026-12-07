@@ -2,11 +2,10 @@
 
 Mirrors `screen.py`'s single-use HMAC ticket + subprotocol pattern so clients
 never place session JWTs in WebSocket URLs or logs:
-1. Authenticated client requests `POST .../personal-agent/exec/ticket`.
+1. Authenticated client requests `POST .../exec/ticket`.
 2. Control Plane enforces `ProjectAction.AGENT_RUN` + `row.user_id == user`,
-   verifies `thin_executor == 1` (self-healing stale VM images once in place),
-   and issues a 60-second single-use ticket.
-3. Client connects to `WS .../personal-agent/exec/stream` presenting
+   verifies `thin_executor == 1`, and issues a 60-second single-use ticket.
+3. Client connects to `WS .../exec/stream` presenting
    `Sec-WebSocket-Protocol: puppyone.agent-exec.v1, puppyone.agent-exec.ticket.<ticket>`.
 4. Control Plane enforces an upstream primitive & CLI binary allowlist, pumps
    NDJSON frames bidirectionally over `open_stream(host, "agent_exec")`, and
@@ -29,12 +28,11 @@ from contextlib import suppress
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.sandbox import uses_sprites_v1_single_host
+from src.platform.workspace.errors import WorkspaceError
+from src.platform.workspace.execution.workbench_host import WorkbenchChannel
+from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
 from src.shared_types.grants import ProjectAction
 from src.utils.request_context import request_id_var
-
-from .errors import WorkspaceError
-from .execution.workbench_host import WorkbenchChannel
-from .execution.worker_port import WorkerDisconnected, WorkerLost
 
 logger = logging.getLogger(__name__)
 
@@ -144,11 +142,7 @@ def exec_ticket_from_protocols(header: str) -> str | None:
 
 
 def validate_upstream_frame(raw_text: str) -> tuple[bytes | None, dict | None]:
-    """Validate one client->execd NDJSON frame at the Control Plane boundary.
-
-    Returns `(encoded_ndjson_bytes, None)` on success, or `(None, error_frame)`
-    when a frame violates the primitive or binary allowlist policy.
-    """
+    """Validate one client->execd NDJSON frame at the Control Plane boundary."""
     if len(raw_text.encode("utf-8", errors="ignore")) > MAX_UPSTREAM_FRAME_BYTES:
         return None, {
             "type": "error",

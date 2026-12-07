@@ -209,9 +209,7 @@ async def test_member_offboarding_revokes_all_personal_agent_nfs_tunnels():
 @pytest.mark.asyncio
 async def test_personal_agent_router_endpoints_bind_caller_identity():
     from fastapi import Response
-    from src.platform.access.adapters.api.workbench_router import (
-        PersonalAgentAuthCallbackRequest,
-        PersonalAgentRunRequest,
+    from src.platform.agent_compute.router import (
         complete_personal_agent_auth,
         discover_personal_agents,
         open_personal_agent,
@@ -219,6 +217,10 @@ async def test_personal_agent_router_endpoints_bind_caller_identity():
         run_personal_agent_turn,
         start_personal_agent_auth,
         stop_personal_agent_run,
+    )
+    from src.platform.agent_compute.schemas import (
+        PersonalAgentAuthCallbackRequest,
+        PersonalAgentRunRequest,
     )
 
     alice = SimpleNamespace(user_id="user-alice")
@@ -925,12 +927,12 @@ async def test_fly_replace_compute_refuses_to_delete_machine_on_suspended_app(mo
 @pytest.mark.asyncio
 async def test_personal_agent_device_code_poll_and_logout_endpoints_bind_caller():
     from fastapi import Response
-    from src.platform.access.adapters.api.workbench_router import (
-        PersonalAgentAuthStartRequest,
+    from src.platform.agent_compute.router import (
         logout_personal_agent_auth,
         poll_personal_agent_auth,
         start_personal_agent_auth,
     )
+    from src.platform.agent_compute.schemas import PersonalAgentAuthStartRequest
 
     alice = SimpleNamespace(user_id="user-alice")
     svc = SimpleNamespace(

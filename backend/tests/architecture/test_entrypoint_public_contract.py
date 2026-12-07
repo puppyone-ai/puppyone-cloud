@@ -694,6 +694,18 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         expected["contract"]["paths"][name] = change["after"]
     assert not expected["contract"]["schemas"].keys() & oauth_lifecycle["added_schemas"].keys()
     expected["contract"]["schemas"].update(oauth_lifecycle["added_schemas"])
+    # Cloud Agent Compute split adds canonical `/agent-compute/*` routes while keeping
+    # every legacy `/workbench/personal-agent/*` alias hash byte-for-byte identical.
+    agent_compute = json.loads(
+        Path(__file__).with_name("agent_compute_contract_delta.json").read_text()
+    )
+    assert all(
+        path.startswith("/api/v1/projects/{project_id}/agent-compute")
+        for path in agent_compute["paths"]
+    )
+    assert agent_compute["schemas"] == {}
+    assert not expected["contract"]["paths"].keys() & agent_compute["paths"].keys()
+    expected["contract"]["paths"].update(agent_compute["paths"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

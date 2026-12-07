@@ -11,7 +11,7 @@ COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs agent-host.mjs ./
+COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
 COPY execd/ /opt/puppyone-agent/execd/
 COPY sprites-init.mjs sprites-control.py ./

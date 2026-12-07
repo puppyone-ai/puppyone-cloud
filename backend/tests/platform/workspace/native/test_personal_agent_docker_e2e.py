@@ -42,11 +42,12 @@ from fastapi.responses import JSONResponse
 
 from src.config import settings
 from src.platform.access.adapters.api import workbench_router
+import src.platform.agent_compute.router as agent_compute_router
+from src.platform.agent_compute.exec_bridge import SUBPROTOCOL, TICKET_PREFIX
 from src.platform.auth.dependencies import get_current_user
 from src.platform.sandbox.providers.docker.provider import DockerRuntimeProvider
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
-from src.platform.workspace.personal_agent_exec import SUBPROTOCOL, TICKET_PREFIX
 from src.platform.workspace.service import WorkbenchService
 
 DOCKER_IMAGE = os.environ.get("PUPPYONE_E2E_SANDBOX_IMAGE", "puppyone-cloud-agent:e2e-test")
@@ -837,8 +838,11 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
             app.include_router(workbench_router.router)
+            app.include_router(agent_compute_router.router)
+            app.include_router(agent_compute_router.legacy_router)
             app.state.workbench_service = svc
             app.dependency_overrides[workbench_router.get_workbench_service] = lambda: svc
+            app.dependency_overrides[agent_compute_router.get_workbench_service] = lambda: svc
             app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
                 user_id=active_user["id"], role="authenticated"
             )
@@ -1189,8 +1193,11 @@ async def test_real_docker_personal_agent_open_upgrade_and_worker_lost_recovery(
             return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
         app.include_router(workbench_router.router)
+        app.include_router(agent_compute_router.router)
+        app.include_router(agent_compute_router.legacy_router)
         app.state.workbench_service = svc
         app.dependency_overrides[workbench_router.get_workbench_service] = lambda: svc
+        app.dependency_overrides[agent_compute_router.get_workbench_service] = lambda: svc
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
             user_id="user-alice", role="authenticated"
         )

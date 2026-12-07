@@ -29,7 +29,7 @@ from src.platform.sandbox.providers.sprites.naming import sprite_labels
 from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.lifecycle import new_binding
-from src.platform.workspace.personal_agent_exec import PersonalAgentExecBridge
+from src.platform.agent_compute.exec_bridge import PersonalAgentExecBridge
 from src.platform.workspace.screen import ScreenTickets, WorkspaceScreen
 from src.platform.workspace.screen.session import _DESKTOP_INSTALL_TASKS
 from src.platform.workspace.service import WorkbenchAdmission, WorkbenchService

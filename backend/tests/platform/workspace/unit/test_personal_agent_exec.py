@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.platform.workspace.errors import WorkspaceError
-from src.platform.workspace.personal_agent_exec import (
+from src.platform.agent_compute.exec_bridge import (
     SUBPROTOCOL,
     TICKET_PREFIX,
     PersonalAgentExecBridge,
@@ -125,7 +125,7 @@ async def test_issue_ticket_never_replaces_legacy_vm_lacking_thin_executor(monke
         close=AsyncMock(),
     )
     monkeypatch.setattr(
-        "src.platform.workspace.personal_agent_exec.WorkbenchChannel",
+        "src.platform.agent_compute.exec_bridge.WorkbenchChannel",
         lambda r, purpose="lifecycle": old_chan,
     )
 
