@@ -35,7 +35,7 @@ from src.platform.agent.runtime.execution.port import BoundToolPort, ExecutionPo
 from src.platform.agent.runtime.loop.port import LoopPort, LoopProtocolError
 from src.platform.managed_ai.contracts import InferenceFailed, ModelChunk
 from src.platform.managed_ai.schemas import CompletionRequest
-from src.platform.sandbox import WorkspaceUnavailable
+from src.platform.sandbox import WorkspaceUnavailable, is_sprites_v1_binding
 from src.platform.workspace.desktop_access import check_desktop_entitled
 from src.platform.workspace.execution.worker_port import WorkerLifecycle, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemPort
@@ -646,6 +646,17 @@ class RunSupervisor:
             user_id=self.run["user_id"],
             org_id=getattr(self.context.grant, "org_id", None),
         )
+        if desktop_enabled and self.worker is not None:
+            runtime = getattr(self.worker, "runtime", None)
+            installed_check = getattr(runtime, "is_desktop_installed", None)
+            if callable(installed_check) and is_sprites_v1_binding(
+                (getattr(self.shared_tasks, "row", None) or {}).get("binding"),
+                getattr(self.worker, "resource", None),
+            ):
+                try:
+                    desktop_enabled = bool(await installed_check(self.worker))
+                except Exception:
+                    desktop_enabled = False
         config = {
             **self.run["policy"],
             **self.loop.checkpoint(self.value),
