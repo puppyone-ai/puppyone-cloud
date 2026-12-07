@@ -374,6 +374,7 @@ export async function startAgentAuth(
       stdio: ['pipe', 'pipe', 'pipe'],
       ...childIdentity(),
     });
+    child.stdin?.on('error', () => {});
 
     let buffer = '';
     challenge = await new Promise((resolve, reject) => {

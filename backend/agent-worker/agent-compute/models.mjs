@@ -212,6 +212,7 @@ export async function probeLiveModels(
       if (settled || !child?.stdin || child.stdin.destroyed) return;
       try { child.stdin.write(`${line}\n`); } catch {}
     };
+    child.stdin?.on('error', () => {});
     child.on('error', () => finish([]));
     child.on('close', () => finish([]));
     child.stdout?.on('data', (chunk) => {
