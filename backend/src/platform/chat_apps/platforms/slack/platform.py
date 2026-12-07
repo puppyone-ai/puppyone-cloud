@@ -1,11 +1,14 @@
 """Slack: Events API and interactivity in, Web API calls out.
 
 Progress is a stream (``chat.startStream`` / ``appendStream`` / ``stopStream``)
-in the question's thread. A stream message cannot carry buttons, so the Stop
-button lives in a small companion message that is deleted when the stream ends;
-while a step waits for the owner, that message also says what and carries
-Approve / Deny. ``Sent.ref`` keeps what was already streamed so only the new
-suffix is appended.
+in the question's thread: Slack's own step list (``task_display_mode=plan``),
+one line per tool call, with the answer below it in the same message. A
+workspace whose Slack refuses the list streams the answer alone, as before. A
+stream message cannot carry buttons, so the Stop button lives in a small
+companion message that is deleted when the stream ends; while a step waits for
+the owner, that message also says what and carries Approve / Deny.
+``Sent.ref`` keeps what was already streamed so only the new suffix and the
+steps that changed are appended.
 
 Desktop also reads the workspace here: its channels (to pick one), joins a
 public one, and finds a person's account by email.
@@ -17,6 +20,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -37,9 +41,12 @@ from ...ports import (
     PlatformError,
     RateLimited,
     Sent,
+    Step,
     Target,
 )
 from .._common import Clock, TokenBucket, header, safe_equal
+
+log = logging.getLogger(__name__)
 
 SCOPES = (
     "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write,"
@@ -55,6 +62,36 @@ _STREAM_CHARS = 11_000
 _MAX_TEXT = 12_000
 _MAX_SKEW = 5 * 60
 _IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted"}
+#: Slack keeps 50 tasks in one stream.
+_MAX_TASKS = 50
+_TITLE_MAX = 150
+#: Slack refused the step list itself, not the message: this workspace streams
+#: the answer alone from now on.
+_PLAN_REFUSED = frozenset(
+    {
+        "invalid_chunks",
+        "invalid_arguments",
+        "invalid_arg_name",
+        "unknown_method",
+        "method_deprecated",
+        "streaming_mode_mismatch",
+        "markdown_text_or_chunks_required",
+        "cannot_provide_both_markdown_text_and_chunks",
+    }
+)
+
+
+class SlackError(PlatformError):
+    """Slack answered ``ok: false``; ``error`` is its code."""
+
+    def __init__(self, method: str, error: str):
+        super().__init__(f"slack {method} failed: {error}")
+        self.error = error
+
+
+class _NoList(Exception):
+    """Slack refused the step list and there is no answer to stream yet:
+    the status line stays a plain message, as before."""
 
 
 class SlackPlatform:
@@ -87,6 +124,8 @@ class SlackPlatform:
         self._download_url_allowed = download_url_allowed or self._allowed_download_url
         self._client: httpx.AsyncClient | None = None
         self._buckets: dict[tuple[str, str], TokenBucket] = {}
+        #: Workspaces whose Slack refused the step list.
+        self._plain: set[str] = set()
 
     # -- ChatPlatform ------------------------------------------------------
 
@@ -96,6 +135,7 @@ class SlackPlatform:
             max_text=_MAX_TEXT,
             stream_seconds=_STREAM_SECONDS,
             stream_chars=_STREAM_CHARS,
+            steps=True,
         )
 
     def verify(self, headers: dict[str, str], raw_body: bytes) -> None:
@@ -145,19 +185,26 @@ class SlackPlatform:
         return [found] if found else []
 
     async def send(self, target: Target, message: Message) -> Sent:
-        # Status lines are a plain message with Stop, updated in place; only
-        # the answer itself streams.
-        if message.stop_reply_id and not message.final and not message.status:
-            return await self._start_stream(target, message)
+        # Status lines are a plain message with Stop, updated in place; the
+        # answer streams, and so do the steps once there are any to list.
+        if (
+            message.stop_reply_id
+            and not message.final
+            and (not message.status or self._listing(target, message))
+        ):
+            with contextlib.suppress(_NoList):
+                return await self._start_stream(target, message)
         text = self._mentioned(message, target)
         body = self._post_body(target, text, message)
         data = await self._call("chat.postMessage", target, body)
         return Sent(data.get("ts"), {"mode": "message"})
 
     async def edit(self, target: Target, sent: Sent, message: Message) -> Sent:
-        answering = message.stop_reply_id and not message.final and not message.status
-        if sent.ref.get("mode") != "stream" and answering:
-            # The answer begins: the status message keeps only Stop, the answer streams.
+        live = bool(message.stop_reply_id) and not message.final
+        begins = not message.status or self._listing(target, message)
+        if sent.ref.get("mode") != "stream" and live and begins:
+            # The answer or the first step begins: the status message keeps
+            # only Stop, the rest streams.
             self._take(target, "update", 50)
             await self._call(
                 "chat.update",
@@ -169,9 +216,16 @@ class SlackPlatform:
                     "ts": sent.message_id,
                 },
             )
-            ref = await self._open_stream(target, message.text, {"mode": "stream", "offset": 0})
-            ref["stop_ts"] = sent.message_id
-            return Sent(ref["ts"], ref)
+            try:
+                ref = await self._open_stream(
+                    target, _answer(message), {"mode": "stream", "offset": 0}, message
+                )
+            except _NoList:
+                ref = None  # the status line goes back into its message below
+            if ref is not None:
+                ref["stop_ts"] = sent.message_id
+                await self._companion(target, ref, message)
+                return Sent(ref["ts"], ref)
         if sent.ref.get("mode") != "stream":
             self._take(target, "update", 50)
             body = self._post_body(target, self._mentioned(message, target), message, update=True)
@@ -586,30 +640,38 @@ class SlackPlatform:
             body["blocks"] = blocks
         return body
 
+    def _planned(self, target: Target, message: Message) -> bool:
+        """Steps go in Slack's own list, unless this workspace refused one."""
+        return message.steps_title is not None and _team(target) not in self._plain
+
+    def _listing(self, target: Target, message: Message) -> bool:
+        return bool(message.steps) and self._planned(target, message)
+
     async def _start_stream(self, target: Target, message: Message) -> Sent:
-        ref = await self._open_stream(target, message.text, {"mode": "stream", "offset": 0})
+        ref = await self._open_stream(
+            target, _answer(message), {"mode": "stream", "offset": 0}, message
+        )
         stop_ts = None
         if message.stop_reply_id:
-            companion = await self._call(
-                "chat.postMessage",
+            # While a step waits for the owner, the Stop message also asks.
+            asking = message.text if message.approval else ""
+            body = self._post_body(
                 target,
-                {
-                    "channel": target.external_chat_id,
-                    "text": word("stop", target.locale),
-                    "thread_ts": self._thread_ts(target),
-                    "blocks": [
-                        {
-                            "type": "actions",
-                            "elements": [_stop_button(message.stop_reply_id, target.locale)],
-                        }
-                    ],
-                },
+                asking,
+                Message(asking, stop_reply_id=message.stop_reply_id, approval=message.approval),
             )
+            if not asking:
+                body["text"] = word("stop", target.locale)
+            companion = await self._call("chat.postMessage", target, body)
             stop_ts = companion.get("ts")
+            if message.approval:
+                ref["approval"] = message.approval[1]
         ref["stop_ts"] = stop_ts
         return Sent(ref["ts"], ref)
 
-    async def _open_stream(self, target: Target, text: str, ref: dict[str, Any]) -> dict[str, Any]:
+    async def _open_stream(
+        self, target: Target, text: str, ref: dict[str, Any], message: Message | None = None
+    ) -> dict[str, Any]:
         self._take(target, "start", 20)
         body: dict[str, Any] = {"channel": target.external_chat_id}
         thread = self._thread_ts(target)
@@ -619,13 +681,125 @@ class SlackPlatform:
             body["recipient_team_id"] = target.account_id
         if target.asker_external_id:
             body["recipient_user_id"] = target.asker_external_id
-        if text:
-            body["markdown_text"] = text
-        data = await self._call("chat.startStream", target, body)
-        opened = {**ref, "ts": data.get("ts"), "streamed": len(text), "started_at": self._clock()}
+        listed = message is not None and self._planned(target, message)
+        ref = {key: value for key, value in ref.items() if key not in ("tasks", "title")}
+        data = None
+        chunks = self._plan_chunks(target, message, ref) + _words(text) if message else []
+        if listed and not chunks:
+            listed = False  # nothing to list or say yet: a plain stream, as before
+        if listed:
+            try:
+                data = await self._call(
+                    "chat.startStream",
+                    target,
+                    {**body, "task_display_mode": "plan", "chunks": chunks},
+                )
+            except SlackError as exc:
+                if exc.error not in _PLAN_REFUSED:
+                    raise
+                # Slack will not list steps here: stream the answer alone, as before.
+                log.warning("chat_app_slack_plan_refused", extra={"chat_app": {"error": exc.error}})
+                self._plain.add(_team(target))
+                if not text:
+                    raise _NoList from None
+                listed = False
+        if data is None:
+            if text:
+                body["markdown_text"] = text
+            data = await self._call("chat.startStream", target, body)
+        opened = {
+            **ref,
+            "ts": data.get("ts"),
+            "streamed": len(text),
+            "started_at": self._clock(),
+            "plan": listed,
+        }
+        if listed and message is not None:
+            self._mark(target, message, opened)
         if not ref.get("offset"):
             opened["sha"] = _sha(text)
         return opened
+
+    def _plan_chunks(
+        self, target: Target, message: Message, ref: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """The step list's changes since this stream last showed it; nothing
+        until there is a step, so a plain answer has no empty list above it."""
+        if ref.get("tasks_off") or message.steps_title is None or not message.steps:
+            return []
+        shown = ref.get("tasks") or {}
+        chunks: list[dict[str, Any]] = []
+        if message.steps_title != ref.get("title"):
+            chunks.append({"type": "plan_update", "title": message.steps_title[:_TITLE_MAX]})
+        for step in _tasks(message.steps, target.locale):
+            if shown.get(step.id) == _seen(step):
+                continue
+            chunk: dict[str, Any] = {
+                "type": "task_update",
+                "id": step.id,
+                "title": step.title[:_TITLE_MAX],
+                "status": step.status,
+            }
+            if step.details:
+                chunk["details"] = step.details
+            chunks.append(chunk)
+        return chunks
+
+    @staticmethod
+    def _mark(target: Target, message: Message, ref: dict[str, Any]) -> None:
+        """Remember the step list this stream now shows."""
+        if not message.steps:
+            return
+        ref["title"] = message.steps_title
+        ref["tasks"] = {step.id: _seen(step) for step in _tasks(message.steps, target.locale)}
+
+    async def _append(
+        self, target: Target, ref: dict[str, Any], message: Message, text: str
+    ) -> None:
+        """Add text to the open stream and, in a step list, the steps that changed."""
+        body: dict[str, Any] = {"channel": target.external_chat_id, "ts": ref["ts"]}
+        if not ref.get("plan"):
+            if text:
+                await self._call("chat.appendStream", target, {**body, "markdown_text": text})
+            return
+        steps = self._plan_chunks(target, message, ref)
+        if not steps and not text:
+            return
+        try:
+            await self._call("chat.appendStream", target, {**body, "chunks": steps + _words(text)})
+        except SlackError as exc:
+            if exc.error != "invalid_chunks" or not steps:
+                raise
+            # Slack refused a step: keep answering, without the list.
+            log.warning("chat_app_slack_steps_refused", extra={"chat_app": {"error": exc.error}})
+            ref["tasks_off"] = True
+            if text:
+                await self._call("chat.appendStream", target, {**body, "chunks": _words(text)})
+            return
+        if steps:
+            self._mark(target, message, ref)
+
+    async def _list_steps(
+        self, target: Target, ref: dict[str, Any], message: Message
+    ) -> dict[str, Any]:
+        """A status line where Slack lists steps: only the steps that changed."""
+        done = int(ref.get("offset", 0)) + int(ref.get("streamed", 0))
+        if ref.get("ts") is not None and self._expired(ref):
+            await self._stop_stream(target, ref, None)
+            ref = {**ref, "offset": done, "streamed": 0, "ts": None}
+        if ref.get("ts") is None:
+            if not self._listing(target, message) or ref.get("tasks_off"):
+                return ref
+            # The last stream ran out of time: the list goes on in a new one.
+            try:
+                return await self._open_stream(target, "", {**ref, "offset": done}, message)
+            except _NoList:
+                return ref
+        await self._append(target, ref, message, "")
+        return ref
+
+    def _expired(self, ref: dict[str, Any]) -> bool:
+        return self._clock() - float(ref["started_at"]) >= _STREAM_SECONDS
 
     async def _companion(self, target: Target, ref: dict[str, Any], message: Message) -> None:
         """While the answer streams, the Stop message also asks the owner to
@@ -656,8 +830,11 @@ class SlackPlatform:
         if not message.final:
             await self._companion(target, ref, message)
         if message.status and not message.final:
-            # A stream only grows; the status line has nowhere to go.
-            return Sent(sent.message_id, ref)
+            # A stream only grows; the status line has nowhere to go, but the
+            # steps it names do where Slack lists them.
+            if ref.get("plan"):
+                ref = await self._list_steps(target, ref, message)
+            return Sent(ref.get("ts") or sent.message_id, ref)
         full = message.text
         channel = target.external_chat_id
         done = int(ref.get("offset", 0)) + int(ref.get("streamed", 0))
@@ -673,19 +850,15 @@ class SlackPlatform:
                 if not pending:
                     break
                 first = pending[:_STREAM_CHARS]
-                ref = await self._open_stream(target, first, {**ref, "offset": done})
+                ref = await self._open_stream(target, first, {**ref, "offset": done}, message)
                 pending = pending[len(first) :]
                 done += len(first)
                 continue
             room = _STREAM_CHARS - int(ref["streamed"])
-            expired = self._clock() - float(ref["started_at"]) >= _STREAM_SECONDS
+            expired = self._expired(ref)
             chunk = pending[: max(room, 0)]
+            await self._append(target, ref, message, chunk)
             if chunk:
-                await self._call(
-                    "chat.appendStream",
-                    target,
-                    {"channel": channel, "ts": ref["ts"], "markdown_text": chunk},
-                )
                 ref["streamed"] = int(ref["streamed"]) + len(chunk)
                 pending = pending[len(chunk) :]
                 done += len(chunk)
@@ -848,11 +1021,39 @@ class SlackPlatform:
             raise RateLimited(_retry_after(response))
         if error in {"message_not_found", "message_not_in_streaming_state", "cant_update_message"}:
             raise MessageGone(error)
-        raise PlatformError(f"slack {method} failed: {error}")
+        raise SlackError(method, error)
 
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _team(target: Target) -> str:
+    return target.account_id or "-"
+
+
+def _answer(message: Message) -> str:
+    """What a message adds to the stream: the answer, never a status line."""
+    return "" if message.status else message.text
+
+
+def _words(text: str) -> list[dict[str, Any]]:
+    return [{"type": "markdown_text", "text": text}] if text else []
+
+
+def _tasks(steps: tuple[Step, ...], locale: str) -> list[Step]:
+    """At most Slack's 50: the first 49, then one line for the rest."""
+    if len(steps) <= _MAX_TASKS:
+        return list(steps)
+    rest = steps[_MAX_TASKS - 1 :]
+    more = Step("more", word("step_more", locale, count=len(rest)), rest[-1].status, rest[-1].title)
+    return [*steps[: _MAX_TASKS - 1], more]
+
+
+def _seen(step: Step) -> str:
+    """A short fingerprint of how a step was last shown."""
+    raw = "\x1e".join((step.status, step.title, step.details))
+    return hashlib.sha256(raw.encode()).hexdigest()[:12]
 
 
 def _json(raw: bytes) -> dict[str, Any]:

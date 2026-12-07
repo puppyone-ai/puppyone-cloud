@@ -286,3 +286,72 @@ def test_the_slack_card_says_who_may_ask_and_how_threads_continue():
     owner_only = welcome_values({"who_can_ask": "owner"}, {"name": "Alex"}, thread_replies=False)
     assert owner_only["who"] == "Only Alex can ask me"
     assert owner_only["thread_line"] == "Mention me again in the same thread to continue"
+
+
+SLACK = Pacing(min_edit_seconds=1.0, max_text=12_000, steps=True)
+
+
+def call(call_id, name, state, **data):
+    return {"call_id": call_id, "name": name, "state": state, "input": data}
+
+
+def test_a_step_list_names_each_tool_call_the_same_before_and_after():
+    tools = [
+        call("c1", "read", "completed", path="/workspace/repo/行程.md"),
+        call("c2", "edit", "executing", path="/workspace/repo/行程.md"),
+        call("c3", "bash", "approved", command="ls   -la\n  /workspace"),
+        call("c4", "grep", "executing", pattern="岚山"),
+    ]
+    message = show(run("running", tools=tools), pacing=SLACK).message
+    assert message.steps_title == "Working…"
+    assert [(s.id, s.title, s.status, s.details) for s in message.steps] == [
+        ("c1", "Read 行程.md", "complete", ""),
+        ("c2", "Edit 行程.md", "in_progress", ""),
+        ("c3", "Run a command", "in_progress", "ls -la /workspace"),
+        ("c4", "Use grep", "in_progress", "岚山"),
+    ]
+    zh = render(
+        run("running", tools=tools[:1]),
+        reply_id="rep", owner="小林", asker="阿杰", open_url="u", pacing=SLACK, now=NOW, locale="zh",
+    ).message
+    assert (zh.steps_title, zh.steps[0].title) == ("正在干活…", "读 行程.md")
+
+
+def test_platforms_without_a_step_list_get_none_and_keep_their_digest():
+    tools = [call("c1", "read", "completed", path="a.md")]
+    plain = show(run("running", tools=tools)).message
+    assert (plain.steps, plain.steps_title) == ((), None)
+    assert digest(plain) == digest(Message(plain.text, stop_reply_id="rep", status=True))
+    listed = show(run("running", tools=tools), pacing=SLACK).message
+    done = show(run("running", tools=[{**tools[0], "state": "executing"}]), pacing=SLACK).message
+    # The same line with another status is a change worth sending.
+    assert listed.text == done.text and digest(listed) != digest(done)
+
+
+def test_a_waiting_step_says_where_to_approve_and_a_denied_one_who_denied():
+    waiting = run("waiting_approval", tools=[call("c1", "bash", "waiting", command="rm a.md")])
+    there = show(waiting, pacing=SLACK).message
+    assert there.steps[0].status == "pending"
+    assert there.steps[0].details == "Waiting for Alex to approve in PuppyOne: bash rm a.md"
+    here = render(
+        waiting, reply_id="rep", owner="Alex", asker="Mia", open_url="u", pacing=SLACK, now=NOW,
+        approvals=True,
+    ).message
+    # Approve / Deny are in the Stop message; the step keeps its command.
+    assert (here.steps[0].details, here.approval) == ("rm a.md", ("rep", "c1"))
+    denied = show(run("running", tools=[call("c1", "bash", "rejected", command="rm a.md")]), SLACK)
+    assert (denied.message.steps[0].status, denied.message.steps[0].details) == (
+        "error",
+        "Denied by Alex.",
+    )
+
+
+def test_an_ended_run_closes_every_step_and_counts_them():
+    tools = [call("c1", "read", "completed", path="a.md"), call("c2", "bash", "executing")]
+    done = show(run("succeeded", tools=tools), pacing=SLACK).message
+    assert done.final and done.steps_title == "2 steps"
+    assert [s.status for s in done.steps] == ["complete", "complete"]
+    stopped = show(run("stopped", tools=tools), pacing=SLACK).message
+    assert [s.status for s in stopped.steps] == ["complete", "error"]
+    one = show(run("failed", tools=tools[:1]), pacing=SLACK).message
+    assert one.steps_title == "1 step"
