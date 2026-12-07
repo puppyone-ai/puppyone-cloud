@@ -706,6 +706,20 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert agent_compute["schemas"] == {}
     assert not expected["contract"]["paths"].keys() & agent_compute["paths"].keys()
     expected["contract"]["paths"].update(agent_compute["paths"])
+    # Agent Compute offers exactly three CLIs (Claude Code, Codex, GitHub
+    # Copilot): only the `{agent_id}` routes and the run request's agent enum
+    # change; every other wire stays byte-for-byte identical.
+    three_clis = json.loads(
+        Path(__file__).with_name("agent_compute_three_clis_contract_delta.json").read_text()
+    )
+    assert all(path.endswith(("/agents/{agent_id}", "/install", "/auth/start",
+                              "/auth/status", "/auth/logout", "/auth/callback"))
+               for path in three_clis["paths"])
+    assert set(three_clis["schemas"]) == {"PersonalAgentRunRequest"}
+    for category in ("paths", "schemas"):
+        for name, change in three_clis[category].items():
+            assert expected["contract"][category][name] == change["before"]
+            expected["contract"][category][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }
