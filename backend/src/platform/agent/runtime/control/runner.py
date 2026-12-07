@@ -827,9 +827,14 @@ class RunSupervisor:
         except EndRun as exc:
             self.model_rejection = exc
             error = exc.code
-        except Exception:
-            logger.exception("cloud_agent_model_failed", extra={"run_id": self.run["id"]})
-            error = "model_request_failed"
+        except Exception as exc:
+            if refusal := _ai_refusal(exc):
+                # Not a fault: the Run ends saying why, and asking again will not help.
+                self.model_rejection = EndRun("failed", refusal)
+                error = refusal
+            else:
+                logger.exception("cloud_agent_model_failed", extra={"run_id": self.run["id"]})
+                error = "model_request_failed"
         finally:
             try:
                 if inference:
@@ -1072,3 +1077,15 @@ class RunSupervisor:
                     exc_info=True,
                 )
         self.outcome = {"state": state, "code": code}
+
+
+#: Managed inference refusals a Run ends with by name (Desktop and chat apps word them).
+_AI_REFUSALS = frozenset({"ai_balance_insufficient"})
+
+
+def _ai_refusal(exc: Exception) -> str | None:
+    """The billing gateway's ``ai_*`` refusal behind a failed model call, if it is one."""
+    payload = getattr(exc, "payload", None)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if getattr(exc, "status_code", None) == 402 and code in _AI_REFUSALS else None

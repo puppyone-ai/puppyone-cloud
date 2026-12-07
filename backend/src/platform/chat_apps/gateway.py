@@ -824,7 +824,7 @@ class Gateway:
                     await platform.send(
                         target,
                         Message(
-                            word("done_notice", locale, asker=asker).strip(" ·"),
+                            word(rendered.notice_word, locale, asker=asker).strip(" ·"),
                             final=True,  # one whole message, never an open stream
                             mention=target.asker_external_id,
                         ),
