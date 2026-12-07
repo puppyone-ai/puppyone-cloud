@@ -26,7 +26,7 @@ from src.platform.agent.service import AgentService
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.chat_apps import codes
 from src.platform.chat_apps.gateway import Gateway
-from src.platform.chat_apps.ports import Inbound
+from src.platform.chat_apps.ports import AttachmentRef, DownloadedMedia, Inbound, PlatformError
 from src.platform.chat_apps.repository import ChatAppRepository
 from src.platform.chat_apps.schemas import SetSessionSync
 from src.platform.chat_apps.service import ChatAppService
@@ -336,3 +336,150 @@ def test_aside_mute_and_unmute_control_words(world):
         world["db"].sql(f"SELECT count(*) FROM agent_runs WHERE project_id='{world['project_id']}'")
     )
     assert run_count == 1
+
+
+def test_media_download_unsupported_notice_and_outbound_screenshot_upload(world):
+    import base64
+
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-fake-png"
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF-last-shot"
+
+    class MediaFakePlatform(FakePlatform):
+        def __init__(self):
+            super().__init__()
+            self.downloaded = []
+            self.uploaded = []
+            self.fail_scope = False
+
+        async def download_file(self, target, attachment, *, max_bytes):
+            self.downloaded.append((target.external_chat_id, attachment.id, max_bytes))
+            if self.fail_scope:
+                raise PlatformError("slack file download failed: missing_scope")
+            return DownloadedMedia(name=attachment.name, mime_type=attachment.mime_type, data=png)
+
+        async def upload_image(self, target, *, filename, mime_type, data, comment=None):
+            self.uploaded.append((target.external_chat_id, target.external_thread_key, filename, mime_type, data))
+            return "F-UP-1"
+
+    media_platform = MediaFakePlatform()
+    submitted_requests = []
+    real_submit = world["agents"].submit
+
+    def spy_submit(user_id, request, **kwargs):
+        submitted_requests.append(request)
+        return real_submit(user_id, request, **kwargs)
+
+    class SpyAgents:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def submit(self, user_id, request, **kwargs):
+            return spy_submit(user_id, request, **kwargs)
+
+        def snapshot(self, *args, **kwargs):
+            return self._inner.snapshot(*args, **kwargs)
+
+        def command(self, *args, **kwargs):
+            return self._inner.command(*args, **kwargs)
+
+    g = Gateway(
+        world["repository"],
+        SpyAgents(world["agents"]),
+        {"telegram": media_platform},
+        worker="gateway-media",
+        web_origin="https://web.example.test",
+        mentions={"telegram": "@PuppyOneBot"},
+    )
+
+    # 1. Inbound image + unsupported PDF + text: image passed into SubmitRun, PDF gets explicit notice.
+    img_ref = AttachmentRef(
+        id="F1",
+        name="ui.png",
+        mime_type="image/png",
+        size=len(png),
+        url="https://files.slack.com/files-pri/T1-F1/ui.png",
+    )
+    pdf_ref = AttachmentRef(
+        id="F2",
+        name="brief.pdf",
+        mime_type="application/pdf",
+        size=4096,
+        url="https://files.slack.com/files-pri/T1-F2/brief.pdf",
+    )
+    store(
+        world["repository"],
+        [
+            Inbound(
+                platform="telegram",
+                message_key=f"{world['chat']}:401",
+                via="message",
+                kind="question",
+                external_chat_id=world["chat"],
+                asker_external_id="tg-alex",
+                asker_label="Alex",
+                text="Fix the overlap in this screenshot",
+                has_attachments=True,
+                attachments=(img_ref, pdf_ref),
+                message_id="401",
+                external_thread_key="401",
+            )
+        ],
+    )
+    world["drain"](g)
+
+    assert len(submitted_requests) == 1
+    assert len(submitted_requests[0].attachments) == 1
+    assert submitted_requests[0].attachments[0].name == "ui.png"
+    assert base64.b64decode(submitted_requests[0].attachments[0].data_base64) == png
+    assert any("brief.pdf" in msg.text for _, msg in media_platform.sent)
+
+    # 2. When run succeeds with two screenshots in agent_run_tools, gateway uploads ONLY the last screenshot once.
+    run_id = world["db"].sql(
+        f"SELECT id FROM agent_runs WHERE project_id='{world['project_id']}' ORDER BY created_at DESC LIMIT 1"
+    )
+    tool1_res = {"pi_result": {"content": [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()}]}}
+    tool2_res = {"pi_result": {"content": [{"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(jpeg).decode()}]}}
+    world["db"].sql(
+        f"INSERT INTO public.agent_run_tools(run_id, call_id, name, input, state, result, updated_at) VALUES "
+        f"('{run_id}', 'call-1', 'browser_screenshot', '{{}}'::jsonb, 'completed', '{json.dumps(tool1_res)}'::jsonb, now() - interval '2 seconds'), "
+        f"('{run_id}', 'call-2', 'computer_screenshot', '{{}}'::jsonb, 'completed', '{json.dumps(tool2_res)}'::jsonb, now() - interval '1 second');"
+        f"UPDATE agent_runs SET state='succeeded', updated_at=now(), "
+        f"snapshot=snapshot||'{json.dumps({'text': 'Fixed the overlap.'})}'::jsonb WHERE id='{run_id}';"
+    )
+    world["db"].sql("UPDATE chat_app_replies SET next_attempt_at=NULL")
+    world["drain"](g)
+
+    assert len(media_platform.uploaded) == 1
+    chat_id, thread_id, fname, mime, data = media_platform.uploaded[0]
+    assert (chat_id, thread_id, fname, mime, data) == (
+        world["chat"],
+        "401",
+        "screenshot.jpg",
+        "image/jpeg",
+        jpeg,
+    )
+
+    # 3. Missing files:read scope on an image-only message notifies reconnect instead of submitting.
+    media_platform.fail_scope = True
+    store(
+        world["repository"],
+        [
+            Inbound(
+                platform="telegram",
+                message_key=f"{world['chat']}:402",
+                via="message",
+                kind="question",
+                external_chat_id=world["chat"],
+                asker_external_id="tg-alex",
+                asker_label="Alex",
+                text="",
+                has_attachments=True,
+                attachments=(img_ref,),
+                message_id="402",
+                external_thread_key="402",
+            )
+        ],
+    )
+    world["drain"](g)
+    assert len(submitted_requests) == 1  # not submitted
+    assert any("Reconnect Slack" in msg.text for _, msg in media_platform.sent)

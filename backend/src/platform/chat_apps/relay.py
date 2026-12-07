@@ -45,7 +45,10 @@ NOTICES = {
     "failed": "Something went wrong on our side. Nothing was changed. Ask again.",
     "paused": "I'm paused here. {name} can turn me back on in PuppyOne.",
     "removed": "I've been removed from this chat.",
-    "attachments": "I can't read attachments here yet. Paste the text, or put the file in the project.",
+    "attachments": "I can only read images (PNG, JPEG, GIF, WebP up to 10 MB) here. "
+    "Put other files in the project.",
+    "slack_media_scope": "I couldn't read the attached image. Reconnect Slack in "
+    "PuppyOne → Agents → chat settings so PuppyOne can access files.",
     "not_connected": "This chat isn't connected to a project yet. "
     "Open PuppyOne → Agents → Add to chat.",
     "stale": "Something went wrong on our side. Nothing was changed. Ask again.",

@@ -27,10 +27,16 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
-from src.platform.agent.runtime.control.models import SubmitRun
+from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES, SubmitRun
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.dispatch import decide, thread_key
+from src.platform.chat_apps.media import (
+    encode_image_attachment,
+    extract_last_screenshot,
+    unsupported_files_notice,
+)
 from src.platform.chat_apps.ports import (
+    AttachmentRef,
     Inbound,
     Message,
     MessageGone,
@@ -222,7 +228,15 @@ class Gateway:
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action == "notice":
             target = await self._target(conversation, row)
-            await self._say(platform, target, notice_text(decision.notice, **names))
+            text = (
+                unsupported_files_notice(
+                    decision.values.get("unsupported_names") or (),
+                    ignored_images=int(decision.values.get("ignored_images") or 0),
+                )
+                if decision.notice == "attachments"
+                else None
+            ) or notice_text(decision.notice, **names)
+            await self._say(platform, target, text)
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action == "knock":
             await self._knock(row, decision, payload)
@@ -410,12 +424,79 @@ class Gateway:
             reset_session=values.get("fresh_session", False),
         )
         existing_session = thread.get("agent_session_id")
+        raw_attachments = values.get("attachments") or []
+        unsupported_names = list(values.get("unsupported_names") or ())
+        ignored_images = int(values.get("ignored_images") or 0)
+        encoded_images = []
+        missing_scope = False
+        target = None
+        if raw_attachments or unsupported_names or ignored_images:
+            target = await self._target(conversation, row, thread)
+        if raw_attachments:
+            download = getattr(platform, "download_file", None)
+            for item in raw_attachments:
+                ref = AttachmentRef(
+                    id=str(item.get("id") or ""),
+                    name=str(item.get("name") or "image"),
+                    mime_type=str(item.get("mime_type") or ""),
+                    size=item.get("size"),
+                    url=item.get("url"),
+                )
+                if download is None:
+                    unsupported_names.append(ref.name)
+                    continue
+                try:
+                    downloaded = await download(
+                        target, ref, max_bytes=MAX_IMAGE_ATTACHMENT_BYTES
+                    )
+                except PlatformError as exc:
+                    if "missing_scope" in str(exc):
+                        missing_scope = True
+                    else:
+                        unsupported_names.append(ref.name)
+                    logger.warning(
+                        "chat_app_attachment_download_failed",
+                        extra={"chat_app": {"platform": row["platform"], "error": str(exc)[:300]}},
+                    )
+                    continue
+                encoded = encode_image_attachment(downloaded)
+                if encoded is None:
+                    unsupported_names.append(ref.name)
+                else:
+                    encoded_images.append(encoded)
+            if not encoded_images and not values.get("has_user_text", True):
+                notice = (
+                    notice_text("slack_media_scope")
+                    if missing_scope
+                    else unsupported_files_notice(
+                        unsupported_names, ignored_images=ignored_images
+                    )
+                    or notice_text("attachments")
+                )
+                await self._say(platform, target, notice)
+                await self._finish(
+                    row,
+                    "done",
+                    "media_scope" if missing_scope else "attachments",
+                    conversation_id=conversation["id"],
+                    thread_id=thread["id"],
+                )
+                return
+        if missing_scope and target is not None:
+            await self._say(platform, target, notice_text("slack_media_scope"))
+        elif (unsupported_names or ignored_images) and target is not None:
+            skip_notice = unsupported_files_notice(
+                unsupported_names, ignored_images=ignored_images
+            )
+            if skip_notice:
+                await self._say(platform, target, skip_notice)
         request = SubmitRun(
             project_id=conversation["project_id"],
             session_id=existing_session,
             session_visibility=values.get("session_visibility") if not existing_session else None,
             request_id=values["request_id"],
             prompt=values["prompt"],
+            attachments=encoded_images,
         )
         try:
             run = await run_blocking(
@@ -605,12 +686,32 @@ class Gateway:
             )
             return
         values = {
-            "payload": {"sent": self._sent_json(sent), "edited_at": now.isoformat()},
+            "payload": {**payload, "sent": self._sent_json(sent), "edited_at": now.isoformat()},
             "rendered_digest": fingerprint,
             "external_message_id": sent.message_id,
             "attempts": 0,
         }
         if rendered.finished:
+            if (
+                run.get("state") == "succeeded"
+                and not payload.get("screenshot_sent")
+                and hasattr(platform, "upload_image")
+            ):
+                shot = extract_last_screenshot(run)
+                if shot is not None:
+                    try:
+                        await platform.upload_image(
+                            target,
+                            filename=shot.name,
+                            mime_type=shot.mime_type,
+                            data=shot.data,
+                        )
+                        values["payload"]["screenshot_sent"] = True
+                    except PlatformError as exc:
+                        logger.warning(
+                            "chat_app_screenshot_upload_failed",
+                            extra={"chat_app": {"reply": reply["id"], "error": str(exc)[:300]}},
+                        )
             if rendered.done_notice and not reply.get("done_notice_sent") and target.via != "guest":
                 with suppress(PlatformError):
                     asker = (inbox or {}).get("asker_label") or ""

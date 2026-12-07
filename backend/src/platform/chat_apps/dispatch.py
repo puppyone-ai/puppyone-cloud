@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from src.platform.chat_apps.media import DEFAULT_IMAGE_PROMPT, partition_inbound_attachments
+
 Action = Literal[
     "drop",
     "notice",
@@ -179,10 +181,19 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
         return _once("limit", situation)
     if situation.get("asked_last_hour", 0) > MAX_PER_HOUR:
         return Decision("notice", "too_many", "too_many")
-    # 8. Text only.
-    if not text:
-        if payload.get("has_attachments"):
-            return Decision("notice", "attachments", "attachments")
+    # 8. Text and supported image attachments.
+    media_plan = partition_inbound_attachments(payload.get("attachments"))
+    if not text and not media_plan.images:
+        if media_plan.unsupported_names or payload.get("has_attachments"):
+            return Decision(
+                "notice",
+                "attachments",
+                "attachments",
+                values={
+                    "unsupported_names": list(media_plan.unsupported_names),
+                    "ignored_images": media_plan.ignored_images,
+                },
+            )
         return Decision("drop", "empty")
     # 9. Which thread.
     fresh = _idle(thread, platform, conversation["chat_kind"], now)
@@ -193,16 +204,21 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
         return Decision("wait", "queued", "queued", values={"thread_key": key})
     # 11. Submit as the owner.
     visibility = "private" if conversation["chat_kind"] == "dm" else "project"
-    return Decision(
-        "submit",
-        "submitted",
-        values={
-            "thread_key": key,
-            "fresh_session": fresh,
-            "session_visibility": visibility,
-            "request_id": str(request_id(platform, event["message_key"])),
-            "prompt": prompt(
-                platform, conversation["display_name"], event.get("asker_label"), text
-            ),
-        },
-    )
+    effective_text = text or DEFAULT_IMAGE_PROMPT
+    submit_values: dict[str, Any] = {
+        "thread_key": key,
+        "fresh_session": fresh,
+        "session_visibility": visibility,
+        "request_id": str(request_id(platform, event["message_key"])),
+        "prompt": prompt(
+            platform, conversation["display_name"], event.get("asker_label"), effective_text
+        ),
+    }
+    if media_plan.images:
+        submit_values["attachments"] = [img.to_dict() for img in media_plan.images]
+        submit_values["has_user_text"] = bool(text)
+    if media_plan.unsupported_names:
+        submit_values["unsupported_names"] = list(media_plan.unsupported_names)
+    if media_plan.ignored_images:
+        submit_values["ignored_images"] = media_plan.ignored_images
+    return Decision("submit", "submitted", values=submit_values)
