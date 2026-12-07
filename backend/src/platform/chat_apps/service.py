@@ -43,6 +43,13 @@ class ChatAppService:
         value["platforms"] = sorted(self.platforms)
         # How people call it in each app (Telegram: the bot's username).
         value["mentions"] = {p: self.mentions.get(p, "@PuppyOne") for p in value["platforms"]}
+        # What a workspace must have granted for everything to work (Slack): a
+        # connection missing any of them is offered "Reconnect".
+        value["required_scopes"] = {
+            name: sorted(platform.required_scopes)
+            for name, platform in sorted(self.platforms.items())
+            if getattr(platform, "required_scopes", None)
+        }
         return value
 
     def list_sessions(self, user: str, project: str):
