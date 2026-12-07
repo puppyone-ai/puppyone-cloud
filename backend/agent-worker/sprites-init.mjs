@@ -1,10 +1,18 @@
-/** Sprites 2 Service: durable mounts, role-aware UID 1000 egress firewall, file service. */
+/** Sprites Service: durable mounts, role-aware UID 1000 egress firewall, file service, and v1 layers helper. */
+import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egressRules } from './fly-egress.mjs';
+import { createLayersHelper } from './layers/helper.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
+
+export const LAYERS_RUN_SCRIPT = fileURLToPath(new URL('./layers/run.mjs', import.meta.url));
+
+export function shouldStartLayersHelper(env = process.env, { runScriptExists = existsSync(LAYERS_RUN_SCRIPT) } = {}) {
+  return (env.PUPPYONE_SPRITES_API_VERSION || '').trim().toLowerCase() === 'v1' && Boolean(runScriptExists);
+}
 
 export const SPRITES_WORKSPACE_SRC = '/var/lib/puppyone/workspace';
 export const SPRITES_CONTROL_SRC = '/var/lib/puppyone/control';
@@ -132,6 +140,15 @@ export async function bootSpritesInit(env = process.env) {
   execFileSync('chown', ['1000:1000', '/home/node', '/home/node/.pi']);
 
   await superviseFiles();
+  if (shouldStartLayersHelper(env)) {
+    const helper = createLayersHelper();
+    await helper.start();
+    const stopHelper = () => {
+      void helper.close().catch(() => {});
+    };
+    process.once('SIGTERM', stopHelper);
+    process.once('SIGINT', stopHelper);
+  }
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });

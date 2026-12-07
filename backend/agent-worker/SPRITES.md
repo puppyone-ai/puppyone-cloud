@@ -12,25 +12,42 @@ coexist cleanly with zero DB migrations and zero breaking client API changes.
 
 ## Generation Router (`CLOUD_AGENT_SPRITES_API_MODE`)
 
-### Mode `v1` — Sprites 1.0 (Single-Host + On-Demand Desktop)
+### Mode `v1` — Sprites 1.0 (Single-Host + Layered Provisioning)
 - **Single-Host Topology**: Each Project allocates **1** persistent 100 GB Ubuntu
   Sprite (`pw-<exec_id>`, `profile="desktop"`). Live Files, Git backup, Agent Chat,
   BYO Agent CLIs, and Cloud Computer Screen all execute directly on local
   `/workspace/repo` and persistent `/home/node` (zero cross-Sprite mount or relay;
   doubles effective concurrency under Sprites Level 10 limits).
-- **Fast Base Boot (~15–25s)**: The backend ships a verified ~35 MB worker bundle
+- **Fast Base Boot + Create-Time Layers**: The backend ships a verified worker bundle
   (`/opt/runtime/worker.tar.gz` + `.sha256`, built automatically into the hosted
-  backend image by `_environment-release.yml`) containing Node 22, `/opt/puppyone-agent`,
-  prebuilt `puppyone-stream`, `cua-driver`, and `git-gate.sh`, streamed via `exec stdin`
-  with SHA256 verification.
-- **Lazy On-Demand Desktop (~60–90s once, 0s thereafter)**: On first Screen open,
-  `ensure_desktop_installed()` runs `screen/install-runtime-v1.sh` as root (installing
-  TigerVNC, minimal XFCE4, non-snap Google Chrome Stable `.deb`, fonts, and dark theme
-  assets), writes `/opt/puppyone-agent/.desktop-installed` on the persistent disk, and
-  skips installation on all subsequent wakes.
+  backend image by `_environment-release.yml`) containing Node 22, `/opt/puppyone-agent`
+  (including `layers/`), prebuilt `puppyone-stream`, `cua-driver`, and `git-gate.sh`,
+  streamed via `exec stdin` with SHA256 verification. Immediately after bootstrap,
+  `sandbox/provisioning/` writes `/opt/puppyone/layers/plan.json` (marking background
+  layers `pending`), installs `create`-phase layers (`system-base`, `computer-use` —
+  putting `cua-driver`, `puppyone-desktop`, and both `SKILL.md` paths in place at
+  creation), and tags `resource.provisioning = "layers"` with receipt summaries in
+  `resource.layers`.
+- **Proactive Background + On-Demand Desktop (~4.5m once on Ubuntu 26.04, <1s wake)**:
+  Once a new layered Sprite first becomes ready, the workspace layer evaluates desktop
+  entitlement, rewrites `plan.json`, and schedules deduplicated background installation
+  of the `desktop` layer (`screen/install-runtime-v1.sh`: TigerVNC, minimal XFCE4,
+  non-snap Google Chrome Stable `.deb`, fonts, dark theme) without blocking workspace
+  open or mutating DB rows from the background task. Opening Screen shares the same
+  deduplicated task table and `/run/puppyone-layers/install.lock`. Inside the Sprite,
+  `sprites-init.mjs` runs `layers/helper.mjs` on `/run/puppyone-layers/helper.sock`
+  (`0666`) so `cua-driver` and `puppyone-desktop` can prepare or start the desktop on
+  demand strictly within `plan.json` (waiting up to 100s, returning exit `75` while
+  preparing or `77` when not entitled). Pre-existing v1 Sprites without
+  `resource.provisioning = "layers"` remain on the legacy lazy-desktop path untouched.
+- **Truthful Four-State Agent Reporting**: Built-in Agents (`runner.py` -> `loop.mjs`)
+  and Cloud BYO CLIs (`execd/daemon.mjs`, `agent-compute/runs.mjs` via `layers/state.mjs`)
+  always receive truthful computer-use state (`ready`, `preparing`, `failed`, or
+  `not_enabled`) rather than silently dropping computer-use instructions or relying on
+  env variables stripped by `sudo -n --`.
 - **Services & Keep-Awake**: Registers `puppyone-files` via Sprites 1 `{cmd, args, dir, env}`
   schema with `sudo -n --`, seals `/.sprite/api.sock` to `/run/puppyone-sprites/api.sock`,
-  and renews/releases 5m holds via `sprites-control.py hold|release`.
+  starts `layers/helper.mjs`, and renews/releases 5m holds via `sprites-control.py hold|release`.
 
 ### Mode `v2` — Sprites 2.0 (Dual-VM Isolated + Unified OCI Image)
 Flipping `CLOUD_AGENT_SPRITES_API_MODE=v2` + `CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/...@sha256:...`

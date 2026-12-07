@@ -56,3 +56,21 @@ def test_unsafe_bundle_never_writes_outside_the_staging_tree(tmp_path, entries):
     with archive(entries) as source, pytest.raises(RuntimeError):
         extract_bundle(source, stage)
     assert not (tmp_path / "outside").exists()
+
+
+def test_write_agent_runtime_receipt_creates_atomic_json(tmp_path, monkeypatch):
+    from src.platform.sandbox.providers.sprites import bootstrap
+
+    state_dir = tmp_path / "layers"
+    receipt = state_dir / "agent-runtime.json"
+    monkeypatch.setattr(bootstrap, "LAYERS_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(bootstrap, "AGENT_RUNTIME_RECEIPT", str(receipt))
+    artifact = "sha256:" + "a" * 64
+
+    bootstrap._write_agent_runtime_receipt(artifact)
+    data = __import__("json").loads(receipt.read_text(encoding="utf-8"))
+    assert data["id"] == "agent-runtime"
+    assert data["version"] == artifact
+    assert data["state"] == "ready"
+    assert data["finished_at"].endswith("Z")
+    assert (receipt.stat().st_mode & 0o777) == 0o644

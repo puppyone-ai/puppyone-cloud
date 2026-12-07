@@ -6,11 +6,30 @@
  * the live GUI cleanly without shell-quoting pitfalls or foreground hangs.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const DISPLAY = process.env.DISPLAY || ':1';
 const BROWSER = process.env.PUPPYONE_BROWSER || '/usr/local/bin/puppyone-chromium';
+const VNC_SOCKET = process.env.PUPPYONE_VNC_SOCKET || '/run/puppyone-desktop/vnc.sock';
+const HELPER_SOCK = process.env.PUPPYONE_LAYERS_HELPER_SOCK || '/run/puppyone-layers/helper.sock';
+const ENSURE_CLIENT = process.env.PUPPYONE_ENSURE_CLIENT || '/opt/puppyone-agent/layers/ensure-client.mjs';
+const WAIT_SECONDS = Number(process.env.PUPPYONE_DESKTOP_WAIT_SECONDS || 100);
 const env = { ...process.env, DISPLAY };
+
+async function ensureDesktopIfHelperPresent() {
+  if (existsSync(VNC_SOCKET) || !existsSync(HELPER_SOCK) || !existsSync(ENSURE_CLIENT)) {
+    return;
+  }
+  const { ensureCapability } = await import(pathToFileURL(ENSURE_CLIENT).href);
+  const code = await ensureCapability('desktop', {
+    waitSeconds: Number.isFinite(WAIT_SECONDS) && WAIT_SECONDS > 0 ? WAIT_SECONDS : 100,
+    socketPath: HELPER_SOCK,
+  });
+  if (code !== 0) {
+    process.exit(code);
+  }
+}
 
 function usage() {
   console.log(`Usage: puppyone-desktop <command> [args]
@@ -49,12 +68,13 @@ function readPngDims(filePath) {
   return { width: null, height: null };
 }
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
     usage();
     return;
   }
+  await ensureDesktopIfHelperPresent();
 
   if (cmd === 'status') {
     const [w, h] = run('xdotool', ['getdisplaygeometry']).split(/\s+/).map(Number);
@@ -177,7 +197,7 @@ function main(argv) {
 }
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch (err) {
   console.error(err.message || String(err));
   process.exit(1);

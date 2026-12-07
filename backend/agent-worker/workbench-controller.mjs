@@ -71,7 +71,13 @@ function start(value) {
       GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
       ...screenRuntimeEnv(process.env),
     };
-    if (value?.desktop_enabled === true) {
+    const computerUseState = value?.computer_use && typeof value.computer_use === 'object'
+      ? value.computer_use.state
+      : null;
+    const exportDesktopEnv = computerUseState !== null
+      ? computerUseState === 'ready' || computerUseState === 'preparing'
+      : value?.desktop_enabled === true;
+    if (exportDesktopEnv) {
       workerEnv.DISPLAY = ':1';
       workerEnv.PUPPYONE_DESKTOP_ENABLED = '1';
       workerEnv.PUPPYONE_DESKTOP = '1';
@@ -79,10 +85,13 @@ function start(value) {
       workerEnv.CUA_DRIVER_TELEMETRY = '0';
       workerEnv.DO_NOT_TRACK = '1';
     }
+    const shouldPrestartScreen = computerUseState !== null
+      ? computerUseState === 'ready'
+      : value?.desktop_enabled === true || screenEnabled(process.env.PUPPYONE_SANDBOX_FEATURES);
     if (
       typeof process.getuid === 'function' &&
       process.getuid() === 0 &&
-      (value?.desktop_enabled === true || screenEnabled(process.env.PUPPYONE_SANDBOX_FEATURES))
+      shouldPrestartScreen
     ) {
       void ensureScreenRunning().catch(() => {});
     }

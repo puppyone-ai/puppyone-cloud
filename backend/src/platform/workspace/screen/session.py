@@ -6,8 +6,8 @@ import asyncio
 import logging
 import sys
 import time
-
 from contextlib import suppress
+
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.sandbox import (
@@ -15,6 +15,7 @@ from src.platform.sandbox import (
     PROFILES,
     binding_profile,
     is_sprites_v1_binding,
+    provisioning,
     resolve_features,
     uses_sprites_v1_single_host,
 )
@@ -200,6 +201,48 @@ class WorkspaceScreen:
             return
         channel_factory = getattr(self.service, "channel_factory", None)
         if not callable(channel_factory):
+            return
+
+        if provisioning.is_layered_resource(resource):
+            plan_payload = provisioning.plan(
+                binding_profile(row.get("binding")),
+                entitled=lambda _feature: True,
+            )
+            task = provisioning.schedule_background(
+                row,
+                channel_factory,
+                plan_payload,
+                ids=("desktop",),
+                task_key=sprite_id,
+            )
+            if task is None:
+                return
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task), timeout=max(0.5, self.wake_wait_seconds)
+                )
+            except TimeoutError:
+                raise WorkspaceError(
+                    409,
+                    {
+                        "code": "workbench_not_running",
+                        "state": "starting",
+                        "retryable": True,
+                    },
+                ) from None
+            except Exception as exc:
+                logger.warning(
+                    "sprites_v1_desktop_install_failed",
+                    extra={
+                        "workbench_id": row.get("id"),
+                        "sprite": sprite_id,
+                        "error": str(exc)[:300],
+                    },
+                )
+                raise WorkspaceError(
+                    503,
+                    {"code": "screen_install_failed", "retryable": True},
+                ) from exc
             return
 
         task = _DESKTOP_INSTALL_TASKS.get(sprite_id)

@@ -25,6 +25,7 @@ from src.platform.sandbox import (
     profile_artifact,
     profile_provider,
     project_provider,
+    provisioning,
     settings_profile,
     sprites_api_mode,
     workspace_providers,
@@ -47,6 +48,58 @@ SAVE_BUDGET_SECONDS = 150
 PAUSE_LIMIT_SECONDS = 600
 # Bounded fast-path settlement window after the local outbox row is durably sealed.
 FAST_PATH_SETTLEMENT_TIMEOUT_SECONDS = 5
+
+
+async def schedule_post_ready_provisioning(
+    service,
+    row: dict,
+    *,
+    org_id: str | None = None,
+    user_id: str | None = None,
+    only_if_missing_desktop: bool = False,
+) -> None:
+    """Moment 2/3 workspace hook: rewrite ``plan.json`` with entitlement and schedule ``desktop``.
+
+    Strictly a no-op for non-layered computers (pre-P1 v1 Sprites, Fly, Docker, Sprites 2).
+    Never writes to ``cloud_workbenches``; errors never fail workspace open.
+    """
+    resource = row.get("resource") if isinstance(row, dict) else None
+    if not provisioning.is_layered_resource(resource):
+        return
+    if only_if_missing_desktop:
+        layers_summary = resource.get("layers") if isinstance(resource, dict) else None
+        desktop_state = (
+            (layers_summary.get("desktop") or {}).get("state")
+            if isinstance(layers_summary, dict)
+            else None
+        )
+        if desktop_state in {"ready", "outdated"}:
+            return
+    channel_factory = getattr(service, "channel_factory", None)
+    if not callable(channel_factory):
+        return
+    actor = user_id or row.get("user_id")
+    entitled = False
+    checker = getattr(service, "desktop_entitled", None)
+    if callable(checker) and actor:
+        try:
+            entitled, _ = await checker(actor, org_id)
+        except Exception:
+            logger.debug(
+                "post_ready_desktop_entitlement_check_failed",
+                extra={"workbench_id": row.get("id"), "org_id": org_id},
+            )
+            entitled = False
+    profile = binding_profile(row.get("binding"))
+    plan_payload = provisioning.plan(
+        profile,
+        entitled=lambda key: entitled if key == "desktop" else True,
+    )
+    bg_ids = provisioning.background_layer_ids(plan_payload)
+    if bg_ids:
+        provisioning.schedule_background(row, channel_factory, plan_payload, ids=bg_ids)
+    else:
+        provisioning.schedule_plan_sync(row, channel_factory, plan_payload)
 
 
 def _is_fly_host_export(row) -> bool:
@@ -677,6 +730,7 @@ class WorkbenchLifecycle:
         await self.billing.check_session(meter_id(row))
         if _is_fly_host_export(row):
             return await self._start_fly_host_export(row, grant, host)
+        was_allocating = row["state"] == "allocating"
         if row["state"] == "allocating":
             fresh = row["resource"] is None
             if fresh:
@@ -762,7 +816,15 @@ class WorkbenchLifecycle:
             await run_blocking(
                 self.context, row["user_id"], row["project_id"], ProjectAction.AGENT_RUN
             )
-            return await run_blocking(self.repository.ready, row, host.resource)
+            ready_row = await run_blocking(self.repository.ready, row, host.resource)
+            await schedule_post_ready_provisioning(
+                self.service,
+                ready_row,
+                org_id=getattr(grant, "org_id", None),
+                user_id=row["user_id"],
+                only_if_missing_desktop=not was_allocating,
+            )
+            return ready_row
         return row
 
     async def _start_fly_host_export(self, row, grant, host):
@@ -771,6 +833,7 @@ class WorkbenchLifecycle:
         host_resource = host_row.get("resource") or {}
         host_app = host_resource.get("app")
         host_cluster = host_resource.get("cluster")
+        was_allocating = row["state"] == "allocating"
         if row["state"] == "allocating":
             fresh = row["resource"] is None
             if fresh:
@@ -811,7 +874,15 @@ class WorkbenchLifecycle:
         await self.progress(row, "checking_files")
         await self.ready({**row, "resource": host.resource})
         await run_blocking(self.context, row["user_id"], row["project_id"], ProjectAction.AGENT_RUN)
-        return await run_blocking(self.repository.ready, row, host.resource)
+        ready_row = await run_blocking(self.repository.ready, row, host.resource)
+        await schedule_post_ready_provisioning(
+            self.service,
+            ready_row,
+            org_id=getattr(grant, "org_id", None),
+            user_id=row["user_id"],
+            only_if_missing_desktop=not was_allocating,
+        )
+        return ready_row
 
     async def _resume_or_upgrade(self, row, host):
         """Resume an existing paused workbench without deleting or forcibly

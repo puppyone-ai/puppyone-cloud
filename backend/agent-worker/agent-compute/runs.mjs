@@ -8,7 +8,13 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ROOT } from '../git.mjs';
-import { COMPUTER_USE_PROMPT, ensureScreenRunning } from '../screen/supervisor.mjs';
+import {
+  COMPUTER_USE_PROMPT,
+  computerUsePromptForState,
+  desktopRuntimeEnv,
+  ensureScreenRunning,
+} from '../screen/supervisor.mjs';
+import { readComputerUseState } from '../layers/state.mjs';
 import { ensureAuthSessionDir, isPidAlive, terminatePid } from './login.mjs';
 import { AGENT_CATALOG, childIdentity, findBinary, isRoot, resolveAgentEnv } from './status.mjs';
 
@@ -28,10 +34,14 @@ export function resolveSafeCwd(requestedCwd, repoRoot = ROOT) {
   return resolved;
 }
 
-export function buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop = false }) {
+export function buildCliRunArgs(
+  agentId,
+  { prompt, model, reasoningEffort, desktop = false, computerUsePrompt = null },
+) {
   if (agentId === 'claude') {
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
-    if (desktop) args.push('--append-system-prompt', COMPUTER_USE_PROMPT);
+    const promptNote = computerUsePrompt || (desktop ? COMPUTER_USE_PROMPT : null);
+    if (promptNote) args.push('--append-system-prompt', promptNote);
     if (model) args.push('--model', model);
     if (reasoningEffort) args.push('--effort', reasoningEffort);
     return args;
@@ -71,17 +81,34 @@ export async function runAgentTurn(
   const binaryPath = await findBinary(spec.binary, env);
   if (!binaryPath) throw new Error(`Agent CLI is not installed: ${agentId}`);
   const safeCwd = resolveSafeCwd(cwd, repoRoot);
-  const desktop = Boolean(env?.PUPPYONE_DESKTOP === '1' || env?.DISPLAY);
-  if (desktop && isRoot()) {
-    void ensureScreenRunning().catch(() => {});
+  const cuState = readComputerUseState({
+    stateDir: env?.PUPPYONE_LAYERS_STATE_DIR || undefined,
+  });
+  let effectiveEnv = env;
+  let desktop = false;
+  let computerUsePrompt = null;
+  if (cuState !== null) {
+    computerUsePrompt = computerUsePromptForState(cuState);
+    if (cuState.state === 'ready' || cuState.state === 'preparing') {
+      desktop = true;
+      effectiveEnv = { ...env, ...desktopRuntimeEnv(env) };
+    }
+    if (cuState.state === 'ready' && isRoot()) {
+      void ensureScreenRunning().catch(() => {});
+    }
+  } else {
+    desktop = Boolean(env?.PUPPYONE_DESKTOP === '1' || env?.DISPLAY);
+    if (desktop && isRoot()) {
+      void ensureScreenRunning().catch(() => {});
+    }
   }
-  const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop });
+  const args = buildCliRunArgs(agentId, { prompt, model, reasoningEffort, desktop, computerUsePrompt });
 
   const runDir = DEFAULT_RUN_SESSION_DIR;
   const runFile = SESSION_ID_RE.test(String(runId || '')) ? path.join(runDir, `${runId}.json`) : null;
   const child = spawnImpl(binaryPath, args, {
     cwd: safeCwd,
-    env,
+    env: effectiveEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
     ...childIdentity(),

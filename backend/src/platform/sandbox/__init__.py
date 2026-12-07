@@ -23,6 +23,7 @@ proves this process's configuration can operate a persisted binding.
 capabilities); Providers receive resolved values and never import it.
 """
 
+from . import provisioning
 from .bindings import require_binding
 from .catalog import (
     BASE_PROFILE,
@@ -78,6 +79,7 @@ __all__ = [
     "PROVIDERS",
     "RESOURCE_POOLS",
     "SEND_TIMEOUT",
+    "SETTING_KEYS",
     "STREAM_COMMANDS",
     "ExecutionSession",
     "ExecutionSessionStore",
@@ -86,7 +88,6 @@ __all__ = [
     "RuntimeProvider",
     "RuntimeStream",
     "RuntimeTransition",
-    "SETTING_KEYS",
     "SandboxFeature",
     "SandboxProfile",
     "WorkerDisconnected",
@@ -105,17 +106,18 @@ __all__ = [
     "profile_artifact",
     "profile_provider",
     "project_provider",
+    "provisioning",
     "reclamation_passes",
     "require_binding",
     "resolve_features",
-    "settings_profile",
-    "sprites_api_mode",
-    "uses_sprites_v1_single_host",
-    "validate_settings",
     "resource_absent",
     "resource_identity",
     "run_execution_reaper_once",
     "runtime_provider",
+    "settings_profile",
+    "sprites_api_mode",
+    "uses_sprites_v1_single_host",
+    "validate_settings",
     "workspace_event",
     "workspace_providers",
     "workspace_stage",

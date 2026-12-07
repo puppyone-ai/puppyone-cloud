@@ -77,7 +77,7 @@ Probe executed against a disposable Sprites 1.0 VM (`pw-78ffade2b7e84d22a02a99fd
 ### 6. P0 顺带发现的三个实现细节（均在 P1 覆盖）
 1. **时刻 2 触发点**：Sprites 1 单机项目为 `is_default=True`，`lifecycle.py:758` 会跳过 `:761`，实际首次从 `allocating` 变为 `running` 发生在 API 进程的 `workspace/opening.py:prepare()`（`finish_open`），正好与 `screen/session.py` 共享同一进程内任务表。因此时刻 2 同时接入 `opening.py:prepare()`（`is_default=True` 新建就绪）和 `lifecycle.py`（非 `is_default` 新建就绪）。
 2. **`workbench-controller.mjs` 防空转**：`runner.py` 在 `preparing` 状态也传 `desktop_enabled=True` 兼容旧 worker，因此新版 `workbench-controller.mjs` 在 `value.computer_use` 存在时仅当 `value.computer_use.state === 'ready'` 才预启动 `ensureScreenRunning()`，避免在 `desktop` 安装完成前拉起空转的 `supervisor.mjs`。
-3. **`backend/.dockerignore` 线上缺陷实锤**：直接检查线上镜像 `ghcr.io/puppyone-ai/puppyone-cloud-backend@sha256:314343a2...` 证实 `/app/agent-worker` 与 `/app/agent-worker/agent-compute/catalog.json` 均缺失。P1 一并修复 `.dockerignore` 并用真实 `docker build` 验证。
+3. **`backend/.dockerignore` 线上缺陷实锤**：直接检查线上镜像 `ghcr.io/puppyone-ai/puppyone-cloud-backend@sha256:314343a2...` 证实 `/app/agent-worker` 与 `/app/agent-worker/agent-compute/catalog.json` 均缺失。P1 已一并修复 `.dockerignore`，增加单测校验，并在 `_environment-release.yml` 后端镜像冒烟步骤加入真实镜像文件与 `load_layers()`/`load_cli_catalog()` 断言。
 
 ## Decisions
 - **Backend orchestrates, VM executes**: `sandbox/provisioning/` owns layer registry, plan generation, reconciliation, background task deduplication, and four-state computation. Inside the VM, `layers/run.mjs` (root-only) executes layers with a global lock `/run/puppyone-layers/install.lock`, and `layers/helper.mjs` serves `/run/puppyone-layers/helper.sock` (`0666`) restricted to capability `"desktop"` and bounded by `/opt/puppyone/layers/plan.json`.

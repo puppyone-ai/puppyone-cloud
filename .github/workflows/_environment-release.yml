@@ -160,7 +160,8 @@ jobs:
             agent-worker/workbench-host-export.test.mjs agent-worker/git.test.mjs agent-worker/tool-execution.test.mjs agent-worker/tools.test.mjs \
             agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs \
             agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs agent-worker/workspace-merge.test.mjs \
-            agent-worker/workbench-head-lock.test.mjs agent-worker/screen/tests/profile.test.mjs
+            agent-worker/workbench-head-lock.test.mjs agent-worker/screen/tests/profile.test.mjs \
+            agent-worker/layers/run.test.mjs agent-worker/layers/helper.test.mjs agent-worker/layers/state.test.mjs agent-worker/screen/tests/cua-wrapper.test.mjs
       - name: Build the sandbox image
         if: steps.config.outputs.enabled == 'true'
         run: docker build --platform linux/amd64 -t "puppyone-sandbox:$GITHUB_SHA" backend/agent-worker
@@ -280,8 +281,14 @@ jobs:
             git --version
             test -f /opt/runtime/worker.tar.gz
             grep -Eq "^[0-9a-f]{64}$" /opt/runtime/worker.sha256
+            test -f /app/agent-worker/layers/versions.lock.json
+            test -f /app/agent-worker/layers/system-base/layer.json
+            test -f /app/agent-worker/layers/computer-use/layer.json
+            test -f /app/agent-worker/layers/desktop/layer.json
+            test -f /app/agent-worker/agent-compute/catalog.json
+            test ! -e /app/agent-worker/Dockerfile
             test "$PUPPYONE_BUILD_ID" = "'"$GITHUB_SHA"'"
-            python -c "import src.main, mcp_service.server, src.platform.agent.runtime.worker, src.platform.upload.worker, src.platform.imports.worker, src.platform.synchronize.worker, src.platform.access.adapters.ssh.gateway"
+            python -c "import src.main, mcp_service.server, src.platform.agent.runtime.worker, src.platform.upload.worker, src.platform.imports.worker, src.platform.synchronize.worker, src.platform.access.adapters.ssh.gateway; from src.platform.sandbox.provisioning.layers import load_layers; from src.platform.agent_compute.catalog import load_cli_catalog; assert set(load_layers()) >= {\"system-base\", \"computer-use\", \"desktop\"}; assert load_cli_catalog()"
           '
           # Unknown roles fail closed instead of starting the API.
           status=0; docker run --rm -e SERVICE_ROLE=unsupported "$image" || status=$?

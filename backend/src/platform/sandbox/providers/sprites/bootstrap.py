@@ -3,9 +3,11 @@
 This module has no import-time effects. It is not an application entrypoint.
 """
 
+import datetime
 import grp
 import hashlib
 import io
+import json
 import os
 import pwd
 import shutil
@@ -17,6 +19,8 @@ from pathlib import Path, PurePosixPath
 
 DESKTOP_MARKER = "/opt/puppyone-agent/.desktop-installed"
 DESKTOP_INSTALL_SCRIPT = "/opt/puppyone-agent/screen/install-runtime-v1.sh"
+LAYERS_STATE_DIR = "/opt/puppyone/layers"
+AGENT_RUNTIME_RECEIPT = "/opt/puppyone/layers/agent-runtime.json"
 
 
 def _ensure_uid_1000():
@@ -127,6 +131,35 @@ def extract_bundle(archive, destination):
         raise RuntimeError("Worker bundle link escapes installation directory")
 
 
+def _write_agent_runtime_receipt(artifact):
+    state_dir = Path(LAYERS_STATE_DIR)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(state_dir, 0o755)
+    finished_at = (
+        datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    payload = (
+        json.dumps(
+            {
+                "id": "agent-runtime",
+                "version": artifact,
+                "state": "ready",
+                "finished_at": finished_at,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    receipt_path = Path(AGENT_RUNTIME_RECEIPT)
+    tmp_path = receipt_path.with_name(f".agent-runtime.json.tmp.{os.getpid()}")
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.chmod(tmp_path, 0o644)
+    os.replace(tmp_path, receipt_path)
+
+
 def install(artifact, data):
     if os.geteuid() != 0 or "sha256:" + hashlib.sha256(data).hexdigest() != artifact:
         raise RuntimeError("Unverified Sprites worker bundle")
@@ -135,32 +168,9 @@ def install(artifact, data):
         if marker.read_text().strip() != artifact:
             raise RuntimeError("Refusing to replace a bound worker artifact")
         return
-    # Only trusted bootstrap runs before native tasks are admitted. No credentials
-    # or package registry access are needed by subsequent wake-ups.
-    tools = ["git", "rg", "rsync", "setpriv", "nft", "mountpoint"]
-    if any(shutil.which(tool) is None for tool in tools) or not (
-        shutil.which("fd") or shutil.which("fdfind")
-    ):
-        subprocess.run(["apt-get", "update", "-qq"], check=True)
-        subprocess.run(
-            [
-                "apt-get",
-                "install",
-                "-y",
-                "--no-install-recommends",
-                "git",
-                "ca-certificates",
-                "fd-find",
-                "ripgrep",
-                "rsync",
-                "util-linux",
-                "nftables",
-            ],
-            check=True,
-            env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
-        )
-    if not shutil.which("fd") and shutil.which("fdfind"):
-        os.symlink(shutil.which("fdfind"), "/usr/local/bin/fd")
+    # System tooling (git, rg, fd, rsync, nftables) is installed by the
+    # declarative `system-base` layer right after bootstrap; UID 1000 stays here
+    # because bundle extraction and /home/node setup need it immediately.
     _ensure_uid_1000()
     with tempfile.TemporaryDirectory(prefix=".puppyone-install-", dir="/opt") as temporary:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
@@ -205,8 +215,14 @@ def install(artifact, data):
             script_path = marker.parent / script_rel
             if script_path.is_file():
                 os.chmod(script_path, 0o755)
+        layers_root = marker.parent / "layers"
+        if layers_root.is_dir():
+            for script in list(layers_root.glob("*.mjs")) + list(layers_root.glob("*/*.sh")):
+                if script.is_file():
+                    os.chmod(script, 0o755)
         marker.write_text(artifact + "\n")
         os.chmod(marker, 0o644)
+        _write_agent_runtime_receipt(artifact)
         subprocess.run(["sync"], check=True)
 
 

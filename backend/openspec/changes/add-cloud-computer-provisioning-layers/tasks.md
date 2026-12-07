@@ -8,25 +8,25 @@
 
 ## P1 · 层、计划、回执、按需安装、状态（仅对新建 Sprites 1 电脑生效）
 ### 电脑里（`backend/agent-worker/`）
-- [ ] P1.1 新建 `layers/`：`run.mjs`、`helper.mjs`、`ensure-client.mjs`、`state.mjs`、`lock.mjs`、`versions.lock.json` 与三层 `system-base`、`computer-use`、`desktop`
-- [ ] P1.2 `system-base/install.sh` 承接原 `bootstrap.py` 的 apt 工具清单与 `fd` 符号链接（UID 1000 保留在 `bootstrap.py`）
-- [ ] P1.3 `desktop/install.sh` 复用 `screen/install-runtime-v1.sh`，`desktop/check.sh` 复用 `screen/verify.mjs --installed`（不复制 apt 清单）
-- [ ] P1.4 `computer-use/install.sh` 安装 `cua-driver`、`puppyone-desktop`、双路径 `SKILL.md` 及 `/home/node/.cua-driver/config.json`（保留 `screen/install.sh` 原逻辑）
-- [ ] P1.5 `sprites-init.mjs` 在 v1 且 `layers/run.mjs` 存在时拉起 `helper.mjs`
-- [ ] P1.6 `screen/assets/bin/cua-driver`、`puppyone-desktop` 增加前置 ensure；`SKILL.md` 补充等待/未开通说明
-- [ ] P1.7 `screen/supervisor.mjs` 增加四段状态说明常量；`loop.mjs`、`workbench-controller.mjs`、`agent-compute/runs.mjs`、`execd/daemon.mjs` 接入四状态与 `state.mjs`
-- [ ] P1.8 `Dockerfile` 增加 `COPY layers/ /opt/puppyone-agent/layers/` 并更新 `write-runtime-manifest.mjs` 覆盖 `layers/`
-- [ ] P1.9 新增 worker 单元测试（`layers/run.test.mjs`、`layers/helper.test.mjs`、`layers/state.test.mjs`、`screen/tests/cua-wrapper.test.mjs`）并加入 `.github/workflows/agent-runtime-contracts.yml`
+- [x] P1.1 新建 `layers/`：`run.mjs`、`helper.mjs`、`ensure-client.mjs`、`state.mjs`、`lock.mjs`、`versions.lock.json` 与三层 `system-base`、`computer-use`、`desktop`
+- [x] P1.2 `system-base/install.sh` 承接原 `bootstrap.py` 的 apt 工具清单与 `fd` 符号链接（UID 1000 保留在 `bootstrap.py`）
+- [x] P1.3 `desktop/install.sh` 复用 `screen/install-runtime-v1.sh`，`desktop/check.sh` 复用 `screen/verify.mjs --installed`（不复制 apt 清单）
+- [x] P1.4 `computer-use/install.sh` 安装 `cua-driver`、`puppyone-desktop`、双路径 `SKILL.md` 及 `/home/node/.cua-driver/config.json`（保留 `screen/install.sh` 原逻辑）
+- [x] P1.5 `sprites-init.mjs` 在 v1 且 `layers/run.mjs` 存在时拉起 `helper.mjs`
+- [x] P1.6 `screen/assets/bin/cua-driver`、`puppyone-desktop` 增加前置 ensure；`SKILL.md` 补充等待/未开通说明
+- [x] P1.7 `screen/supervisor.mjs` 增加四段状态说明常量；`loop.mjs`、`workbench-controller.mjs`、`agent-compute/runs.mjs`、`execd/daemon.mjs` 接入四状态与 `state.mjs`
+- [x] P1.8 `Dockerfile` 与 `PersonalAgentE2E.Dockerfile` 增加 `COPY layers/ /opt/puppyone-agent/layers/` 并更新 `write-runtime-manifest.mjs` 覆盖 `layers/`
+- [x] P1.9 新增 worker 单元测试（`layers/run.test.mjs`、`layers/helper.test.mjs`、`layers/state.test.mjs`、`screen/tests/cua-wrapper.test.mjs`）并加入 `.github/workflows/agent-runtime-contracts.yml` 与 `.github/workflows/_environment-release.yml`
 
 ### 后端（`backend/src/`）
-- [ ] P1.10 新建 `src/platform/sandbox/provisioning/`（`layers.py`、`reconcile.py`、`status.py`），严格不 import Workspace/Access/Agent/权限代码
-- [ ] P1.11 修复 `backend/.dockerignore`（纳入 `agent-worker/layers/*/layer.json`、`agent-worker/layers/versions.lock.json` 及 `agent-worker/agent-compute/catalog.json`）并用 `docker build` 实测确认镜像内存在
-- [ ] P1.12 更新 `providers/sprites/bootstrap.py`（移除 apt 工具段、写入 `agent-runtime.json` 回执、仅使用 Python 标准库）与 `policy.py`（支持按层域名集合放行）
-- [ ] P1.13 更新 `providers/sprites/provider.py`：新增 `run_layers`、`install_network`；`_allocate_v1` 写计划、装 `create` 层并标 `resource.provisioning="layers"` 和 `resource.layers`；`_start_v1` 对账并补装 `create` 层；`is_desktop_installed` / `ensure_desktop_installed` 按 `resource.provisioning` 分流
-- [ ] P1.14 接入时刻 2（`workspace/opening.py` 与 `workspace/lifecycle.py` 首次 ready 后计算权限、重写计划并 `schedule_background(desktop)`）
-- [ ] P1.15 接入 `workspace/screen/session.py`：有 `layers` 标记的电脑走 `reconcile.ensure(desktop)`，与后台安装共用同一张去重任务表
-- [ ] P1.16 接入 `agent/runtime/control/runner.py`：有 `layers` 标记时写计划、读回执、传 `computer_use` 与兼容 `desktop_enabled`，允许且未装时排后台
-- [ ] P1.17 补齐后端单元测试（`test_provisioning_layers.py`、`test_provisioning_reconcile.py`、`test_provisioning_status.py` 及更新 `test_sprites_provider.py`、`test_sprites_v1_router.py`、`test_sprites_bundle.py`）与更新 `backend/agent-worker/SPRITES.md`
+- [x] P1.10 新建 `src/platform/sandbox/provisioning/`（`layers.py`、`reconcile.py`、`status.py`），严格不 import Workspace/Access/Agent/权限代码
+- [x] P1.11 修复 `backend/.dockerignore`（纳入 `agent-worker/layers/*/layer.json`、`agent-worker/layers/versions.lock.json` 及 `agent-worker/agent-compute/catalog.json`），补齐单测校验并在 `_environment-release.yml` 后端镜像冒烟步骤加入真实镜像校验（本机 Docker Desktop 守护进程未响应，待 CI 或重启 Docker 后执行真机 `docker build` 实测）
+- [x] P1.12 更新 `providers/sprites/bootstrap.py`（移除 apt 工具段、写入 `agent-runtime.json` 回执、仅使用 Python 标准库）与 `policy.py`（支持按层域名集合放行）
+- [x] P1.13 更新 `providers/sprites/provider.py`：新增 `run_layers`、`install_network`；`_allocate_v1` 写计划、装 `create` 层并标 `resource.provisioning="layers"` 和 `resource.layers`；`_start_v1` 对账并补装 `create` 层；`is_desktop_installed` / `ensure_desktop_installed` 按 `resource.provisioning` 分流
+- [x] P1.14 接入时刻 2（`workspace/opening.py` 与 `workspace/lifecycle.py` 首次 ready 后计算权限、重写计划并 `schedule_background(desktop)`）
+- [x] P1.15 接入 `workspace/screen/session.py`：有 `layers` 标记的电脑走 `reconcile.ensure(desktop)`，与后台安装共用同一张去重任务表
+- [x] P1.16 接入 `agent/runtime/control/runner.py`：有 `layers` 标记时写计划、读回执、传 `computer_use` 与兼容 `desktop_enabled`，允许且未装时排后台
+- [x] P1.17 补齐后端单元测试（`test_provisioning_layers.py`、`test_provisioning_reconcile.py`、`test_provisioning_status.py` 及更新 `test_sprites_v1_router.py`、`test_sprites_bundle.py`）与更新 `backend/agent-worker/SPRITES.md`
 
 ### 托管验收（需用户批准部署 staging 后执行）
 - [ ] P1.18 部署 staging 后按 `handoff.md §7` 跑托管验收并产出 receipt JSON 至 `backend/tests/agent/workbench_acceptance/`

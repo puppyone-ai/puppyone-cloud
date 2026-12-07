@@ -11,9 +11,13 @@ async function visit(directory) {
     const file = join(directory, entry.name);
     const rel = relative(root, file);
     if (entry.isDirectory()) {
-      if (rel === 'screen/tests' || rel === 'screen/stream') continue;
+      if (rel === 'screen/tests' || rel === 'screen/stream' || rel === 'layers/tests') continue;
       await visit(file);
-    } else if (/\.(mjs|py|json)$/.test(entry.name) || rel.startsWith('screen/')) {
+    } else if (
+      (/\.(mjs|py|json)$/.test(entry.name) && !entry.name.endsWith('.test.mjs')) ||
+      rel.startsWith('screen/') ||
+      (rel.startsWith('layers/') && !entry.name.endsWith('.test.mjs'))
+    ) {
       hash.update(rel); hash.update('\0'); hash.update(await readFile(file)); hash.update('\0');
     }
   }
