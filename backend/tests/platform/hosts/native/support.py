@@ -12,7 +12,14 @@ from uuid import uuid4
 
 import uvicorn
 
-from src.platform.hosts.connection_auth import device_request_message, proof_message
+from src.platform.hosts.connection_auth import (
+    CALLER_DEVICE_HEADER,
+    CALLER_SIGNATURE_HEADER,
+    CALLER_TIMESTAMP_HEADER,
+    caller_request_message,
+    device_request_message,
+    proof_message,
+)
 
 ROOT = Path(__file__).resolve().parents[5]
 PSQL = str(
@@ -37,6 +44,19 @@ def users(database, *identities):
 
 
 BOOT = str(uuid4())
+
+
+def caller_headers(owner, device, key, scope: str, target: str, timestamp: int | None = None) -> dict[str, str]:
+    """Signed headers proving the calling computer is an active device of ``owner``."""
+    ts = int(time.time() if timestamp is None else timestamp)
+    sig = base64.b64encode(
+        key.sign(caller_request_message(owner, device, scope, target, ts))
+    ).decode("ascii")
+    return {
+        CALLER_DEVICE_HEADER: str(device),
+        CALLER_TIMESTAMP_HEADER: str(ts),
+        CALLER_SIGNATURE_HEADER: sig,
+    }
 
 
 def device_challenge(client, owner, device, key):

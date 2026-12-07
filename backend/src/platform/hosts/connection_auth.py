@@ -17,6 +17,10 @@ MAX_PROOF_BYTES = 128
 # A device-signed challenge request is accepted this far from the server clock.
 DEVICE_REQUEST_SKEW_SECONDS = 300
 
+CALLER_DEVICE_HEADER = "X-PuppyOne-Device-Id"
+CALLER_TIMESTAMP_HEADER = "X-PuppyOne-Device-Timestamp"
+CALLER_SIGNATURE_HEADER = "X-PuppyOne-Device-Signature"
+
 
 def proof_message(owner: str, device: UUID, challenge: UUID, epoch: UUID, nonce: str) -> bytes:
     return (f"puppyone-device-v1\n{owner}\n{device}\n{challenge}\n{epoch}\n{nonce}").encode()
@@ -25,6 +29,11 @@ def proof_message(owner: str, device: UUID, challenge: UUID, epoch: UUID, nonce:
 def device_request_message(owner: str, device: UUID, timestamp: int) -> bytes:
     """What a host signs to ask for a challenge with no signed-in person on it."""
     return f"puppyone-device-challenge-v1\n{owner}\n{device}\n{timestamp}".encode()
+
+
+def caller_request_message(owner: str, caller_device: UUID, scope: str, target: str, timestamp: int) -> bytes:
+    """What a calling device signs to prove it is an active, non-revoked device of owner."""
+    return f"puppyone-host-caller-v1\n{owner}\n{caller_device}\n{scope}\n{target}\n{timestamp}".encode()
 
 
 class HostConnectionAuth:
@@ -77,6 +86,54 @@ class HostConnectionAuth:
         except (ValueError, KeyError, TypeError, InvalidSignature) as exc:
             raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
         return self.issue(owner, device)
+
+    def verify_caller(
+        self,
+        owner: str,
+        device_header: str | None,
+        timestamp_header: str | None,
+        signature_header: str | None,
+        *,
+        scope: str,
+        target: str,
+        expected_device: UUID | None = None,
+        now: float | None = None,
+    ) -> UUID:
+        """Verifies that the requesting computer is an active, non-revoked device of ``owner``.
+
+        Prevents a revoked device (B) from obtaining SSH certificates, opening
+        tunnels to A, reading/streaming A's statuses, or spoofing A's reports.
+        """
+        if not device_header or not timestamp_header or not signature_header:
+            raise HTTPException(401, {"code": "device_proof_required"})
+        try:
+            caller_device = UUID(device_header.strip())
+            timestamp = int(timestamp_header.strip())
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        if expected_device is not None and caller_device != expected_device:
+            raise HTTPException(403, {"code": "device_mismatch"})
+        current = int(time.time() if now is None else now)
+        if abs(current - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew", "server_time": current})
+        try:
+            raw_signature = base64.b64decode(signature_header.strip(), validate=True)
+            if len(raw_signature) != 64 or len(signature_header.strip()) > MAX_PROOF_BYTES:
+                raise ValueError("Bad signature size")
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        try:
+            record = self.repository.command("host_device_key", p_owner=owner, p_device=str(caller_device))
+        except Exception as exc:
+            if getattr(exc, "code", "") == "42501":
+                raise HTTPException(403, {"code": "device_revoked"}) from exc
+            raise HTTPException(503, {"code": "device_unavailable"}) from exc
+        try:
+            key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(record["public_key"]))
+            key.verify(raw_signature, caller_request_message(owner, caller_device, scope, target, timestamp))
+        except (ValueError, KeyError, TypeError, InvalidSignature) as exc:
+            raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        return caller_device
 
     def accept(self, owner: str, device: UUID, challenge: UUID, epoch: UUID,
                nonce: str, signature: str, gateway: str, *, protocol: int, boot_id: UUID,

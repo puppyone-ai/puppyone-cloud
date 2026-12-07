@@ -33,7 +33,8 @@ class HostStatusBroadcaster:
     _instance: "HostStatusBroadcaster | None" = None
 
     def __init__(self, *, redis_client=None):
-        self._subscribers: dict[str, set[asyncio.Queue[dict]]] = defaultdict(set)
+        self._subscribers: dict[str, set[asyncio.Queue[dict | None]]] = defaultdict(set)
+        self._device_subscribers: dict[str, set[asyncio.Queue[dict | None]]] = defaultdict(set)
         self._origin_id = uuid.uuid4().hex
         self._redis = redis_client
         self._injected_redis = redis_client is not None
@@ -50,14 +51,28 @@ class HostStatusBroadcaster:
     def reset_for_tests(cls) -> None:
         cls._instance = None
 
-    async def subscribe(self, owner_user_id: str) -> AsyncIterator[dict]:
-        """Yields ``{"event": "status" | "device", "data": dict}`` frames."""
+    async def subscribe(
+        self,
+        owner_user_id: str,
+        *,
+        client_device_id: str | None = None,
+    ) -> AsyncIterator[dict]:
+        """Yields ``{"event": "status" | "device", "data": dict}`` frames.
+
+        When ``client_device_id`` is revoked via :meth:`revoke_device`, the
+        subscription ends immediately.
+        """
         await self._ensure_pubsub_started()
-        queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
+        queue: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
         self._subscribers[owner_user_id].add(queue)
+        dev_key = str(client_device_id).lower() if client_device_id else None
+        if dev_key:
+            self._device_subscribers[dev_key].add(queue)
         try:
             while True:
                 item = await queue.get()
+                if item is None:
+                    return
                 yield item
         finally:
             bucket = self._subscribers.get(owner_user_id)
@@ -65,6 +80,12 @@ class HostStatusBroadcaster:
                 bucket.discard(queue)
                 if not bucket:
                     self._subscribers.pop(owner_user_id, None)
+            if dev_key:
+                dbucket = self._device_subscribers.get(dev_key)
+                if dbucket is not None:
+                    dbucket.discard(queue)
+                    if not dbucket:
+                        self._device_subscribers.pop(dev_key, None)
 
     async def publish_status(self, owner_user_id: str, data: dict) -> None:
         await self._publish_event(owner_user_id, "status", data)
@@ -75,14 +96,39 @@ class HostStatusBroadcaster:
         device_id: str,
         *,
         online: bool,
+        window_online: bool | None = None,
         occurred_at: str | None = None,
     ) -> None:
-        data = {
+        data: dict = {
             "device_id": str(device_id),
             "online": bool(online),
             "occurred_at": occurred_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
+        if window_online is not None:
+            data["window_online"] = bool(window_online)
         await self._publish_event(owner_user_id, "device", data)
+
+    async def revoke_device(self, device_id: str) -> None:
+        """Immediately closes every active SSE stream belonging to ``device_id`` across replicas."""
+        await self._ensure_pubsub_started()
+        self._close_device_local(device_id)
+        await self._publish_redis({
+            "origin": self._origin_id,
+            "kind": "device_revoked",
+            "device_id": str(device_id),
+        })
+
+    def _close_device_local(self, device_id: str) -> None:
+        dev_key = str(device_id).lower()
+        bucket = self._device_subscribers.get(dev_key)
+        if not bucket:
+            return
+        for queue in list(bucket):
+            while queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(None)
 
     async def _publish_event(self, owner_user_id: str, event: str, data: dict) -> None:
         await self._ensure_pubsub_started()
@@ -154,6 +200,9 @@ class HostStatusBroadcaster:
                     if not isinstance(parsed, dict):
                         continue
                     if parsed.get("origin") == self._origin_id:
+                        continue
+                    if parsed.get("kind") == "device_revoked" and isinstance(parsed.get("device_id"), str):
+                        self._close_device_local(parsed["device_id"])
                         continue
                     owner = parsed.get("owner_user_id")
                     event = parsed.get("event")

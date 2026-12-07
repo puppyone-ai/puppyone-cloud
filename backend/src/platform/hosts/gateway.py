@@ -27,7 +27,7 @@ from src.infra.execution.runner import run_blocking
 from .connection_auth import HostConnectionAuth
 from .repository import HostRepository
 from .status_events import get_status_broadcaster
-from .tunnel import TunnelRelay, device_tunnel_frame, end_tunnels
+from .tunnel import TunnelRelay, device_tunnel_frame, end_client_tunnels, end_tunnels
 
 logger = logging.getLogger(__name__)
 
@@ -167,11 +167,13 @@ class HostGateway:
                         await get_status_broadcaster().publish_device(connection.owner, str(device), online=False)
 
     async def disconnect(self, device: UUID):
-        """Close this process's socket for a revoked device; new requests are already denied."""
+        """Close this process's host socket AND every outbound client tunnel of a revoked device."""
         connection = self.connections.pop(device, None)
         if connection:
             end_tunnels(connection)
             await _close(connection.websocket, CLOSE_REVOKED)
+        for peer in list(self.connections.values()):
+            end_client_tunnels(peer, device)
 
     async def _admit(self, owner: str, folder: UUID, action: str):
         try:

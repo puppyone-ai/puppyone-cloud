@@ -72,6 +72,7 @@ class HostService:
         folder: UUID,
         session_id: str,
         state: str,
+        generation: int,
         revision: int,
         occurred_at: str,
     ):
@@ -83,6 +84,7 @@ class HostService:
             p_folder=str(folder),
             p_session_id=session_id,
             p_state=state,
+            p_generation=generation,
             p_revision=revision,
             p_occurred_at=occurred_at,
         )
@@ -101,6 +103,23 @@ class HostService:
             p_device=str(device),
             p_entries=entries,
             p_complete=complete,
+        )
+
+    def renew_window_lease(self, owner: str, device: UUID, lease_seconds: int = 30):
+        return self._command(
+            self.repository,
+            "host_window_lease_renew",
+            p_owner=owner,
+            p_device=str(device),
+            p_lease_seconds=lease_seconds,
+        )
+
+    def close_window_lease(self, owner: str, device: UUID):
+        return self._command(
+            self.repository,
+            "host_window_lease_close",
+            p_owner=owner,
+            p_device=str(device),
         )
 
     def list_session_statuses(self, owner: str):
