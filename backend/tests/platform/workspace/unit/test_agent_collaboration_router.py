@@ -109,6 +109,26 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
         FlyHostExportTopology().resolve_mount(compute, None)
     assert missing_host.value.code == "agent_collaboration_host_missing"
 
+    # Sprites 2 Tier 2 host-export resolves to workspace--<host>.sprite.internal.
+    sprites_storage = {
+        "id": "wb-sprites-host",
+        "project_id": "proj-alpha-1",
+        "generation": "gen-sp",
+        "binding": {"provider": "sprites", "profile": "base", "artifact": "ghcr.io/a/b@sha256:" + "a" * 64},
+        "resource": {
+            "provider": "sprites",
+            "resource_id": "pw-" + "1" * 32,
+            "cluster": "p-abc123",
+        },
+    }
+    sprites_mount = FlyHostExportTopology().resolve_mount(compute, sprites_storage)
+    assert sprites_mount.worker_env() == {
+        "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
+        "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs_ganesha",
+        "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
+        "PUPPYONE_HOST_EXPORT_TARGET": f"workspace--pw-{'1' * 32}.sprite.internal",
+    }
+
     monkeypatch.setattr(settings, "CLOUD_AGENT_JUICEFS_META_PREFIX", "staging")
     jfs_mount = JuiceFsSharedTopology().resolve_mount(compute, storage)
     assert jfs_mount.mode == "juicefs_shared"
@@ -137,21 +157,31 @@ def test_hosted_settings_validate_tier_prerequisites():
         "CLOUD_AGENT_FLY_TOKEN": "tok-123",
         "CLOUD_AGENT_FLY_IMAGE": "registry.example/agent@sha256:" + "a" * 64,
         "CLOUD_AGENT_SPRITES_TOKEN": "spr-123",
-        "CLOUD_AGENT_SPRITES_BUNDLE": "https://example.invalid/bundle.tar.gz",
-        "CLOUD_AGENT_SPRITES_SHA256": "b" * 64,
+        "CLOUD_AGENT_SPRITES_IMAGE": "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "b" * 64,
     }
     # Default Tier 1 works cleanly on Fly.
     assert Settings(**base).CLOUD_AGENT_COLLAB_MODE == "shared_machine"
 
-    # Tier 2 requires Fly provider in hosted environments.
+    # Tier 2 requires Fly or Sprites provider in hosted environments.
     with pytest.raises(ValueError, match="fly_host_export"):
+        Settings(
+            **{
+                **base,
+                "CLOUD_AGENT_COLLAB_MODE": "fly_host_export",
+                "CLOUD_AGENT_SANDBOX_PROVIDER": "e2b",
+                "E2B_API_KEY": "e2b-key",
+            }
+        )
+    assert (
         Settings(
             **{
                 **base,
                 "CLOUD_AGENT_COLLAB_MODE": "fly_host_export",
                 "CLOUD_AGENT_SANDBOX_PROVIDER": "sprites",
             }
-        )
+        ).CLOUD_AGENT_COLLAB_MODE
+        == "fly_host_export"
+    )
     assert (
         Settings(**{**base, "CLOUD_AGENT_COLLAB_MODE": "fly_host_export"}).CLOUD_AGENT_COLLAB_MODE
         == "fly_host_export"

@@ -23,6 +23,7 @@ from src.platform.sandbox import (
     binding_profile,
     profile_artifact,
     profile_provider,
+    project_provider,
     settings_profile,
     workspace_providers,
     workspace_stage,
@@ -105,13 +106,16 @@ def failure(exc):
     return "workbench_connection_unavailable", True
 
 
-def new_binding(provider, row=None):
+def new_binding(provider, row=None, *, host_row=None, providers=None):
     """A new computer pins provider, sandbox Profile and that Profile's image.
 
     Personal Agent VMs always pin ``personal_agent`` (unified execution +
     lazy-start Cloud Computer Screen). Project Host VMs (``is_default``) always
     pin ``base`` (pure headless storage / Live Files / NFSv4.1 export / Git
     backup — never desktop or Agent harnesses).
+
+    Non-Host workbenches inherit their Project Host's persisted provider when
+    ``host_row`` is supplied so legacy Fly Projects stay cleanly on ``fly``.
     """
     if (row or {}).get("workbench_kind") == PERSONAL_AGENT_PROFILE:
         selected = PROFILES[PERSONAL_AGENT_PROFILE]
@@ -119,13 +123,21 @@ def new_binding(provider, row=None):
         selected = PROFILES[BASE_PROFILE]
     else:
         selected = settings_profile((row or {}).get("sandbox_settings"))
-    # A Profile the default provider does not ship (a desktop on Sprites) goes
-    # to a configured provider that does; preflight then validates that one.
-    name = profile_provider(selected, provider.name, workspace_providers(provider.name))
+    preferred = project_provider(host_row, default=provider.name)
+    # A Profile the preferred provider does not ship goes to a configured
+    # provider that does; preflight then validates that one.
+    name = (
+        preferred
+        if host_row is not None and preferred != provider.name
+        else profile_provider(selected, preferred, workspace_providers(provider.name))
+    )
+    artifact_provider = provider
+    if name != provider.name and callable(providers):
+        artifact_provider = providers(name)
     return {
         "provider": name,
         "profile": selected.id,
-        "artifact": profile_artifact(selected, provider, name),
+        "artifact": profile_artifact(selected, artifact_provider, name),
     }
 
 
@@ -159,24 +171,46 @@ class WorkbenchLifecycle:
     def context(self, *args):
         return self.service.context(*args)
 
+    async def _host_row_for(self, row):
+        host_id = (row or {}).get("host_workbench_id") if isinstance(row, dict) else None
+        if not host_id:
+            return None
+        getter = getattr(self.repository, "get", None)
+        if not callable(getter):
+            return None
+        host_row = await run_blocking(getter, host_id)
+        return host_row if isinstance(host_row, dict) else None
+
     async def preflight(self, row=None, *, connected=False):
         provider = self.providers(None)
+        resolved_provider = provider
         try:
-            binding = (
+            host_row = None
+            existing_binding = (
                 (row or {}).get("binding") if (row or {}).get("state") != "retired" else None
-            ) or new_binding(provider, row)
+            )
+            if not existing_binding:
+                host_row = await self._host_row_for(row)
+            binding = existing_binding or new_binding(
+                provider, row, host_row=host_row, providers=self.providers
+            )
         except ValueError as exc:
             await provider.aclose()
             raise WorkspaceUnavailable("workbench_provider_not_configured") from exc
         if binding["provider"] not in workspace_providers(provider.name):
+            await provider.aclose()
             raise WorkspaceUnavailable("workbench_provider_not_configured")
         if binding["provider"] != provider.name:
-            provider = self.providers(binding["provider"])
+            await provider.aclose()
+            resolved_provider = self.providers(binding["provider"])
         cache_key = (binding["provider"], binding["artifact"])
         try:
-            if not provider.capabilities.shared_workspace or not provider.capabilities.native_files:
+            if (
+                not resolved_provider.capabilities.shared_workspace
+                or not resolved_provider.capabilities.native_files
+            ):
                 raise ValueError("Workspace capabilities required")
-            provider.validate(binding["artifact"], (row or {}).get("resource"))
+            resolved_provider.validate(binding["artifact"], (row or {}).get("resource"))
             async with self.preflight_lock:
                 # Existing resources are authenticated and checked by inspect /
                 # resume itself. App/image preflight is only an allocation check;
@@ -187,7 +221,7 @@ class WorkbenchLifecycle:
                     and time.monotonic() >= self.checked_until.get(cache_key, 0)
                 ):
                     async with asyncio.timeout(20):
-                        await provider.preflight(binding["artifact"])
+                        await resolved_provider.preflight(binding["artifact"])
                     self.checked_until[cache_key] = time.monotonic() + 30
         except ValueError as exc:
             raise WorkspaceUnavailable("workbench_provider_not_configured") from exc
@@ -202,8 +236,8 @@ class WorkbenchLifecycle:
             )
             raise WorkspaceUnavailable("workbench_connection_unavailable", retryable=True) from exc
         finally:
-            await provider.aclose()
-        return provider
+            await resolved_provider.aclose()
+        return resolved_provider
 
     async def ready(self, row):
         async with self.channels.borrow(row) as host:
@@ -257,8 +291,10 @@ class WorkbenchLifecycle:
                 code, retryable = failure(exc)
                 raise WorkspaceUnavailable(code, retryable=retryable) from exc
             return row
-        binding = (row["binding"] if row["state"] != "retired" else None) or new_binding(
-            provider, row
+        existing_binding = row["binding"] if row["state"] != "retired" else None
+        host_row = None if existing_binding else await self._host_row_for(row)
+        binding = existing_binding or new_binding(
+            provider, row, host_row=host_row, providers=self.providers
         )
         return await run_blocking(
             self.repository.request_open,
@@ -441,7 +477,7 @@ class WorkbenchLifecycle:
         return host_row
 
     async def ensure_host_export_mounted(self, agent_row, *, agent_host=None, host_row=None):
-        """Start the Host VM exporter, grant this Agent's VM-local key, and mount /workspace/repo."""
+        """Start the Host VM exporter, grant this Agent's key (+ Sprites ServiceGrant), and mount /workspace/repo."""
         host_row = host_row or await self.ensure_host_running(agent_row)
         protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
         project_host = self.channel_factory(host_row)
@@ -452,7 +488,17 @@ class WorkbenchLifecycle:
             host_cap = await project_host.control("capabilities")
             if host_cap.get("host_export") != 1:
                 raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
-            export_info = await project_host.control("host-export-start", {"protocol": protocol})
+
+            endpoint_fn = getattr(project_host.runtime, "host_export_endpoint", None)
+            grant_fn = getattr(project_host.runtime, "ensure_host_export_grant", None)
+            endpoint = endpoint_fn(host_row["resource"]) if callable(endpoint_fn) else None
+            transport = endpoint["transport"] if isinstance(endpoint, dict) else "fly_6pn"
+
+            start_params = {"protocol": protocol}
+            if transport == "sprites_internal":
+                start_params["transport"] = "sprites_internal"
+                start_params["port"] = endpoint["port"]
+            export_info = await project_host.control("host-export-start", start_params)
 
             if owned_agent:
                 await agent_channel.connect()
@@ -460,50 +506,98 @@ class WorkbenchLifecycle:
             validate_runtime(agent_cap.get("runtime"))
             if agent_cap.get("host_export") != 1:
                 raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
+
+            grant_id = None
+            if transport == "sprites_internal" and callable(grant_fn):
+                grant_id = await grant_fn(
+                    agent_row["id"],
+                    agent_channel.resource,
+                    host_row["resource"],
+                )
+
             client_key = await agent_channel.control("host-export-client-key")
-            await project_host.control(
-                "host-export-grant",
-                {
-                    "agent_id": agent_row["id"],
-                    "public_key": client_key["public_key"],
-                    "protocol": export_info["protocol"],
-                    "agent_ip": client_key.get("agent_ip"),
-                },
+            grant_payload = {
+                "agent_id": agent_row["id"],
+                "public_key": client_key["public_key"],
+                "protocol": export_info["protocol"],
+                "agent_ip": None if transport == "sprites_internal" else client_key.get("agent_ip"),
+            }
+            if transport == "sprites_internal":
+                grant_payload["transport"] = "sprites_internal"
+            await project_host.control("host-export-grant", grant_payload)
+
+            target_host = (
+                endpoint["host_target"]
+                if transport == "sprites_internal"
+                else export_info["host_ip"]
             )
-            mount_info = await agent_channel.control(
-                "host-export-mount",
-                {
-                    "protocol": export_info["protocol"],
-                    "host_ip": export_info["host_ip"],
-                    "port": export_info["port"],
-                    "host_public_key": export_info["host_public_key"],
-                    "export_path": export_info["export_path"],
-                    "target_ref": "refs/heads/workspace",
-                },
+            target_port = (
+                endpoint["port"] if transport == "sprites_internal" else export_info["port"]
             )
-            return {
+            mount_payload = {
+                "protocol": export_info["protocol"],
+                "host_ip": target_host,
+                "port": target_port,
+                "host_public_key": export_info["host_public_key"],
+                "export_path": export_info["export_path"],
+                "target_ref": "refs/heads/workspace",
+            }
+            if transport == "sprites_internal":
+                mount_payload["transport"] = "sprites_internal"
+            mount_info = await agent_channel.control("host-export-mount", mount_payload)
+            receipt = {
                 "host_workbench_id": host_row["id"],
                 "host_generation": host_row["generation"],
                 "host_compute_epoch": host_row.get("compute_epoch"),
                 "protocol": export_info["protocol"],
-                "host_ip": export_info["host_ip"],
+                "host_ip": target_host,
                 "agent_ip": client_key.get("agent_ip"),
                 "fstype": mount_info.get("fstype"),
                 "reused": bool(mount_info.get("reused")),
             }
+            if transport == "sprites_internal":
+                receipt["transport"] = "sprites_internal"
+                receipt["port"] = target_port
+                if grant_id:
+                    receipt["grant_id"] = grant_id
+            return receipt
         finally:
             await project_host.close()
             if owned_agent:
                 await agent_channel.close()
 
     async def revoke_host_export_agent(self, agent_row):
-        """Best-effort revoke one Tier 2 Agent's mount key & tunnel on its Project Host VM."""
+        """Best-effort revoke one Tier 2 Agent's ServiceGrant (if Sprites) + Host SSH key & tunnel."""
         if not _is_fly_host_export(agent_row):
             return
+        host_export = (agent_row.get("resource") or {}).get("host_export") or {}
+        grant_id = host_export.get("grant_id")
+        if grant_id:
+            agent_provider_name = (agent_row.get("binding") or {}).get("provider") or (
+                agent_row.get("resource") or {}
+            ).get("provider")
+            if agent_provider_name:
+                provider = None
+                try:
+                    provider = self.providers(agent_provider_name)
+                    revoke_grant_fn = getattr(provider, "revoke_host_export_grant", None)
+                    if callable(revoke_grant_fn):
+                        async with asyncio.timeout(15):
+                            await revoke_grant_fn(grant_id)
+                except Exception:
+                    logger.warning(
+                        "host_export_service_grant_revoke_skipped",
+                        extra={"workbench_id": agent_row["id"], "grant_id": grant_id},
+                        exc_info=True,
+                    )
+                finally:
+                    if provider is not None:
+                        with suppress(Exception):
+                            await provider.aclose()
+
         host_row = await run_blocking(self.repository.get, agent_row["host_workbench_id"])
         if not host_row or host_row.get("owner_deleted_at") or host_row.get("state") != "running":
             return
-        host_export = (agent_row.get("resource") or {}).get("host_export") or {}
         project_host = self.channel_factory(host_row)
         try:
             async with asyncio.timeout(15):
@@ -661,12 +755,16 @@ class WorkbenchLifecycle:
     async def _start_fly_host_export(self, row, grant, host):
         """Start/resume an isolated Tier 2 Agent VM mounted onto the Project Host VM's disk."""
         host_row = await self.ensure_host_running(row)
-        host_app = (host_row.get("resource") or {}).get("app")
+        host_resource = host_row.get("resource") or {}
+        host_app = host_resource.get("app")
+        host_cluster = host_resource.get("cluster")
         if row["state"] == "allocating":
             fresh = row["resource"] is None
             if fresh:
                 if host_app:
                     host.resource["app"] = host_app
+                if host_cluster:
+                    host.resource["cluster"] = host_cluster
                 host.resource["host_workbench_id"] = host_row["id"]
                 row = await run_blocking(
                     self.repository.transition, row, "allocating", host.resource

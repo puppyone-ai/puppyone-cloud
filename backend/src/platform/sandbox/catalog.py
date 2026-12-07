@@ -94,13 +94,18 @@ PROFILES: Mapping[str, SandboxProfile] = {
             persist_paths=(),
         ),
         # Backward-compatible alias for existing bindings created under the
-        # legacy "desktop" profile name.
+        # legacy "desktop" profile name. On Sprites 2, the unified OCI image
+        # ships full desktop/screen/browser capabilities natively.
         SandboxProfile(
             "desktop",
             ("desktop", "screen_stream", "browser"),
             UNIFIED_GUEST,
             persist_paths=("/home/node",),
-            images={"fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "docker": "CLOUD_AGENT_DESKTOP_IMAGE"},
+            images={
+                "fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE",
+                "docker": "CLOUD_AGENT_DESKTOP_IMAGE",
+                "sprites": "CLOUD_AGENT_SPRITES_IMAGE",
+            },
         ),
         # Per-user isolated Personal Agent VM (Tier 2 fly_host_export):
         # unified execution VM hosting ALL interactive Agent Harnesses
@@ -156,11 +161,22 @@ def settings_profile(value: Mapping | None) -> SandboxProfile:
 
 def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
     """Provider for a new computer of this Profile: the deployment default when
-    it ships the Profile, else the first configured provider that does. A
-    Profile no configured provider ships keeps the default and fails closed."""
-    if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE} or default in selected.images:
+    it ships the Profile with an image configured, else the first configured
+    provider that does. A Profile no configured provider ships keeps the default
+    and fails closed."""
+    if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
         return default
-    return next((name for name in configured if name in selected.images), default)
+    default_setting = selected.images.get(default)
+    if default_setting and getattr(settings, default_setting, ""):
+        return default
+    return next(
+        (
+            name
+            for name in configured
+            if name in selected.images and getattr(settings, selected.images[name], "")
+        ),
+        default,
+    )
 
 
 def profile_artifact(selected: SandboxProfile, provider, name: str | None = None) -> str:

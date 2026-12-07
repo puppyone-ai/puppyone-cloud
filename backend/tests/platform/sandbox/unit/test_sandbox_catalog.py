@@ -105,6 +105,7 @@ def test_new_binding_uses_the_unified_profile(monkeypatch):
 def test_desktop_profile_fails_closed_without_its_image(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
     with pytest.raises(ValueError):
         new_binding(provider(), {"sandbox_settings": {"desktop": True}})
     with pytest.raises(ValueError):
@@ -235,14 +236,25 @@ def test_preview_features_reach_the_client_but_never_the_machine(monkeypatch):
 
 
 def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
+    sprites_digest = "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "b" * 64
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", sprites_digest)
     sprites = provider("sprites")
     assert new_binding(sprites)["provider"] == "sprites"
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
+    # Sprites 2 ships the unified desktop-capable image natively.
     desktop = new_binding(sprites, {"sandbox_settings": {"desktop": True}})
-    assert desktop == {"provider": "fly", "profile": "desktop", "artifact": DIGEST}
+    assert desktop == {"provider": "sprites", "profile": "desktop", "artifact": sprites_digest}
+    # When sprites image is missing while fly is retained, falls back to fly.
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
+    assert new_binding(sprites, {"sandbox_settings": {"desktop": True}}) == {
+        "provider": "fly",
+        "profile": "desktop",
+        "artifact": DIGEST,
+    }
+    # Without any retained provider shipping it, fails closed.
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "")
     with pytest.raises(ValueError, match="no sprites image"):
         new_binding(sprites, {"sandbox_settings": {"desktop": True}})

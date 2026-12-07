@@ -44,6 +44,7 @@ def resource_identity(resource: dict) -> str:
                 "workbench_id",
                 "workbench_generation",
                 "app",
+                "cluster",
                 "image_id",
                 "template",
                 "volume_id",

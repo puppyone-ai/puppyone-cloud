@@ -6,6 +6,7 @@ import {
   detectFlyPrivateIpv6,
   formatKnownHostsLine,
   isFlyPrivateIpv6,
+  isSpritesInternalHost,
   parseMountTable,
   parsePeerSshdPids,
   removeAuthorizedKey,
@@ -16,6 +17,7 @@ import {
   validateAgentId,
   validateEd25519PublicKey,
   validateProtocol,
+  validateTransport,
 } from './workbench-host-export.mjs';
 
 const VALID_KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOV/sharedagentkeyAsharedagentkeyAshareda';
@@ -161,4 +163,35 @@ test('known_hosts formatting, mount table parsing, and peer sshd PID extraction'
     `ESTAB 0 0 [${HOST_IP}]:2223 [fdaa:d9:cf93:a7b:354:cccc:dddd:2]:55000 users:(("sshd",pid=5200,fd=4))`,
   ].join('\n');
   assert.deepEqual(parsePeerSshdPids(ssOut, AGENT_IP_A).sort(), [4101, 4102]);
+});
+
+test('Sprites internal TCP transport validates *.sprite.internal hostnames and renders port 2222 sshd config', () => {
+  const hostDns = 'workspace--pw-0123456789abcdef0123456789abcdef.sprite.internal';
+  assert.equal(isSpritesInternalHost(hostDns), true);
+  assert.equal(isSpritesInternalHost('workspace--pw-abc--p-123.sprite.internal'), true);
+  assert.equal(isSpritesInternalHost('evil.example.com'), false);
+  assert.equal(isSpritesInternalHost('workspace--bad;rm.sprite.internal'), false);
+  assert.equal(validateTransport('sprites_internal'), 'sprites_internal');
+  assert.throws(() => validateTransport('public_tcp'), /Unsupported host export transport/);
+
+  const cfg = renderSshdConfig({
+    protocol: 'nfs_ganesha',
+    transport: 'sprites_internal',
+    hostIp: '127.0.0.1',
+    port: 2222,
+    hostKeyPath: '/run/puppyone-workbench/export/keys/ssh_host_ed25519_key',
+    authorizedKeysPath: '/run/puppyone-workbench/export/authorized_keys_nfs_ganesha',
+    pidFile: '/run/puppyone-workbench/export/sshd_nfs_ganesha.pid',
+  });
+  assert.match(cfg, /Port 2222/);
+  assert.match(cfg, /ListenAddress 0\.0\.0\.0/);
+  assert.match(cfg, /PermitOpen 127\.0\.0\.1:2049/);
+  assert.match(cfg, /ForceCommand \/bin\/false/);
+
+  const known = formatKnownHostsLine(hostDns, 2222, VALID_KEY_A, { transport: 'sprites_internal' });
+  assert.equal(known, `[${hostDns}]:2222 ${VALID_KEY_A}\n`);
+  assert.throws(
+    () => formatKnownHostsLine('evil.example.com', 2222, VALID_KEY_A, { transport: 'sprites_internal' }),
+    /sprite\.internal/,
+  );
 });
