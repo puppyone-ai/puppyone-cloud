@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { discoverAgents, resolveAgentEnv } from '../status.mjs';
@@ -15,7 +15,7 @@ import {
   validateLoopbackCallbackUrl,
 } from '../login.mjs';
 
-test('extractAuthChallenge parses PKCE loopback redirect_uri and falls back to code_paste', () => {
+test('extractAuthChallenge parses PKCE loopback redirect_uri and marks link-only output as manual', () => {
   const loopback = extractAuthChallenge(
     'Open this URL to sign in: https://claude.ai/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback&state=xyz',
   );
@@ -26,7 +26,7 @@ test('extractAuthChallenge parses PKCE loopback redirect_uri and falls back to c
   const paste = extractAuthChallenge(
     'Visit https://chatgpt.com/codex/device-login and paste the code below:',
   );
-  assert.equal(paste.mode, 'code_paste');
+  assert.equal(paste.mode, 'manual');
   assert.equal(paste.callback_port, null);
   assert.equal(paste.auth_url, 'https://chatgpt.com/codex/device-login');
 });
@@ -86,21 +86,175 @@ server.listen(0, '127.0.0.1', () => {
     await chmod(fakeScript, 0o755);
 
     const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
-    const started = await startAgentAuth('claude', { env, timeoutMs: 5000 });
+    const sessionDir = path.join(tmp, 'sessions');
+    const started = await startAgentAuth('claude', { env, sessionDir, timeoutMs: 15000 });
     assert.equal(started.mode, 'loopback');
     assert.ok(started.callback_port > 0);
     assert.ok(started.auth_url.startsWith('https://claude.ai/oauth/authorize'));
 
-    const completed = await completeAgentAuth({
-      session_id: started.session_id,
-      callback_url: `http://127.0.0.1:${started.callback_port}/callback?code=pkce_code_42&state=st1`,
-    });
+    const completed = await completeAgentAuth(
+      {
+        session_id: started.session_id,
+        callback_url: `http://127.0.0.1:${started.callback_port}/callback?code=pkce_code_42&state=st1`,
+      },
+      { sessionDir },
+    );
     assert.equal(completed.status, 'logged_in');
     assert.equal(completed.auth_state, 'logged_in');
     assert.equal(completed.exit_code, 0);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+const FAKE_CLAUDE_BROWSER_ONLY = `#!/usr/bin/env node
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const credPath = path.join(process.env.HOME, '.claude', '.credentials.json');
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  console.log(JSON.stringify({ loggedIn: fs.existsSync(credPath) }));
+  process.exit(0);
+}
+const server = http.createServer((req, res) => {
+  fs.mkdirSync(path.dirname(credPath), { recursive: true });
+  fs.writeFileSync(credPath, JSON.stringify({ ok: true }));
+  res.end('ok');
+  server.close(() => process.exit(0));
+});
+server.listen(0, '127.0.0.1', () => {
+  const redirect = encodeURIComponent('http://localhost:' + server.address().port + '/callback');
+  // Like Claude Code 2.1: the link that comes back on its own goes to $BROWSER only;
+  // stdout gets an opaque manual link and a paste prompt.
+  if (process.env.FAKE_SKIP_BROWSER !== '1') {
+    execFileSync(process.env.BROWSER, ['https://claude.com/cai/oauth/authorize?code=true&redirect_uri=' + redirect + '&state=st9']);
+  }
+  console.log('If the browser did not open, visit:');
+  console.log('https://claude.ai/oauth/authorize?opaque-manual-blob');
+  process.stdout.write('Paste code here if prompted > ');
+});
+`;
+
+test('Claude Code sign-in uses the link it hands to $BROWSER, not its printed manual link', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-claude-browser-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await writeFile(path.join(localBin, 'claude'), FAKE_CLAUDE_BROWSER_ONLY);
+    await chmod(path.join(localBin, 'claude'), 0o755);
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+
+    const started = await startAgentAuth('claude', { env, sessionDir, timeoutMs: 8000 });
+    assert.equal(started.mode, 'loopback');
+    assert.ok(started.auth_url.startsWith('https://claude.com/cai/oauth/authorize'));
+    assert.ok(started.callback_port > 0);
+    // The captured links are dropped once the sign-in link is known.
+    const captured = await readdir(path.join(tmp, '.cache', 'puppyone', 'auth'));
+    assert.deepEqual(captured, ['open-browser.sh']);
+
+    const completed = await completeAgentAuth(
+      {
+        session_id: started.session_id,
+        callback_url: `http://localhost:${started.callback_port}/callback?code=c1&state=st9`,
+      },
+      { sessionDir, exitTimeoutMs: 5000 },
+    );
+    assert.equal(completed.status, 'logged_in');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a loopback sign-in that only prints a manual link fails with a clear message', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-claude-manual-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await writeFile(path.join(localBin, 'claude'), FAKE_CLAUDE_BROWSER_ONLY);
+    await chmod(path.join(localBin, 'claude'), 0o755);
+    const env = { ...resolveAgentEnv({ PATH: process.env.PATH }, tmp), FAKE_SKIP_BROWSER: '1' };
+    await assert.rejects(
+      startAgentAuth('claude', { env, sessionDir, timeoutMs: 1500 }),
+      /Timed out waiting for agent CLI sign-in link/,
+    );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+const FAKE_COPILOT_LOGIN = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const home = process.env.HOME;
+const signedIn = path.join(home, 'signed-in');
+if (process.argv[2] === 'login') {
+  if (process.argv[3] !== '--device-code') process.exit(3);
+  console.log('To authenticate, visit https://github.com/login/device and enter code 54A3-4CAF');
+  console.log('Waiting for authorization...');
+  const timer = setInterval(() => {
+    if (fs.existsSync(path.join(home, 'approved'))) {
+      fs.writeFileSync(signedIn, '1');
+      console.log('Signed in successfully as octo-cat!');
+      clearInterval(timer);
+      process.exit(0);
+    }
+  }, 50);
+} else if (process.argv[2] === '--acp') {
+  const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+  readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    const m = JSON.parse(line);
+    if (m.method === 'initialize') out({ id: m.id, result: { protocolVersion: 1 } });
+    else if (m.method === 'session/new') {
+      if (fs.existsSync(signedIn)) out({ id: m.id, result: { sessionId: 's1' } });
+      else out({ id: m.id, error: { code: -32000, message: 'Authentication required' } });
+    }
+  });
+} else {
+  console.log('GitHub Copilot CLI 1.0.122.');
+}
+`;
+
+test('GitHub Copilot signs in with a device code by default and is signed in once approved', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-copilot-login-'));
+  const sessionDir = path.join(tmp, 'sessions');
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await writeFile(path.join(localBin, 'copilot'), FAKE_COPILOT_LOGIN);
+    await chmod(path.join(localBin, 'copilot'), 0o755);
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+
+    const started = await startAgentAuth('copilot', { env, sessionDir, timeoutMs: 8000 });
+    assert.equal(started.mode, 'device_code');
+    assert.equal(started.user_code, '54A3-4CAF');
+    assert.equal(started.auth_url, 'https://github.com/login/device');
+
+    const pending = await pollAgentAuth({ session_id: started.session_id }, { env, sessionDir });
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.user_code, '54A3-4CAF');
+
+    await writeFile(path.join(tmp, 'approved'), '1');
+    let result = pending;
+    for (let i = 0; i < 60 && result.status === 'pending'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      result = await pollAgentAuth({ session_id: started.session_id }, { env, sessionDir });
+    }
+    assert.equal(result.status, 'logged_in');
+    assert.equal(result.auth_state, 'logged_in');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Copilot has no browser sign-in to ask for', async () => {
+  await assert.rejects(
+    startAgentAuth('copilot', { method: 'loopback', env: { HOME: os.tmpdir(), PATH: '/nonexistent' } }),
+    /Unsupported auth method for copilot: loopback/,
+  );
 });
 
 test('startAgentAuth persists detached loopback session so completeAgentAuth succeeds from a fresh process', async () => {

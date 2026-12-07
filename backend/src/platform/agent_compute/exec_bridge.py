@@ -58,18 +58,14 @@ ALLOWED_UPSTREAM_TYPES = frozenset(
     }
 )
 
-# Control-Plane binary allowlist: desktop/web clients can only launch vetted
-# agent CLIs or the on-demand package installer inside their own UID 1000 VM.
+# Control-Plane binary allowlist: desktop/web clients can only launch the
+# Agent CLIs the catalog offers (`agent-worker/agent-compute/catalog.json`) or
+# the on-demand package installer inside their own UID 1000 VM.
 ALLOWED_AGENT_BINARIES = frozenset(
     {
         "claude",
         "codex",
-        "opencode",
-        "pi",
-        "cursor-agent",
-        "agent",
-        "workbuddy",
-        "hermes",
+        "copilot",
         "npm",
     }
 )

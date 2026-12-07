@@ -20,6 +20,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from '../git.mjs';
+import { agentCliEnv } from '../agent-compute/agent-env.mjs';
 import { ensureScreenRunning, screenEnabled, screenRuntimeEnv } from '../screen/supervisor.mjs';
 
 export const EXEC_RUN_DIR = '/run/puppyone-workbench';
@@ -150,9 +151,7 @@ export function buildSafeChildEnv(baseEnv, homeDir, allowedBinRoots, envOverride
     PIP_CACHE_DIR: path.join(cacheRoot, 'pip'),
     UV_CACHE_DIR: path.join(cacheRoot, 'uv'),
     CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || '/tmp/cargo-target',
-    BROWSER: 'true',
-    DBUS_SESSION_BUS_ADDRESS: '',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: baseEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || '1',
+    ...agentCliEnv(baseEnv),
   };
   if (envOverrides !== null && envOverrides !== undefined) {
     if (typeof envOverrides !== 'object' || Array.isArray(envOverrides)) {

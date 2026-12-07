@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ROOT } from '../git.mjs';
 import { COMPUTER_USE_PROMPT, ensureScreenRunning } from '../screen/supervisor.mjs';
-import { ensureAuthSessionDir, isPidAlive, killPidBestEffort } from './login.mjs';
+import { ensureAuthSessionDir, isPidAlive, terminatePid } from './login.mjs';
 import { AGENT_CATALOG, childIdentity, findBinary, isRoot, resolveAgentEnv } from './status.mjs';
 
 export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
@@ -43,15 +43,11 @@ export function buildCliRunArgs(agentId, { prompt, model, reasoningEffort, deskt
     args.push(prompt);
     return args;
   }
-  if (agentId === 'opencode') {
-    const args = ['run', '--format', 'json'];
+  if (agentId === 'copilot') {
+    // `-s` prints only the agent's answer, so stdout is the reply text.
+    const args = ['-p', prompt, '-s', '--allow-all-tools', '--no-auto-update', '--no-color'];
     if (model) args.push('--model', model);
-    args.push(prompt);
-    return args;
-  }
-  if (agentId === 'pi') {
-    const args = ['--print', prompt];
-    if (model) args.push('--model', model);
+    if (reasoningEffort) args.push('--reasoning-effort', reasoningEffort);
     return args;
   }
   throw new Error(`Unsupported agent_id: ${agentId}`);
@@ -119,7 +115,8 @@ export async function runAgentTurn(
 
   const events = [];
   const textParts = [];
-  for (const line of stdout.split(/\r?\n/)) {
+  const plainText = agentId === 'copilot';
+  for (const line of plainText ? [] : stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
@@ -159,11 +156,10 @@ export async function runAgentTurn(
 export async function stopAgentRun(runId, { runDir = DEFAULT_RUN_SESSION_DIR } = {}) {
   const child = activeRuns.get(runId);
   if (child) {
-    try {
-      if (child.pid) process.kill(-child.pid, 'SIGTERM');
-      else child.kill('SIGTERM');
-    } catch {
-      try { child.kill('SIGTERM'); } catch {}
+    if (child.pid) {
+      await terminatePid(child.pid);
+    } else {
+      try { child.kill('SIGKILL'); } catch {}
     }
     activeRuns.delete(runId);
     if (SESSION_ID_RE.test(String(runId || ''))) {
@@ -176,7 +172,7 @@ export async function stopAgentRun(runId, { runDir = DEFAULT_RUN_SESSION_DIR } =
     try {
       const parsed = JSON.parse(await readFile(runFile, 'utf8'));
       if (Number.isInteger(parsed?.pid) && isPidAlive(parsed.pid)) {
-        killPidBestEffort(parsed.pid);
+        await terminatePid(parsed.pid);
         await rm(runFile, { force: true }).catch(() => {});
         return { stopped: true, run_id: runId };
       }

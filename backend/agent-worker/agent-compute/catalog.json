@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-07",
+  "updatedAt": "2026-12-08",
   "agents": {
     "claude": {
       "id": "claude",
@@ -15,8 +15,7 @@
         ".claude/credentials.json"
       ],
       "authMethods": [
-        "loopback",
-        "code_paste"
+        "loopback"
       ],
       "statusCommand": [
         "auth",
@@ -34,7 +33,8 @@
       "modes": [
         "agent",
         "plan"
-      ]
+      ],
+      "loginOpensBrowser": true
     },
     "codex": {
       "id": "codex",
@@ -71,67 +71,32 @@
         "plan"
       ]
     },
-    "opencode": {
-      "id": "opencode",
-      "name": "OpenCode",
+    "copilot": {
+      "id": "copilot",
+      "name": "GitHub Copilot",
       "tier": 1,
-      "package": "opencode-ai",
-      "version": "1.19.6",
-      "integrity": "sha512-x0yTvlq3Cyhp3z1IhsNlktLa9M/FSbpMWiDlcGljKMTlBKdHM/um/03JedJa71N2yNlHkOvOPI0H4tbyXuuGwA==",
-      "binary": "opencode",
+      "package": "@github/copilot",
+      "version": "1.0.122",
+      "integrity": "sha512-FhKXU2IhRNpEm9HWzW8FmD2aosOV0zVRK3Dt03nN0j6Kqod9Weh6Kz73HPf6jOhU+ND0lH4DHHusseSFIupnqg==",
+      "binary": "copilot",
       "credentialPaths": [
-        ".local/share/opencode/auth.json"
+        ".copilot/config.json"
       ],
       "authMethods": [
-        "loopback",
-        "code_paste"
+        "device_code"
       ],
       "statusCommand": [
-        "auth",
-        "list"
+        "--acp"
       ],
       "loginArgs": [
-        "auth",
-        "login"
+        "login",
+        "--device-code"
       ],
-      "logoutArgs": [
-        "auth",
-        "logout"
+      "deviceLoginArgs": [
+        "login",
+        "--device-code"
       ],
-      "modes": [
-        "agent",
-        "plan"
-      ]
-    },
-    "pi": {
-      "id": "pi",
-      "name": "Pi Coding Agent",
-      "tier": 2,
-      "package": "@mariozechner/pi-coding-agent",
-      "version": "0.73.1",
-      "integrity": "sha512-gXQh3SaZmWTfVMc4Ao5+LGbVeKvzyO7tolok0nLsZgq9nGjZx/EEU3NM8C+qUnB4Nvs2rswG5qOVgLzQkq0fHQ==",
-      "binary": "pi",
-      "credentialPaths": [
-        ".pi/agent/auth.json"
-      ],
-      "authMethods": [
-        "loopback",
-        "code_paste"
-      ],
-      "statusCommand": [
-        "auth",
-        "check",
-        "--json",
-        "--no-refresh"
-      ],
-      "loginArgs": [
-        "auth",
-        "login"
-      ],
-      "logoutArgs": [
-        "auth",
-        "logout"
-      ],
+      "logoutArgs": [],
       "modes": [
         "agent"
       ]

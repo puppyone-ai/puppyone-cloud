@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -35,8 +35,9 @@ test('auth catalog omits all config files from credentialPaths and uses 10s prob
   assert.equal(AUTH_PROBE_TIMEOUT_MS, 10_000);
   assert.deepEqual(AUTH_STATES, ['not_installed', 'needs_auth', 'logged_in', 'expired', 'unknown']);
   assert.ok(!AGENT_CATALOG.claude.credentialPaths.includes('.claude.json'));
-  assert.ok(!AGENT_CATALOG.opencode.credentialPaths.includes('.config/opencode/opencode.json'));
-  assert.ok(!AGENT_CATALOG.pi.credentialPaths.includes('.pi/settings.json'));
+  // Copilot keeps its token in config.json when the VM has no keychain.
+  assert.deepEqual(AGENT_CATALOG.copilot.credentialPaths, ['.copilot/config.json']);
+  assert.ok(!AGENT_CATALOG.copilot.credentialPaths.includes('.copilot/settings.json'));
 });
 
 test('discoverAgents & inspectAgent report installed binaries, local override priority, and auth state without leaking tokens', async () => {
@@ -332,89 +333,93 @@ exit 1
   }
 });
 
-test('T5: opencode.json and pi settings.json config files never produce logged_in', async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t5-config-only-'));
+const FAKE_COPILOT = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const home = process.env.HOME;
+if (process.argv[2] === '--version') {
+  console.log('GitHub Copilot CLI 1.0.122.');
+  process.exit(0);
+}
+if (process.argv[2] !== '--acp') process.exit(2);
+const out = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialize') {
+    out({ id: message.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (message.method === 'session/new') {
+    if (!fs.existsSync(path.join(home, 'signed-in'))) {
+      out({ id: message.id, error: { code: -32000, message: 'Authentication required' } });
+      return;
+    }
+    const sessionId = 'probe-session-1';
+    fs.mkdirSync(path.join(home, '.copilot', 'session-state', sessionId), { recursive: true });
+    out({
+      id: message.id,
+      result: {
+        sessionId,
+        models: {
+          currentModelId: 'gpt-5.2',
+          availableModels: [
+            { modelId: 'gpt-5.2', name: 'GPT-5.2' },
+            { modelId: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5' },
+          ],
+        },
+      },
+    });
+  }
+});
+`;
+
+test('T5: Copilot sign-in state comes from its own ACP answer, never from config files', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-t5-copilot-'));
   try {
     const localBin = path.join(tmp, '.local', 'bin');
     await mkdir(localBin, { recursive: true });
-    await mkdir(path.join(tmp, '.config', 'opencode'), { recursive: true });
-    await writeFile(
-      path.join(tmp, '.config', 'opencode', 'opencode.json'),
-      JSON.stringify({ model: 'openai/gpt-5' }),
-    );
-    await mkdir(path.join(tmp, '.pi'), { recursive: true });
-    await writeFile(path.join(tmp, '.pi', 'settings.json'), JSON.stringify({ theme: 'dark' }));
+    const fakeCopilot = path.join(localBin, 'copilot');
+    await writeFile(fakeCopilot, FAKE_COPILOT);
+    await chmod(fakeCopilot, 0o755);
+    const env = resolveAgentEnv({ PATH: process.env.PATH }, tmp);
+    const copilotOf = async () =>
+      (await discoverAgents({ env })).agents.find((agent) => agent.id === 'copilot');
 
-    const fakeOpenCode = path.join(localBin, 'opencode');
-    await writeFile(
-      fakeOpenCode,
-      `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "1.19.6"; exit 0; fi
-if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
-  echo "┌  Credentials ~/.local/share/opencode/auth.json"
-  echo "└  0 credentials"
-  exit 0
-fi
-exit 1
-`,
-    );
-    await chmod(fakeOpenCode, 0o755);
+    // A settings file alone never counts as signed in.
+    await mkdir(path.join(tmp, '.copilot'), { recursive: true });
+    await writeFile(path.join(tmp, '.copilot', 'settings.json'), JSON.stringify({ banner: 'never' }));
+    assert.equal((await copilotOf()).auth_state, 'needs_auth');
 
-    const fakePi = path.join(localBin, 'pi');
+    // A recorded user whose token no longer works has expired.
     await writeFile(
-      fakePi,
-      `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "0.73.1"; exit 0; fi
-if [ "$1" = "auth" ] && [ "$2" = "check" ]; then
-  echo '{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}'
-  exit 1
-fi
-exit 1
-`,
+      path.join(tmp, '.copilot', 'config.json'),
+      JSON.stringify({ last_logged_in_user: { host: 'https://github.com', login: 'octo-cat' } }),
     );
-    await chmod(fakePi, 0o755);
+    assert.equal((await copilotOf()).auth_state, 'expired');
 
-    const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
-    const { agents } = await discoverAgents({ env });
-    assert.equal(agents.find((a) => a.id === 'opencode').auth_state, 'needs_auth');
-    assert.equal(agents.find((a) => a.id === 'pi').auth_state, 'needs_auth');
+    await writeFile(path.join(tmp, 'signed-in'), '1');
+    const ready = await copilotOf();
+    assert.equal(ready.auth_state, 'logged_in');
+    assert.equal(ready.account.label, 'octo-cat');
 
-    await writeFile(
-      fakeOpenCode,
-      `#!/bin/sh
-if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
-  echo "●  Anthropic api"
-  echo "└  1 credentials"
-  exit 0
-fi
-echo "1.19.6"
-`,
+    const inspected = await inspectAgent('copilot', { env });
+    assert.deepEqual(
+      inspected.models.map((model) => [model.id, model.label, model.is_default]),
+      [
+        ['gpt-5.2', 'GPT-5.2', true],
+        ['claude-sonnet-4.5', 'Claude Sonnet 4.5', false],
+      ],
     );
-    await chmod(fakeOpenCode, 0o755);
-    await mkdir(path.join(tmp, '.pi', 'agent'), { recursive: true });
-    await writeFile(
-      path.join(tmp, '.pi', 'agent', 'auth.json'),
-      JSON.stringify({ anthropic: { type: 'api_key', key: 'pi-secret-token-t5' } }),
-    );
-    await writeFile(
-      fakePi,
-      `#!/bin/sh
-if [ "$1" = "auth" ] && [ "$2" = "check" ]; then
-  echo '{"status":"ready","provider":"anthropic","authType":"api_key"}'
-  exit 0
-fi
-echo "0.73.1"
-`,
-    );
-    await chmod(fakePi, 0o755);
-
-    const ready = await discoverAgents({ env });
-    assert.equal(ready.agents.find((a) => a.id === 'opencode').auth_state, 'logged_in');
-    assert.equal(ready.agents.find((a) => a.id === 'pi').auth_state, 'logged_in');
-    assert.ok(!JSON.stringify(ready).includes('pi-secret-token-t5'));
+    // The probe's session is removed again so status checks leave nothing behind.
+    await assert.rejects(() => stat(path.join(tmp, '.copilot', 'session-state', 'probe-session-1')));
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+test('agent processes run the catalog-pinned CLI version', () => {
+  const env = resolveAgentEnv({ PATH: '/usr/bin' }, '/home/node');
+  assert.equal(env.COPILOT_AUTO_UPDATE, 'false');
+  assert.equal(env.BROWSER, 'true');
 });
 
 test('T9: discoverAgents, inspectAgent, errors, and status responses never leak credential token strings', async () => {
@@ -452,7 +457,7 @@ exit 0
     const inspected = await inspectAgent('claude', { env });
     assert.ok(!JSON.stringify(inspected).includes(sentinelToken));
     await assert.rejects(
-      startAgentAuth('claude', { env, timeoutMs: 3000 }),
+      startAgentAuth('claude', { env, timeoutMs: 3000, sessionDir: path.join(tmp, 'sessions') }),
       (err) => {
         assert.ok(!String(err.message).includes(sentinelToken));
         return true;

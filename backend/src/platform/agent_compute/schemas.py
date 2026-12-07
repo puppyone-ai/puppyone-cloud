@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-AgentId = Literal["claude", "codex", "opencode", "pi"]
+AgentId = Literal["claude", "codex", "copilot"]
 
 
 class PersonalAgentAuthStartRequest(BaseModel):

@@ -351,11 +351,11 @@ rl.on('line', (line) => {
 });
 """
 
-FAKE_OPENCODE_SCRIPT = r"""#!/usr/bin/env node
+FAKE_COPILOT_SCRIPT = r"""#!/usr/bin/env node
 const readline = require('node:readline');
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
-  console.log('1.2.0-docker-e2e');
+  console.log('GitHub Copilot CLI 1.0.122-docker-e2e');
   process.exit(0);
 }
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -363,7 +363,7 @@ const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 let activeTimer = null;
 let pendingPromptId = null;
 const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
-const sid = 'opencode-docker-sess-1';
+const sid = 'copilot-docker-sess-1';
 
 rl.on('line', (line) => {
   const trimmed = line.trim();
@@ -377,7 +377,7 @@ rl.on('line', (line) => {
       id: rpc.id,
       result: {
         protocolVersion: 1,
-        agentInfo: { name: 'opencode-docker-e2e', version: '1.2.0' },
+        agentInfo: { name: 'copilot-docker-e2e', version: '1.2.0' },
         agentCapabilities: { loadSession: true },
         authMethods: [],
       },
@@ -388,7 +388,7 @@ rl.on('line', (line) => {
       id: rpc.id,
       result: {
         sessionId: sid,
-        models: { currentModelId: 'openai/gpt-5.4', availableModels: [{ id: 'openai/gpt-5.4', modelId: 'openai/gpt-5.4', name: 'GPT-5.4' }] },
+        models: { currentModelId: 'gpt-5.4', availableModels: [{ modelId: 'gpt-5.4', name: 'GPT-5.4' }] },
       },
     });
   } else if (method === 'session/prompt' || method === 'prompt') {
@@ -398,7 +398,7 @@ rl.on('line', (line) => {
       method: 'session/update',
       params: {
         sessionId: sid,
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `你好 OpenCode Docker (${envMeta}) ` } },
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `你好 Copilot Docker (${envMeta}) ` } },
       },
     });
     if (prompt.includes('WAIT_FOR_INTERRUPT')) {
@@ -446,92 +446,6 @@ rl.on('line', (line) => {
 });
 """
 
-FAKE_PI_SCRIPT = r"""#!/usr/bin/env node
-const readline = require('node:readline');
-const args = process.argv.slice(2);
-if (args[0] === '--version') {
-  console.log('0.55.0-docker-e2e');
-  process.exit(0);
-}
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
-let activeTimer = null;
-const envMeta = `uid=${process.getuid()} gid=${process.getgid()} home=${process.env.HOME} cwd=${process.cwd()}`;
-const sid = 'pi-docker-sess-1';
-
-rl.on('line', (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let cmd;
-  try { cmd = JSON.parse(trimmed); } catch { return; }
-  const id = cmd.id;
-  const type = cmd.type;
-  if (type === 'get_state') {
-    send({
-      type: 'response',
-      id,
-      command: 'get_state',
-      success: true,
-      data: { sessionId: sid, isStreaming: false, model: { provider: 'openai', id: 'gpt-5.4' } },
-    });
-  } else if (type === 'get_available_models') {
-    send({
-      type: 'response',
-      id,
-      command: 'get_available_models',
-      success: true,
-      data: { models: [{ provider: 'openai', id: 'gpt-5.4', name: 'GPT-5.4', reasoning: true }] },
-    });
-  } else if (type === 'prompt') {
-    const prompt = String(cmd.message || '');
-    send({ type: 'response', id, command: 'prompt', success: true, data: {} });
-    send({ type: 'agent_start' });
-    send({
-      type: 'message_update',
-      assistantMessageEvent: { type: 'text_delta', delta: `你好 Pi Docker (${envMeta}) ` },
-    });
-    if (prompt.includes('WAIT_FOR_INTERRUPT')) {
-      activeTimer = setTimeout(() => {
-        send({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'timeout' }] }] });
-        send({ type: 'agent_settled' });
-      }, 30000);
-      return;
-    }
-    send({ type: 'tool_execution_start', toolCallId: 'pi-tool-1', toolName: 'bash', args: { command: 'id && pwd' } });
-    send({
-      type: 'tool_execution_end',
-      toolCallId: 'pi-tool-1',
-      toolName: 'bash',
-      isError: false,
-      result: { content: [{ type: 'text', text: envMeta }] },
-    });
-    send({
-      type: 'message_update',
-      assistantMessageEvent: { type: 'text_delta', delta: '流式完成!' },
-    });
-    const finalMsg = {
-      role: 'assistant',
-      stopReason: 'stop',
-      content: [{ type: 'text', text: `你好 Pi Docker (${envMeta}) 流式完成!` }],
-    };
-    send({ type: 'message_end', message: finalMsg });
-    send({ type: 'agent_end', messages: [finalMsg], willRetry: false });
-    send({ type: 'agent_settled' });
-  } else if (type === 'abort') {
-    if (activeTimer) clearTimeout(activeTimer);
-    send({ type: 'response', id, command: 'abort', success: true, data: {} });
-    const abortedMsg = {
-      role: 'assistant',
-      stopReason: 'aborted',
-      content: [{ type: 'text', text: `你好 Pi Docker (${envMeta}) ` }],
-    };
-    send({ type: 'agent_end', messages: [abortedMsg], willRetry: false });
-    send({ type: 'agent_settled' });
-  } else {
-    send({ type: 'response', id, command: type, success: true, data: {} });
-  }
-});
-"""
 
 
 def _docker_available() -> bool:
@@ -619,13 +533,12 @@ def _make_personal_row(image: str, *, user_id: str = "user-alice", project_id: s
 
 
 def _install_fake_cli_matrix(container: str) -> None:
-    """Install realistic protocol-speaking mock binaries for all 4 allowlisted
-    BYO CLIs (`codex`, `claude`, `opencode`, `pi`) into `/home/node/.local/bin`."""
+    """Install realistic protocol-speaking mock binaries for all 3 allowlisted
+    BYO CLIs (`codex`, `claude`, `copilot`) into `/home/node/.local/bin`."""
     scripts = {
         "codex": FAKE_CODEX_SCRIPT,
         "claude": FAKE_CLAUDE_SCRIPT,
-        "opencode": FAKE_OPENCODE_SCRIPT,
-        "pi": FAKE_PI_SCRIPT,
+        "copilot": FAKE_COPILOT_SCRIPT,
     }
     parts = [
         "mkdir -p /workspace/repo /home/node/.local/bin",
@@ -700,10 +613,10 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
             assert cap["agent_host_version"] == 2
             assert cap["thin_executor"] == 1
 
-            # 3. Verify REAL agent-discover finds all 4 CLIs & cross-process loopback OAuth inside container
+            # 3. Verify REAL agent-discover finds all 3 CLIs & cross-process loopback OAuth inside container
             discovered = await ch.control("agent-discover", {})
             by_id = {a["id"]: a for a in discovered["agents"]}
-            for cli_id in ("codex", "claude", "opencode", "pi"):
+            for cli_id in ("codex", "claude", "copilot"):
                 assert cli_id in by_id, f"missing {cli_id} in agent-discover"
                 assert by_id[cli_id]["installed"] is True, f"{cli_id} not detected as installed"
             codex_entry = by_id["codex"]
@@ -1039,9 +952,9 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                             if frame["type"] == "proc.exit":
                                 break
 
-                        # 5f. Verify ALL 4 BYO CLIs (`codex`, `claude`, `opencode`, `pi`) spawn cleanly
+                        # 5f. Verify ALL 3 BYO CLIs (`codex`, `claude`, `copilot`) spawn cleanly
                         # under UID 1000 inside Docker `execd` over real WebSocket!
-                        for cli_bin in ("codex", "claude", "opencode", "pi"):
+                        for cli_bin in ("codex", "claude", "copilot"):
                             await ws2.send(json.dumps({
                                 "type": "proc.spawn",
                                 "req_id": f"r-ver-{cli_bin}",
@@ -1061,7 +974,7 @@ async def test_real_docker_personal_agent_lifecycle_upgrade_oauth_and_websocket_
                                     break
                             assert "docker-e2e" in ver_out.decode("utf-8"), f"{cli_bin} version mismatch: {ver_out}"
 
-                # 6. Optional REAL Rust `po-agent` 4-CLI Matrix E2E (`codex`, `claude`, `opencode`, `pi`)
+                # 6. Optional REAL Rust `po-agent` 3-CLI Matrix E2E (`codex`, `claude`, `copilot`)
                 # directly against this live FastAPI server + live Docker container!
                 rust_repo = os.environ.get("PUPPYONE_RUST_REPO")
                 if rust_repo:
