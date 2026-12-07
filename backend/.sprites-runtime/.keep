@@ -1,0 +1,2 @@
+# Placeholder keeping /opt/runtime present in local Docker builds.
+# CI release builds populate worker.tar.gz and worker.sha256 here.

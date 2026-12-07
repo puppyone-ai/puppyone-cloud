@@ -17,7 +17,18 @@ if [ "$has_cdp" -eq 0 ]; then
   set -- --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 "$@"
 fi
 
-exec /usr/bin/chromium \
+BROWSER_BIN=""
+if [ -x /usr/bin/google-chrome-stable ]; then
+  BROWSER_BIN=/usr/bin/google-chrome-stable
+elif [ -x /usr/bin/chromium ]; then
+  BROWSER_BIN=/usr/bin/chromium
+elif [ -x /usr/bin/google-chrome ]; then
+  BROWSER_BIN=/usr/bin/google-chrome
+else
+  BROWSER_BIN=/usr/bin/chromium
+fi
+
+exec "$BROWSER_BIN" \
   --no-sandbox \
   --disable-dev-shm-usage \
   --disable-gpu \

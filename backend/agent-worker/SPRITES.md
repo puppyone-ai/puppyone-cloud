@@ -1,62 +1,71 @@
-# Fly Sprites 2 Runtime Provider
+# Fly Sprites Runtime Provider (`v1` / `v2` Router)
 
 `sprites` implements `RuntimeProvider` (`backend/src/platform/sandbox/port.py`) for
-**Fly Sprites 2** (`https://api.sprites.dev`, `Sprites-Api-Beta: 2026-12-01`).
-All newly created Cloud Computers (Project Host, Personal Agent, and External Agent
-VMs) run on Sprites 2, while legacy Fly Machine Projects remain frozen and operable
-through `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly` without moving or deleting any
-Fly resources.
+both **Fly Sprites 1.0** (`api/v1.py`, GA today) and **Fly Sprites 2.0** (`api/v2.py`,
+`Sprites-Api-Beta: 2026-12-01`). All legacy Fly Machine Projects remain frozen and
+operable through `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly` without moving or
+deleting any Fly resources.
 
-## Architecture Summary
+Each Sprite pins its generation (`api_version: "v1" | "v2"`) in its persisted binding
+and resource metadata so all three generations (`fly`, `sprites v1`, `sprites v2`)
+coexist cleanly with zero DB migrations and zero breaking client API changes.
 
-- **Single unified OCI image**: `backend/agent-worker/Dockerfile` builds one
-  digest-pinned `linux/amd64` image (`CLOUD_AGENT_SPRITES_IMAGE`) containing Node 22,
-  `agent-worker`, TigerVNC, XFCE4, Chromium CDP (`127.0.0.1:9222`),
-  `puppyone-stream` (WebRTC H.264), `cua-driver` pure CLI, `nfs-ganesha`,
-  `openssh-server`, `sshfs`, and `fuse3`.
-- **Per-Project Cluster**: Each Project receives a dedicated Sprites 2 `cluster_id`
-  (`p-<hex>`). Project Host runs headless (`1 vCPU / 1 GB RAM`, `deny *` egress, no
-  desktop, no Agent harnesses) and exports `/workspace/repo` over internal TCP
-  service `workspace` (`port 2222`).
-- **Per-Agent Exact `ServiceGrant` + Ed25519 Pinning**: Each Personal Agent (`2 vCPU / 4 GB RAM`)
-  and External Agent (`2 vCPU / 2 GB RAM`) gets an exact `source_ref` grant targeting
-  `<host>/workspace`, connects via `workspace--<host>.sprite.internal:2222`, and
-  mounts `/workspace/repo` using Kernel NFSv4.1 over SSH tunnel (or `sshfs` fallback).
-  Member offboarding revokes both the platform `ServiceGrant` and the Host SSH key.
-- **Full Three-Stream Binary Exec**: `open_stream` supports `screen`,
-  `screen_signal`, and `agent_exec` (`execd`) over un-decoded binary WebSocket `/exec`
-  frames (`ByteExecChannel`), explicitly calling `POST /exec/{session_id}/kill` on
-  close to prevent leaking the 32-session per-Sprite limit.
-- **Cold-Restart-Safe Egress & Pause**: New Sprites are created with `start: false`,
-  configured with `NetworkPolicy` prior to first start, and supervised via native
-  `POST/DELETE /keep-awake` and `POST /stop`. On pause, Agent Sprites stop
-  `puppyone-mount` before releasing `keep-awake` so the Host Sprite can idle cleanly.
+## Generation Router (`CLOUD_AGENT_SPRITES_API_MODE`)
+
+### Mode `v1` — Sprites 1.0 (Single-Host + On-Demand Desktop)
+- **Single-Host Topology**: Each Project allocates **1** persistent 100 GB Ubuntu
+  Sprite (`pw-<exec_id>`, `profile="desktop"`). Live Files, Git backup, Agent Chat,
+  BYO Agent CLIs, and Cloud Computer Screen all execute directly on local
+  `/workspace/repo` and persistent `/home/node` (zero cross-Sprite mount or relay;
+  doubles effective concurrency under Sprites Level 10 limits).
+- **Fast Base Boot (~15–25s)**: The backend ships a verified ~35 MB worker bundle
+  (`/opt/runtime/worker.tar.gz` + `.sha256`, built automatically into the hosted
+  backend image by `_environment-release.yml`) containing Node 22, `/opt/puppyone-agent`,
+  prebuilt `puppyone-stream`, `cua-driver`, and `git-gate.sh`, streamed via `exec stdin`
+  with SHA256 verification.
+- **Lazy On-Demand Desktop (~60–90s once, 0s thereafter)**: On first Screen open,
+  `ensure_desktop_installed()` runs `screen/install-runtime-v1.sh` as root (installing
+  TigerVNC, minimal XFCE4, non-snap Google Chrome Stable `.deb`, fonts, and dark theme
+  assets), writes `/opt/puppyone-agent/.desktop-installed` on the persistent disk, and
+  skips installation on all subsequent wakes.
+- **Services & Keep-Awake**: Registers `puppyone-files` via Sprites 1 `{cmd, args, dir, env}`
+  schema with `sudo -n --`, seals `/.sprite/api.sock` to `/run/puppyone-sprites/api.sock`,
+  and renews/releases 5m holds via `sprites-control.py hold|release`.
+
+### Mode `v2` — Sprites 2.0 (Dual-VM Isolated + Unified OCI Image)
+Flipping `CLOUD_AGENT_SPRITES_API_MODE=v2` + `CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/...@sha256:...`
+routes all newly created Projects to the full Sprites 2.0 stack without affecting
+existing `fly` or `sprites v1` Projects:
+- **Single Unified OCI Image**: Pre-baked Debian 12 + Node 22 + TigerVNC + XFCE4 +
+  Chromium CDP (`127.0.0.1:9222`) + `puppyone-stream` + `cua-driver` + `nfs-ganesha`
+  (0s desktop startup, native `USER root` with no `sudo`).
+- **Dual-VM Cluster Isolation**: Per-Project `cluster_id` (`p-<hex>`), thin Project
+  Host (`1C/1G`, `deny *` egress, internal TCP `workspace` on port `2222`), per-member
+  Personal Agent (`2C/4G`), and per-Agent exact `source_ref` `ServiceGrant` + Ed25519
+  pinning (`workspace--<host>.sprite.internal:2222`).
+- **Native Keep-Awake & Pre-Start Policy**: `start: false`, pre-start `NetworkPolicy`,
+  and native `POST/DELETE /keep-awake` + `POST /stop`.
+
+### Shared Across Both `v1` and `v2`
+- **Full Three-Stream Binary Exec**: `open_stream` supports `screen`, `screen_signal`,
+  and `agent_exec` (`execd`) over un-decoded binary WebSocket `/exec` frames
+  (`ByteExecChannel`), explicitly calling `POST /exec/{session_id}/kill` on close.
 
 ## Configuration
 
-| Variable | Description |
-|---|---|
-| `CLOUD_AGENT_SANDBOX_PROVIDER` | `sprites` for all new Projects |
-| `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` | `fly` to keep legacy Fly Projects running untouched |
-| `CLOUD_AGENT_SPRITES_TOKEN` | Fly Sprites 2 organization token (backend only; never enters Sprites) |
-| `CLOUD_AGENT_SPRITES_API_VERSION` | Beta header value (default `2026-12-01`) |
-| `CLOUD_AGENT_SPRITES_IMAGE` | Digest-pinned unified OCI image (`ghcr.io/...@sha256:...`) |
-| `CLOUD_AGENT_SPRITES_IMAGE_AUTH` | Optional base64 `USER:TOKEN` read-only registry credential (backend only) |
-| `CLOUD_AGENT_SPRITES_EGRESS_DEFAULT` | Default Agent network policy profile (`open` or `standard`) |
-| `CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE` | Token-bucket create rate limit (default `10`) |
-
-Legacy Sprites 1 bundle settings (`CLOUD_AGENT_SPRITES_BUNDLE`,
-`CLOUD_AGENT_SPRITES_SHA256`) remain accepted only by the archived `api/v1.py`
-fallback when explicitly configured.
-
-## Image Release
-
-```sh
-docker build --platform linux/amd64 -t puppyone-sandbox:local backend/agent-worker
-python3 backend/scripts/sprites_image_release.py \
-  --image puppyone-sandbox:local \
-  --registry-repo ghcr.io/puppyone-ai/puppyone-sandbox
-```
+| Variable | Mode | Description |
+|---|---|---|
+| `CLOUD_AGENT_SANDBOX_PROVIDER` | both | `sprites` for all new Projects |
+| `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` | both | `fly` to keep legacy Fly Projects running untouched |
+| `CLOUD_AGENT_SPRITES_API_MODE` | both | `v1` (Sprites 1.0 single-host) or `v2` (Sprites 2.0 dual-VM, default `v2`) |
+| `CLOUD_AGENT_SPRITES_TOKEN` | both | Fly Sprites organization token (backend only; never enters Sprites) |
+| `CLOUD_AGENT_SPRITES_BUNDLE` | `v1` | Optional path override (defaults to image-baked `/opt/runtime/worker.tar.gz`) |
+| `CLOUD_AGENT_SPRITES_SHA256` | `v1` | Optional 64-hex digest override (defaults to `/opt/runtime/worker.sha256`) |
+| `CLOUD_AGENT_SPRITES_API_VERSION` | `v2` | Beta header value (default `2026-12-01`; never sent on `v1`) |
+| `CLOUD_AGENT_SPRITES_IMAGE` | `v2` | Digest-pinned unified OCI image (`ghcr.io/...@sha256:...`) |
+| `CLOUD_AGENT_SPRITES_IMAGE_AUTH` | `v2` | Optional base64 `USER:TOKEN` read-only registry credential (backend only) |
+| `CLOUD_AGENT_SPRITES_EGRESS_DEFAULT` | both | Default egress profile (`open` or `standard`) |
+| `CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE` | both | Token-bucket create rate limit (default `10`) |
 
 ## Verification
 
@@ -66,27 +75,32 @@ Unit and contract tests (no hosted compute created):
 cd backend && uv run pytest -q \
   tests/platform/sandbox/unit/ \
   tests/agent/runtime/test_sprites_provider.py \
+  tests/agent/runtime/test_sprites_bundle.py \
   tests/agent/runtime/test_workspace_provider_cutover.py \
   tests/core/test_config_agent_provider.py
 node --test agent-worker/workbench-host-export.test.mjs \
   agent-worker/sprites-mount.test.mjs \
-  agent-worker/sprites-init.test.mjs
+  agent-worker/sprites-init.test.mjs \
+  agent-worker/screen/tests/profile.test.mjs
 ```
 
-Hosted Phase 0 live capability probe (creates temporary Sprites in a staging org and
-cleans them up):
+Live Sprites 1.0 Phase 0 capability probe (creates one temporary Sprite in staging and cleans it up):
 
 ```sh
 CLOUD_AGENT_TEST_SPRITES=1 \
+CLOUD_AGENT_SPRITES_API_MODE=v1 \
+CLOUD_AGENT_SPRITES_TOKEN=... \
+CLOUD_AGENT_SPRITES_BUNDLE=/tmp/worker.tar.gz \
+CLOUD_AGENT_SPRITES_SHA256=... \
+uv run pytest -q -s tests/agent/workbench_acceptance/probe_sprites1_p0.py
+```
+
+Live Sprites 2.0 Phase 0 probe:
+
+```sh
+CLOUD_AGENT_TEST_SPRITES=1 \
+CLOUD_AGENT_SPRITES_API_MODE=v2 \
 CLOUD_AGENT_SPRITES_TOKEN=... \
 CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/puppyone-ai/puppyone-sandbox@sha256:... \
 uv run pytest -q -s tests/agent/workbench_acceptance/probe_sprites2_p0.py
-```
-
-Full hosted acceptance:
-
-```sh
-CLOUD_AGENT_TEST_SPRITES=1 \
-CLOUD_AGENT_SPRITES_TEST_RECEIPT=/tmp/sprites2-acceptance.json \
-uv run pytest -q -s tests/agent/workbench_acceptance/accept_sprites.py
 ```

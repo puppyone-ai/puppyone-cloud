@@ -80,6 +80,8 @@ frontend/logs/
 
 # local tool scratch
 .railway-config-pull-*/
+backend/.sprites-runtime/worker.tar.gz
+backend/.sprites-runtime/worker.sha256
 
 # typescript
 *.tsbuildinfo

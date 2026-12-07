@@ -28,6 +28,7 @@ from contextlib import suppress
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
+from src.platform.sandbox import uses_sprites_v1_single_host
 from src.shared_types.grants import ProjectAction
 from src.utils.request_context import request_id_var
 
@@ -208,15 +209,27 @@ class PersonalAgentExecBridge:
             self.service.context, user, project, ProjectAction.AGENT_RUN
         )
         context = context_result[0] if isinstance(context_result, tuple) and context_result else {}
-        row = await run_blocking(self.service.repository.personal_agent_get, user, project)
-        if row is None:
-            raise WorkspaceError(
-                409, {"code": "personal_agent_not_provisioned", "stage": "exec_admit"}
-            )
-        if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
-            raise WorkspaceError(
-                403, {"code": "personal_agent_ownership_mismatch", "stage": "exec_admit"}
-            )
+        host_row = context.get("workbench") if isinstance(context, dict) else None
+        if isinstance(host_row, dict) and uses_sprites_v1_single_host(host_row):
+            row = host_row
+            if row.get("state") == "retired" or row.get("binding") is None:
+                raise WorkspaceError(
+                    409, {"code": "personal_agent_not_provisioned", "stage": "exec_admit"}
+                )
+            if row.get("project_id") != project:
+                raise WorkspaceError(
+                    403, {"code": "personal_agent_ownership_mismatch", "stage": "exec_admit"}
+                )
+        else:
+            row = await run_blocking(self.service.repository.personal_agent_get, user, project)
+            if row is None:
+                raise WorkspaceError(
+                    409, {"code": "personal_agent_not_provisioned", "stage": "exec_admit"}
+                )
+            if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
+                raise WorkspaceError(
+                    403, {"code": "personal_agent_ownership_mismatch", "stage": "exec_admit"}
+                )
         if row.get("state") != "running":
             raise WorkspaceError(
                 409,

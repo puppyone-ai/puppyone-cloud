@@ -7,13 +7,16 @@ import logging
 import sys
 import time
 
+from contextlib import suppress
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.sandbox import (
     PERSONAL_AGENT_PROFILE,
     PROFILES,
     binding_profile,
+    is_sprites_v1_binding,
     resolve_features,
+    uses_sprites_v1_single_host,
 )
 from src.shared_types.grants import ProjectAction
 
@@ -31,6 +34,16 @@ logger = logging.getLogger(__name__)
 # safely below the desktop client's 15s HTTP request timeout.
 SCREEN_WAKE_WAIT_SECONDS = 9.0
 SCREEN_WAKE_POLL_SECONDS = 0.4
+_DESKTOP_INSTALL_TASKS: dict[str, asyncio.Task[bool]] = {}
+
+
+def _is_sprites_v1_single_host_row(row: dict | None) -> bool:
+    return bool(
+        isinstance(row, dict)
+        and row.get("is_default")
+        and not row.get("agent_registration_id")
+        and is_sprites_v1_binding(row.get("binding"), row.get("resource"))
+    )
 
 
 def _runtime_provider(name: str | None):
@@ -74,7 +87,13 @@ class WorkspaceScreen:
         self.wake_wait_seconds = wake_wait_seconds
         self.wake_poll_seconds = wake_poll_seconds
 
-    async def _lookup_personal_agent(self, user: str, project: str) -> dict | None:
+    async def _lookup_personal_agent(
+        self, user: str, project: str, *, host_row: dict | None = None
+    ) -> dict | None:
+        if host_row is not None and uses_sprites_v1_single_host(host_row):
+            if host_row.get("state") != "retired" and host_row.get("binding"):
+                return host_row
+            return None
         repo = getattr(self.service, "repository", None)
         repo_get = getattr(repo, "personal_agent_get", None)
         if callable(repo_get):
@@ -86,6 +105,10 @@ class WorkspaceScreen:
 
     @staticmethod
     def _validate_personal_agent_row(row: dict | None, user: str, project: str) -> dict:
+        if _is_sprites_v1_single_host_row(row):
+            if row.get("project_id") != project:
+                raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+            return row
         if row is None or (row.get("is_default") and not row.get("agent_registration_id")):
             raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "not_installed"})
         if row.get("user_id") != user or row.get("project_id") != project:
@@ -100,23 +123,21 @@ class WorkspaceScreen:
         )
         if require_entitled:
             await self._require_desktop_entitled(user, grant)
+        host_row = context.get("workbench") if isinstance(context, dict) else None
         row = self._validate_personal_agent_row(
-            await self._lookup_personal_agent(user, project), user, project
+            await self._lookup_personal_agent(user, project, host_row=host_row), user, project
         )
         return row, context, grant
 
     async def _ensure_personal_agent_ready(
-        self, user: str, project: str, row: dict | None
+        self,
+        user: str,
+        project: str,
+        row: dict | None,
+        *,
+        host_row: dict | None = None,
     ) -> dict | None:
-        """Lazily provision or wake the caller's Personal Agent VM for Screen access.
-
-        Desktop and web clients call ``POST /workbench/screen/session`` directly
-        when opening Screen or clicking "Wake it" (while ``POST /workbench``
-        only wakes the headless Project Host VM). Lazily invoking
-        ``open_personal_agent`` here and waiting boundedly lets warm resumes
-        connect on the first click and cold creations progress cleanly instead
-        of looping on 409 forever.
-        """
+        """Lazily provision or wake the caller's Personal Agent VM (or Sprites 1.0 single-host) for Screen access."""
         if row is not None:
             row = self._validate_personal_agent_row(row, user, project)
             if row.get("state") == "running":
@@ -150,6 +171,9 @@ class WorkspaceScreen:
         if row.get("state") == "running":
             return row
 
+        single_host_id = row["id"] if _is_sprites_v1_single_host_row(row) else None
+        repo = getattr(self.service, "repository", None)
+        repo_get = getattr(repo, "get", None)
         deadline = time.monotonic() + max(0.0, self.wake_wait_seconds)
         while row and row.get("state") != "running":
             if row.get("operation_error") or row.get("state") in {"retained", "cleanup_pending"}:
@@ -158,10 +182,71 @@ class WorkspaceScreen:
             if remaining <= 0:
                 break
             await asyncio.sleep(min(self.wake_poll_seconds, remaining))
-            refreshed = await self._lookup_personal_agent(user, project)
+            if single_host_id and callable(repo_get):
+                refreshed = await run_blocking(repo_get, single_host_id)
+            else:
+                refreshed = await self._lookup_personal_agent(user, project, host_row=host_row)
             if refreshed is not None:
                 row = self._validate_personal_agent_row(refreshed, user, project)
         return row
+
+    async def _ensure_sprites_v1_desktop_ready(self, row: dict) -> None:
+        """Non-blocking bounded wait for first-time Desktop/Browser installation on Sprites 1.0."""
+        if not is_sprites_v1_binding(row.get("binding"), row.get("resource")):
+            return
+        resource = row.get("resource") or {}
+        sprite_id = str(resource.get("resource_id") or row.get("id") or "")
+        if not sprite_id:
+            return
+        channel_factory = getattr(self.service, "channel_factory", None)
+        if not callable(channel_factory):
+            return
+
+        task = _DESKTOP_INSTALL_TASKS.get(sprite_id)
+        if task is None or task.done():
+            if task is not None and task.done():
+                _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
+                if not task.cancelled() and task.exception() is not None:
+                    # Previous attempt failed; start a fresh install attempt below.
+                    pass
+
+            async def _install() -> bool:
+                host = channel_factory(row)
+                try:
+                    ensure_fn = getattr(host.runtime, "ensure_desktop_installed", None)
+                    if callable(ensure_fn):
+                        return bool(await ensure_fn(host))
+                    return False
+                finally:
+                    with suppress(Exception):
+                        await host.runtime.aclose()
+
+            task = asyncio.create_task(_install())
+            _DESKTOP_INSTALL_TASKS[sprite_id] = task
+
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=max(0.5, self.wake_wait_seconds))
+        except TimeoutError:
+            raise WorkspaceError(
+                409,
+                {
+                    "code": "workbench_not_running",
+                    "state": "starting",
+                    "retryable": True,
+                },
+            ) from None
+        except Exception as exc:
+            _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
+            logger.warning(
+                "sprites_v1_desktop_install_failed",
+                extra={"workbench_id": row.get("id"), "sprite": sprite_id, "error": str(exc)[:300]},
+            )
+            raise WorkspaceError(
+                503,
+                {"code": "screen_install_failed", "retryable": True},
+            ) from exc
+        else:
+            _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
 
     async def _require_desktop_entitled(self, user: str, grant) -> None:
         checker = getattr(self.service, "desktop_entitled", None)
@@ -213,14 +298,16 @@ class WorkspaceScreen:
         client_country: str | None = None,
         client_region: str | None = None,
     ) -> dict:
-        _, grant = await run_blocking(
+        context, grant = await run_blocking(
             self.service.context, user, project, ProjectAction.AGENT_RUN
         )
         await self._require_desktop_entitled(user, grant)
-        row = await self._lookup_personal_agent(user, project)
-        row = await self._ensure_personal_agent_ready(user, project, row)
+        host_row = context.get("workbench") if isinstance(context, dict) else None
+        row = await self._lookup_personal_agent(user, project, host_row=host_row)
+        row = await self._ensure_personal_agent_ready(user, project, row, host_row=host_row)
         row = self._validate_personal_agent_row(row, user, project)
         self._require_stream(row)
+        await self._ensure_sprites_v1_desktop_ready(row)
         # Opening Cloud Screen is strictly non-destructive: never delete or
         # forcibly upgrade an existing working VM in place. If compute vanished
         # unexpectedly, pause the lost row and enqueue recovery.

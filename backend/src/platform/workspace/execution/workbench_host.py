@@ -23,6 +23,11 @@ class WorkbenchChannel(ControlChannel):
     def __init__(self, row, *, purpose="lifecycle", store=None):
         resource = row["resource"] or {}
         binding = row["binding"]
+        is_sprites_v1 = binding.get("provider") == "sprites" and (
+            binding.get("api_version") == "v1"
+            or resource.get("api_version") == "v1"
+            or str(binding.get("artifact") or "").startswith("sha256:")
+        )
         # Read by the provider while initializing; a persisted binding then wins.
         host_workbench = row.get("host_workbench_id")
         if host_workbench:
@@ -34,7 +39,7 @@ class WorkbenchChannel(ControlChannel):
                 "PUPPYONE_HOST_EXPORT_PROTOCOL": settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
                 **(
                     {"PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal"}
-                    if binding.get("provider") == "sprites"
+                    if binding.get("provider") == "sprites" and not is_sprites_v1
                     else {}
                 ),
             }
@@ -46,7 +51,11 @@ class WorkbenchChannel(ControlChannel):
                 else None
             )
             self.shared_network_workspace = None
-            self.workspace_mount_env = {}
+            self.workspace_mount_env = (
+                {"PUPPYONE_PERSIST_HOME": "1", "PUPPYONE_SPRITES_API_VERSION": "v1"}
+                if is_sprites_v1
+                else {}
+            )
         self.internet_access = row.get("internet_access") is True
         self.workbench_kind = row.get("workbench_kind") or (
             "external_agent" if row.get("agent_registration_id") else "project_host"

@@ -94,6 +94,21 @@ def build_services_for_host(host: Any, *, internet_mode: str) -> dict[str, dict[
     return services
 
 
+def build_v1_files_service(host: Any, *, internet_mode: str) -> dict[str, Any]:
+    """Build Sprites 1.0 ``ServiceRequest`` (``{cmd, args, dir, env}``) for single-host boot."""
+    env = service_env_for_host(host, internet_mode=internet_mode)
+    env["PUPPYONE_PERSIST_HOME"] = "1"
+    env["PUPPYONE_SPRITES_API_VERSION"] = "v1"
+    if not env.get("PUPPYONE_SANDBOX_FEATURES"):
+        env["PUPPYONE_SANDBOX_FEATURES"] = "desktop,screen_stream,browser"
+    return {
+        "cmd": "sudo",
+        "args": ["-n", "--", NODE_BIN, INIT_SCRIPT],
+        "dir": "/",
+        "env": env,
+    }
+
+
 def service_is_running(service_status: dict[str, Any] | None) -> bool:
     if not isinstance(service_status, dict):
         return False

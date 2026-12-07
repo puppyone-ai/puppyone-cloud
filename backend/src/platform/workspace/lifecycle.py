@@ -21,10 +21,12 @@ from src.platform.sandbox import (
     PROFILES,
     WorkspaceDiskLost,
     binding_profile,
+    is_sprites_v1_binding,
     profile_artifact,
     profile_provider,
     project_provider,
     settings_profile,
+    sprites_api_mode,
     workspace_providers,
     workspace_stage,
 )
@@ -110,20 +112,28 @@ def new_binding(provider, row=None, *, host_row=None, providers=None):
     """A new computer pins provider, sandbox Profile and that Profile's image.
 
     Personal Agent VMs always pin ``personal_agent`` (unified execution +
-    lazy-start Cloud Computer Screen). Project Host VMs (``is_default``) always
-    pin ``base`` (pure headless storage / Live Files / NFSv4.1 export / Git
-    backup — never desktop or Agent harnesses).
+    lazy-start Cloud Computer Screen). Project Host VMs (``is_default``) pin
+    ``base`` on Fly and Sprites 2 (pure headless storage / Live Files / NFSv4.1
+    export / Git backup), or ``desktop`` on Sprites 1.0 single-host mode where
+    the Project Sprite also serves Agent Chat, BYO CLIs, and on-demand Screen.
 
     Non-Host workbenches inherit their Project Host's persisted provider when
     ``host_row`` is supplied so legacy Fly Projects stay cleanly on ``fly``.
     """
+    preferred = project_provider(host_row, default=provider.name)
+    is_sprites_v1 = preferred == "sprites" and (
+        (
+            host_row is not None
+            and is_sprites_v1_binding(host_row.get("binding"), host_row.get("resource"))
+        )
+        or (host_row is None and sprites_api_mode() == "v1")
+    )
     if (row or {}).get("workbench_kind") == PERSONAL_AGENT_PROFILE:
         selected = PROFILES[PERSONAL_AGENT_PROFILE]
     elif (row or {}).get("is_default") and not (row or {}).get("agent_registration_id"):
-        selected = PROFILES[BASE_PROFILE]
+        selected = PROFILES["desktop"] if is_sprites_v1 else PROFILES[BASE_PROFILE]
     else:
         selected = settings_profile((row or {}).get("sandbox_settings"))
-    preferred = project_provider(host_row, default=provider.name)
     # A Profile the preferred provider does not ship goes to a configured
     # provider that does; preflight then validates that one.
     name = (
@@ -134,11 +144,14 @@ def new_binding(provider, row=None, *, host_row=None, providers=None):
     artifact_provider = provider
     if name != provider.name and callable(providers):
         artifact_provider = providers(name)
-    return {
+    binding = {
         "provider": name,
         "profile": selected.id,
         "artifact": profile_artifact(selected, artifact_provider, name),
     }
+    if name == "sprites" and is_sprites_v1:
+        binding["api_version"] = "v1"
+    return binding
 
 
 def pending_snapshot(rows):
