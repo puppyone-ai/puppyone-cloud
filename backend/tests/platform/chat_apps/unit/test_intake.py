@@ -256,12 +256,22 @@ def test_slack_install_result_page_speaks_the_browsers_language(monkeypatch, sec
                 "team_name": "Acme",
                 "bot_token": "xoxb-test-placeholder",
                 "installer_user_id": "U1",
+                "scopes": ["app_mentions:read", "chat:write", "files:read", "files:write"],
             }
 
-    client, _ = intake(monkeypatch, {"slack": Installs(name="slack")})
+    client, repository = intake(monkeypatch, {"slack": Installs(name="slack")})
     path = "/api/v1/chat-apps/slack/oauth/callback"
     done = client.get(f"{path}?code=c&state=s", headers={"Accept-Language": "zh-CN,zh;q=0.9"})
     assert done.status_code == 200 and "已加到 Acme" in done.text and "请进一个频道" in done.text
     assert "puppyone-logo.svg" in done.text
+    install_call = next(
+        call for call in repository.gateway.call_args_list if call.args[0] == "install_slack"
+    )
+    assert install_call.kwargs["scopes"] == [
+        "app_mentions:read",
+        "chat:write",
+        "files:read",
+        "files:write",
+    ]
     refused = client.get(path, headers={"Accept-Language": "en-US"})
     assert refused.status_code == 400 and "Slack wasn&#x27;t added" in refused.text

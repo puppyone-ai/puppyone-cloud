@@ -162,6 +162,7 @@ async def slack_installed(request: Request, repository=Depends(get_chat_app_repo
             display_name=installed["team_name"],
             secret=credentials.seal(installed["bot_token"]),
             installer_external_id=installed["installer_user_id"],
+            scopes=installed.get("scopes") or [],
         )
     except Exception:
         logger.warning("chat_app_slack_install_failed")
