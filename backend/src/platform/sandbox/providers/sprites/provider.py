@@ -429,7 +429,7 @@ class SpritesRuntimeProvider:
                     "/bin/sh",
                     bootstrap.DESKTOP_INSTALL_SCRIPT,
                     version="v1",
-                    timeout=300.0,
+                    timeout=420.0,
                 )
             finally:
                 if policy_profile != POLICY_OPEN:

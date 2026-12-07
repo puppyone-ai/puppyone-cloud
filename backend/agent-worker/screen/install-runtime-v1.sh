@@ -7,7 +7,9 @@ set -eu
 
 MARKER="/opt/puppyone-agent/.desktop-installed"
 LOCK_FILE="/run/puppyone-desktop-install.lock"
-INSTALL_VERSION="v1-desktop-1"
+INSTALL_LOG="/tmp/puppyone-desktop-install.log"
+DPKG_SPEED_CFG="/etc/dpkg/dpkg.cfg.d/99-puppyone-desktop-install"
+INSTALL_VERSION="v1-desktop-2"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "install-runtime-v1.sh must run as root" >&2
@@ -55,6 +57,17 @@ if fast_check; then
   exit 0
 fi
 
+cleanup() {
+  rc=$?
+  rm -f /tmp/puppyone-google-chrome-stable.deb "$DPKG_SPEED_CFG"
+  if [ "$rc" -ne 0 ] && [ -f "$INSTALL_LOG" ]; then
+    echo "=== install-runtime-v1.sh failed (tail of $INSTALL_LOG) ===" >&2
+    tail -n 60 "$INSTALL_LOG" >&2 || true
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
 # Ensure UID/GID 1000 exists in /etc/passwd for dbus-daemon and XFCE4.
 if ! getent group 1000 >/dev/null 2>&1; then
   groupadd -g 1000 node || true
@@ -66,10 +79,54 @@ mkdir -p /home/node/.pi
 chown 1000:1000 /home/node /home/node/.pi
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
+: > "$INSTALL_LOG"
 
-# Core X11, TigerVNC, XFCE4 minimal desktop, AT-SPI, clipboard & screenshot tools.
-apt-get install -y --no-install-recommends \
+# Download Chrome .deb in parallel with apt-get update on amd64 to cut cold install latency.
+arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+chrome_deb="/tmp/puppyone-google-chrome-stable.deb"
+rm -f "$chrome_deb"
+chrome_pid=""
+if ! have_browser && { [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; }; then
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+    "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb" \
+    -o "$chrome_deb" >>"$INSTALL_LOG" 2>&1 &
+  chrome_pid=$!
+fi
+
+apt-get update -qq >>"$INSTALL_LOG" 2>&1
+
+if [ -n "$chrome_pid" ]; then
+  wait "$chrome_pid"
+fi
+
+# Collect optional packages available on this Ubuntu/Debian release into ONE apt pass.
+# Deliberately omits papirus-icon-theme (~195 MB / ~80k tiny files) on Sprites 1.0
+# so first-time on-demand Desktop install stays fast (~110s vs >300s).
+opt_pkgs=""
+for pkg in arc-theme librsvg2-common fonts-inter fonts-jetbrains-mono libx264-165 libx264-164 libx264-163; do
+  if apt-cache show "$pkg" >/dev/null 2>&1; then
+    opt_pkgs="$opt_pkgs $pkg"
+  fi
+done
+
+browser_arg=""
+if ! have_browser; then
+  if [ -f "$chrome_deb" ]; then
+    browser_arg="$chrome_deb"
+  elif apt-cache show chromium >/dev/null 2>&1; then
+    browser_arg="chromium"
+  fi
+fi
+
+# Skip per-file dpkg fsync on FlyFS during bulk unpack; a single sync runs at the end.
+printf 'force-unsafe-io\n' > "$DPKG_SPEED_CFG"
+
+# Single combined apt-get install (core X11, TigerVNC, XFCE4 minimal desktop,
+# AT-SPI, clipboard/screenshot tools, optional themes/fonts, and non-snap browser).
+# shellcheck disable=SC2086
+apt-get install -y -qq --no-install-recommends \
+  -o Dpkg::Options::="--force-confdef" \
+  -o Dpkg::Options::="--force-confold" \
   tigervnc-standalone-server \
   dbus-x11 \
   at-spi2-core \
@@ -79,6 +136,8 @@ apt-get install -y --no-install-recommends \
   xauth \
   libxkbcommon0 \
   libxi6 \
+  libxtst6 \
+  libxdamage1 \
   xfce4-session \
   xfwm4 \
   xfce4-panel \
@@ -93,34 +152,18 @@ apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
   fonts-dejavu-core \
-  fonts-wqy-microhei
-
-# Optional theme/font/x264 packages vary slightly across Ubuntu 22.04/24.04 & Debian 12.
-for pkg in arc-theme papirus-icon-theme librsvg2-common fonts-inter fonts-jetbrains-mono libx264-164 libx264-163; do
-  if apt-cache show "$pkg" >/dev/null 2>&1; then
-    apt-get install -y --no-install-recommends "$pkg" || true
-  fi
-done
-
-# Install a non-snap browser (Google Chrome Stable .deb on amd64; Debian chromium fallback).
-if ! have_browser; then
-  arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-  if [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; then
-    chrome_deb="/tmp/puppyone-google-chrome-stable.deb"
-    rm -f "$chrome_deb"
-    curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
-      "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb" \
-      -o "$chrome_deb"
-    apt-get install -y --no-install-recommends "$chrome_deb"
-    rm -f "$chrome_deb"
-  elif apt-cache show chromium >/dev/null 2>&1; then
-    apt-get install -y --no-install-recommends chromium
-  fi
-fi
+  fonts-wqy-microhei \
+  $opt_pkgs \
+  $browser_arg </dev/null >>"$INSTALL_LOG" 2>&1
 
 if ! have_browser; then
   echo "Failed to install a non-snap Chromium/Chrome browser" >&2
   exit 1
+fi
+
+# Refresh dynamic linker cache so bundled /usr/local/lib/libx264.so.164 resolves cleanly.
+if command -v ldconfig >/dev/null 2>&1; then
+  ldconfig || true
 fi
 
 # Install PuppyOne dark XFCE4 profile, wrappers, and browser policy.
@@ -136,7 +179,7 @@ fi
 # Verify installed screen assets & wrappers.
 /usr/local/bin/node /opt/puppyone-agent/screen/verify.mjs --installed
 
-rm -rf /var/lib/apt/lists/*
+rm -rf /var/lib/apt/lists/* "$INSTALL_LOG"
 printf '%s\n' "$INSTALL_VERSION" > "$MARKER"
 chmod 644 "$MARKER"
-sync
+sync "$MARKER" || true

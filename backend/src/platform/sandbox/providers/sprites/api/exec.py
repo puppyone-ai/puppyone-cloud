@@ -352,9 +352,14 @@ class SpritesExecClient:
             channel = await self.open_text(name, command, directory=directory, env=env)
             reader = asyncio.create_task(channel.read(output))
             try:
-                if data:
-                    await channel.send(data)
-                await channel.eof()
+                try:
+                    if data:
+                        await channel.send(data)
+                    await channel.eof()
+                except WorkerDisconnected:
+                    raise
+                except Exception:
+                    raise WorkerDisconnected("Sprites exec send failed") from None
                 exit_code = await reader
                 if exit_code != 0:
                     raise WorkerDisconnected("Sprites runtime command failed")

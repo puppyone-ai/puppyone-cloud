@@ -11,6 +11,7 @@ import { exists } from './git.mjs';
 import { initializeWorkbench } from './workbench-initialize.mjs';
 const exec = promisify(execFile), ROOT = '/workspace/repo';
 async function cleanRoot() {
+  try { await exec('umount', [`${ROOT}/.git/HEAD`]); } catch {}
   try { await exec('chattr', ['-i', `${ROOT}/.git/HEAD`]); } catch {}
   await rm(ROOT, { recursive: true, force: true });
 }
