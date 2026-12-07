@@ -93,7 +93,13 @@ if ! have_browser && { [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; }; then
   chrome_pid=$!
 fi
 
+# An earlier attempt cut off by a pause or crash leaves dpkg half-configured, and
+# every later install fails until it is finished. Both commands are no-ops otherwise.
+rm -f "$DPKG_SPEED_CFG"
+dpkg --configure -a >>"$INSTALL_LOG" 2>&1 </dev/null || true
+
 apt-get update -qq >>"$INSTALL_LOG" 2>&1
+apt-get install -y -qq -f >>"$INSTALL_LOG" 2>&1 </dev/null || true
 
 if [ -n "$chrome_pid" ]; then
   wait "$chrome_pid"

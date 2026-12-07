@@ -27,15 +27,12 @@ from .reconcile import (
     read,
     schedule_background,
     schedule_plan_sync,
+    sync,
     write_plan,
 )
 from .status import (
-    COMPUTER_USE_FAILED_PROMPT,
-    COMPUTER_USE_NOT_ENABLED_PROMPT,
-    COMPUTER_USE_PROMPT,
     DEFAULT_DESKTOP_ETA_SECONDS,
     FAILED_RETRY_SECONDS,
-    agent_note,
     computer_use_state,
     desktop_enabled_compat,
     summarize_receipts,
@@ -43,15 +40,11 @@ from .status import (
 
 __all__ = [
     "BACKGROUND_TASKS",
-    "COMPUTER_USE_FAILED_PROMPT",
-    "COMPUTER_USE_NOT_ENABLED_PROMPT",
-    "COMPUTER_USE_PROMPT",
     "DEFAULT_DESKTOP_ETA_SECONDS",
     "DEFAULT_LAYERS_DIR",
     "FAILED_RETRY_SECONDS",
     "VALID_WHEN",
     "ProvisioningLayer",
-    "agent_note",
     "background_layer_ids",
     "clear_background_tasks",
     "computer_use_state",
@@ -69,6 +62,7 @@ __all__ = [
     "schedule_background",
     "schedule_plan_sync",
     "summarize_receipts",
+    "sync",
     "verify_versions_lock",
     "write_plan",
 ]

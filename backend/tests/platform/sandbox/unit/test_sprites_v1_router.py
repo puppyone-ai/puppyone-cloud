@@ -693,6 +693,8 @@ async def test_layered_v1_desktop_routes_through_reconcile_and_shares_screen_tas
 
             async def run_layers(self, h, argv, *, stdin=None, timeout=120.0):
                 nonlocal ensure_calls, screen_desktop_installed
+                if argv[0] == "plan" and "--status" in argv:
+                    argv = ["status"]
                 if argv[0] == "ensure":
                     ensure_calls += 1
                     await gate.wait()

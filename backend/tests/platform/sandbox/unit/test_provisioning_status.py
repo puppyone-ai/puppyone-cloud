@@ -1,15 +1,11 @@
-"""Unit tests for four-state computer-use status computation and Agent prompt notes."""
+"""Unit tests for four-state computer-use status computation."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
 from src.platform.sandbox.provisioning.status import (
-    COMPUTER_USE_FAILED_PROMPT,
-    COMPUTER_USE_NOT_ENABLED_PROMPT,
-    COMPUTER_USE_PROMPT,
     DEFAULT_DESKTOP_ETA_SECONDS,
-    agent_note,
     computer_use_state,
     desktop_enabled_compat,
     summarize_receipts,
@@ -121,24 +117,6 @@ def test_computer_use_state_covers_all_four_states_and_cooldowns():
         "reason": "retryable",
     }
     assert desktop_enabled_compat(failed_aged) is True
-
-
-def test_agent_note_matches_architecture_copy_for_all_four_states():
-    assert agent_note({"state": "ready", "eta_seconds": 0, "reason": None}) == COMPUTER_USE_PROMPT
-    prep_note = agent_note({"state": "preparing", "eta_seconds": 140, "reason": "installing"})
-    assert prep_note.startswith(
-        "The desktop for computer use is being prepared on this cloud computer (about 140 s)."
-    )
-    assert COMPUTER_USE_PROMPT in prep_note
-    assert (
-        agent_note({"state": "failed", "eta_seconds": None, "reason": "apt"})
-        == COMPUTER_USE_FAILED_PROMPT
-    )
-    assert (
-        agent_note({"state": "not_enabled", "eta_seconds": None, "reason": "not_entitled"})
-        == COMPUTER_USE_NOT_ENABLED_PROMPT
-    )
-    assert agent_note(None) is None
 
 
 def test_summarize_receipts_builds_compact_resource_layers_map():

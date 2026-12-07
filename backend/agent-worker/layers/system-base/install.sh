@@ -23,8 +23,10 @@ fi
 
 if [ "$need_apt" -eq 1 ]; then
   export DEBIAN_FRONTEND=noninteractive
+  # Finish an install an earlier pause or crash cut off; a no-op otherwise.
+  dpkg --configure -a </dev/null || true
   apt-get update -qq
-  apt-get install -y -qq --no-install-recommends \
+  apt-get install -y -qq -f --no-install-recommends \
     git \
     ca-certificates \
     fd-find \

@@ -6,6 +6,7 @@ import {
   SPRITES_WORKSPACE_SRC,
   resolveSpritesLayout,
   spritesEgressRules,
+  startLayersHelper,
 } from './sprites-init.mjs';
 
 test('spritesEgressRules seals loopback export ports and private CIDRs in open mode', () => {
@@ -58,4 +59,26 @@ test('resolveSpritesLayout separates thin Project Host from persistent Personal 
       [SPRITES_HOME_SRC, '/home/node'],
     ],
   );
+});
+
+test('startLayersHelper never throws when the optional helper cannot load or start', async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    assert.equal(await startLayersHelper({ load: async () => { throw new Error('missing module'); } }), null);
+    assert.equal(
+      await startLayersHelper({
+        load: async () => ({
+          createLayersHelper: () => ({ start: async () => { throw new Error('EADDRINUSE'); } }),
+        }),
+      }),
+      null,
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(logged.length, 2);
+  assert.match(logged[0], /missing module/);
+  assert.match(logged[1], /EADDRINUSE/);
 });

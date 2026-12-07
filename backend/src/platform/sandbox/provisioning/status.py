@@ -1,8 +1,8 @@
-"""Four-state computer-use status computation and Agent prompt notes.
+"""Four-state computer-use status computation.
 
-Mirrors ``backend/agent-worker/layers/state.mjs`` and
-``backend/agent-worker/screen/supervisor.mjs`` so backend and in-VM views agree
-exactly on ``ready``, ``preparing``, ``failed``, and ``not_enabled``.
+Mirrors ``backend/agent-worker/layers/state.mjs`` so backend and in-VM views
+agree exactly on ``ready``, ``preparing``, ``failed``, and ``not_enabled``. The
+text an Agent sees for each state lives only in ``screen/supervisor.mjs``.
 """
 
 from __future__ import annotations
@@ -14,27 +14,6 @@ from typing import Any
 # Calibrated from P0 empirical Sprites 1.0 Ubuntu 26.04.1 measurement (263.9s).
 DEFAULT_DESKTOP_ETA_SECONDS = 265
 FAILED_RETRY_SECONDS = 600  # 10 minutes -> transitions back to retryable
-
-COMPUTER_USE_PROMPT = "\n".join(
-    [
-        "This Cloud Computer has a live X11 desktop on DISPLAY=:1 that the user can watch in real time.",
-        "Prefer the local `cua-driver` pure CLI (no MCP) against the supervised daemon for accessibility-first GUI and Chromium CDP control:",
-        "- Discover & observe: `cua-driver call list_windows '{}'`, `cua-driver call get_window_state '{\"pid\":<pid>,\"window_id\":<id>}'`, `cua-driver call get_desktop_state '{}' --screenshot-out-file /tmp/puppyone-screen.png`.",
-        '- Chromium web pages (CDP on 127.0.0.1:9222): `browser_prepare` (`strategy:{"kind":"existing_profile"}`) -> `get_browser_state` (bind with `pid`+`window_id`, then snapshot with `target_id`+`tab_id`+`snapshot_format:"semantic_v2"`) -> `browser_click` (`delivery_mode:"foreground"`).',
-        '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
-        "Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `click`, `type`, `key`, `scroll`, `drag`, `status`).",
-    ]
-)
-
-COMPUTER_USE_FAILED_PROMPT = (
-    "Computer use is temporarily unavailable here (desktop setup failed). "
-    "If the user asks for it, say so; do not call cua-driver."
-)
-
-COMPUTER_USE_NOT_ENABLED_PROMPT = (
-    "Computer use (desktop, screenshots, browser control) is not enabled for this project. "
-    "If the user asks for it, tell them it needs a plan with the Cloud Computer desktop."
-)
 
 
 def _now_ts(now: datetime | float | int | None) -> float:
@@ -156,32 +135,6 @@ def computer_use_state(
             }
 
     return {"state": "preparing", "eta_seconds": default_eta_seconds, "reason": "not_installed"}
-
-
-def agent_note(state: Mapping[str, Any] | None) -> str | None:
-    """Return the exact Agent system-prompt note for one four-state computer-use dict."""
-    if not isinstance(state, Mapping):
-        return None
-    kind = state.get("state")
-    if kind == "ready":
-        return COMPUTER_USE_PROMPT
-    if kind == "preparing":
-        raw_eta = state.get("eta_seconds")
-        eta = (
-            round(raw_eta)
-            if isinstance(raw_eta, (int, float)) and raw_eta > 0
-            else DEFAULT_DESKTOP_ETA_SECONDS
-        )
-        return (
-            f"The desktop for computer use is being prepared on this cloud computer (about {eta} s). "
-            "You can start other work; cua-driver commands will wait for it or tell you to retry."
-            f"\n\n{COMPUTER_USE_PROMPT}"
-        )
-    if kind == "failed":
-        return COMPUTER_USE_FAILED_PROMPT
-    if kind == "not_enabled":
-        return COMPUTER_USE_NOT_ENABLED_PROMPT
-    return None
 
 
 def desktop_enabled_compat(state: Mapping[str, Any] | None) -> bool:

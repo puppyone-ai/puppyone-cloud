@@ -65,15 +65,33 @@ export function readReceiptSync(layerId, stateDir = DEFAULT_STATE_DIR) {
   return readJsonSyncSafe(join(stateDir, `${layerId}.json`));
 }
 
-export function normalizeReceipt(receipt, { isAlive = isPidAlive } = {}) {
+const BOOT_ID_FILE = '/proc/sys/kernel/random/boot_id';
+
+/** Current kernel boot id, or null where the platform has none (tests on macOS). */
+export function currentBootId(bootIdFile = BOOT_ID_FILE) {
+  try {
+    return readFileSync(bootIdFile, 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** An install is alive while its runner or its install.sh is, and only in the boot
+ * that started it: PIDs restart after a cold wake and may name another process. */
+export function installAlive(receipt, { isAlive = isPidAlive, bootId = currentBootId() } = {}) {
+  if (receipt.boot_id && bootId && receipt.boot_id !== bootId) return false;
+  return [receipt.pid, receipt.child_pid].some((pid) => Number.isInteger(pid) && isAlive(pid));
+}
+
+export function normalizeReceipt(receipt, { isAlive = isPidAlive, bootId = currentBootId() } = {}) {
   if (!receipt || typeof receipt !== 'object') return null;
   if (receipt.state === 'installing') {
-    const pid = receipt.pid;
-    if (!Number.isInteger(pid) || !isAlive(pid)) {
+    if (!installAlive(receipt, { isAlive, bootId })) {
       return {
         ...receipt,
         state: 'failed',
         pid: null,
+        child_pid: null,
         finished_at: receipt.finished_at || receipt.started_at || null,
         error: receipt.error || 'Installation process exited unexpectedly',
       };

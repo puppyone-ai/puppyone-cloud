@@ -188,7 +188,7 @@ test('helper enforces 5-minute failure cooldown and retries cleanly after cooldo
   }
 });
 
-test('ensure-client returns exit 75 on wait timeout and on needs_network failure', async () => {
+test('ensure-client reports a needs_network failure as a failure, not as still preparing', async () => {
   const base = await mkdtemp(join(tmpdir(), 'puppyone-helper-timeout-'));
   const stateDir = join(base, 'state');
   const sockPath = join(base, 'helper.sock');
@@ -215,8 +215,8 @@ test('ensure-client returns exit 75 on wait timeout and on needs_network failure
       waitSeconds: 5,
       stderr: (l) => lines.push(l),
     });
-    assert.equal(rc, EXIT_PREPARING);
-    assert.match(lines.at(-1), /still being prepared/);
+    assert.equal(rc, EXIT_FAILED);
+    assert.match(lines.at(-1), /could not download its packages/);
   } finally {
     await helper.close();
     await rm(base, { recursive: true, force: true });

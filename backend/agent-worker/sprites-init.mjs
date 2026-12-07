@@ -4,7 +4,6 @@ import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egressRules } from './fly-egress.mjs';
-import { createLayersHelper } from './layers/helper.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 
@@ -12,6 +11,25 @@ export const LAYERS_RUN_SCRIPT = fileURLToPath(new URL('./layers/run.mjs', impor
 
 export function shouldStartLayersHelper(env = process.env, { runScriptExists = existsSync(LAYERS_RUN_SCRIPT) } = {}) {
   return (env.PUPPYONE_SPRITES_API_VERSION || '').trim().toLowerCase() === 'v1' && Boolean(runScriptExists);
+}
+
+/** The helper is optional: a failure here must never keep the file service from
+ * reporting ready, so it is loaded lazily and every error is only logged. */
+export async function startLayersHelper({ load = () => import('./layers/helper.mjs') } = {}) {
+  try {
+    const { createLayersHelper } = await load();
+    const helper = createLayersHelper();
+    await helper.start();
+    const stopHelper = () => {
+      void helper.close().catch(() => {});
+    };
+    process.once('SIGTERM', stopHelper);
+    process.once('SIGINT', stopHelper);
+    return helper;
+  } catch (error) {
+    console.error('PuppyOne layers helper failed to start:', error?.message || error);
+    return null;
+  }
 }
 
 export const SPRITES_WORKSPACE_SRC = '/var/lib/puppyone/workspace';
@@ -140,15 +158,7 @@ export async function bootSpritesInit(env = process.env) {
   execFileSync('chown', ['1000:1000', '/home/node', '/home/node/.pi']);
 
   await superviseFiles();
-  if (shouldStartLayersHelper(env)) {
-    const helper = createLayersHelper();
-    await helper.start();
-    const stopHelper = () => {
-      void helper.close().catch(() => {});
-    };
-    process.once('SIGTERM', stopHelper);
-    process.once('SIGINT', stopHelper);
-  }
+  if (shouldStartLayersHelper(env)) await startLayersHelper();
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });

@@ -7,7 +7,7 @@
  *   0  = ready
  *   75 = still preparing (retry shortly; safely below Claude Code's 120s Bash timeout)
  *   77 = not enabled for this project
- *   1  = setup failed
+ *   1  = setup failed, including packages that could not be downloaded
  */
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -104,9 +104,11 @@ export function ensureCapability(
         }
         if (ev.event === 'failed') {
           if (ev.reason === 'needs_network') {
+            // Not "still preparing": nothing in this computer can fix the network,
+            // so the Agent must be able to tell the user. The backend retries later.
             finish(
-              EXIT_PREPARING,
-              `Desktop is still being prepared (about ${lastEta} s left). Run the same command again shortly.`,
+              EXIT_FAILED,
+              'Desktop setup could not download its packages (network blocked or unavailable). Tell the user; it is retried automatically later.',
             );
             return;
           }

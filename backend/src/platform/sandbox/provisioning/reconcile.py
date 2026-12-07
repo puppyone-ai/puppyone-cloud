@@ -60,6 +60,17 @@ async def write_plan(host: Any, runtime: Any, plan_payload: Mapping[str, Any]) -
 async def read(host: Any, runtime: Any) -> dict[str, Any]:
     """Read layer receipts and plan metadata via ``run.mjs status``."""
     raw = await runtime.run_layers(host, ["status"], timeout=30.0)
+    return _parse_status(raw)
+
+
+async def sync(host: Any, runtime: Any, plan_payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Write ``plan.json`` and read receipts in one remote exec (``plan --write --status``)."""
+    payload = json.dumps(plan_payload, separators=(",", ":"), sort_keys=True)
+    raw = await runtime.run_layers(host, ["plan", "--write", "--status"], stdin=payload, timeout=30.0)
+    return _parse_status(raw)
+
+
+def _parse_status(raw: str | None) -> dict[str, Any]:
     lines = [line.strip() for line in (raw or "").splitlines() if line.strip()]
     if not lines:
         return {"layers": {}, "plan": {}, "plan_written_at": None}
@@ -96,14 +107,18 @@ async def ensure(
     registry = layers if layers is not None else load_layers()
     ordered = order(ids, layers=registry)
 
-    if plan is not None:
+    current_status: dict[str, Any] | None = None
+    if plan is not None and (check_first or not ordered):
+        current_status = await sync(host, runtime, plan)
+    elif plan is not None:
         await write_plan(host, runtime, plan)
 
     if not ordered:
-        return await read(host, runtime)
+        return current_status if current_status is not None else await read(host, runtime)
 
     if check_first:
-        current_status = await read(host, runtime)
+        if current_status is None:
+            current_status = await read(host, runtime)
         current_layers = current_status.get("layers") or {}
         if all(
             (current_layers.get(layer_id) or {}).get("state") == "outdated"

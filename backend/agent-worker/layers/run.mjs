@@ -4,7 +4,8 @@
  *
  * Commands:
  *   status                         JSON summary of available, installed, state, and plan timestamp
- *   plan --write                   Atomically write /opt/puppyone/layers/plan.json from stdin
+ *   plan --write [--status]        Atomically write /opt/puppyone/layers/plan.json from stdin;
+ *                                  with --status also print the status afterwards
  *   ensure [--respect-plan] <id>.. Reconcile requested layers and dependencies under global lock
  *
  * Exit codes:
@@ -14,7 +15,8 @@
  *   3 = usage error or non-root invocation
  */
 import { spawn } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, existsSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import {
   chmod,
   mkdir,
@@ -31,6 +33,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_STATE_DIR,
+  currentBootId,
   firstReasonLine,
   isPidAlive,
   normalizeReceipt,
@@ -40,6 +43,9 @@ import {
 export const DEFAULT_LAYERS_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LOG_DIR = '/var/log/puppyone/layers';
 export const DEFAULT_LOCK_FILE = '/run/puppyone-layers/install.lock';
+// Root-only Sprites management socket that sprites-init.mjs binds from /.sprite/api.sock.
+export const DEFAULT_MANAGEMENT_SOCKET = '/run/puppyone-sprites/api.sock';
+export const KEEP_AWAKE_TASK = 'puppyone-layers-install';
 
 export const EXIT_OK = 0;
 export const EXIT_FAILED = 1;
@@ -47,7 +53,7 @@ export const EXIT_REFUSED = 2;
 export const EXIT_USAGE_OR_AUTH = 3;
 
 const NETWORK_ERROR_RE =
-  /(?:could not resolve host|temporary failure resolving|network is unreachable|failed to fetch|could not connect|connection timed out|name or service not known|unable to locate package|connection refused)/i;
+  /(?:could not resolve host|temporary failure resolving|network is unreachable|failed to fetch|could not connect|connection timed out|name or service not known|connection refused)/i;
 
 export async function loadAvailableLayers(layersDir = DEFAULT_LAYERS_DIR) {
   const entries = (await readdir(layersDir, { withFileTypes: true }))
@@ -136,7 +142,7 @@ export async function acquireInstallLock(
       } finally {
         await fh.close();
       }
-      return async () => {
+      const release = async () => {
         try {
           const current = await readJsonFile(lockFile);
           if (!current || current.token === token) {
@@ -146,12 +152,20 @@ export async function acquireInstallLock(
           // ignore
         }
       };
+      // install.sh runs in its own process group and outlives a killed runner;
+      // the lock stays held until that child is gone too.
+      release.recordChild = async (childPid) => {
+        const current = await readJsonFile(lockFile);
+        if (current?.token !== token) return;
+        await atomicWriteJson(lockFile, { ...current, child_pid: childPid }, 0o644);
+      };
+      return release;
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
       let stale = false;
       const existing = await readJsonFile(lockFile);
       if (existing && Number.isInteger(existing.pid)) {
-        if (!isPidAlive(existing.pid)) stale = true;
+        if (!isPidAlive(existing.pid) && !isPidAlive(existing.child_pid)) stale = true;
       } else {
         try {
           const info = await stat(lockFile);
@@ -172,7 +186,7 @@ export async function acquireInstallLock(
   }
 }
 
-function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.env } = {}) {
+function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.env, onSpawn = null } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     let timedOut = false;
@@ -190,6 +204,13 @@ function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.e
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    // Settle only after onSpawn has written its records, so a fast script cannot
+    // have its final receipt overwritten by the late "installing" one.
+    const spawned = onSpawn && Number.isInteger(child.pid)
+      ? Promise.resolve()
+        .then(() => onSpawn(child.pid))
+        .catch(() => {})
+      : Promise.resolve();
 
     const append = (chunk) => {
       const text = chunk.toString('utf8');
@@ -223,17 +244,67 @@ function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.e
       if (logStream) {
         logStream.end();
       }
-      resolve({
+      void spawned.then(() => resolve({
         code: err ? 1 : timedOut ? 124 : code ?? 1,
         signal,
         timedOut,
         output: err ? `${captured}\n${err.message}` : captured,
-      });
+      }));
     };
 
     child.once('error', (err) => finish(1, null, err));
     child.once('close', (code, signal) => finish(code, signal, null));
   });
+}
+
+function spritesTaskRequest(socketPath, method, body = null, { timeoutMs = 10_000 } = {}) {
+  return new Promise((resolve) => {
+    const payload = body ? JSON.stringify(body) : null;
+    const req = httpRequest(
+      {
+        socketPath,
+        method,
+        path: `/v1/tasks/${KEEP_AWAKE_TASK}`,
+        headers: {
+          Host: 'sprite',
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        res.resume();
+        res.once('end', () => resolve(res.statusCode));
+      },
+    );
+    req.once('timeout', () => req.destroy(new Error('timeout')));
+    req.once('error', () => resolve(null));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/**
+ * Hold the Sprite awake while an install runs (same Tasks API as
+ * sprites-control.py). A Sprite pauses when no exec, console or connection is
+ * active, and apt interrupted by a pause leaves dpkg half-configured. Best
+ * effort: outside Sprites there is no management socket and nothing to hold.
+ */
+export async function startKeepAwake({
+  socketPath = DEFAULT_MANAGEMENT_SOCKET,
+  refreshMs = 120_000,
+  request = spritesTaskRequest,
+} = {}) {
+  if (!existsSync(socketPath)) return async () => {};
+  const hold = () => request(socketPath, 'PUT', { expire: '5m' });
+  await hold();
+  const timer = setInterval(() => {
+    void hold();
+  }, refreshMs);
+  timer.unref?.();
+  return async () => {
+    clearInterval(timer);
+    await request(socketPath, 'DELETE');
+  };
 }
 
 export async function readStatus({
@@ -307,6 +378,8 @@ export async function ensureLayers(
     emit = (ev) => process.stdout.write(JSON.stringify(ev) + '\n'),
     env = process.env,
     lockTimeoutMs = 600_000,
+    managementSocket = env.PUPPYONE_SPRITES_MANAGEMENT_SOCKET || DEFAULT_MANAGEMENT_SOCKET,
+    keepAwake = startKeepAwake,
   } = {},
 ) {
   if (!Array.isArray(requestedIds) || requestedIds.length === 0) {
@@ -366,21 +439,20 @@ export async function ensureLayers(
       }
 
       const startedAt = new Date().toISOString();
-      await atomicWriteJson(
-        receiptPath,
-        {
-          id,
-          version: layer.version,
-          state: 'installing',
-          started_at: startedAt,
-          finished_at: null,
-          pid: process.pid,
-          error: null,
-          reason: null,
-          log: logPath,
-        },
-        0o644,
-      );
+      const installingReceipt = {
+        id,
+        version: layer.version,
+        state: 'installing',
+        started_at: startedAt,
+        finished_at: null,
+        pid: process.pid,
+        child_pid: null,
+        boot_id: currentBootId(),
+        error: null,
+        reason: null,
+        log: logPath,
+      };
+      await atomicWriteJson(receiptPath, installingReceipt, 0o644);
       emit({
         layer: id,
         event: 'start',
@@ -388,19 +460,36 @@ export async function ensureLayers(
       });
 
       const timeoutMs = (Number(layer.timeout_seconds) || 300) * 1000;
-      const installRes = await runShellScript(layer.installScript, { timeoutMs, logPath, env });
+      const stopKeepAwake = await keepAwake({ socketPath: managementSocket }).catch(() => async () => {});
+      let installRes;
+      let ok;
+      let failureOutput;
+      let failureReason;
+      try {
+        installRes = await runShellScript(layer.installScript, {
+          timeoutMs,
+          logPath,
+          env,
+          onSpawn: async (childPid) => {
+            await release.recordChild?.(childPid);
+            await atomicWriteJson(receiptPath, { ...installingReceipt, child_pid: childPid }, 0o644);
+          },
+        });
 
-      let ok = installRes.code === 0;
-      let failureOutput = installRes.output;
-      let failureReason = installRes.timedOut ? 'timeout' : null;
+        ok = installRes.code === 0;
+        failureOutput = installRes.output;
+        failureReason = installRes.timedOut ? 'timeout' : null;
 
-      if (ok) {
-        const postCheck = await runShellScript(layer.checkScript, { timeoutMs: 30_000, logPath, env });
-        if (postCheck.code !== 0) {
-          ok = false;
-          failureOutput = postCheck.output || 'check.sh verification failed';
-          failureReason = 'check_failed';
+        if (ok) {
+          const postCheck = await runShellScript(layer.checkScript, { timeoutMs: 30_000, logPath, env });
+          if (postCheck.code !== 0) {
+            ok = false;
+            failureOutput = postCheck.output || 'check.sh verification failed';
+            failureReason = 'check_failed';
+          }
         }
+      } finally {
+        await stopKeepAwake().catch(() => {});
       }
 
       const finishedAt = new Date().toISOString();
@@ -494,7 +583,9 @@ export async function runCli(argv, { requireRoot = true, layersDir, stateDir, lo
     return EXIT_OK;
   }
 
-  if (cmd === 'plan' && rest.length === 1 && rest[0] === '--write') {
+  // `plan --write --status` writes the plan and prints the status in one call, so
+  // the backend needs a single remote exec per Agent run.
+  if (cmd === 'plan' && rest[0] === '--write' && (rest.length === 1 || (rest.length === 2 && rest[1] === '--status'))) {
     const raw = await readStdinText();
     let payload;
     try {
@@ -505,6 +596,9 @@ export async function runCli(argv, { requireRoot = true, layersDir, stateDir, lo
     }
     try {
       await writePlan(payload, opts);
+      if (rest[1] === '--status') {
+        process.stdout.write(JSON.stringify(await readStatus(opts)) + '\n');
+      }
       return EXIT_OK;
     } catch (err) {
       console.error(err.message);
@@ -537,7 +631,7 @@ export async function runCli(argv, { requireRoot = true, layersDir, stateDir, lo
     }
   }
 
-  console.error('Usage: run.mjs <status | plan --write | ensure [--respect-plan] <id>...>');
+  console.error('Usage: run.mjs <status | plan --write [--status] | ensure [--respect-plan] <id>...>');
   return EXIT_USAGE_OR_AUTH;
 }
 

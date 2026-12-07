@@ -10,11 +10,14 @@ import {
   EXIT_OK,
   EXIT_REFUSED,
   EXIT_USAGE_OR_AUTH,
+  acquireInstallLock,
   ensureLayers,
   readStatus,
   resolveOrder,
+  startKeepAwake,
   writePlan,
 } from './run.mjs';
+import { normalizeReceipt } from './state.mjs';
 
 async function makeFixtureLayer(root, id, { version = 1, needs = [], installBody, checkBody, timeoutSeconds = 10 }) {
   const dir = join(root, id);
@@ -217,6 +220,99 @@ test('ensureLayers honors --respect-plan refusal, outdated skip, timeout, and se
   } finally {
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test('ensureLayers holds the Sprite awake only while installing and records the install child', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'puppyone-layers-awake-'));
+  const layersDir = join(base, 'layers');
+  const stateDir = join(base, 'state');
+  const logDir = join(base, 'logs');
+  const lockFile = join(base, 'run/install.lock');
+  const seenDuringInstall = join(base, 'seen.json');
+  try {
+    // install.sh copies the lock and receipt it can see, proving the child pid is recorded before it finishes.
+    await makeFixtureLayer(layersDir, 'quick', {
+      installBody: `sleep 0.3; cat "${lockFile}" > "${seenDuringInstall}.lock"; cat "${stateDir}/quick.json" > "${seenDuringInstall}"`,
+      checkBody: `test -f "${seenDuringInstall}"`,
+    });
+    const calls = [];
+    const keepAwake = async () => {
+      calls.push('hold');
+      return async () => {
+        calls.push('release');
+      };
+    };
+    const rc = await ensureLayers(['quick'], { layersDir, stateDir, logDir, lockFile, emit: () => {}, keepAwake });
+    assert.equal(rc, EXIT_OK);
+    assert.deepEqual(calls, ['hold', 'release']);
+
+    const lockSeen = JSON.parse(await readFile(`${seenDuringInstall}.lock`, 'utf8'));
+    const receiptSeen = JSON.parse(await readFile(seenDuringInstall, 'utf8'));
+    assert.ok(Number.isInteger(lockSeen.child_pid));
+    assert.equal(receiptSeen.state, 'installing');
+    assert.equal(receiptSeen.child_pid, lockSeen.child_pid);
+
+    // The final receipt is never overwritten by the late "installing" write.
+    const finalReceipt = JSON.parse(await readFile(join(stateDir, 'quick.json'), 'utf8'));
+    assert.equal(finalReceipt.state, 'ready');
+
+    // A verified layer is skipped without holding the Sprite.
+    calls.length = 0;
+    assert.equal(await ensureLayers(['quick'], { layersDir, stateDir, logDir, lockFile, emit: () => {}, keepAwake }), EXIT_OK);
+    assert.deepEqual(calls, []);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('startKeepAwake renews a Tasks API hold and deletes it; no socket means no hold', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'puppyone-layers-hold-'));
+  try {
+    const requests = [];
+    const request = async (socketPath, method, body) => {
+      requests.push([method, body?.expire ?? null]);
+      return 200;
+    };
+    const absent = await startKeepAwake({ socketPath: join(base, 'missing.sock'), request });
+    await absent();
+    assert.deepEqual(requests, []);
+
+    const socketPath = join(base, 'api.sock');
+    await writeFile(socketPath, '');
+    const stop = await startKeepAwake({ socketPath, request, refreshMs: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    await stop();
+    assert.deepEqual(requests[0], ['PUT', '5m']);
+    assert.ok(requests.filter(([method]) => method === 'PUT').length >= 2);
+    assert.deepEqual(requests.at(-1), ['DELETE', null]);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('install lock stays held while install.sh outlives its runner', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'puppyone-layers-lock-'));
+  const lockFile = join(base, 'install.lock');
+  try {
+    // A dead runner pid with a live child (this test process) is not stale.
+    await writeFile(lockFile, JSON.stringify({ pid: 999999, child_pid: process.pid, token: 'other' }));
+    await assert.rejects(acquireInstallLock(lockFile, { timeoutMs: 300, pollMs: 50 }), /Timed out/);
+    // Once both are gone the lock is taken over.
+    await writeFile(lockFile, JSON.stringify({ pid: 999999, child_pid: 999998, token: 'other' }));
+    const release = await acquireInstallLock(lockFile, { timeoutMs: 300, pollMs: 50 });
+    await release();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('an installing receipt from an earlier boot is treated as interrupted', () => {
+  const receipt = { state: 'installing', pid: process.pid, child_pid: null, boot_id: 'boot-a', started_at: '2026-12-08T00:00:00Z' };
+  assert.equal(normalizeReceipt(receipt, { bootId: 'boot-a' }).state, 'installing');
+  assert.equal(normalizeReceipt(receipt, { bootId: 'boot-b' }).state, 'failed');
+  // The runner died but install.sh is still running: still installing.
+  const orphan = { ...receipt, pid: 999999, child_pid: process.pid };
+  assert.equal(normalizeReceipt(orphan, { bootId: 'boot-a' }).state, 'installing');
 });
 
 test('run.mjs CLI exits 3 when invoked as non-root', { skip: typeof process.getuid === 'function' && process.getuid() === 0 }, () => {

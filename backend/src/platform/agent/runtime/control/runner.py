@@ -696,8 +696,7 @@ class RunSupervisor:
             receipts: dict = {}
             if runtime is not None and callable(getattr(runtime, "run_layers", None)):
                 try:
-                    await provisioning.write_plan(self.worker, runtime, plan_payload)
-                    receipts = await provisioning.read(self.worker, runtime)
+                    receipts = await provisioning.sync(self.worker, runtime, plan_payload)
                 except Exception:
                     logger.debug(
                         "runner_layered_provisioning_probe_failed",

@@ -53,7 +53,14 @@ class FakeLayeredRuntime:
         self.calls.append((argv[0], list(argv)))
         if argv[0] == "plan":
             self.written_plan = json.loads(stdin)
-            return ""
+            if "--status" not in argv:
+                return ""
+            # Dispatch through self so subclasses that fake "status" see the combined
+            # call, but keep it recorded as the single remote exec it really is.
+            result = await self.run_layers(host, ["status"], timeout=timeout)
+            if self.calls and self.calls[-1][1] == ["status"]:
+                self.calls.pop()
+            return result
         if argv[0] == "ensure":
             if self.fail_ensure:
                 raise WorkerDisconnected("layer install failed")
@@ -305,6 +312,8 @@ async def test_runner_moment4_passes_computer_use_and_schedules_background_on_la
         assert rt.written_plan["layers"]["desktop"]["allowed"] is True
         assert len(scheduled_calls) == 1
         assert scheduled_calls[0]["ids"] == ("desktop",)
+        # Writing the plan and reading receipts is one remote exec per Agent run.
+        assert [argv for _, argv in rt.calls] == [["plan", "--write", "--status"]]
 
         # 2. Free org -> not_enabled + desktop_enabled=False + NO background scheduled
         entitled_flag = False
