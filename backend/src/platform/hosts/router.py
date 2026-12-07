@@ -44,6 +44,11 @@ def require_host_devices_enabled():
         raise HTTPException(404, "Not found")
 
 
+def session_of(user) -> str | None:
+    """The sign-in session behind a person's token (None for tokens that carry none)."""
+    return getattr(user, "session_id", None)
+
+
 def get_person(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
     """Hosts serve a person's own sign-in only: never an anonymous session, and never a
     runtime credential (Agent, Sandbox, MCP, CLI) or PuppyOne's own cloud Agents."""
@@ -139,6 +144,16 @@ def get_host_service() -> HostService:
     return HostService()
 
 
+def get_signed_in_person(user: CurrentUser = Depends(get_person),
+                         service: HostService = Depends(get_host_service)) -> CurrentUser:
+    """A person whose sign-in session has not been retired by removing a computer it acted as.
+
+    Managing computers and folders is refused to such a session (``session_revoked``) until
+    that computer signs in again, so a removed computer cannot remove or rename the others."""
+    service.admit_session(user.user_id, session_of(user))
+    return user
+
+
 def get_connection_auth() -> HostConnectionAuth:
     return HostConnectionAuth()
 
@@ -222,6 +237,7 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         request.headers.get(CALLER_SIGNATURE_HEADER),
         scope="ssh-certificate",
         target=str(device_id),
+        session_id=session_of(user),
     )
     try:
         record = connection.repository.command("host_device_key", p_owner=user.user_id, p_device=str(device_id))
@@ -251,7 +267,7 @@ def with_connect_url(issued: dict, device_id: UUID) -> dict:
 
 
 @router.get("")
-def catalog(response: Response, user: CurrentUser = Depends(get_person),
+def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person),
             service: HostService = Depends(get_host_service)):
     response.headers["Cache-Control"] = "no-store"
     # Where clients attach terminals: the device gateway when one is deployed.
@@ -262,13 +278,14 @@ def catalog(response: Response, user: CurrentUser = Depends(get_person),
 @router.post("/devices", status_code=201)
 def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_person),
                     service: HostService = Depends(get_host_service)):
-    identity = service.register_device(user.user_id, body.public_key, body.name, body.platform)
+    identity = service.register_device(user.user_id, body.public_key, body.name, body.platform,
+                                       session_id=session_of(user))
     return {"device_id": identity}
 
 
 @router.post("/devices/{device_id}/folders", status_code=201)
 def register_folder(device_id: UUID, body: FolderRegistration,
-                    user: CurrentUser = Depends(get_person),
+                    user: CurrentUser = Depends(get_signed_in_person),
                     service: HostService = Depends(get_host_service)):
     identity = service.register_folder(user.user_id, device_id, body.folder_id, body.name, body.writable)
     return {"folder_id": identity}
@@ -276,14 +293,14 @@ def register_folder(device_id: UUID, body: FolderRegistration,
 
 @router.patch("/devices/{device_id}/folders/{folder_id}")
 def update_folder(device_id: UUID, folder_id: UUID, body: HostFolderUpdate,
-                  user: CurrentUser = Depends(get_person),
+                  user: CurrentUser = Depends(get_signed_in_person),
                   service: HostService = Depends(get_host_service)):
     return service.update_folder(user.user_id, device_id, folder_id, body.name, body.writable,
                                  body.expected_revision, terminal=body.terminal, git=body.git, agent=body.agent)
 
 
 @router.delete("/devices/{device_id}")
-async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_person),
+async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_signed_in_person),
                         service: HostService = Depends(get_host_service), route=Depends(get_file_route),
                         broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster)):
     revoked = bool(await run_blocking(service.revoke_device, user.user_id, device_id))
@@ -298,7 +315,7 @@ async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_person)
 
 
 @router.delete("/devices/{device_id}/folders/{folder_id}")
-def remove_folder(device_id: UUID, folder_id: UUID, user: CurrentUser = Depends(get_person),
+def remove_folder(device_id: UUID, folder_id: UUID, user: CurrentUser = Depends(get_signed_in_person),
                   service: HostService = Depends(get_host_service)):
     # Admission rechecks the folder on every request and every watch keepalive.
     return {"removed": bool(service.remove_folder(user.user_id, device_id, folder_id))}
@@ -323,6 +340,7 @@ async def report_session_status(
         scope="session-status",
         target=str(device_id),
         expected_device=device_id,
+        session_id=session_of(user),
     )
     result = await run_blocking(
         service.report_session_status,
@@ -367,6 +385,7 @@ async def report_session_snapshot(
         scope="session-snapshot",
         target=str(device_id),
         expected_device=device_id,
+        session_id=session_of(user),
     )
     entries = [
         {
@@ -413,6 +432,7 @@ async def renew_window_heartbeat(
         scope="window-heartbeat",
         target=str(device_id),
         expected_device=device_id,
+        session_id=session_of(user),
     )
     lease_seconds = body.lease_seconds if body is not None else 30
     result = await run_blocking(service.renew_window_lease, user.user_id, device_id, lease_seconds)
@@ -444,6 +464,7 @@ async def close_window_heartbeat(
         scope="window-offline",
         target=str(device_id),
         expected_device=device_id,
+        session_id=session_of(user),
     )
     result = await run_blocking(service.close_window_lease, user.user_id, device_id)
     if isinstance(result, dict):
@@ -471,6 +492,7 @@ def list_session_statuses(
         request.headers.get(CALLER_SIGNATURE_HEADER),
         scope="statuses",
         target="*",
+        session_id=session_of(user),
     )
     response.headers["Cache-Control"] = "no-store"
     return {"devices": service.list_session_statuses(user.user_id)}
@@ -492,6 +514,7 @@ async def stream_host_events(
         request.headers.get(CALLER_SIGNATURE_HEADER),
         scope="statuses-stream",
         target="*",
+        session_id=session_of(user),
     )
 
     async def sse():

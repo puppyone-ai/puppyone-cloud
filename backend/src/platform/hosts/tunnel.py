@@ -246,10 +246,11 @@ async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate
             websocket.headers.get(CALLER_SIGNATURE_HEADER),
             scope="tunnel",
             target=str(folder),
+            session_id=getattr(user, "session_id", None),
         )
     except HTTPException as exc:
         detail_code = exc.detail.get("code") if isinstance(exc.detail, dict) else ""
-        await websocket.close(code=4004 if detail_code == "device_revoked" else 1008)
+        await websocket.close(code=4004 if detail_code in {"device_revoked", "session_revoked"} else 1008)
         return
     await websocket.accept(subprotocol=subprotocol)
     close_code = None

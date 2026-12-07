@@ -4,7 +4,9 @@ import base64
 import binascii
 import hashlib
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidSignature
@@ -34,6 +36,48 @@ def device_request_message(owner: str, device: UUID, timestamp: int) -> bytes:
 def caller_request_message(owner: str, caller_device: UUID, scope: str, target: str, timestamp: int) -> bytes:
     """What a calling device signs to prove it is an active, non-revoked device of owner."""
     return f"puppyone-host-caller-v1\n{owner}\n{caller_device}\n{scope}\n{target}\n{timestamp}".encode()
+
+
+# (device, session) pairs this process has already recorded. Recording is
+# idempotent in the database; this only spares a write on every request.
+_BOUND: OrderedDict[tuple[UUID, str], None] = OrderedDict()
+_BOUND_LIMIT = 4096
+_BOUND_LOCK = threading.Lock()
+
+
+def _recently_bound(device: UUID, session: str) -> bool:
+    with _BOUND_LOCK:
+        if (device, session) in _BOUND:
+            _BOUND.move_to_end((device, session))
+            return True
+        return False
+
+
+def _remember_bound(device: UUID, session: str):
+    with _BOUND_LOCK:
+        _BOUND[(device, session)] = None
+        while len(_BOUND) > _BOUND_LIMIT:
+            _BOUND.popitem(last=False)
+
+
+def sign_in_session(session_id: str | None) -> str | None:
+    """The caller's sign-in session id as a UUID string, or None when the token carries none."""
+    if not session_id:
+        return None
+    try:
+        return str(UUID(str(session_id)))
+    except (ValueError, TypeError):
+        return None
+
+
+def caller_refusal(exc: Exception) -> HTTPException:
+    """Maps a host_caller_* refusal: a removed computer, or a sign-in session retired with one."""
+    code = getattr(exc, "code", "")
+    if code == "PT403":
+        return HTTPException(403, {"code": "session_revoked"})
+    if code == "42501":
+        return HTTPException(403, {"code": "device_revoked"})
+    return HTTPException(503, {"code": "device_unavailable"})
 
 
 class HostConnectionAuth:
@@ -97,12 +141,16 @@ class HostConnectionAuth:
         scope: str,
         target: str,
         expected_device: UUID | None = None,
+        session_id: str | None = None,
         now: float | None = None,
     ) -> UUID:
         """Verifies that the requesting computer is an active, non-revoked device of ``owner``.
 
         Prevents a revoked device (B) from obtaining SSH certificates, opening
         tunnels to A, reading/streaming A's statuses, or spoofing A's reports.
+        ``session_id`` is the caller's sign-in session: once it has acted as a
+        computer that is later removed, it is refused here (``session_revoked``)
+        even under another device identity, until that computer signs in again.
         """
         if not device_header or not timestamp_header or not signature_header:
             raise HTTPException(401, {"code": "device_proof_required"})
@@ -122,17 +170,24 @@ class HostConnectionAuth:
                 raise ValueError("Bad signature size")
         except (ValueError, binascii.Error) as exc:
             raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        session = sign_in_session(session_id)
         try:
-            record = self.repository.command("host_device_key", p_owner=owner, p_device=str(caller_device))
+            record = self.repository.command("host_caller_key", p_owner=owner, p_device=str(caller_device),
+                                             p_session=session)
         except Exception as exc:
-            if getattr(exc, "code", "") == "42501":
-                raise HTTPException(403, {"code": "device_revoked"}) from exc
-            raise HTTPException(503, {"code": "device_unavailable"}) from exc
+            raise caller_refusal(exc) from exc
         try:
             key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(record["public_key"]))
             key.verify(raw_signature, caller_request_message(owner, caller_device, scope, target, timestamp))
         except (ValueError, KeyError, TypeError, InvalidSignature) as exc:
             raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        if session is not None and not _recently_bound(caller_device, session):
+            try:
+                self.repository.command("host_caller_bind", p_owner=owner, p_device=str(caller_device),
+                                        p_session=session)
+            except Exception as exc:
+                raise caller_refusal(exc) from exc
+            _remember_bound(caller_device, session)
         return caller_device
 
     def accept(self, owner: str, device: UUID, challenge: UUID, epoch: UUID,

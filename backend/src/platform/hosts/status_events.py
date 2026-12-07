@@ -19,7 +19,7 @@ import logging
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ MAX_QUEUE_SIZE = 256
 class HostStatusBroadcaster:
     """Owner-scoped SSE event fan-out with optional Redis Pub/Sub backplane."""
 
-    _instance: "HostStatusBroadcaster | None" = None
+    _instance: HostStatusBroadcaster | None = None
 
     def __init__(self, *, redis_client=None):
         self._subscribers: dict[str, set[asyncio.Queue[dict | None]]] = defaultdict(set)
@@ -42,7 +42,7 @@ class HostStatusBroadcaster:
         self._pubsub_started = False
 
     @classmethod
-    def get(cls) -> "HostStatusBroadcaster":
+    def get(cls) -> HostStatusBroadcaster:
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
@@ -102,7 +102,7 @@ class HostStatusBroadcaster:
         data: dict = {
             "device_id": str(device_id),
             "online": bool(online),
-            "occurred_at": occurred_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "occurred_at": occurred_at or datetime.now(UTC).isoformat(timespec="seconds"),
         }
         if window_online is not None:
             data["window_online"] = bool(window_online)
@@ -170,7 +170,7 @@ class HostStatusBroadcaster:
             self._redis = aioredis.from_url(url, encoding="utf-8", decode_responses=True)
             self._pubsub_task = asyncio.create_task(self._subscriber_loop())
             logger.info("host_status_pubsub_enabled")
-        except Exception as exc:  # noqa: BLE001 — fail open to local-only fan-out
+        except Exception as exc:
             logger.warning("host_status_pubsub_init_failed", extra={"error": type(exc).__name__})
             self._redis = None
 
@@ -179,7 +179,7 @@ class HostStatusBroadcaster:
             return
         try:
             await self._redis.publish(PUBSUB_CHANNEL, json.dumps(message))
-        except Exception as exc:  # noqa: BLE001 — local delivery already succeeded
+        except Exception as exc:
             logger.warning("host_status_pubsub_publish_failed", extra={"error": type(exc).__name__})
 
     async def _subscriber_loop(self) -> None:
@@ -211,7 +211,7 @@ class HostStatusBroadcaster:
                         self._deliver_local(owner, {"event": event, "data": payload})
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("host_status_pubsub_listener_retry")
                 await asyncio.sleep(2)
             finally:

@@ -337,11 +337,10 @@ def test_revoking_b_immediately_disconnects_b_outbound_tunnel_to_a_and_blocks_ne
         )
         assert status_denied.status_code == 403 and status_denied.json()["detail"] == {"code": "device_revoked"}
 
-        with pytest.raises(WebSocketDisconnect) as denied_ws:
-            with client.websocket_connect(
-                tunnel_path,
-                subprotocols=["version.bearer.owner-token"],
-                headers=caller_headers(owner, device_b, key_b, "tunnel", folder_a),
-            ) as ws2:
-                ws2.receive_json()
+        with pytest.raises(WebSocketDisconnect) as denied_ws, client.websocket_connect(
+            tunnel_path,
+            subprotocols=["version.bearer.owner-token"],
+            headers=caller_headers(owner, device_b, key_b, "tunnel", folder_a),
+        ) as ws2:
+            ws2.receive_json()
         assert denied_ws.value.code == 4004

@@ -66,7 +66,8 @@ class FakeStatusRepo:
 
     def command(self, name, **params):
         self.calls.append((name, params))
-        if name == "host_device_key":
+        # host_caller_key: the calling computer (and its sign-in session, unused here).
+        if name in ("host_device_key", "host_caller_key"):
             dev = params["p_device"]
             owner = params["p_owner"]
             if dev in self.revoked or (owner, dev) not in self.keys:
@@ -351,7 +352,7 @@ async def test_broadcaster_isolates_owners_relays_redis_and_closes_revoked_devic
 @pytest.mark.asyncio
 async def test_sse_stream_pushes_status_device_heartbeat_and_reconciles_after_reconnect(monkeypatch):
     monkeypatch.setattr(hosts_router, "SSE_HEARTBEAT_SECONDS", 0.05)
-    app, repo, broadcaster, key_a, key_b = make_app()
+    app, _repo, broadcaster, key_a, key_b = make_app()
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

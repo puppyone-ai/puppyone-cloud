@@ -30,7 +30,7 @@ class FakeRepository:
 
     def command(self, name, **params):
         self.calls.append((name, params))
-        return {"host_device_register": DEVICE, "host_folder_register": FOLDER,
+        return {"host_device_register_session": DEVICE, "host_folder_register": FOLDER,
                 "host_device_catalog": [], "host_device_revoke": True,
                 "host_folder_remove": True}[name]
 
@@ -72,8 +72,9 @@ def test_device_registration_uses_current_human_and_bytea_key():
                                                            "name": "Mac", "platform": "darwin"})
     assert response.status_code == 201
     assert response.json() == {"device_id": DEVICE}
-    assert repository.calls == [("host_device_register", {"p_owner": OWNER,
-        "p_key": "\\x" + bytes(range(32)).hex(), "p_name": "Mac", "p_platform": "darwin"})]
+    assert repository.calls == [("host_device_register_session", {"p_owner": OWNER,
+        "p_key": "\\x" + bytes(range(32)).hex(), "p_name": "Mac", "p_platform": "darwin",
+        "p_session": None})]
 
 
 def test_bad_public_key_and_unexpected_fields_fail_before_repository():
@@ -115,9 +116,9 @@ def test_repository_allows_every_host_rpc_the_module_calls():
                                      source.read_text()))
     migrations = "".join(path.read_text() for path in sorted(
         (backend.parent / "supabase/migrations").glob("*_expand_*host*.sql")))
-    # host_capability_for is an internal helper, never called by the service.
+    # host_capability_for and host_session_retired are internal helpers, never called by the service.
     defined = set(re.findall(r"CREATE (?:OR REPLACE )?FUNCTION public\.(host_[a-z_]+)\(", migrations)) \
-        - {"host_capability_for"}
+        - {"host_capability_for", "host_session_retired"}
     assert "host_file_event_record" in called
     assert called <= host_repository.HOST_COMMANDS
     assert defined == host_repository.HOST_COMMANDS

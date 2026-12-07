@@ -12,6 +12,7 @@ HOST_COMMANDS = frozenset({
     "host_exec_open", "host_exec_renew", "host_exec_close", "host_device_key",
     "host_session_status_report", "host_session_status_snapshot", "host_session_statuses_list",
     "host_window_lease_renew", "host_window_lease_close",
+    "host_caller_key", "host_caller_bind", "host_device_register_session", "host_session_admit",
 })
 
 

@@ -55,14 +55,15 @@ def repository(database):
 
 @pytest.fixture
 def api(repository, monkeypatch):
-    actor = {"id": None}
+    actor = {"id": None, "session": None}
     gateway = HostGateway(repository)
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)
     monkeypatch.setattr(hosts_router, "_gateway", gateway)
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[require_host_devices_enabled] = lambda: None
-    app.dependency_overrides[get_current_user] = lambda: CurrentUser(user_id=actor["id"], role="authenticated")
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        user_id=actor["id"], role="authenticated", session_id=actor["session"])
     app.dependency_overrides[get_host_service] = lambda: HostService(repository)
     app.dependency_overrides[get_connection_auth] = lambda: HostConnectionAuth(repository)
     app.dependency_overrides[get_gateway] = lambda: gateway

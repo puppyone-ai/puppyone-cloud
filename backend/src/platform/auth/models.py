@@ -51,6 +51,9 @@ class CurrentUser(BaseModel):
     is_anonymous: bool = False
     app_metadata: dict[str, Any] = {}
     user_metadata: dict[str, Any] = {}
+    # The sign-in session behind the token (Supabase `session_id`); one
+    # session stays the same across token refreshes until it signs out.
+    session_id: str | None = None
 
     @classmethod
     def from_claims(cls, claims: TokenClaims) -> "CurrentUser":
@@ -63,4 +66,5 @@ class CurrentUser(BaseModel):
             is_anonymous=claims.is_anonymous or False,
             app_metadata=claims.app_metadata or {},
             user_metadata=claims.user_metadata or {},
+            session_id=claims.session_id,
         )
