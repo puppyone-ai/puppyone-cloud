@@ -35,7 +35,7 @@ export function resolveSpritesLayout(env = process.env) {
     (env.PUPPYONE_WORKBENCH_KIND || '').trim() === 'personal_agent';
   const mounts = [
     { source: SPRITES_WORKSPACE_SRC, target: '/workspace', mode: 0o755 },
-    { source: SPRITES_CONTROL_SRC, target: '/run/puppyone-workbench', mode: 0o700 },
+    { source: SPRITES_CONTROL_SRC, target: '/run/puppyone-workbench', mode: 0o711 },
   ];
   if (persistHome) {
     mounts.push({ source: SPRITES_HOME_SRC, target: '/home/node', mode: 0o755, owner: '1000:1000' });

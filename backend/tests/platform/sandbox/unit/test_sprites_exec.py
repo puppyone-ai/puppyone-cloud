@@ -110,3 +110,20 @@ async def test_text_exec_closed_without_exit_kills_remote_session():
         with pytest.raises(WorkerDisconnected, match="exit"):
             await exec_client.execute("pw-" + "c" * 32, ["echo", "hi"])
     assert killed == [("pw-" + "c" * 32, "sess-99")]
+
+
+@pytest.mark.asyncio
+async def test_text_exec_socket_closed_mid_send_raises_worker_disconnected():
+    async def server(socket):
+        await socket.send(json.dumps({"type": "session_info", "session_id": "sess-100", "tty": False}))
+        await socket.close()
+
+    async with serve(server, "127.0.0.1", 0) as listener:
+        port = listener.sockets[0].getsockname()[1]
+
+        async def connector(url, **options):
+            return await connect(f"ws://127.0.0.1:{port}", **options)
+
+        exec_client = SpritesExecClient("tok", connector=connector)
+        with pytest.raises(WorkerDisconnected):
+            await exec_client.execute("pw-" + "d" * 32, ["cat"], data=b"x" * (512 * 1024))

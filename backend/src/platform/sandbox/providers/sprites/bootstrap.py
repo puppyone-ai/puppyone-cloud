@@ -138,18 +138,24 @@ def install(artifact, data):
             shutil.rmtree(marker.parent)
         os.replace(stage / "agent", marker.parent)
         os.replace(stage / "node", "/usr/local/bin/node")
-        # Install optional prebuilt native binaries and git-gate shipped in the bundle.
+        # Install optional prebuilt native binaries, git-gate, and ABI-pinned shared libs.
         optional_bins = (
-            ("bin/puppyone-stream", Path("/usr/local/bin/puppyone-stream")),
-            ("libexec/cua-driver", Path("/usr/local/libexec/cua-driver")),
-            ("bin/git", Path("/usr/local/bin/git")),
+            ("bin/puppyone-stream", Path("/usr/local/bin/puppyone-stream"), 0o755),
+            ("libexec/cua-driver", Path("/usr/local/libexec/cua-driver"), 0o755),
+            ("bin/git", Path("/usr/local/bin/git"), 0o755),
+            ("lib/libx264.so.164", Path("/usr/local/lib/libx264.so.164"), 0o644),
         )
-        for rel, dest in optional_bins:
+        installed_lib = False
+        for rel, dest, mode in optional_bins:
             src = stage / rel
             if src.is_file():
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                os.chmod(src, 0o755)
+                os.chmod(src, mode)
                 os.replace(src, dest)
+                if rel.startswith("lib/"):
+                    installed_lib = True
+        if installed_lib and shutil.which("ldconfig"):
+            subprocess.run(["ldconfig"], check=False)
         for script_rel in ("screen/install.sh", "screen/install-runtime-v1.sh"):
             script_path = marker.parent / script_rel
             if script_path.is_file():

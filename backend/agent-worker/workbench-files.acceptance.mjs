@@ -14,6 +14,7 @@ if (process.env.PUPPYONE_WORKBENCH_ACCEPTANCE !== '1' || process.platform !== 'l
   throw new Error('Run only inside the owned WorkbenchFileAcceptance image; unsupported environments must not skip green');
 const ROOT = '/workspace/repo', exec = promisify(execFile);
 async function cleanRoot() {
+  try { await exec('umount', [`${ROOT}/.git/HEAD`]); } catch {}
   try { await exec('chattr', ['-i', `${ROOT}/.git/HEAD`]); } catch {}
   await rm(ROOT, { recursive: true, force: true });
 }

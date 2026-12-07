@@ -21,7 +21,7 @@ def command(*args):
 
 def _copy_optional(container, src, dst):
     result = subprocess.run(
-        ["docker", "cp", f"{container}:{src}", str(dst)],
+        ["docker", "cp", "-L", f"{container}:{src}", str(dst)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -41,6 +41,7 @@ def build(image, output):
             (root / "agent").mkdir()
             (root / "bin").mkdir()
             (root / "libexec").mkdir()
+            (root / "lib").mkdir()
             subprocess.run(
                 ["docker", "cp", container + ":/opt/puppyone-agent/.", str(root / "agent")],
                 check=True,
@@ -55,6 +56,14 @@ def build(image, output):
                 optional_entries.append("libexec/cua-driver")
             if _copy_optional(container, "/usr/local/bin/git", root / "bin/git"):
                 optional_entries.append("bin/git")
+            # Bundle Debian 12's libx264.so.164 so puppyone-stream stays ABI-compatible
+            # on Ubuntu 26.04+ Sprites 1.0 microVMs that ship libx264-165.
+            if _copy_optional(
+                container,
+                "/usr/lib/x86_64-linux-gnu/libx264.so.164",
+                root / "lib/libx264.so.164",
+            ):
+                optional_entries.append("lib/libx264.so.164")
             for required in (
                 "agent/runtime-manifest.json",
                 "agent/sprites-init.mjs",

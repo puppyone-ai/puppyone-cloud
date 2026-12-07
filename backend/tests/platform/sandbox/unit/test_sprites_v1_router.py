@@ -191,7 +191,11 @@ async def test_sprites_v1_allocate_start_renew_pause_and_cleanup_omit_beta_heade
         if request.method == "PUT" and request.url.path.endswith("/services/puppyone-files"):
             body = json.loads(request.content)
             assert body["cmd"] == "sudo"
-            assert body["args"][:2] == ["-n", "--"]
+            assert body["args"][:3] == ["-n", "--", "/usr/bin/env"]
+            assert "PUPPYONE_PERSIST_HOME=1" in body["args"]
+            assert "PUPPYONE_SPRITES_API_VERSION=v1" in body["args"]
+            assert "PUPPYONE_TASK_INTERNET=open" in body["args"]
+            assert body["args"][-2:] == ["/usr/local/bin/node", "/opt/puppyone-agent/sprites-init.mjs"]
             assert body["env"]["PUPPYONE_PERSIST_HOME"] == "1"
             assert body["env"]["PUPPYONE_SPRITES_API_VERSION"] == "v1"
             assert request.url.params.get("duration") == "1s"
