@@ -25,6 +25,11 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from src.infra.execution.runner import run_blocking
 
+from .connection_auth import (
+    CALLER_DEVICE_HEADER,
+    CALLER_SIGNATURE_HEADER,
+    CALLER_TIMESTAMP_HEADER,
+)
 from .socket_auth import is_person, token_from
 
 logger = logging.getLogger(__name__)
@@ -43,11 +48,13 @@ class Tunnel:
     id: str
     folder: UUID
     opened: asyncio.Future
+    client_device: UUID | None = None
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     queued: int = 0
     closed: bool = False
     # The host ended it (closed or refused): nothing to tell the host back.
     ended_by_device: bool = False
+    revoked: bool = False
 
     def deliver(self, data: bytes | None):
         """From the device; None ends the tunnel."""
@@ -109,23 +116,48 @@ def end_tunnels(connection):
     connection.tunnels.clear()
 
 
+def end_client_tunnels(connection, client_device: UUID) -> int:
+    """The calling computer was revoked: end every outbound tunnel it holds on this host."""
+    ended = 0
+    for tunnel in list(connection.tunnels.values()):
+        if tunnel.client_device == client_device:
+            tunnel.revoked = True
+            if not tunnel.opened.done():
+                tunnel.opened.set_result("not_allowed")
+            tunnel.deliver(None)
+            ended += 1
+    return ended
+
+
 class TunnelRelay:
     def __init__(self, gateway):
         self.gateway = gateway
 
-    async def run(self, owner: str, folder: UUID, websocket: WebSocket):
+    async def run(
+        self,
+        owner: str,
+        folder: UUID,
+        websocket: WebSocket,
+        *,
+        client_device: UUID | None = None,
+    ) -> int | None:
         try:
             admitted = await self.gateway._admit(owner, folder, "read")
             connection = self.gateway._connection(admitted)
         except HTTPException as refused:
             code = refused.detail.get("code") if isinstance(refused.detail, dict) else "tunnel_unavailable"
             await websocket.send_json({"type": "error", "code": code})
-            return
+            return None
         device = connection.device
         if len(connection.tunnels) >= MAX_TUNNELS_PER_DEVICE:
             await websocket.send_json({"type": "error", "code": "tunnel_limit"})
-            return
-        tunnel = Tunnel(str(uuid4()), folder, asyncio.get_running_loop().create_future())
+            return None
+        tunnel = Tunnel(
+            str(uuid4()),
+            folder,
+            asyncio.get_running_loop().create_future(),
+            client_device=client_device,
+        )
         connection.tunnels[tunnel.id] = tunnel
         outcome = "failed"
         try:
@@ -138,9 +170,11 @@ class TunnelRelay:
             await websocket.send_json({"type": "ready"})
             logger.info("host_tunnel_opened", extra={"device": str(device)})
             outcome = await self._pump(connection, tunnel, websocket)
+            return 4004 if tunnel.revoked else None
         except (TimeoutError, asyncio.TimeoutError):
             with suppress(Exception):
                 await websocket.send_json({"type": "error", "code": "tunnel_unavailable"})
+            return None
         finally:
             connection.tunnels.pop(tunnel.id, None)
 
@@ -194,7 +228,7 @@ class TunnelRelay:
 
 
 async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate):
-    """One client tunnel: authenticate, admit, relay bytes until either side ends."""
+    """One client tunnel: authenticate person + active calling device, admit, relay bytes."""
     token, subprotocol = token_from(websocket)
     try:
         user = await run_blocking(authenticate, token) if token else None
@@ -203,11 +237,35 @@ async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate
     if not is_person(user):
         await websocket.close(code=1008)
         return
-    await websocket.accept(subprotocol=subprotocol)
     try:
-        await gateway.tunnels.run(str(user.user_id), folder, websocket)
+        caller_device = await run_blocking(
+            gateway.authentication.verify_caller,
+            str(user.user_id),
+            websocket.headers.get(CALLER_DEVICE_HEADER),
+            websocket.headers.get(CALLER_TIMESTAMP_HEADER),
+            websocket.headers.get(CALLER_SIGNATURE_HEADER),
+            scope="tunnel",
+            target=str(folder),
+            session_id=getattr(user, "session_id", None),
+        )
+    except HTTPException as exc:
+        detail_code = exc.detail.get("code") if isinstance(exc.detail, dict) else ""
+        await websocket.close(code=4004 if detail_code in {"device_revoked", "session_revoked"} else 1008)
+        return
+    await websocket.accept(subprotocol=subprotocol)
+    close_code = None
+    try:
+        close_code = await gateway.tunnels.run(
+            str(user.user_id),
+            folder,
+            websocket,
+            client_device=caller_device,
+        )
     except (WebSocketDisconnect, ValueError):
         pass
     finally:
         with suppress(Exception):
-            await websocket.close()
+            if close_code is not None:
+                await websocket.close(code=close_code)
+            else:
+                await websocket.close()

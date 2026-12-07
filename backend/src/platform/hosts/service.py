@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from .connection_auth import sign_in_session
 from .repository import HostRepository
 
 
@@ -25,19 +26,31 @@ class HostService:
                 raise HTTPException(409, "Host identity already registered") from exc
             if code == "22023":
                 raise HTTPException(400, "Invalid host operation") from exc
+            if code == "PT403":
+                raise HTTPException(403, {"code": "session_revoked"}) from exc
             if code == "PT409":
                 raise HTTPException(409, {"code": "folder_changed"}) from exc
             raise HTTPException(503, "Host inventory unavailable") from exc
 
-    def register_device(self, owner: str, key: str, name: str, platform: str):
+    def register_device(self, owner: str, key: str, name: str, platform: str,
+                        session_id: str | None = None):
+        """Registers this computer. A sign-in session retired by removing a computer it acted
+        as cannot register another one (``session_revoked``): it has to sign in again."""
         try:
             public_key = base64.b64decode(key, validate=True)
         except (ValueError, binascii.Error) as exc:
             raise HTTPException(400, "Invalid device public key") from exc
         if len(public_key) != 32:
             raise HTTPException(400, "Invalid device public key")
-        return self._command(self.repository, "host_device_register", p_owner=owner,
-                             p_key="\\x" + public_key.hex(), p_name=name, p_platform=platform)
+        return self._command(self.repository, "host_device_register_session", p_owner=owner,
+                             p_key="\\x" + public_key.hex(), p_name=name, p_platform=platform,
+                             p_session=sign_in_session(session_id))
+
+    def admit_session(self, owner: str, session_id: str | None):
+        """Refuses (403 ``session_revoked``) a sign-in session retired with a removed computer."""
+        session = sign_in_session(session_id)
+        if session is not None:
+            self._command(self.repository, "host_session_admit", p_owner=owner, p_session=session)
 
     def catalog(self, owner: str):
         return self._command(self.repository, "host_device_catalog", p_owner=owner)
@@ -64,3 +77,63 @@ class HostService:
     def remove_folder(self, owner: str, device: UUID, folder: UUID):
         return self._command(self.repository, "host_folder_remove", p_owner=owner,
                              p_device=str(device), p_folder=str(folder))
+
+    def report_session_status(
+        self,
+        owner: str,
+        device: UUID,
+        folder: UUID,
+        session_id: str,
+        state: str,
+        generation: int,
+        revision: int,
+        occurred_at: str,
+    ):
+        return self._command(
+            self.repository,
+            "host_session_status_report",
+            p_owner=owner,
+            p_device=str(device),
+            p_folder=str(folder),
+            p_session_id=session_id,
+            p_state=state,
+            p_generation=generation,
+            p_revision=revision,
+            p_occurred_at=occurred_at,
+        )
+
+    def report_session_snapshot(
+        self,
+        owner: str,
+        device: UUID,
+        entries: list[dict],
+        complete: bool,
+    ):
+        return self._command(
+            self.repository,
+            "host_session_status_snapshot",
+            p_owner=owner,
+            p_device=str(device),
+            p_entries=entries,
+            p_complete=complete,
+        )
+
+    def renew_window_lease(self, owner: str, device: UUID, lease_seconds: int = 30):
+        return self._command(
+            self.repository,
+            "host_window_lease_renew",
+            p_owner=owner,
+            p_device=str(device),
+            p_lease_seconds=lease_seconds,
+        )
+
+    def close_window_lease(self, owner: str, device: UUID):
+        return self._command(
+            self.repository,
+            "host_window_lease_close",
+            p_owner=owner,
+            p_device=str(device),
+        )
+
+    def list_session_statuses(self, owner: str):
+        return self._command(self.repository, "host_session_statuses_list", p_owner=owner)

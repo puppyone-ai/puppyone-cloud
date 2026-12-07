@@ -209,6 +209,19 @@ def test_the_list_says_how_people_call_it_in_each_app(secrets):
         "telegram": "@PuppyOneBot",
         "wecom": "@PuppyOne",
     }
+    assert listed["required_scopes"] == {}  # none of these fakes needs any
+
+
+def test_the_list_says_which_slack_scopes_are_required(secrets):
+    from src.platform.chat_apps.platforms.slack.platform import REQUIRED_SCOPES
+
+    svc, repository = service({"slack": SimpleNamespace(required_scopes=REQUIRED_SCOPES)})
+    repository.human.side_effect = lambda action, user, **payload: {"conversations": []}
+    listed = svc.list("u", "p")
+    assert listed["required_scopes"] == {"slack": sorted(REQUIRED_SCOPES)}
+    assert {"files:read", "channels:join", "users:read.email"} <= set(
+        listed["required_scopes"]["slack"]
+    )
 
 
 def test_a_platform_that_is_off_cannot_be_started(secrets):
