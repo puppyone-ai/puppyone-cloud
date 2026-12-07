@@ -307,7 +307,8 @@ def test_authorize_url_carries_scopes_redirect_and_state():
     assert f"{url.scheme}://{url.netloc}{url.path}" == "https://slack.test/oauth/v2/authorize"
     assert query["client_id"] == ["cid"]
     assert query["scope"] == [
-        "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write"
+        "app_mentions:read,chat:write,im:history,channels:read,groups:read,files:read,files:write,"
+        "channels:join,channels:history,groups:history,users:read,users:read.email"
     ]
     assert query["redirect_uri"] == [
         "https://api.puppyone.test/api/v1/chat-apps/slack/oauth/callback"
@@ -807,3 +808,182 @@ async def test_upload_image_uses_slack_external_upload_three_step_flow():
     assert completed["files"] == [{"id": "F99", "title": "screenshot.png"}]
     assert completed["channel_id"] == "C1"
     assert completed["thread_ts"] == "1700000000.000100"
+
+
+# -- best practice: threads, removal, approvals, the workspace ---------------
+
+THREAD_REPLY = {
+    "type": "message",
+    "channel_type": "channel",
+    "channel": "C1",
+    "user": "U2",
+    "text": " add day 3 ",
+    "ts": "1700000009.000200",
+    "thread_ts": "1700000000.000100",
+}
+
+
+def test_a_thread_reply_without_a_mention_is_an_unaddressed_question():
+    [event] = parse(THREAD_REPLY)
+    assert (event.kind, event.text, event.unaddressed) == ("question", "add day 3", True)
+    assert event.external_thread_key == "1700000000.000100"
+    assert event.message_key == f"{TEAM}:C1:1700000009.000200"
+    assert event.payload()["unaddressed"] is True
+    [private] = parse({**THREAD_REPLY, "channel_type": "group", "channel": "G1"})
+    assert private.external_chat_id == "G1"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"text": f"<@{BOT}> add day 3"},  # a mention arrives as app_mention instead
+        {"thread_ts": "1700000009.000200"},  # a thread's first message
+        {"thread_ts": None},  # not in a thread
+        {"user": BOT},
+        {"subtype": "message_changed"},
+        {"bot_id": "B1"},
+    ],
+)
+def test_other_channel_messages_are_not_thread_replies(change):
+    event = {key: value for key, value in {**THREAD_REPLY, **change}.items() if value is not None}
+    assert parse(event) == []
+
+
+def test_mentions_stay_addressed_questions():
+    [event] = parse(MENTION)
+    assert event.unaddressed is False and "unaddressed" not in event.payload()
+
+
+def test_being_removed_from_a_channel_is_a_left_event():
+    [kicked] = parse({"type": "member_left_channel", "user": BOT, "channel": "C2"})
+    assert (kicked.kind, kicked.external_chat_id, kicked.account_id) == ("left", "C2", TEAM)
+    assert parse({"type": "member_left_channel", "user": "U7", "channel": "C2"}) == []
+    [archived] = parse({"type": "channel_left", "channel": "C3"})
+    assert (archived.kind, archived.external_chat_id) == ("left", "C3")
+    [private] = parse({"type": "group_left", "channel": "G4"})
+    assert private.external_chat_id == "G4"
+
+
+def test_approve_and_deny_presses_carry_the_reply_and_the_tool_call():
+    [approve] = make().parse({}, interactivity("approve", "reply-9|call-3"))
+    assert (approve.kind, approve.action_value) == ("approve", "allow|reply-9|call-3")
+    [deny] = make().parse({}, interactivity("deny", "reply-9|call-3"))
+    assert (deny.kind, deny.action_value) == ("approve", "deny|reply-9|call-3")
+    assert deny.asker_external_id == "U2"
+
+
+async def test_a_waiting_step_shows_approve_and_deny_next_to_stop():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    waiting = Message(
+        "Waiting for Alex to approve: bash rm a.md",
+        stop_reply_id="r1",
+        status=True,
+        approval=("r1", "call-3"),
+    )
+    await platform.send(target(), waiting)
+    [post] = calls.of("chat.postMessage")
+    [actions] = [block for block in post["blocks"] if block["type"] == "actions"]
+    assert [(b["action_id"], b.get("value")) for b in actions["elements"]] == [
+        ("approve", "r1|call-3"),
+        ("deny", "r1|call-3"),
+        ("stop", "r1"),
+    ]
+    assert actions["elements"][0]["style"] == "primary"
+
+
+async def test_buttons_and_links_speak_the_chat_language():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    zh = target(locale="zh")
+    await platform.send(zh, Message("需要 Alex 同意", stop_reply_id="r1", approval=("r1", "c"), status=True))
+    labels = [b["text"]["text"] for b in calls.of("chat.postMessage")[0]["blocks"][1]["elements"]]
+    assert labels == ["同意", "拒绝", "停下"]
+    await platform.send(zh, Message("做完了。", final=True, open_url="https://x.test/o"))
+    assert "<https://x.test/o|在 PuppyOne 打开>" in json.dumps(
+        calls.of("chat.postMessage")[-1]["blocks"], ensure_ascii=False
+    )
+
+
+async def test_while_the_answer_streams_the_stop_message_asks_for_approval_then_goes_back():
+    calls = Calls(stream_reply)
+    platform = make(calls)
+    sent = await platform.send(target(), Message("The plan", stop_reply_id="r1"))
+    sent = await platform.edit(
+        target(),
+        sent,
+        Message("Waiting for Alex to approve: bash rm a.md", stop_reply_id="r1", status=True,
+                approval=("r1", "call-3")),
+    )
+    asking = calls.of("chat.update")[-1]
+    assert asking["ts"] == "9.9" and asking["text"].startswith("Waiting for Alex")
+    assert "approve" in json.dumps(asking["blocks"])
+    updates = len(calls.of("chat.update"))
+    # The same wait again: nothing to change.
+    sent = await platform.edit(
+        target(),
+        sent,
+        Message("Waiting for Alex to approve: bash rm a.md", stop_reply_id="r1", status=True,
+                approval=("r1", "call-3")),
+    )
+    assert len(calls.of("chat.update")) == updates
+    sent = await platform.edit(target(), sent, Message("The plan is done", stop_reply_id="r1"))
+    back = calls.of("chat.update")[-1]
+    assert back["ts"] == "9.9" and "approve" not in json.dumps(back["blocks"])
+    assert [b["markdown_text"] for b in calls.of("chat.appendStream")] == [" is done"]
+
+
+async def test_the_workspace_channels_are_read_page_by_page():
+    pages = {
+        None: {"channels": [{"id": "C1", "name": "general", "is_member": True, "num_members": 9}],
+               "response_metadata": {"next_cursor": "p2"}},
+        "p2": {"channels": [{"id": "G1", "name": "secret", "is_private": True, "is_member": True}],
+               "response_metadata": {"next_cursor": ""}},
+    }
+    calls = Calls(lambda method, body: {"ok": True, **pages[body.get("cursor")]})
+    found, complete = await make(calls).list_channels("xoxb-1", TEAM)
+    assert complete and found == [
+        {"id": "C1", "name": "general", "private": False, "member": True, "members": 9},
+        {"id": "G1", "name": "secret", "private": True, "member": True, "members": None},
+    ]
+    first = calls.of("conversations.list")[0]
+    assert first["types"] == "public_channel,private_channel" and first["exclude_archived"] == "true"
+    assert calls.headers[0]["authorization"] == "Bearer xoxb-1"
+
+
+async def test_a_huge_workspace_is_cut_and_says_so():
+    calls = Calls(lambda method, body: {
+        "ok": True,
+        "channels": [{"id": f"C{body.get('cursor') or 0}", "name": "x"}],
+        "response_metadata": {"next_cursor": str(int(body.get("cursor") or 0) + 1)},
+    })
+    found, complete = await make(calls).list_channels("xoxb-1", TEAM)
+    assert not complete and len(found) == 5
+
+
+async def test_joining_finding_people_and_reading_a_channel():
+    def reply(method, body):
+        if method == "users.lookupByEmail":
+            if body["email"] == "nobody@x.test":
+                return {"ok": False, "error": "users_not_found"}
+            return {"ok": True, "user": {"id": "U5"}}
+        if method == "users.info":
+            return {"ok": True, "user": {"id": body["user"], "profile": {"email": " Mia@X.test "}}}
+        if method == "conversations.info":
+            return {"ok": True, "channel": {"id": "C1", "name": "kyoto", "is_archived": True}}
+        return {"ok": True}
+
+    calls = Calls(reply)
+    platform = make(calls)
+    await platform.join("xoxb-1", TEAM, "C1")
+    assert calls.of("conversations.join") == [{"channel": "C1"}]
+    assert await platform.find_user("xoxb-1", TEAM, "mia@x.test") == "U5"
+    assert await platform.find_user("xoxb-1", TEAM, "nobody@x.test") is None
+    assert await platform.user_email(target(), "U5") == "mia@x.test"
+    info = await platform.channel_info("xoxb-1", TEAM, "C1")
+    assert (info["name"], info["archived"], info["member"]) == ("kyoto", True, False)
+
+
+async def test_bots_and_deactivated_people_have_no_email():
+    calls = Calls(lambda method, body: {"ok": True, "user": {"is_bot": True, "profile": {"email": "b@x.test"}}})
+    assert await make(calls).user_email(target(), "U9") is None

@@ -20,6 +20,7 @@ import os
 import signal
 import socket
 import time
+import uuid
 from collections import Counter
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from fastapi import HTTPException
 from src.infra.execution.runner import run_blocking
 from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES, SubmitRun
 from src.platform.chat_apps import codes, credentials
+from src.platform.chat_apps.words import word
 from src.platform.chat_apps.dispatch import decide, thread_key
 from src.platform.chat_apps.media import (
     encode_image_attachment,
@@ -55,6 +57,7 @@ from src.platform.chat_apps.relay import (
     render,
     stop_refusal,
     welcome_code,
+    welcome_values,
 )
 from src.platform.chat_apps.sync import ade_attribution, is_ade_origin
 from src.platform.chat_apps.repository import ChatAppRepository, StaleFence
@@ -75,6 +78,12 @@ def chat_name(platform: str, payload: dict, asker: str | None) -> str:
     return "Chat"
 
 
+#: A Slack Approve press maps to one decision id per tool call, so a redelivered
+#: press is the same decision and a second, different press is a conflict.
+APPROVAL_NAMESPACE = uuid.UUID("0b8f3a52-6f0e-4b8a-9d55-2f1f7c6a9e41")
+#: Slack delivers thread replies without a mention only with these scopes.
+THREAD_HISTORY_SCOPES = frozenset({"channels:history", "groups:history"})
+
 LEASE_SECONDS = 30
 STATS_INTERVAL_SECONDS = 60
 SCRUB_INTERVAL_SECONDS = 3600
@@ -89,6 +98,12 @@ def _now() -> datetime:
 
 def _parse(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def thread_replies(conversation: dict | None) -> bool:
+    """Whether people can continue a Slack thread without mentioning the Agent."""
+    scopes = set((conversation or {}).get("granted_scopes") or ())
+    return (conversation or {}).get("platform") == "slack" and THREAD_HISTORY_SCOPES <= scopes
 
 
 class Gateway:
@@ -154,6 +169,7 @@ class Gateway:
             asker_external_id=inbox.get("asker_external_id"),
             asker_label=inbox.get("asker_label"),
             via=inbox.get("via") or "message",
+            locale=source.get("locale") or "en",
             handle={
                 key: (inbox.get(key) or payload.get(key))
                 for key in (
@@ -207,13 +223,17 @@ class Gateway:
             asker_external_id=row.get("asker_external_id"),
             inbox_id=row["id"],
         )
-        decision = decide(row, situation, self.clock())
         conversation = situation.get("conversation")
+        if self._needs_person(row, conversation, situation):
+            situation = {**situation, "asker_person": await self._person(row, conversation)}
+        decision = decide(row, situation, self.clock())
         platform = self.platforms.get(row["platform"])
         chat = conversation["id"] if conversation else None
+        locale = (conversation or {}).get("locale") or "en"
         names = {
-            "name": (conversation or {}).get("owner_name") or "the owner",
-            "workspace": (conversation or {}).get("workspace_name") or "this workspace",
+            "name": (conversation or {}).get("owner_name") or word("the_owner", locale),
+            "workspace": (conversation or {}).get("workspace_name")
+            or word("this_workspace", locale),
             "mention": self.mentions.get(row["platform"], "@PuppyOne"),
             "asker": row.get("asker_label") or "",
         }
@@ -232,10 +252,11 @@ class Gateway:
                 unsupported_files_notice(
                     decision.values.get("unsupported_names") or (),
                     ignored_images=int(decision.values.get("ignored_images") or 0),
+                    locale=locale,
                 )
                 if decision.notice == "attachments"
                 else None
-            ) or notice_text(decision.notice, **names)
+            ) or notice_text(decision.notice, locale, **names)
             await self._say(platform, target, text)
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action == "knock":
@@ -258,12 +279,15 @@ class Gateway:
         elif action == "stop":
             await self._stop(platform, row, decision.values.get("reply_id"))
             await self._finish(row, "done", decision.outcome)
+        elif action == "approve":
+            outcome = await self._approve(platform, row, decision.values)
+            await self._finish(row, "done", outcome)
         elif action == "new_thread":
             await self._db(
                 "thread", conversation_id=chat, external_thread_key=key, reset_session=True
             )
             target = await self._target(conversation, row)
-            await self._say(platform, target, notice_text(decision.notice, **names))
+            await self._say(platform, target, notice_text(decision.notice, locale, **names))
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
         elif action in ("unsync", "mute", "unmute"):
             flag_key = decision.values.get("thread_key") or key
@@ -272,14 +296,16 @@ class Gateway:
                 "thread", conversation_id=chat, external_thread_key=flag_key, **flags
             )
             target = await self._target(conversation, row, thread)
-            await self._say(platform, target, notice_text(decision.notice, **names))
+            await self._say(platform, target, notice_text(decision.notice, locale, **names))
             await self._finish(
                 row, "done", decision.outcome, conversation_id=chat, thread_id=thread["id"]
             )
         elif action == "wait":
             thread = await self._db("thread", conversation_id=chat, external_thread_key=key)
             sent = await self._say(
-                platform, await self._target(conversation, row, thread), notice_text("queued")
+                platform,
+                await self._target(conversation, row, thread),
+                notice_text("queued", locale),
             )
             await self._finish(
                 row,
@@ -291,6 +317,41 @@ class Gateway:
             )
         elif action == "submit":
             await self._submit(row, conversation, decision, names, platform)
+
+    @staticmethod
+    def _needs_person(row: dict, conversation: dict | None, situation: dict) -> bool:
+        """A question in a "members" chat from someone other than the owner,
+        whose PuppyOne account was not looked up within the day."""
+        asker = row.get("asker_external_id")
+        return bool(
+            conversation
+            and row["kind"] == "question"
+            and conversation.get("who_can_ask") == "members"
+            and (row.get("payload") or {}).get("trust", "member") == "member"
+            and asker
+            and asker != conversation.get("owner_external_id")
+            and situation.get("asker_person") is None
+        )
+
+    async def _person(self, row: dict, conversation: dict) -> dict:
+        """Ask the chat app for this person's email; the database matches it to a
+        confirmed PuppyOne account and remembers the answer for a day."""
+        lookup = getattr(self.platforms.get(row["platform"]), "user_email", None)
+        if lookup is None:
+            return {"member": False}
+        try:
+            email = await lookup(await self._target(conversation, row), row["asker_external_id"])
+        except PlatformError as exc:
+            # Not remembered: the next question looks again.
+            logger.info("chat_app_person_lookup_failed", extra={"chat_app": {"error": str(exc)[:200]}})
+            return {"member": False}
+        self.stats["people_looked_up"] += 1
+        return await self._db(
+            "person",
+            conversation_id=conversation["id"],
+            external_user_id=row["asker_external_id"],
+            email=email,
+        )
 
     def _wake(self, conversation) -> None:
         """Resume the owner's Personal Agent VM in the background, once a minute per (owner, project)."""
@@ -372,13 +433,14 @@ class Gateway:
         info = await self._db("reply_info", id=reply_id, clicker=row.get("asker_external_id"))
         if not info or not info.get("run_id"):
             return
+        locale = info.get("locale") or "en"
         # A WeCom Stop card cannot change on its own: it changes when pressed.
         settle = getattr(platform, "settle_stop", None)
         target = await self._target(None, row)
         if info.get("state") == "done":
             if settle is not None:
                 with suppress(PlatformError):
-                    await settle(target, reply_id, notice_text("finished"))
+                    await settle(target, reply_id, notice_text("finished", locale))
             return
         clicker = row.get("asker_external_id")
         allowed = clicker and clicker in (
@@ -387,7 +449,9 @@ class Gateway:
         )
         if not allowed:
             text = stop_refusal(
-                info.get("asker_label") or "the asker", info.get("owner_name") or "the owner"
+                info.get("asker_label") or "the asker",
+                info.get("owner_name") or word("the_owner", locale),
+                locale,
             )
             with suppress(PlatformError):
                 await platform.notify(target, text)
@@ -398,16 +462,49 @@ class Gateway:
             logger.info("chat_app_stop_refused", extra={"chat_app": {"reply": reply_id}})
             if settle is not None:
                 with suppress(PlatformError):
-                    await settle(target, reply_id, notice_text("finished"))
+                    await settle(target, reply_id, notice_text("finished", locale))
             return
         if settle is not None:
             with suppress(PlatformError):
-                await settle(target, reply_id, notice_text("stopping"))
+                await settle(target, reply_id, notice_text("stopping", locale))
         # A Telegram button press spins until it is answered; the message
         # itself changes to "Stopped" on the next relay.
         elif target.handle.get("callback_query_id"):
             with suppress(PlatformError):
-                await platform.notify(target, notice_text("stopping"))
+                await platform.notify(target, notice_text("stopping", locale))
+
+    async def _approve(self, platform, row, values) -> str:
+        """Approve or Deny pressed in the chat. Only the owner decides: the Run is
+        theirs and runs on their computer. Anyone else is told, only to them."""
+        info = await self._db("reply_info", id=values["reply_id"])
+        if not info or not info.get("run_id"):
+            return "approval_gone"
+        locale = info.get("locale") or "en"
+        target = await self._target(None, row)
+        clicker = row.get("asker_external_id")
+        if not clicker or clicker != info.get("owner_external_id"):
+            owner = info.get("owner_name") or word("the_owner", locale)
+            with suppress(PlatformError):
+                await platform.notify(target, notice_text("not_your_approval", locale, name=owner))
+            return "approval_not_owner"
+        decision = uuid.uuid5(APPROVAL_NAMESPACE, f"{info['run_id']}:{values['call_id']}")
+        try:
+            await run_blocking(
+                self.agents.command,
+                info["owner_user_id"],
+                info["run_id"],
+                "approve",
+                call=values["call_id"],
+                decision=str(decision),
+                allow=bool(values["allow"]),
+            )
+        except HTTPException:
+            # Decided already (here or in PuppyOne), or the Run moved on.
+            with suppress(PlatformError):
+                await platform.notify(target, notice_text("approval_gone", locale))
+            return "approval_gone"
+        self.stats["approved" if values["allow"] else "denied"] += 1
+        return "approved" if values["allow"] else "denied"
 
     async def _submit(self, row, conversation, decision, names, platform) -> None:
         values = decision.values
@@ -466,12 +563,12 @@ class Gateway:
                     encoded_images.append(encoded)
             if not encoded_images and not values.get("has_user_text", True):
                 notice = (
-                    notice_text("slack_media_scope")
+                    notice_text("slack_media_scope", target.locale)
                     if missing_scope
                     else unsupported_files_notice(
-                        unsupported_names, ignored_images=ignored_images
+                        unsupported_names, ignored_images=ignored_images, locale=target.locale
                     )
-                    or notice_text("attachments")
+                    or notice_text("attachments", target.locale)
                 )
                 await self._say(platform, target, notice)
                 await self._finish(
@@ -483,10 +580,10 @@ class Gateway:
                 )
                 return
         if missing_scope and target is not None:
-            await self._say(platform, target, notice_text("slack_media_scope"))
+            await self._say(platform, target, notice_text("slack_media_scope", target.locale))
         elif (unsupported_names or ignored_images) and target is not None:
             skip_notice = unsupported_files_notice(
-                unsupported_names, ignored_images=ignored_images
+                unsupported_names, ignored_images=ignored_images, locale=target.locale
             )
             if skip_notice:
                 await self._say(platform, target, skip_notice)
@@ -515,7 +612,7 @@ class Gateway:
                 else "failed"
             )
             target = await self._target(conversation, row, thread)
-            await self._say(platform, target, notice_text(notice, **names))
+            await self._say(platform, target, notice_text(notice, target.locale, **names))
             await self._finish(
                 row,
                 "done",
@@ -590,8 +687,9 @@ class Gateway:
             await self._save(reply, state="abandoned", release=True)
             return
         target = await self._target(conversation, inbox, thread)
+        locale = target.locale
         names = {
-            "name": conversation.get("owner_name") or "the owner",
+            "name": conversation.get("owner_name") or word("the_owner", locale),
             "mention": self.mentions.get(conversation["platform"], "@PuppyOne"),
             "workspace": conversation.get("workspace_name") or "",
         }
@@ -609,7 +707,7 @@ class Gateway:
         now = self.clock()
         pacing = platform.pacing(target)
         attribution = (
-            ade_attribution(run.get("sender_name"), run.get("prompt"))
+            ade_attribution(run.get("sender_name"), run.get("prompt"), locale)
             if is_ade_origin(reply)
             else ""
         )
@@ -621,10 +719,18 @@ class Gateway:
             open_url=self._open_url(conversation["project_id"], run.get("session_id")),
             pacing=pacing,
             now=now,
-            follow_up=notice_text("continue_slack", mention=names["mention"])
+            follow_up=notice_text(
+                "continue_slack_reply" if thread_replies(conversation) else "continue_slack",
+                locale,
+                mention=names["mention"],
+            )
             if conversation["platform"] == "slack" and conversation["chat_kind"] != "dm"
             else "",
             attribution=attribution,
+            locale=locale,
+            # Slack shows Approve / Deny to the owner, whose Slack account is known.
+            approvals=conversation["platform"] == "slack"
+            and bool(conversation.get("owner_external_id")),
         )
         payload = reply.get("payload") or {}
         sent_json = payload.get("sent")
@@ -718,7 +824,7 @@ class Gateway:
                     await platform.send(
                         target,
                         Message(
-                            f"Done · {asker}".strip(" ·"),
+                            word("done_notice", locale, asker=asker).strip(" ·"),
                             final=True,  # one whole message, never an open stream
                             mention=target.asker_external_id,
                         ),
@@ -731,12 +837,26 @@ class Gateway:
 
     async def _notice(self, platform, target, reply, conversation, names) -> None:
         code = reply["notice_code"]
+        button = None
         if code == "welcome":
-            names["name"] = conversation.get("owner_name") or "the owner"
             code = welcome_code(conversation["platform"], conversation["chat_kind"])
+            if code == "welcome_slack_card":
+                names = {
+                    **names,
+                    **welcome_values(
+                        conversation, names, thread_replies=thread_replies(conversation)
+                    ),
+                }
+                button = (
+                    word("open", target.locale),
+                    self._open_url(conversation["project_id"], None),
+                )
         try:
             # A notice is whole at once: no draft, no open stream.
-            await platform.send(target, Message(notice_text(code, **names), final=True))
+            await platform.send(
+                target,
+                Message(notice_text(code, target.locale, **names), final=True, button=button),
+            )
             if reply["notice_code"] == "removed":
                 with suppress(PlatformError):
                     await platform.leave(target)

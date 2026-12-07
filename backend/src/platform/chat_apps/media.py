@@ -14,6 +14,7 @@ from src.platform.agent.runtime.control.models import (
     MAX_IMAGE_ATTACHMENT_BYTES,
     ImageAttachment,
 )
+from src.platform.chat_apps.words import word
 from src.platform.chat_apps.ports import AttachmentRef, DownloadedMedia
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -91,24 +92,26 @@ def encode_image_attachment(downloaded: DownloadedMedia) -> ImageAttachment | No
 
 
 def unsupported_files_notice(
-    unsupported_names: Sequence[str], *, ignored_images: int = 0
+    unsupported_names: Sequence[str], *, ignored_images: int = 0, locale: str = "en"
 ) -> str | None:
     """Explain skipped non-image / oversized / excess attachments instead of dropping silently."""
     parts: list[str] = []
     if unsupported_names:
         shown = ", ".join(_clean_name(n) or "file" for n in unsupported_names[:5])
         if len(unsupported_names) > 5:
-            shown += f" (+{len(unsupported_names) - 5} more)"
-        parts.append(
-            f"I can only read images (PNG, JPEG, GIF, WebP up to 10 MB) here. "
-            f"Skipped: {shown}. Put other files in the project."
-        )
+            shown += word("more", locale, count=len(unsupported_names) - 5)
+        parts.append(word("skipped", locale, names=shown))
     if ignored_images > 0:
         parts.append(
-            f"Only the first {MAX_ATTACHMENTS_PER_RUN} images were attached "
-            f"({ignored_images} extra image{'s' if ignored_images != 1 else ''} skipped)."
+            word(
+                "extra_images",
+                locale,
+                limit=MAX_ATTACHMENTS_PER_RUN,
+                count=ignored_images,
+                s="s" if ignored_images != 1 else "",
+            )
         )
-    return " ".join(parts) if parts else None
+    return ("" if locale == "zh" else " ").join(parts) if parts else None
 
 
 def _decode_image_block(block: dict) -> DownloadedMedia | None:

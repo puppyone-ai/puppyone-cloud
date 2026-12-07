@@ -2,12 +2,13 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from src.platform.auth.dependencies import get_current_user
 from src.platform.authorization.dependencies import require_project_action
 from src.platform.chat_apps.dependencies import get_chat_app_service
 from src.platform.chat_apps.schemas import (
+    BindChannel,
     ChangeChat,
     ConnectBot,
     Decision,
@@ -72,6 +73,29 @@ def connect(
     return service.connect(user.user_id, project_id, body)
 
 
+@router.get("/connections/{connection_id}/channels", dependencies=[MANAGE])
+async def channels(
+    project_id: str,
+    connection_id: UUID,
+    query: str = Query(default="", max_length=80),
+    user=Depends(get_current_user),
+    service=Depends(get_chat_app_service),
+):
+    """A Slack workspace's channels to pick from (reads Slack: async)."""
+    return await service.channels(user.user_id, project_id, str(connection_id), query)
+
+
+@router.post("/conversations", dependencies=[MANAGE])
+async def bind(
+    project_id: str,
+    body: BindChannel,
+    user=Depends(get_current_user),
+    service=Depends(get_chat_app_service),
+):
+    """Put the Agent into the picked Slack channel and let it in (joins: async)."""
+    return await service.bind(user.user_id, project_id, body)
+
+
 @router.post("/conversations/{conversation_id}/decision", dependencies=[MANAGE])
 def decide(
     project_id: str,
@@ -80,7 +104,9 @@ def decide(
     user=Depends(get_current_user),
     service=Depends(get_chat_app_service),
 ):
-    return service.decide(user.user_id, project_id, str(conversation_id), body.decision)
+    return service.decide(
+        user.user_id, project_id, str(conversation_id), body.decision, body.locale
+    )
 
 
 @router.patch("/conversations/{conversation_id}", dependencies=[MANAGE])

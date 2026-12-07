@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 Via = Literal["message", "guest", "action", "membership"]
-Kind = Literal["question", "knock", "stop", "joined", "left", "new_thread", "uninstalled"]
+Kind = Literal[
+    "question", "knock", "stop", "approve", "joined", "left", "new_thread", "uninstalled"
+]
 Trust = Literal["member", "external", "guest", "bot"]
 ChatKind = Literal["group", "dm"]
 
@@ -78,6 +80,9 @@ class Inbound:
     #: Short-lived, platform-specific reply handles (Telegram guest query id,
     #: callback query id, Slack response_url, WeCom req_id). Never secrets.
     handle: dict[str, Any] = field(default_factory=dict)
+    #: A Slack thread reply that does not mention the Agent. The database keeps
+    #: it only in a thread the Agent already works in; nobody is told otherwise.
+    unaddressed: bool = False
 
     def payload(self) -> dict[str, Any]:
         """What the inbox keeps besides its columns (text is scrubbed after 7 days)."""
@@ -96,6 +101,7 @@ class Inbound:
             "message_id": self.message_id,
             "action_value": self.action_value,
             "account_id": self.account_id,
+            **({"unaddressed": True} if self.unaddressed else {}),
             **{key: value for key, value in self.handle.items() if value is not None},
         }
 
@@ -120,6 +126,8 @@ class Target:
     asker_label: str | None = None
     via: Via = "message"
     handle: dict[str, Any] = field(default_factory=dict)
+    #: The chat's language ("en" | "zh") for the platform's own words (buttons).
+    locale: str = "en"
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,8 @@ class Message:
     status: bool = False
     #: Mention this person (``Done · {asker}``).
     mention: str | None = None
+    #: (reply id, tool call id): the owner can approve or deny this step here.
+    approval: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

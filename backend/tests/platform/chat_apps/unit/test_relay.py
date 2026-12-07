@@ -142,7 +142,7 @@ def test_unchanged_content_has_the_same_digest():
 
 def test_the_hello_says_how_to_ask_there():
     assert welcome_code("telegram", "group") == "welcome_telegram"
-    assert welcome_code("slack", "group") == "welcome_slack"
+    assert welcome_code("slack", "group") == "welcome_slack_card"
     assert welcome_code("wecom", "group") == "welcome"
     assert welcome_code("telegram", "dm") == welcome_code("slack", "dm") == "welcome_dm"
     assert notice_text("welcome_dm") == "I'm in. Send me a message to ask."
@@ -217,3 +217,72 @@ def test_a_slack_answer_says_how_to_continue_and_keeps_it_within_the_limit():
     assert long.endswith(hint) and len(long) <= 120
     assert hint not in answer("", state="failed")
     assert "same thread" in notice_text("welcome_slack", mention="@PuppyOne", name="Alex")
+
+
+# -- languages and approvals ---------------------------------------------------
+
+
+def show_in(value, locale="zh", approvals=False):
+    return render(
+        value,
+        reply_id="rep",
+        owner="小林",
+        asker="阿杰",
+        open_url="https://web/open/projects/p?session=s1",
+        pacing=TELEGRAM,
+        now=NOW,
+        locale=locale,
+        approvals=approvals,
+    )
+
+
+def test_a_chinese_chat_hears_chinese_progress_and_endings():
+    assert show_in(run("queued")).message.text == "正在启动…"
+    reading = show_in(run("running", tools=[tool("read", path="/workspace/repo/行程.md")]))
+    assert reading.message.text == "正在读 行程.md…"
+    done = show_in(run("succeeded", publication={"paths": ["a.md", "b.md"]}))
+    assert done.message.text == "做完了。\n\n改了 2 个文件: a.md, b.md"
+    assert show_in(run("stopped")).message.text == "已停下。"
+    assert show_in(run("failed")).message.text.startswith("我们这边出了问题")
+    assert notice_text("only_members", "zh") == "这里只有这个项目的成员能叫我。"
+    assert notice_text("only_members") == "Only members of this project can ask me here."
+    assert notice_text("queued", "fr") == "I'll get to this next."  # unknown: English
+
+
+def test_a_waiting_step_carries_approve_only_where_the_owner_can_press_it():
+    waiting = run(
+        "waiting_approval",
+        tools=[{"call_id": "call-3", "name": "bash", "state": "waiting", "input": {"command": "rm a.md"}}],
+    )
+    here = show_in(waiting, approvals=True).message
+    assert here.text == "需要 小林 同意：bash rm a.md" and here.approval == ("rep", "call-3")
+    elsewhere = show_in(waiting).message
+    assert elsewhere.text == "需要 小林 在 PuppyOne 里同意：bash rm a.md" and elsewhere.approval is None
+    assert digest(here) != digest(Message(here.text, stop_reply_id="rep", status=True))
+
+
+def test_every_notice_exists_in_every_language():
+    from src.platform.chat_apps.words import NOTICES, WORDS
+
+    assert NOTICES["en"].keys() == NOTICES["zh"].keys()
+    assert WORDS["en"].keys() == WORDS["zh"].keys()
+
+
+def test_the_slack_card_says_who_may_ask_and_how_threads_continue():
+    from src.platform.chat_apps.relay import welcome_values
+
+    values = welcome_values(
+        {"locale": "zh", "who_can_ask": "members", "project_name": "京都五日游"},
+        {"name": "小林"},
+        thread_replies=True,
+    )
+    card = notice_text("welcome_slack_card", "zh", mention="@PuppyOne", name="小林", **values)
+    assert card == (
+        "大家好，我是 PuppyOne，在「京都五日游」这台云电脑上干活，能读写里面的文件。\n"
+        "• 在频道里 @PuppyOne，交给我一件事\n"
+        "• 同一个 thread 里接着说，不用再 @\n"
+        "• 项目成员都能叫我；有风险的改动由 小林 批准"
+    )
+    owner_only = welcome_values({"who_can_ask": "owner"}, {"name": "Alex"}, thread_replies=False)
+    assert owner_only["who"] == "Only Alex can ask me"
+    assert owner_only["thread_line"] == "Mention me again in the same thread to continue"

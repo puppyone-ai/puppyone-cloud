@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from datetime import datetime
 
+from src.platform.chat_apps.words import word
 from src.platform.chat_apps.dispatch import clean_label
 
 MAX_PROMPT_PREVIEW = 200
@@ -58,15 +59,15 @@ def should_forward(
     return True
 
 
-def ade_attribution(sender_name: str | None, prompt: str | None = None) -> str:
+def ade_attribution(sender_name: str | None, prompt: str | None = None, locale: str = "en") -> str:
     """Format the speaker header prepended when an ADE turn is relayed into a chat thread."""
-    speaker = clean_label(sender_name) or "Someone"
+    speaker = word("in_app", locale, speaker=clean_label(sender_name) or word("someone", locale))
     snippet = " ".join((prompt or "").split())
     if len(snippet) > MAX_PROMPT_PREVIEW:
         snippet = snippet[: MAX_PROMPT_PREVIEW - 1].rstrip() + "…"
     if snippet:
-        return f"{speaker} (in PuppyOne): {snippet}"
-    return f"{speaker} (in PuppyOne)"
+        return f"{speaker}{'：' if locale == 'zh' else ': '}{snippet}"
+    return speaker
 
 
 def prepend_attribution(body: str, header: str) -> str:

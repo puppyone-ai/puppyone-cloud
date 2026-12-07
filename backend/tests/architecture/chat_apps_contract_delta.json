@@ -6,6 +6,8 @@
       "/api/v1/chat-apps/telegram/webhook": "acdb4b8de576f9d1d31919086266a73dacecd2de9ad85fedc41836edc12783de",
       "/api/v1/projects/{project_id}/chat-apps": "d47778b7e8afa297bcdc83870421122c12e60a1225b11d235e4685fdea7982a0",
       "/api/v1/projects/{project_id}/chat-apps/connections": "dc395366bfe0d78284d80ac00f2353e3ad06024d671e5d2619fcc8c08acc2d65",
+      "/api/v1/projects/{project_id}/chat-apps/connections/{connection_id}/channels": "42a32b4f6008892ccf5e3f6569a6651a47b54abf9c4fc234df0a6c4063a0f2d2",
+      "/api/v1/projects/{project_id}/chat-apps/conversations": "d1d069fc6edf0312014bcf581e14e16392ca982bf5f15cb0eee334238374f466",
       "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}": "eb507cf1bf0cdce02e3552e353752dbf2262554dfbaf802b46a261e8f2e02877",
       "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}/decision": "4061e3676e8f207883f6594ebec6b39ed0f5560d23dd00eabd74b265a471e78d",
       "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}/owner": "655a02cb3ec9cdf2f8390bf4892d84e01290a2aa16765827ef62e28ca7b1becf",
@@ -15,9 +17,10 @@
       "/api/v1/projects/{project_id}/chat-apps/sessions/{session_id}/sync": "d39173d0c57b6c73eb3e3f055218298e94623329106e7b56dfa2ef755e9297ce"
     },
     "schemas": {
-      "ChangeChat": "a23587d86d80bfdc0b189b9b5fce937f3d583bc9a35b333b06d319c9f532aadd",
+      "BindChannel": "5da52d817015d6877b9f38bd3c297e617850be1ed6df9634a45c4294e01f8133",
+      "ChangeChat": "58718d509a69533977a0134253ca0941cea5a52c1782e5daff443f763f1819bf",
       "ConnectBot": "99f6c18fd46665b9d15eec4bb6ea03de94813f1bbfc59ff1608aaae104e13dd9",
-      "Decision": "fd4085a6c2905db6bb6e0011d9784e131be57068735110f57eb8346e5e99b633",
+      "Decision": "47c800a26419eb0afbaffd30dea818c57ac7a484d3a4d8aee3f667564a47dbdc",
       "SetSessionSync": "85e265236ec070b261616882d3d884cb15b209320b7fb498ea3d53bd3149158a",
       "StartLink": "e23c5b647e9106ad344289a7b3b840daee9dee9f56510137f8442c2d44f5a59d"
     }

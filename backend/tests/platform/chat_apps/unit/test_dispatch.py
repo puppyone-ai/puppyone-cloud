@@ -260,3 +260,59 @@ def test_text_plus_unsupported_file_submits_and_reports_skipped_file():
     )
     assert (only_pdf.action, only_pdf.notice) == ("notice", "attachments")
     assert only_pdf.values["unsupported_names"] == ["spec.pdf"]
+
+
+# -- members, quiet thread replies, approvals ---------------------------------
+
+
+def slack_event(**changes):
+    return event(**{"platform": "slack", "message_key": "T1:C1:9.1", "asker_external_id": "U-MIA", **changes})
+
+
+def members_chat(**changes):
+    return situation(conversation=chat(who_can_ask="members", owner_external_id="U-ALEX"), **changes)
+
+
+def test_a_project_member_matched_by_email_may_ask():
+    decision = decide(slack_event(), members_chat(asker_person={"member": True}), NOW)
+    assert decision.action == "submit"
+    assert decide(slack_event(asker_external_id="U-ALEX"), members_chat(), NOW).action == "submit"
+
+
+def test_someone_who_is_not_a_member_is_told_once_an_hour():
+    told = decide(slack_event(), members_chat(asker_person={"member": False}), NOW)
+    assert (told.action, told.notice) == ("notice", "only_members")
+    again = decide(
+        slack_event(),
+        members_chat(asker_person={"member": False}, notified_last_hour=["only_members"]),
+        NOW,
+    )
+    assert (again.action, again.outcome) == ("drop", "only_members")
+    # Not looked up (no email scope, lookup failed): not a member.
+    assert decide(slack_event(), members_chat(), NOW).notice == "only_members"
+
+
+def test_owner_only_chats_still_say_only_the_owner():
+    decision = decide(slack_event(), situation(conversation=chat(owner_external_id="U-ALEX")), NOW)
+    assert decision.notice == "only_owner"
+
+
+def test_a_thread_reply_nobody_addressed_never_gets_a_notice():
+    quiet = slack_event(payload={"unaddressed": True})
+    refused = decide(quiet, members_chat(asker_person={"member": False}), NOW)
+    assert (refused.action, refused.outcome) == ("drop", "only_members")
+    paused = decide(quiet, situation(conversation=chat(enabled=False, who_can_ask="anyone")), NOW)
+    assert paused.action == "drop"
+    allowed = decide(quiet, members_chat(asker_person={"member": True}), NOW)
+    assert allowed.action == "submit"
+
+
+def test_approve_and_deny_presses():
+    pressed = event(kind="approve", payload={"action_value": "allow|rep-1|call|with|bars"})
+    decision = decide(pressed, situation(), NOW)
+    assert decision.action == "approve" and decision.outcome == "allow"
+    assert decision.values == {"allow": True, "reply_id": "rep-1", "call_id": "call|with|bars"}
+    denied = decide(event(kind="approve", payload={"action_value": "deny|rep-1|c"}), situation(), NOW)
+    assert denied.values["allow"] is False and denied.outcome == "deny"
+    for broken in ("", "maybe|rep|c", "allow|rep", "allow||c"):
+        assert decide(event(kind="approve", payload={"action_value": broken}), situation(), NOW).action == "drop"
