@@ -159,6 +159,18 @@ def settings_profile(value: Mapping | None) -> SandboxProfile:
     return default_profile()
 
 
+def _provider_has_profile_image(selected: SandboxProfile, provider_name: str) -> bool:
+    setting = selected.images.get(provider_name)
+    if setting and getattr(settings, setting, ""):
+        return True
+    if provider_name == "sprites" and selected.id == "desktop":
+        from .registry import sprites_api_mode, sprites_v1_bundle_configured
+
+        if sprites_api_mode() == "v1":
+            return sprites_v1_bundle_configured()
+    return False
+
+
 def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
     """Provider for a new computer of this Profile: the deployment default when
     it ships the Profile with an image configured, else the first configured
@@ -166,14 +178,13 @@ def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
     and fails closed."""
     if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
         return default
-    default_setting = selected.images.get(default)
-    if default_setting and getattr(settings, default_setting, ""):
+    if _provider_has_profile_image(selected, default):
         return default
     return next(
         (
             name
             for name in configured
-            if name in selected.images and getattr(settings, selected.images[name], "")
+            if name in selected.images and _provider_has_profile_image(selected, name)
         ),
         default,
     )
@@ -183,10 +194,19 @@ def profile_artifact(selected: SandboxProfile, provider, name: str | None = None
     """Pinned image for a new binding; ValueError when this deployment lacks it."""
     if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
         return provider.artifact(settings.CLOUD_AGENT_IMAGE)
-    setting = selected.images.get(name or provider.name)
+    provider_name = name or provider.name
+    if provider_name == "sprites" and selected.id == "desktop":
+        from .registry import sprites_api_mode
+
+        if sprites_api_mode() == "v1":
+            artifact = provider.artifact(settings.CLOUD_AGENT_IMAGE)
+            if artifact:
+                return artifact
+            raise ValueError(f"Sandbox profile {selected.id} has no {provider_name} image")
+    setting = selected.images.get(provider_name)
     artifact = getattr(settings, setting, "") if setting else ""
     if not artifact:
-        raise ValueError(f"Sandbox profile {selected.id} has no {name or provider.name} image")
+        raise ValueError(f"Sandbox profile {selected.id} has no {provider_name} image")
     return artifact
 
 

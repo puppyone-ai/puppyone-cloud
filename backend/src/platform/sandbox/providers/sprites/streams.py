@@ -16,15 +16,23 @@ async def open_service_stream(
     exec_client: SpritesExecClient,
     resource: dict[str, Any],
     service: str,
+    *,
+    use_sudo: bool = False,
 ) -> RuntimeStream:
     """Open one un-decoded binary stream to an in-Sprite relay script.
 
-    Custom OCI images execute as ``root`` without ``sudo``; relays run directly
-    and closing the returned ``RuntimeStream`` explicitly kills the remote exec
-    session via ``POST /exec/{session_id}/kill``.
+    Sprites 2 custom OCI images execute as ``root`` without ``sudo``; Sprites 1
+    Ubuntu VMs pass ``use_sudo=True`` to elevate via ``sudo -n --``. Closing the
+    returned ``RuntimeStream`` explicitly kills the remote exec session via
+    ``POST /exec/{session_id}/kill``.
     """
     if service not in SUPPORTED_STREAMS or service not in STREAM_COMMANDS:
         raise ValueError(f"Unsupported Sprites stream service: {service}")
     sprite_name = validate_sprite_name(resource)
-    channel = await exec_client.open_bytes(sprite_name, list(STREAM_COMMANDS[service]))
+    command = list(STREAM_COMMANDS[service])
+    if use_sudo:
+        if command and command[0] == "node":
+            command[0] = "/usr/local/bin/node"
+        command = ["sudo", "-n", "--", *command]
+    channel = await exec_client.open_bytes(sprite_name, command)
     return channel.as_runtime_stream()

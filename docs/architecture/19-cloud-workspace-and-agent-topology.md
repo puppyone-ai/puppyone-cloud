@@ -373,5 +373,31 @@ Key file map:
 - **Sandbox (`backend/src/platform/sandbox/`)**: `port.py`, `registry.py`, `catalog.py`, `reaper.py`, `providers/sprites/{provider,naming,images,services,grants,policy,keepalive,streams,capacity}.py`, `providers/sprites/api/{client,exec,v2,v1}.py`, `providers/fly/` (frozen).
 - **Workspace & Access (`backend/src/platform/workspace/`, `access/`)**: `collaboration.py`, `lifecycle.py`, `service.py`, `execution/workbench_host.py`, `access/adapters/ssh/hosted.py`, `config.py`.
 - **In-Sandbox Runtime (`backend/agent-worker/`)**: unified `Dockerfile`, `sprites-init.mjs`, `sprites-mount.mjs`, `workbench-host-export.mjs`, `screen/supervisor.mjs` (lazy Screen), `fly-*.mjs` (frozen).
-- **Release & Verification**: `backend/scripts/sprites_image_release.py`, `.github/workflows/_environment-release.yml`, `backend/tests/platform/sandbox/unit/test_sprites_*.py`, `backend/tests/agent/workbench_acceptance/{probe_sprites2_p0,accept_sprites}.py`.
+- **Release & Verification**: `backend/scripts/sprites_image_release.py`, `.github/workflows/_environment-release.yml`, `backend/tests/platform/sandbox/unit/test_sprites_*.py`, `backend/tests/agent/workbench_acceptance/{probe_sprites1_p0,probe_sprites2_p0,accept_sprites}.py`.
 - **Phase 2 (Post-Cutover Hardening)**: in-place code hot-upgrade (`runtime_release.py` / `runtime-release.mjs`), scheduled checkpoints (`checkpoints.py`), and optional desktop wake-copy polish.
+
+### 6.5 Sprites 1.0 Production Launch Path & `v1 / v2` Generation Router
+
+While a Fly organization awaits Sprites 2 beta cohort allowlisting, all newly created Cloud Computers can run immediately on **Fly Sprites 1.0 (`CLOUD_AGENT_SPRITES_API_MODE=v1`)** while keeping the full Sprites 2.0 architecture reserved behind the same `SpritesRuntimeProvider` router (`api/v1.py` vs `api/v2.py`).
+
+```text
+                           Desktop / Web / CLI / External SSH
+                                           │
+                                           ▼
+                      PuppyOne Backend (registry.py + SpritesRuntimeProvider)
+                      Routes per Project binding: provider + api_version
+             ┌─────────────────────────────┼─────────────────────────────┐
+             ▼                             ▼                             ▼
+   [Gen 0 · Frozen]              [Gen 1 · Sprites 1.0 GA]     [Gen 2 · Sprites 2.0 Reserved]
+   provider="fly"                provider="sprites", v1       provider="sprites", v2
+   providers/fly/                api/v1.py (no beta header)   api/v2.py (beta-2026-12-01)
+   • Existing Fly Machines       • 1 Project = 1 Host Sprite  • Dual-VM Cluster Isolation
+   • Never migrated or deleted   • Baked ~35 MB stdin bundle  • Unified OCI image (0s desktop)
+                                 • Lazy 1x Desktop install    • Per-Agent ServiceGrant mesh
+                                   (TigerVNC+XFCE+Chrome deb) • Native /keep-awake & /stop
+                                 • Local /workspace/repo      • Flip 1 env var to activate
+```
+
+- **Three-Generation Coexistence (Zero DB Migration)**: Existing Fly rows stay on `fly`; Sprites 1.0 rows record `binding.api_version = "v1"` (`artifact = "sha256:..."`) and remain on single-host `v1`; once `CLOUD_AGENT_SPRITES_API_MODE=v2` is enabled, newly created Projects automatically provision Sprites 2.0 dual-VM clusters without disturbing `fly` or `v1` Projects.
+- **Single-Host Topology on `v1`**: Because Sprites 1.0 lacks cross-Sprite private TCP endpoints (`internal_url`), `uses_sprites_v1_single_host()` routes Live Files, Agent Chat (`WorkbenchAdmission.admit`), BYO CLIs (`open_personal_agent` / `personal_agent_control` / `PersonalAgentExecBridge`), and Cloud Computer Screen (`WorkspaceScreen`) onto the Project's single persistent Host Sprite (`profile="desktop"`, local `/workspace/repo`, persistent `/home/node`).
+- **Fast Base + Lazy On-Demand Desktop (`v1`)**: `_environment-release.yml` bakes `/opt/runtime/worker.tar.gz` (`node`, `/opt/puppyone-agent`, `puppyone-stream`, `cua-driver`, `git-gate.sh`) + `.sha256` directly into the backend image. Project boot finishes in ~15–25s; on first Screen open, `ensure_desktop_installed()` executes `screen/install-runtime-v1.sh` (non-snap Google Chrome Stable `.deb` + TigerVNC + XFCE4 + assets), persists `/opt/puppyone-agent/.desktop-installed` on the 100 GB disk, and returns in 0s on every subsequent wake.

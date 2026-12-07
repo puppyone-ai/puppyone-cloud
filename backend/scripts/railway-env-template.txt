@@ -73,11 +73,16 @@ SANDBOX_REAPER_ENABLED=true
 CLOUD_AGENT_SANDBOX_PROVIDER=sprites
 CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly
 CLOUD_AGENT_SPRITES_TOKEN=your-sprites-org-token-placeholder
+# 路由模式：v1（Sprites 1.0 单机合体 + 镜像内置 /opt/runtime/worker.tar.gz）| v2（Sprites 2.0 双机隔离 + 统一 OCI 镜像）
+CLOUD_AGENT_SPRITES_API_MODE=v2
 CLOUD_AGENT_SPRITES_API_VERSION=2026-12-01
-# 替换为 scripts/sprites_image_release.py 输出的不可变 digest 引用
+# 替换为 scripts/sprites_image_release.py 输出的不可变 digest 引用（v2 模式）
 CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/puppyone-ai/puppyone-sandbox@sha256:0000000000000000000000000000000000000000000000000000000000000000
 # 如私有仓库需认证，填写 base64(USER:TOKEN)
 # CLOUD_AGENT_SPRITES_IMAGE_AUTH=
+# 如先使用 Sprites 1.0 上线，设置 CLOUD_AGENT_SPRITES_API_MODE=v1（镜像内置 /opt/runtime/worker.tar.gz 会自动生效；也可手动覆写）：
+# CLOUD_AGENT_SPRITES_BUNDLE=/opt/runtime/worker.tar.gz
+# CLOUD_AGENT_SPRITES_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 # 如改为 E2B 或 Fly 沙箱，请取消对应注释并填写凭据：
 # CLOUD_AGENT_SANDBOX_PROVIDER=e2b
 # E2B_API_KEY=your-e2b-api-key

@@ -254,6 +254,15 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         with:
           persist-credentials: false
+      - name: Build Sprites 1 worker bundle for backend image
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -t "puppyone-sprites-worker:$GITHUB_SHA" backend/agent-worker
+          python3 backend/agent-worker/build_sprites_bundle.py \
+            --image "puppyone-sprites-worker:$GITHUB_SHA" \
+            --output backend/.sprites-runtime/worker.tar.gz \
+            --sha256-output backend/.sprites-runtime/worker.sha256
       - name: Build the backend image
         if: steps.config.outputs.enabled == 'true'
         run: |
@@ -269,6 +278,8 @@ jobs:
             set -e
             /opt/venv/bin/fly version
             git --version
+            test -f /opt/runtime/worker.tar.gz
+            grep -Eq "^[0-9a-f]{64}$" /opt/runtime/worker.sha256
             test "$PUPPYONE_BUILD_ID" = "'"$GITHUB_SHA"'"
             python -c "import src.main, mcp_service.server, src.platform.agent.runtime.worker, src.platform.upload.worker, src.platform.imports.worker, src.platform.synchronize.worker, src.platform.access.adapters.ssh.gateway"
           '

@@ -1,10 +1,15 @@
 """Deployment defaults select new resources; persisted bindings select existing ones."""
 
 from importlib import import_module
+from pathlib import Path
+from typing import Any
 
 from src.config import settings
 
 from .port import RuntimeProvider
+
+DEFAULT_SPRITES_V1_BUNDLE = Path("/opt/runtime/worker.tar.gz")
+DEFAULT_SPRITES_V1_SHA256 = Path("/opt/runtime/worker.sha256")
 
 PROVIDERS = {
     "docker": (".providers.docker", "DockerRuntimeProvider"),
@@ -12,6 +17,62 @@ PROVIDERS = {
     "fly": (".providers.fly", "FlyRuntimeProvider"),
     "sprites": (".providers.sprites", "SpritesRuntimeProvider"),
 }
+
+
+def sprites_api_mode() -> str:
+    """Active Fly Sprites generation for NEW workspaces (``v1`` or ``v2``)."""
+    raw = (getattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2") or "v2").strip().lower()
+    return "v1" if raw == "v1" else "v2"
+
+
+def sprites_v1_bundle_configured() -> bool:
+    """True when Sprites 1.0 has either explicit or image-baked worker bundle + digest."""
+    if (settings.CLOUD_AGENT_SPRITES_BUNDLE or "").strip() and (
+        settings.CLOUD_AGENT_SPRITES_SHA256 or ""
+    ).strip():
+        return True
+    return DEFAULT_SPRITES_V1_BUNDLE.is_file() and DEFAULT_SPRITES_V1_SHA256.is_file()
+
+
+def is_sprites_v1_binding(
+    binding: dict[str, Any] | None,
+    resource: dict[str, Any] | None = None,
+) -> bool:
+    """True when an already-bound workspace is pinned to Fly Sprites 1.0 (single-host mode)."""
+    binding = binding if isinstance(binding, dict) else {}
+    resource = resource if isinstance(resource, dict) else {}
+    provider = binding.get("provider") or resource.get("provider")
+    if provider != "sprites":
+        return False
+    explicit = str(resource.get("api_version") or binding.get("api_version") or "").strip().lower()
+    if explicit in {"v1", "v2"}:
+        return explicit == "v1"
+    artifact = str(resource.get("image_id") or binding.get("artifact") or "")
+    return artifact.startswith("sha256:")
+
+
+def is_sprites_v1_deployment() -> bool:
+    """True when newly allocated workspaces use Fly Sprites 1.0."""
+    return default_provider() == "sprites" and sprites_api_mode() == "v1"
+
+
+def uses_sprites_v1_single_host(host_row: dict[str, Any] | None) -> bool:
+    """True when a Project routes Files, Agent Chat, BYO CLIs, and Screen onto one v1 Host Sprite.
+
+    Already-bound Projects follow their Host's persisted provider & api_version
+    (so legacy Fly Projects stay on Fly and future Sprites 2 Projects use dual-VM
+    isolation, while existing Sprites 1 Projects stay cleanly on single-host).
+    Unbound/retired Projects follow the active deployment router.
+    """
+    if isinstance(host_row, dict):
+        state = host_row.get("state")
+        binding = host_row.get("binding") if state != "retired" else None
+        resource = host_row.get("resource") if state != "retired" else None
+        if isinstance(binding, dict) and binding.get("provider"):
+            return is_sprites_v1_binding(binding, resource)
+        if isinstance(resource, dict) and resource.get("provider"):
+            return is_sprites_v1_binding(binding, resource)
+    return is_sprites_v1_deployment()
 
 
 def default_provider() -> str:

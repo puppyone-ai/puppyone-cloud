@@ -3,15 +3,38 @@
 This module has no import-time effects. It is not an application entrypoint.
 """
 
+import grp
 import hashlib
 import io
 import os
+import pwd
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
+
+DESKTOP_MARKER = "/opt/puppyone-agent/.desktop-installed"
+DESKTOP_INSTALL_SCRIPT = "/opt/puppyone-agent/screen/install-runtime-v1.sh"
+
+
+def _ensure_uid_1000():
+    """Ensure UID/GID 1000 exists in /etc/passwd & /etc/group on Ubuntu Sprites 1."""
+    try:
+        grp.getgrgid(1000)
+    except KeyError:
+        subprocess.run(["groupadd", "-g", "1000", "node"], check=False)
+    try:
+        pwd.getpwuid(1000)
+    except KeyError:
+        subprocess.run(
+            ["useradd", "-u", "1000", "-g", "1000", "-d", "/home/node", "-s", "/bin/bash", "-M", "node"],
+            check=False,
+        )
+    Path("/home/node/.pi").mkdir(parents=True, exist_ok=True)
+    os.chown("/home/node", 1000, 1000)
+    os.chown("/home/node/.pi", 1000, 1000)
 
 
 def invocation(source, artifact):
@@ -94,6 +117,7 @@ def install(artifact, data):
         )
     if not shutil.which("fd") and shutil.which("fdfind"):
         os.symlink(shutil.which("fdfind"), "/usr/local/bin/fd")
+    _ensure_uid_1000()
     with tempfile.TemporaryDirectory(prefix=".puppyone-install-", dir="/opt") as temporary:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             extract_bundle(archive, temporary)
@@ -114,6 +138,22 @@ def install(artifact, data):
             shutil.rmtree(marker.parent)
         os.replace(stage / "agent", marker.parent)
         os.replace(stage / "node", "/usr/local/bin/node")
+        # Install optional prebuilt native binaries and git-gate shipped in the bundle.
+        optional_bins = (
+            ("bin/puppyone-stream", Path("/usr/local/bin/puppyone-stream")),
+            ("libexec/cua-driver", Path("/usr/local/libexec/cua-driver")),
+            ("bin/git", Path("/usr/local/bin/git")),
+        )
+        for rel, dest in optional_bins:
+            src = stage / rel
+            if src.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(src, 0o755)
+                os.replace(src, dest)
+        for script_rel in ("screen/install.sh", "screen/install-runtime-v1.sh"):
+            script_path = marker.parent / script_rel
+            if script_path.is_file():
+                os.chmod(script_path, 0o755)
         marker.write_text(artifact + "\n")
         os.chmod(marker, 0o644)
         subprocess.run(["sync"], check=True)
