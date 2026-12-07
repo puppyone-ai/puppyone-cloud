@@ -23,6 +23,9 @@ Action = Literal[
     "revoke",
     "new_thread",
     "joined",
+    "unsync",
+    "mute",
+    "unmute",
 ]
 REQUEST_NAMESPACE = uuid.UUID("5f0f3f6e-8a0e-4f73-9c62-0c6b7d3a2c11")
 STALE_AFTER = timedelta(minutes=10)
@@ -78,6 +81,20 @@ def _idle(thread: dict | None, platform: str, chat_kind: str, now: datetime) -> 
         return False
     last = datetime.fromisoformat(thread["last_activity_at"])
     return now - last > limit
+
+
+def control_word(text: str) -> Literal["aside", "unsync", "mute", "unmute"] | None:
+    """Recognize inline thread control commands (case-insensitive)."""
+    lowered = text.strip().lower()
+    if lowered == "!aside" or lowered.startswith(("!aside ", "!aside\t", "!aside\n")):
+        return "aside"
+    if lowered in ("unsync", "/unsync"):
+        return "unsync"
+    if lowered in ("mute", "/mute"):
+        return "mute"
+    if lowered in ("unmute", "/unmute"):
+        return "unmute"
+    return None
 
 
 def _once(notice: str, situation: dict) -> Decision:
@@ -141,6 +158,21 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
         asker and asker == conversation.get("owner_external_id")
     ):
         return _once("only_owner", situation)
+    # 6b. Thread control words (!aside, unsync, mute, unmute) and muted threads.
+    text = (payload.get("text") or "").strip()
+    thread = situation.get("thread")
+    key = (thread or {}).get("external_thread_key") or thread_key(event)
+    ctrl = control_word(text)
+    if ctrl == "aside":
+        return Decision("drop", "aside")
+    if ctrl == "unsync":
+        return Decision("unsync", "unsynced", "unsynced", values={"thread_key": key})
+    if ctrl == "mute":
+        return Decision("mute", "muted", "muted", values={"thread_key": key})
+    if ctrl == "unmute":
+        return Decision("unmute", "unmuted", "unmuted", values={"thread_key": key})
+    if thread and thread.get("muted"):
+        return Decision("drop", "muted")
     # 7. Today's limit (and the hourly guard).
     limit = conversation.get("daily_limit_units")
     if limit is not None and situation.get("used_today_units", 0) >= limit:
@@ -148,14 +180,11 @@ def decide(event: dict, situation: dict, now: datetime) -> Decision:
     if situation.get("asked_last_hour", 0) > MAX_PER_HOUR:
         return Decision("notice", "too_many", "too_many")
     # 8. Text only.
-    text = (payload.get("text") or "").strip()
     if not text:
         if payload.get("has_attachments"):
             return Decision("notice", "attachments", "attachments")
         return Decision("drop", "empty")
     # 9. Which thread.
-    thread = situation.get("thread")
-    key = (thread or {}).get("external_thread_key") or thread_key(event)
     fresh = _idle(thread, platform, conversation["chat_kind"], now)
     # 10. Busy?
     if thread and thread.get("busy"):

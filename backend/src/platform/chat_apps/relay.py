@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from src.platform.chat_apps.ports import Message, Pacing
+from src.platform.chat_apps.sync import prepend_attribution
 
 ACTIVE = frozenset({"queued", "running", "waiting_approval", "publishing"})
 DONE_NOTICE_AFTER = timedelta(seconds=60)
@@ -54,6 +55,9 @@ NOTICES = {
     "code_expired": "This code has expired or was already used. "
     "Open PuppyOne → Agents → Add to chat for a new one.",
     "already_added": "This chat is already added to PuppyOne.",
+    "unsynced": "Sync turned off for this thread. Messages from PuppyOne won't be posted here.",
+    "muted": 'Muted in this thread. Mention me with "unmute" to start again.',
+    "unmuted": "Unmuted in this thread. I'm listening again.",
 }
 
 
@@ -156,6 +160,7 @@ def render(
     pacing: Pacing,
     now: datetime,
     follow_up: str = "",
+    attribution: str = "",
 ) -> Render:
     state = run["state"]
     snapshot = run.get("snapshot") or {}
@@ -165,16 +170,17 @@ def render(
     if state in ACTIVE:
         if state == "waiting_approval":
             waiting = next((t for t in reversed(tools) if t.get("state") == "waiting"), {})
-            body = f"Waiting for {owner} to approve in PuppyOne: {_what(waiting)}"
+            raw_body = f"Waiting for {owner} to approve in PuppyOne: {_what(waiting)}"
         elif state == "queued":
-            body = "Starting up…"
+            raw_body = "Starting up…"
         else:
             last = tools[-1] if tools else {}
             if last.get("state") == "rejected":
-                body = f"Denied by {owner}."
+                raw_body = f"Denied by {owner}."
             else:
-                body = text or _step(tools)
-        status = body != text
+                raw_body = text or _step(tools)
+        status = raw_body != text
+        body = prepend_attribution(raw_body, attribution)
         return Render(
             Message(truncate(body, pacing, OPEN), stop_reply_id=reply_id, status=status), False
         )
@@ -195,6 +201,7 @@ def render(
         body = "Something went wrong partway. " + _changed_line(files, "Changed so far")
     else:
         body = notice_text("failed")
+    body = prepend_attribution(body, attribution)
     started = datetime.fromisoformat(run["created_at"])
     ended = datetime.fromisoformat(run.get("updated_at") or run["created_at"])
     seconds = max(0.0, (ended - started).total_seconds())
@@ -206,7 +213,7 @@ def render(
         Message(truncate(body, pacing, OPEN), open_url=open_url, final=True),
         True,
         units=max(1, -(-int(seconds) // 60)),
-        done_notice=(ended - started) > DONE_NOTICE_AFTER,
+        done_notice=(ended - started) > DONE_NOTICE_AFTER and not attribution,
     )
 
 

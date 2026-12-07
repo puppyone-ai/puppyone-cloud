@@ -345,6 +345,9 @@ PROJECT_ROUTE_AUTHORIZATION.update({
 # origin with signatures and are not Project-scoped routes.
 PROJECT_ROUTE_AUTHORIZATION.update({
     ("GET", "/api/v1/projects/{project_id}/chat-apps"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/chat-apps/sessions"): _human(ProjectAction.AGENT_READ),
+    ("PATCH", "/api/v1/projects/{project_id}/chat-apps/sessions/{session_id}/sync"):
+        _human(ProjectAction.AGENT_MANAGE),
     ("POST", "/api/v1/projects/{project_id}/chat-apps/links"): _human(ProjectAction.AGENT_MANAGE),
     ("GET", "/api/v1/projects/{project_id}/chat-apps/links/{link_id}"): _human(ProjectAction.AGENT_MANAGE),
     ("POST", "/api/v1/projects/{project_id}/chat-apps/connections"): _human(ProjectAction.AGENT_MANAGE),

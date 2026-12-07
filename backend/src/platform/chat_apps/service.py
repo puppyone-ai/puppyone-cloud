@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.repository import ChatAppRepository
-from src.platform.chat_apps.schemas import ChangeChat, ConnectBot, StartLink
+from src.platform.chat_apps.schemas import ChangeChat, ConnectBot, SetSessionSync, StartLink
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,14 @@ class ChatAppService:
         # How people call it in each app (Telegram: the bot's username).
         value["mentions"] = {p: self.mentions.get(p, "@PuppyOne") for p in value["platforms"]}
         return value
+
+    def list_sessions(self, user: str, project: str):
+        return self.repository.human("list_sessions", user, project_id=project)
+
+    def set_sync(self, user: str, project: str, session_id: str, body: SetSessionSync):
+        return self.repository.human(
+            "set_sync", user, project_id=project, session_id=session_id, synced=body.synced
+        )
 
     def start(self, user: str, project: str, body: StartLink):
         platform = self._platform(body.platform)

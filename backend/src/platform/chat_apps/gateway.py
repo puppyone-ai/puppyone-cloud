@@ -50,6 +50,7 @@ from src.platform.chat_apps.relay import (
     stop_refusal,
     welcome_code,
 )
+from src.platform.chat_apps.sync import ade_attribution, is_ade_origin
 from src.platform.chat_apps.repository import ChatAppRepository, StaleFence
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,17 @@ class Gateway:
             target = await self._target(conversation, row)
             await self._say(platform, target, notice_text(decision.notice, **names))
             await self._finish(row, "done", decision.outcome, conversation_id=chat)
+        elif action in ("unsync", "mute", "unmute"):
+            flag_key = decision.values.get("thread_key") or key
+            flags = {"synced": False} if action == "unsync" else {"muted": action == "mute"}
+            thread = await self._db(
+                "thread", conversation_id=chat, external_thread_key=flag_key, **flags
+            )
+            target = await self._target(conversation, row, thread)
+            await self._say(platform, target, notice_text(decision.notice, **names))
+            await self._finish(
+                row, "done", decision.outcome, conversation_id=chat, thread_id=thread["id"]
+            )
         elif action == "wait":
             thread = await self._db("thread", conversation_id=chat, external_thread_key=key)
             sent = await self._say(
@@ -451,7 +463,15 @@ class Gateway:
         self.stats["submitted"] += 1
 
     # --- replies --------------------------------------------------------
+    async def sync_once(self) -> int:
+        result = await self._db("sync_runs")
+        count = int((result or {}).get("synced") or 0)
+        if count:
+            self.stats["synced"] += count
+        return count
+
     async def reply_once(self) -> bool:
+        await self.sync_once()
         claimed = await self._db("claim_reply", lease_seconds=LEASE_SECONDS)
         if not claimed:
             return False
@@ -507,6 +527,11 @@ class Gateway:
             return
         now = self.clock()
         pacing = platform.pacing(target)
+        attribution = (
+            ade_attribution(run.get("sender_name"), run.get("prompt"))
+            if is_ade_origin(reply)
+            else ""
+        )
         rendered = render(
             run,
             reply_id=reply["id"],
@@ -518,6 +543,7 @@ class Gateway:
             follow_up=notice_text("continue_slack", mention=names["mention"])
             if conversation["platform"] == "slack" and conversation["chat_kind"] != "dm"
             else "",
+            attribution=attribution,
         )
         payload = reply.get("payload") or {}
         sent_json = payload.get("sent")
