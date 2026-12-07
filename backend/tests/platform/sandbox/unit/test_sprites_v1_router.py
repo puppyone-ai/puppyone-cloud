@@ -470,3 +470,109 @@ async def test_workspace_service_exec_and_screen_route_sprites_v1_onto_single_ho
         _DESKTOP_INSTALL_TASKS.clear()
 
     assert personal_agent_called is False
+
+
+@pytest.mark.asyncio
+async def test_sprites_v1_ensure_npm_installed_runs_on_v1_and_skips_v2(v1_bundle):
+    _, _, v1_artifact = v1_bundle
+    v1_exec = SimpleNamespace(execute=AsyncMock(return_value=""), open_text=AsyncMock(), finish=AsyncMock())
+    v2_exec = SimpleNamespace(execute=AsyncMock(return_value=""), open_text=AsyncMock(), finish=AsyncMock())
+    v1_api = SimpleNamespace(client=SimpleNamespace(), close=AsyncMock())
+    v2_api = SimpleNamespace(client=SimpleNamespace(), close=AsyncMock())
+    provider = SpritesRuntimeProvider(
+        v1=v1_api,
+        v2=v2_api,
+        v1_exec_client=v1_exec,
+        exec_client=v2_exec,
+    )
+
+    v1_sprite = "pw-" + "a" * 32
+    v2_sprite = "pw-" + "b" * 32
+    v1_host = SimpleNamespace(
+        artifact=v1_artifact,
+        resource={"provider": "sprites", "api_version": "v1", "resource_id": v1_sprite},
+    )
+    v2_host = SimpleNamespace(
+        artifact=V2_IMAGE,
+        resource={"provider": "sprites", "api_version": "v2", "resource_id": v2_sprite},
+    )
+
+    assert await provider.ensure_npm_installed(v2_host) is False
+    v2_exec.execute.assert_not_awaited()
+
+    assert await provider.ensure_npm_installed(v1_host) is True
+    v1_exec.execute.assert_awaited_once()
+    call_args = v1_exec.execute.await_args
+    assert call_args.args[0] == v1_sprite
+    argv = call_args.args[1]
+    assert argv[:4] == ["sudo", "-n", "--", "/bin/sh"]
+    assert "/usr/local/bin/npm" in argv[5]
+    assert "/.sprite/languages/node/nvm/versions/node/v*/bin" in argv[5]
+
+
+@pytest.mark.asyncio
+async def test_personal_agent_control_calls_ensure_npm_before_agent_install(v1_bundle, monkeypatch):
+    _, _, v1_artifact = v1_bundle
+    host_id = str(uuid4())
+    generation = str(uuid4())
+    host_row = {
+        "id": host_id,
+        "user_id": "owner-1",
+        "project_id": "proj-npm",
+        "is_default": True,
+        "workbench_kind": "project_host",
+        "agent_registration_id": None,
+        "owner_deleted_at": None,
+        "state": "running",
+        "generation": generation,
+        "binding": {
+            "provider": "sprites",
+            "profile": "desktop",
+            "artifact": v1_artifact,
+            "api_version": "v1",
+        },
+        "resource": {
+            "provider": "sprites",
+            "api_version": "v1",
+            "resource_id": "pw-" + generation.replace("-", ""),
+            "allocation_pending": False,
+        },
+    }
+    call_order: list[str] = []
+
+    class FakeChannel:
+        def __init__(self, row, purpose="lifecycle"):
+            self.row = row
+            self.runtime = SimpleNamespace(
+                ensure_npm_installed=AsyncMock(side_effect=lambda ch: call_order.append("ensure_npm"))
+            )
+
+        async def connect(self):
+            call_order.append("connect")
+
+        async def control(self, action, payload=None, **kw):
+            call_order.append(f"control:{action}")
+            if action == "capabilities":
+                return {"agent_host": 1}
+            return {"installed": True}
+
+        async def close(self):
+            call_order.append("close")
+
+    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", FakeChannel)
+    repo = SimpleNamespace(
+        context=lambda user, project: {"workbench": host_row, "facts": {}, "revision": {"v": 1}},
+        activity=lambda *a, **kw: None,
+    )
+    auth = SimpleNamespace(authorize_facts=lambda *a, **kw: SimpleNamespace(org_id="org-1"))
+    service = WorkbenchService(
+        transport=SimpleNamespace(),
+        filesystem=SimpleNamespace(),
+        billing=SimpleNamespace(),
+        repository=repo,
+        authorization=auth,
+    )
+
+    result = await service.personal_agent_control("owner-1", "proj-npm", "agent-install", {"agent_id": "codex"})
+    assert result == {"installed": True}
+    assert call_order == ["connect", "control:capabilities", "ensure_npm", "control:agent-install", "close"]

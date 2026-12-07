@@ -3,6 +3,7 @@
 from typing import Any, Protocol
 
 from src.infra.execution.runner import run_blocking
+from src.platform.sandbox import uses_sprites_v1_single_host
 from src.platform.workspace.execution.workbench_task import WorkbenchTask
 from src.platform.workspace.execution.worker_port import WorkerLost
 
@@ -32,17 +33,19 @@ class SharedTasks:
             raise ValueError("A shared workbench lifecycle owner is required")
         self.repository, self.owner, self.worker_factory = repository, owner, worker_factory
         self.row = None
+        self.actor_user_id = None
 
     async def workbench(self, run):
         row = await run_blocking(self.repository.workbench, run["workbench_id"])
         is_project_host = bool(
             row and row.get("is_default") and not row.get("agent_registration_id")
         )
+        single_host_v1 = bool(is_project_host and uses_sprites_v1_single_host(row))
         if (
             not row
-            or is_project_host
+            or (is_project_host and not single_host_v1)
             or row["project_id"] != run["project_id"]
-            or row["user_id"] != run["user_id"]
+            or (not single_host_v1 and row["user_id"] != run["user_id"])
         ):
             raise PermissionError("Shared workbench ownership mismatch")
         return row
@@ -67,6 +70,7 @@ class SharedTasks:
         if row["state"] != "running" or not (row.get("resource") or {}).get("resource_id"):
             raise WorkerLost("Workbench must already be running before task admission")
         self.row = row
+        self.actor_user_id = run["user_id"]
         user_kw = {"user": run["user_id"]} if run["user_id"] != row["user_id"] else {}
         await self.owner.check(row, **user_kw)
         # SQL acquisition revalidates state/generation and occupancy atomically.
@@ -113,7 +117,12 @@ class SharedTasks:
 
     async def check(self):
         if self.row is not None:
-            await self.owner.check(self.row)
+            user_kw = (
+                {"user": self.actor_user_id}
+                if self.actor_user_id and self.actor_user_id != self.row["user_id"]
+                else {}
+            )
+            await self.owner.check(self.row, **user_kw)
 
     async def close(self, run, worker=None, *, predecessors_only=False):
         for bound in await run_blocking(self.repository.active, run):
