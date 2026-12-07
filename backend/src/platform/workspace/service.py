@@ -818,6 +818,12 @@ class WorkbenchService(WorkbenchAdmission):
                             "retryable": False,
                         },
                     )
+                if action == "agent-install":
+                    ensure_npm = getattr(
+                        getattr(channel, "runtime", None), "ensure_npm_installed", None
+                    )
+                    if callable(ensure_npm):
+                        await ensure_npm(channel)
                 control_started = time.monotonic()
                 try:
                     return await channel.control(action, payload or {}, timeout=timeout_seconds)

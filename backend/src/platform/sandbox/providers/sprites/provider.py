@@ -437,6 +437,45 @@ class SpritesRuntimeProvider:
                         await update_policy(self.v1, name, policy_profile)
             return True
 
+    async def ensure_npm_installed(self, host: Any) -> bool:
+        """Ensure ``/usr/local/bin/npm`` (and ``npx``) exist on Sprites 1.0 VMs for BYO CLI installs.
+
+        Newly bootstrapped v1 Sprites get these shims during ``bootstrap.install()``;
+        this idempotent fast-path also repairs already-provisioned v1 Sprites in-place
+        (~100ms when already present, ~200ms when wrapping Sprites' preinstalled NVM npm).
+        No-op on Sprites 2 OCI images.
+        """
+        version = self._version(resource=host.resource, artifact=getattr(host, "artifact", None))
+        if version != "v1":
+            return False
+        script = (
+            'if [ -x /usr/local/bin/npm ] || command -v npm >/dev/null 2>&1; then exit 0; fi; '
+            'NVM_BIN=$(ls -d /.sprite/languages/node/nvm/versions/node/v*/bin 2>/dev/null '
+            '| sort -V | tail -n 1); '
+            'if [ -n "$NVM_BIN" ] && [ -x "$NVM_BIN/node" ] '
+            '&& [ -f "$NVM_BIN/../lib/node_modules/npm/bin/npm-cli.js" ]; then '
+            'printf \'#!/bin/sh\\nexec "%s/node" "%s/../lib/node_modules/npm/bin/npm-cli.js" "$@"\\n\' '
+            '"$NVM_BIN" "$NVM_BIN" > /usr/local/bin/npm; '
+            'chmod 755 /usr/local/bin/npm; '
+            'if [ -f "$NVM_BIN/../lib/node_modules/npm/bin/npx-cli.js" ] '
+            '&& [ ! -e /usr/local/bin/npx ]; then '
+            'printf \'#!/bin/sh\\nexec "%s/node" "%s/../lib/node_modules/npm/bin/npx-cli.js" "$@"\\n\' '
+            '"$NVM_BIN" "$NVM_BIN" > /usr/local/bin/npx; '
+            'chmod 755 /usr/local/bin/npx; '
+            'fi; exit 0; fi; '
+            'DEBIAN_FRONTEND=noninteractive apt-get update -qq '
+            '&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends npm'
+        )
+        await self._exec_root(
+            host.resource,
+            "/bin/sh",
+            "-c",
+            script,
+            version="v1",
+            timeout=120.0,
+        )
+        return True
+
     # -- Connection, channels, streams ----------------------------------------
 
     async def attach(self, host: Any) -> None:

@@ -37,6 +37,50 @@ def _ensure_uid_1000():
     os.chown("/home/node/.pi", 1000, 1000)
 
 
+def _find_sprites_nvm_node_bin():
+    """Locate Sprites 1.0's preinstalled NVM Node bin directory containing npm-cli.js."""
+    root = Path("/.sprite/languages/node/nvm/versions/node")
+    if not root.is_dir():
+        return None
+    candidates = []
+    for entry in root.iterdir():
+        bin_dir = entry / "bin"
+        node_bin = bin_dir / "node"
+        npm_cli = entry / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        if node_bin.is_file() and npm_cli.is_file():
+            parts = tuple(int(p) for p in entry.name.lstrip("v").split(".") if p.isdigit())
+            candidates.append((parts, entry.name, bin_dir))
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[-1][2]
+
+
+def _ensure_npm_shims():
+    """Expose ``npm`` and ``npx`` in ``/usr/local/bin`` so sudo-reset BYO installers work."""
+    npm_dst = Path("/usr/local/bin/npm")
+    npx_dst = Path("/usr/local/bin/npx")
+    if npm_dst.exists() or shutil.which("npm"):
+        return
+    nvm_bin = _find_sprites_nvm_node_bin()
+    if nvm_bin is not None:
+        node_bin = nvm_bin / "node"
+        npm_cli = nvm_bin.parent / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        npx_cli = nvm_bin.parent / "lib" / "node_modules" / "npm" / "bin" / "npx-cli.js"
+        npm_dst.write_text(f'#!/bin/sh\nexec "{node_bin}" "{npm_cli}" "$@"\n', encoding="utf-8")
+        os.chmod(npm_dst, 0o755)
+        if npx_cli.is_file() and not npx_dst.exists():
+            npx_dst.write_text(f'#!/bin/sh\nexec "{node_bin}" "{npx_cli}" "$@"\n', encoding="utf-8")
+            os.chmod(npx_dst, 0o755)
+        return
+    subprocess.run(["apt-get", "update", "-qq"], check=True)
+    subprocess.run(
+        ["apt-get", "install", "-y", "--no-install-recommends", "npm"],
+        check=True,
+        env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
+    )
+
+
 def invocation(source, artifact):
     """Keep exec's URL short: deliver the installer and bundle through stdin."""
     preamble = source.encode()
@@ -138,6 +182,7 @@ def install(artifact, data):
             shutil.rmtree(marker.parent)
         os.replace(stage / "agent", marker.parent)
         os.replace(stage / "node", "/usr/local/bin/node")
+        _ensure_npm_shims()
         # Install optional prebuilt native binaries, git-gate, and ABI-pinned shared libs.
         optional_bins = (
             ("bin/puppyone-stream", Path("/usr/local/bin/puppyone-stream"), 0o755),
