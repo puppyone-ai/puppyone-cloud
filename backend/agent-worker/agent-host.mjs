@@ -10,8 +10,8 @@
  */
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, openSync } from 'node:fs';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { access, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,61 +36,106 @@ export const AUTH_STATES = Object.freeze([
   'unknown',
 ]);
 
-export const AGENT_CATALOG = Object.freeze({
-  claude: Object.freeze({
-    id: 'claude',
-    name: 'Claude Code',
-    tier: 1,
-    binary: 'claude',
-    npmPackage: '@anthropic-ai/claude-code',
-    credentialPaths: ['.claude/.credentials.json', '.claude/credentials.json'],
-    statusCommand: ['auth', 'status', '--json'],
-    authArgs: ['auth', 'login'],
-    logoutArgs: ['auth', 'logout'],
-    authMethods: ['loopback', 'code_paste'],
-    modes: ['agent', 'plan'],
-  }),
-  codex: Object.freeze({
-    id: 'codex',
-    name: 'Codex',
-    tier: 1,
-    binary: 'codex',
-    npmPackage: '@openai/codex',
-    credentialPaths: ['.codex/auth.json', '.codex/credentials.json'],
-    statusCommand: ['login', 'status'],
-    authArgs: ['login'],
-    deviceAuthArgs: ['login', '--device-auth'],
-    logoutArgs: ['logout'],
-    authMethods: ['device_code', 'loopback'],
-    modes: ['agent', 'plan'],
-  }),
-  opencode: Object.freeze({
-    id: 'opencode',
-    name: 'OpenCode',
-    tier: 1,
-    binary: 'opencode',
-    npmPackage: 'opencode-ai',
-    credentialPaths: ['.local/share/opencode/auth.json'],
-    statusCommand: ['auth', 'list'],
-    authArgs: ['auth', 'login'],
-    logoutArgs: ['auth', 'logout'],
-    authMethods: ['loopback', 'code_paste'],
-    modes: ['agent', 'plan'],
-  }),
-  pi: Object.freeze({
-    id: 'pi',
-    name: 'Pi Coding Agent',
-    tier: 2,
-    binary: 'pi',
-    npmPackage: '@mariozechner/pi-coding-agent',
-    credentialPaths: ['.pi/agent/auth.json'],
-    statusCommand: ['auth', 'check', '--json', '--no-refresh'],
-    authArgs: ['auth', 'login'],
-    logoutArgs: ['auth', 'logout'],
-    authMethods: ['loopback', 'code_paste'],
-    modes: ['agent'],
-  }),
-});
+const CATALOG_PATH = new URL('./agent-compute/catalog.json', import.meta.url);
+
+export function loadAgentCatalog(catalogPath = CATALOG_PATH) {
+  const raw = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const entries = raw?.agents && typeof raw.agents === 'object' ? raw.agents : {};
+  const frozen = {};
+  for (const [id, entry] of Object.entries(entries)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const pkg = String(entry.package || '').trim();
+    const version = String(entry.version || '').trim();
+    const integrity = String(entry.integrity || '').trim();
+    const binary = String(entry.binary || '').trim();
+    if (!pkg || !version || !integrity || !binary) {
+      throw new Error(`Invalid agent-compute catalog entry for ${id}`);
+    }
+    const loginArgs = Object.freeze([...(entry.loginArgs || [])]);
+    const deviceLoginArgs = Array.isArray(entry.deviceLoginArgs)
+      ? Object.freeze([...entry.deviceLoginArgs])
+      : null;
+    frozen[id] = Object.freeze({
+      id,
+      name: String(entry.name || id),
+      tier: Number(entry.tier || 1),
+      package: pkg,
+      npmPackage: pkg,
+      version,
+      integrity,
+      binary,
+      credentialPaths: Object.freeze([...(entry.credentialPaths || [])]),
+      authMethods: Object.freeze([...(entry.authMethods || ['loopback'])]),
+      statusCommand: Object.freeze([...(entry.statusCommand || [])]),
+      loginArgs,
+      authArgs: loginArgs,
+      ...(deviceLoginArgs ? { deviceLoginArgs, deviceAuthArgs: deviceLoginArgs } : {}),
+      logoutArgs: Object.freeze([...(entry.logoutArgs || [])]),
+      modes: Object.freeze([...(entry.modes || ['agent'])]),
+    });
+  }
+  return Object.freeze(frozen);
+}
+
+export const AGENT_CATALOG = loadAgentCatalog();
+
+export function agentReceiptPath(homeDir, agentId) {
+  return path.join(homeDir, '.local', 'share', 'puppyone', 'agents', `${agentId}.json`);
+}
+
+export async function readInstalledReceipt(homeDir, agentId) {
+  try {
+    const raw = await readFile(agentReceiptPath(homeDir, agentId), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const version =
+      typeof parsed.version === 'string' && parsed.version.trim()
+        ? parsed.version.trim()
+        : null;
+    return version ? { ...parsed, version } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeInstalledReceipt(homeDir, spec) {
+  const receiptPath = agentReceiptPath(homeDir, spec.id);
+  await ensureAgentOwnedDir(path.join(homeDir, '.local', 'share'));
+  await ensureAgentOwnedDir(path.join(homeDir, '.local', 'share', 'puppyone'));
+  await ensureAgentOwnedDir(path.dirname(receiptPath));
+  const payload = {
+    id: spec.id,
+    package: spec.package,
+    version: spec.version,
+    integrity: spec.integrity,
+    installed_at: new Date().toISOString(),
+  };
+  await writeFile(receiptPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o644 });
+  if (isRoot()) {
+    await chown(receiptPath, AGENT_UID, AGENT_GID).catch(() => {});
+  }
+}
+
+export function extractSemver(rawVersion) {
+  if (typeof rawVersion !== 'string') return null;
+  const match = rawVersion.match(/\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/);
+  return match ? match[1] : null;
+}
+
+export function computeSha512Integrity(buffer) {
+  return `sha512-${createHash('sha512').update(buffer).digest('base64')}`;
+}
+
+export function verifyTarballIntegrity(buffer, expectedIntegrity) {
+  const actual = computeSha512Integrity(buffer);
+  if (typeof expectedIntegrity !== 'string' || !expectedIntegrity.trim().startsWith('sha512-')) {
+    return { ok: false, actual };
+  }
+  const actualBuf = Buffer.from(actual, 'utf8');
+  const expectedBuf = Buffer.from(expectedIntegrity.trim(), 'utf8');
+  const ok = actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  return { ok, actual };
+}
 
 const pendingAuthSessions = new Map();
 const activeRuns = new Map();
@@ -515,13 +560,18 @@ export async function discoverAgents({
   env = resolveAgentEnv(),
   execImpl = execFileAsync,
   probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
+  catalog = AGENT_CATALOG,
 } = {}) {
   const homeDir = env.HOME || '/home/node';
   const agents = [];
-  for (const spec of Object.values(AGENT_CATALOG)) {
+  for (const spec of Object.values(catalog)) {
     const binaryPath = await findBinary(spec.binary, env);
     const installed = Boolean(binaryPath);
     const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
+    const receipt = installed ? await readInstalledReceipt(homeDir, spec.id) : null;
+    const installedVersion = installed ? receipt?.version || extractSemver(version) || null : null;
+    const wantedVersion = spec.version || null;
+    const needsUpdate = Boolean(installed && wantedVersion && installedVersion !== wantedVersion);
     const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
       binaryPath,
       env,
@@ -533,9 +583,12 @@ export async function discoverAgents({
       name: spec.name,
       tier: spec.tier,
       installed,
-      installable: Boolean(spec.npmPackage),
+      installable: Boolean(spec.package),
       binary_path: binaryPath,
       version,
+      installed_version: installedVersion,
+      wanted_version: wantedVersion,
+      needs_update: needsUpdate,
       auth_state: authState,
       auth_methods: spec.authMethods || ['loopback'],
       ...(account ? { account } : {}),
@@ -786,9 +839,10 @@ export async function inspectAgent(
     execImpl = execFileAsync,
     spawnImpl = nodeSpawn,
     probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
+    catalog = AGENT_CATALOG,
   } = {},
 ) {
-  const spec = AGENT_CATALOG[agentId];
+  const spec = catalog[agentId];
   if (!spec) {
     throw new Error(`Unsupported agent_id: ${agentId}`);
   }
@@ -796,6 +850,10 @@ export async function inspectAgent(
   const binaryPath = await findBinary(spec.binary, env);
   const installed = Boolean(binaryPath);
   const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
+  const receipt = installed ? await readInstalledReceipt(homeDir, spec.id) : null;
+  const installedVersion = installed ? receipt?.version || extractSemver(version) || null : null;
+  const wantedVersion = spec.version || null;
+  const needsUpdate = Boolean(installed && wantedVersion && installedVersion !== wantedVersion);
   const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
     binaryPath,
     env,
@@ -811,9 +869,12 @@ export async function inspectAgent(
     name: spec.name,
     tier: spec.tier,
     installed,
-    installable: Boolean(spec.npmPackage),
+    installable: Boolean(spec.package),
     binary_path: binaryPath,
     version,
+    installed_version: installedVersion,
+    wanted_version: wantedVersion,
+    needs_update: needsUpdate,
     auth_state: authState,
     auth_methods: spec.authMethods || ['loopback'],
     ...(account ? { account } : {}),
@@ -822,15 +883,20 @@ export async function inspectAgent(
   };
 }
 
-export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl = execFileAsync } = {}) {
-  const spec = AGENT_CATALOG[agentId];
-  if (!spec || !spec.npmPackage) {
+export async function installAgent(
+  agentId,
+  { env = resolveAgentEnv(), execImpl = execFileAsync, catalog = AGENT_CATALOG } = {},
+) {
+  const spec = catalog[agentId];
+  if (!spec || !spec.package || !spec.version || !spec.integrity) {
     throw new Error(`Agent is not installable: ${agentId}`);
   }
+  const pinnedSpec = `${spec.package}@${spec.version}`;
   const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
   const effectiveEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
   const prefixDir = path.join(homeDir, '.local');
   const cacheRoot = path.join(homeDir, '.cache');
+  const stageDir = path.join(cacheRoot, `agent-pack-${agentId}-${randomUUID()}`);
   // Create and chown target directories before dropping to UID 1000 so npm
   // never hits EACCES on root-created ~/.local or ~/.cache directories.
   await ensureAgentOwnedDir(homeDir);
@@ -839,14 +905,60 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
   await ensureAgentOwnedDir(path.join(prefixDir, 'lib'));
   await ensureAgentOwnedDir(path.join(prefixDir, 'lib', 'node_modules'));
   await ensureAgentOwnedDir(cacheRoot);
+  await ensureAgentOwnedDir(stageDir);
   if (effectiveEnv.npm_config_cache) {
     await ensureAgentOwnedDir(effectiveEnv.npm_config_cache);
   }
   try {
+    // 1. Download the exact catalog-pinned `<package>@<version>` tarball into
+    // an isolated staging directory before touching `~/.local`.
+    let packStdout = '';
+    try {
+      const packRes = await execImpl(
+        'npm',
+        ['pack', pinnedSpec, '--pack-destination', stageDir, '--silent'],
+        {
+          env: effectiveEnv,
+          timeout: 3 * 60 * 1000,
+          maxBuffer: 2 * 1024 * 1024,
+          ...childIdentity(),
+        },
+      );
+      packStdout = String(packRes?.stdout || '').trim();
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
+      const tail = detail.split(/\r?\n/).slice(-8).join(' | ').slice(0, 360);
+      throw new Error(`Failed to fetch ${pinnedSpec}: ${tail}`);
+    }
+
+    const stagedTarballs = (await readdir(stageDir)).filter((f) => f.endsWith('.tgz'));
+    const reportedName = packStdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop();
+    const tarballName =
+      (reportedName && stagedTarballs.includes(path.basename(reportedName))
+        ? path.basename(reportedName)
+        : stagedTarballs[0]) || null;
+    if (!tarballName) {
+      throw new Error(`Failed to locate packed tarball for ${pinnedSpec}`);
+    }
+    const tarballPath = path.join(stageDir, tarballName);
+    const tarballBytes = await readFile(tarballPath);
+    const integrityCheck = verifyTarballIntegrity(tarballBytes, spec.integrity);
+    if (!integrityCheck.ok) {
+      throw new Error(
+        `Integrity mismatch for ${pinnedSpec}: expected ${spec.integrity}, got ${integrityCheck.actual}`,
+      );
+    }
+
+    // 2. Install strictly from the integrity-verified tarball into `~/.local`.
+    // Credential directories (`~/.claude`, `~/.codex`, etc.) are never touched.
     try {
       await execImpl(
         'npm',
-        ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, spec.npmPackage],
+        ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, tarballPath],
         {
           env: effectiveEnv,
           timeout: 5 * 60 * 1000,
@@ -857,7 +969,7 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
     } catch (err) {
       const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
       const tail = detail.split(/\r?\n/).slice(-8).join(' | ').slice(0, 360);
-      throw new Error(`Failed to install ${spec.npmPackage}: ${tail}`);
+      throw new Error(`Failed to install ${pinnedSpec}: ${tail}`);
     }
     if (agentId === 'opencode') {
       // npm installs both opencode-linux-x64 and opencode-linux-x64-baseline
@@ -873,12 +985,14 @@ export async function installAgent(agentId, { env = resolveAgentEnv(), execImpl 
         }
       }
     }
+    await writeInstalledReceipt(homeDir, spec);
   } finally {
+    await rm(stageDir, { recursive: true, force: true }).catch(() => {});
     if (effectiveEnv.npm_config_cache) {
       await rm(effectiveEnv.npm_config_cache, { recursive: true, force: true }).catch(() => {});
     }
   }
-  return inspectAgent(agentId, { env: effectiveEnv, execImpl });
+  return inspectAgent(agentId, { env: effectiveEnv, execImpl, catalog });
 }
 
 function extractDeviceUserCode(cleanedText, authUrl) {
