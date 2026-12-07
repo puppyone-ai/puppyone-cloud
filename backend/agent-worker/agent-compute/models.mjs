@@ -124,60 +124,8 @@ export async function probeLiveModels(
         finish(normalizeLiveModelList(msg.response?.response?.models));
       }
     };
-  } else if (agentId === 'opencode') {
-    args = ['acp'];
-    initialWrites = [
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: 1, clientCapabilities: {} },
-      }),
-    ];
-    onMessage = (msg, write, finish) => {
-      if (msg.id === 1 && msg.result !== undefined) {
-        write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: 2,
-            method: 'session/new',
-            params: { cwd: ROOT, mcpServers: [] },
-          }),
-        );
-      } else if (msg.id === 2) {
-        const models = msg.result?.models?.availableModels || [];
-        const currentId = msg.result?.models?.currentModelId;
-        finish(
-          normalizeLiveModelList(
-            models.map((m) => ({
-              ...m,
-              isDefault: Boolean(currentId && (m.modelId === currentId || m.id === currentId)),
-            })),
-          ),
-        );
-      }
-    };
-  } else if (agentId === 'pi') {
-    args = ['--mode', 'rpc', '--no-session'];
-    initialWrites = [
-      JSON.stringify({ id: 'models-1', type: 'get_available_models' }),
-    ];
-    onMessage = (msg, _write, finish) => {
-      if (msg.type === 'response' && msg.id === 'models-1') {
-        const raw = msg.data?.models || [];
-        finish(
-          normalizeLiveModelList(
-            raw.map((m) => ({
-              id: m.provider && m.id ? `${m.provider}/${m.id}` : m.id,
-              name: m.name || m.id,
-              provider: m.provider,
-              reasoning: m.reasoning ? ['low', 'medium', 'high'] : [],
-            })),
-          ),
-        );
-      }
-    };
   } else {
+    // GitHub Copilot reports its models in the sign-in probe (status.mjs).
     return [];
   }
 

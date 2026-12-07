@@ -30,7 +30,7 @@ def _build_client(workbench_service: Mock, *, user_id: str = "user-alice") -> Te
 def test_catalog_reads_single_source_of_truth_with_pinned_versions_and_integrity():
     raw = load_cli_catalog()
     assert raw["schemaVersion"] == 1
-    assert set(raw["agents"]) == {"claude", "codex", "opencode", "pi"}
+    assert set(raw["agents"]) == {"claude", "codex", "copilot"}
     for agent_id, spec in raw["agents"].items():
         assert spec["id"] == agent_id
         assert spec["package"]
@@ -41,7 +41,7 @@ def test_catalog_reads_single_source_of_truth_with_pinned_versions_and_integrity
     pub = public_cli_catalog()
     assert pub["schema_version"] == 1
     by_id = {entry["id"]: entry for entry in pub["agents"]}
-    assert set(by_id) == {"claude", "codex", "opencode", "pi"}
+    assert set(by_id) == {"claude", "codex", "copilot"}
     for agent_id, entry in by_id.items():
         assert entry["version"] == raw["agents"][agent_id]["version"]
         # Integrity hashes are internal verification details; public catalog stays non-secret.
@@ -104,8 +104,7 @@ def test_canonical_and_legacy_routes_share_identical_behavior():
     assert {a["id"] for a in canonical_catalog.json()["agents"]} == {
         "claude",
         "codex",
-        "opencode",
-        "pi",
+        "copilot",
     }
 
     canonical_status = client.get("/api/v1/projects/proj-1/agent-compute")

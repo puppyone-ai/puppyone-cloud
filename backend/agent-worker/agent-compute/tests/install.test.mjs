@@ -11,17 +11,17 @@ import {
   readInstalledReceipt,
   resolveAgentEnv,
 } from '../status.mjs';
-import { computeSha512Integrity, installAgent } from '../install.mjs';
+import { computeSha512Integrity, describeNpmFailure, installAgent, runNpmStep } from '../install.mjs';
 
-test('installAgent installs only the requested pinned CLI into ~/.local after sha512 verification, writes receipt, clears npm cache, and prunes duplicate opencode baseline', async () => {
+test('installAgent installs only the requested pinned CLI into ~/.local after sha512 verification, writes receipt, and clears npm cache', async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-agent-install-'));
   try {
     const env = resolveAgentEnv({ PATH: '/nonexistent' }, tmp);
-    const fakeTarball = Buffer.from('fake-opencode-tarball-bytes-v1.19.6');
+    const fakeTarball = Buffer.from('fake-copilot-tarball-bytes-v1.0.122');
     const customCatalog = {
       ...AGENT_CATALOG,
-      opencode: {
-        ...AGENT_CATALOG.opencode,
+      copilot: {
+        ...AGENT_CATALOG.copilot,
         integrity: computeSha512Integrity(fakeTarball),
       },
     };
@@ -31,61 +31,99 @@ test('installAgent installs only the requested pinned CLI into ~/.local after sh
         npmCalls.push(args);
         if (args[0] === 'pack') {
           const stageDir = args[args.indexOf('--pack-destination') + 1];
-          const tgzName = `opencode-ai-${customCatalog.opencode.version}.tgz`;
+          const tgzName = `github-copilot-${customCatalog.copilot.version}.tgz`;
           await writeFile(path.join(stageDir, tgzName), fakeTarball);
           return { stdout: `${tgzName}\n`, stderr: '' };
         }
         const prefix = args[args.indexOf('--prefix') + 1];
-        const binPath = path.join(prefix, 'bin', 'opencode');
+        const binPath = path.join(prefix, 'bin', 'copilot');
         await mkdir(path.dirname(binPath), { recursive: true });
-        await writeFile(
-          binPath,
-          '#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "list" ]; then echo "0 credentials"; exit 0; fi\necho "opencode 1.19.6"\n',
-        );
+        await writeFile(binPath, '#!/bin/sh\necho "GitHub Copilot CLI 1.0.122."\n');
         await chmod(binPath, 0o755);
-        const mods = path.join(prefix, 'lib', 'node_modules', 'opencode-ai', 'node_modules');
-        await mkdir(path.join(mods, 'opencode-linux-x64'), { recursive: true });
-        await mkdir(path.join(mods, 'opencode-linux-x64-baseline'), { recursive: true });
         await mkdir(env.npm_config_cache, { recursive: true });
         await writeFile(path.join(env.npm_config_cache, 'tarball.tgz'), 'cached');
         return { stdout: 'added 3 packages', stderr: '' };
       }
-      if (args[0] === 'auth' && args[1] === 'list') {
-        return { stdout: '0 credentials\n', stderr: '' };
-      }
-      return { stdout: `opencode ${customCatalog.opencode.version}\n`, stderr: '' };
+      return { stdout: `GitHub Copilot CLI ${customCatalog.copilot.version}.\n`, stderr: '' };
     };
 
-    const result = await installAgent('opencode', {
+    const result = await installAgent('copilot', {
       env,
       execImpl: fakeExec,
       catalog: customCatalog,
     });
     assert.equal(npmCalls.length, 2);
     assert.equal(npmCalls[0][0], 'pack');
-    assert.equal(npmCalls[0][1], `opencode-ai@${customCatalog.opencode.version}`);
+    assert.equal(npmCalls[0][1], `@github/copilot@${customCatalog.copilot.version}`);
     assert.equal(npmCalls[1][0], 'install');
     assert.equal(npmCalls[1][1], '--global');
     assert.equal(npmCalls[1][npmCalls[1].indexOf('--prefix') + 1], path.join(tmp, '.local'));
     assert.ok(npmCalls[1].at(-1).endsWith('.tgz'));
 
-    assert.equal(result.id, 'opencode');
+    assert.equal(result.id, 'copilot');
     assert.equal(result.installed, true);
-    assert.equal(result.installed_version, customCatalog.opencode.version);
-    assert.equal(result.wanted_version, customCatalog.opencode.version);
+    assert.equal(result.installed_version, customCatalog.copilot.version);
+    assert.equal(result.wanted_version, customCatalog.copilot.version);
     assert.equal(result.needs_update, false);
 
-    const receipt = await readInstalledReceipt(tmp, 'opencode');
-    assert.equal(receipt.version, customCatalog.opencode.version);
-    assert.equal(receipt.package, 'opencode-ai');
-
-    const mods = path.join(tmp, '.local', 'lib', 'node_modules', 'opencode-ai', 'node_modules');
-    await assert.doesNotReject(() => stat(path.join(mods, 'opencode-linux-x64')));
-    await assert.rejects(() => stat(path.join(mods, 'opencode-linux-x64-baseline')));
+    const receipt = await readInstalledReceipt(tmp, 'copilot');
+    assert.equal(receipt.version, customCatalog.copilot.version);
+    assert.equal(receipt.package, '@github/copilot');
     await assert.rejects(() => stat(env.npm_config_cache));
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+test('runNpmStep stops the whole process group on timeout and the failure says why', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'po-npm-step-'));
+  try {
+    const marker = path.join(tmp, 'grandchild.pid');
+    // Like npm running a postinstall: the work happens in a grandchild.
+    const script = `sleep 30 & echo $! > "${marker}"; wait`;
+    const err = await runNpmStep('/bin/sh', ['-c', script], { env: process.env, timeoutMs: 3000 }).then(
+      () => null,
+      (e) => e,
+    );
+    assert.ok(err, 'expected the step to fail');
+    assert.equal(err.timedOut, true);
+    assert.match(describeNpmFailure(err, 5 * 60 * 1000), /^stopped after 5 min without finishing/);
+    const grandchild = Number((await readFile(marker, 'utf8')).trim());
+    const alive = () => {
+      try {
+        process.kill(grandchild, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 100 && alive(); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(alive(), false, 'the postinstall-like grandchild must be stopped too');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('describeNpmFailure keeps npm error lines and drops notices', () => {
+  const message = describeNpmFailure(
+    {
+      code: 1,
+      stderr: [
+        'npm notice New major version of npm available!',
+        'npm warn deprecated foo@1.0.0',
+        'npm error code ENOSPC',
+        'npm error syscall write',
+        'npm error nospc ENOSPC: no space left on device, write',
+      ].join('\n'),
+    },
+    5 * 60 * 1000,
+  );
+  assert.equal(
+    message,
+    'npm exited with 1: npm error code ENOSPC | npm error syscall write | npm error nospc ENOSPC: no space left on device, write',
+  );
 });
 
 test('T6: installAgent rejects integrity mismatch and leaves no CLI binary or receipt behind', async () => {
@@ -214,7 +252,8 @@ exit 0
 
 test('T8: catalog.json pins exact versions with sha512 integrity and install commands always include @version', async () => {
   const catalog = loadAgentCatalog();
-  for (const id of ['claude', 'codex', 'opencode', 'pi']) {
+  assert.deepEqual(Object.keys(catalog).sort(), ['claude', 'codex', 'copilot']);
+  for (const id of Object.keys(catalog)) {
     const spec = catalog[id];
     assert.ok(spec, `missing catalog entry for ${id}`);
     assert.match(spec.version, /^\d+\.\d+\.\d+/);
@@ -224,7 +263,8 @@ test('T8: catalog.json pins exact versions with sha512 integrity and install com
     assert.ok(Array.isArray(spec.authMethods) && spec.authMethods.length > 0);
     assert.ok(Array.isArray(spec.statusCommand) && spec.statusCommand.length > 0);
     assert.ok(Array.isArray(spec.loginArgs) && spec.loginArgs.length > 0);
-    assert.ok(Array.isArray(spec.logoutArgs) && spec.logoutArgs.length > 0);
+    // Sign-out is the CLI's own logout command, or deleting its credential file.
+    assert.ok(spec.logoutArgs.length > 0 || spec.credentialPaths.length > 0);
 
     const tmp = await mkdtemp(path.join(os.tmpdir(), `po-t8-${id}-`));
     try {
@@ -266,5 +306,5 @@ test('T8: catalog.json pins exact versions with sha512 integrity and install com
 
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /COPY agent-compute\/ \/opt\/puppyone-agent\/agent-compute\//);
-  assert.doesNotMatch(dockerfile, /npm install.*(?:claude-code|@openai\/codex|opencode-ai|pi-coding-agent)/);
+  assert.doesNotMatch(dockerfile, /npm install.*(?:claude-code|@openai\/codex|@github\/copilot)/);
 });

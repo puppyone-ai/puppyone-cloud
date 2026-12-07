@@ -1,23 +1,35 @@
 /**
  * Headless OAuth login lifecycle (PKCE loopback + RFC 8628 device code) and
  * logout strictly inside the user's own Personal Agent VM.
+ *
+ * Two sign-in shapes reach the user:
+ * - device code: the CLI prints a verification URL and a one-time code
+ *   (Codex, GitHub Copilot); the desktop shows the code and polls.
+ * - loopback: the CLI listens on 127.0.0.1:<port> for the OAuth redirect; the
+ *   desktop listens on the same port on the user's machine and relays the
+ *   redirect back (Claude Code). Claude Code prints only a manual fallback URL
+ *   and gives the loopback URL to $BROWSER, so for catalog entries marked
+ *   `loginOpensBrowser` BROWSER points at a script that records the URL.
  */
 
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
   AGENT_CATALOG,
   DEFAULT_AGENT_HOME,
+  AGENT_GID,
+  AGENT_UID,
   childIdentity,
   detectAuthState,
+  ensureAgentOwnedDir,
   execFileAsync,
   findBinary,
   inspectAuthDetails,
-  readPiConfiguredProviders,
+  isRoot,
   resolveAgentEnv,
   runCliProbeQuick,
   sanitizeAuthDiagnostic,
@@ -102,55 +114,9 @@ export function extractAuthChallenge(text) {
     auth_url: authUrl,
     callback_port: validPort,
     user_code: null,
-    mode: validPort ? 'loopback' : 'code_paste',
+    // 'manual': only a link to open by hand, nothing PuppyOne can finish.
+    mode: validPort ? 'loopback' : 'manual',
   };
-}
-
-async function findPidLoopbackListenPort(pid) {
-  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
-  try {
-    const pids = new Set([pid]);
-    try {
-      const taskDirs = await readdir(`/proc/${pid}/task`);
-      for (const tid of taskDirs) {
-        const children = await readFile(`/proc/${pid}/task/${tid}/children`, 'utf8').catch(() => '');
-        for (const token of children.trim().split(/\s+/)) {
-          const childPid = Number(token);
-          if (Number.isInteger(childPid) && childPid > 0) pids.add(childPid);
-        }
-      }
-    } catch {}
-    const socketInodes = new Set();
-    for (const targetPid of pids) {
-      const fdDir = `/proc/${targetPid}/fd`;
-      let entries = [];
-      try { entries = await readdir(fdDir); } catch { continue; }
-      for (const entry of entries) {
-        try {
-          const target = await readlink(path.join(fdDir, entry));
-          const match = target.match(/^socket:\[(\d+)\]$/);
-          if (match) socketInodes.add(match[1]);
-        } catch {}
-      }
-    }
-    if (socketInodes.size === 0) return null;
-    const tcpTable = await readFile(`/proc/${pid}/net/tcp`, 'utf8');
-    for (const line of tcpTable.split('\n').slice(1)) {
-      const cols = line.trim().split(/\s+/);
-      if (cols.length < 10) continue;
-      const localAddr = cols[1];
-      const state = cols[3];
-      const inode = cols[9];
-      if (state !== '0A' || !socketInodes.has(inode)) continue;
-      const [hexIp, hexPort] = localAddr.split(':');
-      if (hexIp !== '0100007F' && hexIp !== '00000000') continue;
-      const port = Number.parseInt(hexPort, 16);
-      if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
-        return port;
-      }
-    }
-  } catch {}
-  return null;
 }
 
 export function isPidAlive(pid) {
@@ -163,10 +129,21 @@ export function isPidAlive(pid) {
   }
 }
 
-export function killPidBestEffort(pid) {
+export function killPidBestEffort(pid, signal = 'SIGTERM') {
   if (!Number.isInteger(pid) || pid <= 0) return;
-  try { process.kill(-pid, 'SIGTERM'); } catch {}
-  try { process.kill(pid, 'SIGTERM'); } catch {}
+  try { process.kill(-pid, signal); } catch {}
+  try { process.kill(pid, signal); } catch {}
+}
+
+/**
+ * Asks a sign-in or run process (and its process group) to stop, then forces
+ * it. Some CLIs ignore SIGTERM while they wait on a prompt.
+ */
+export async function terminatePid(pid, graceMs = 500) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  killPidBestEffort(pid, 'SIGTERM');
+  await waitPidExitBestEffort(pid, graceMs);
+  if (isPidAlive(pid)) killPidBestEffort(pid, 'SIGKILL');
 }
 
 export async function ensureAuthSessionDir(sessionDir) {
@@ -183,8 +160,8 @@ async function cleanupSessionFiles(sessionDir, sessionId) {
 async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_AUTH_SESSION_DIR) {
   for (const [id, entry] of pendingAuthSessions.entries()) {
     if (entry.expiresAt <= now) {
-      try { entry.child?.kill('SIGTERM'); } catch {}
-      killPidBestEffort(entry.pid);
+      try { entry.child?.kill('SIGKILL'); } catch {}
+      await terminatePid(entry.pid);
       pendingAuthSessions.delete(id);
       await cleanupSessionFiles(sessionDir, id);
     }
@@ -201,7 +178,7 @@ async function pruneExpiredAuthSessions(now = Date.now(), sessionDir = DEFAULT_A
       const deadNonDevice =
         entry?.mode !== 'device_code' && entry?.pid && !isPidAlive(entry.pid);
       if (!entry || entry.expiresAt <= now || deadNonDevice) {
-        killPidBestEffort(entry?.pid);
+        await terminatePid(entry?.pid);
         await cleanupSessionFiles(sessionDir, id);
       }
     } catch {
@@ -222,7 +199,7 @@ async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SES
   const killedPids = new Set();
   for (const [id, entry] of pendingAuthSessions.entries()) {
     if (entry.agentId === agentId) {
-      try { entry.child?.kill('SIGTERM'); } catch {}
+      try { entry.child?.kill('SIGKILL'); } catch {}
       killPidBestEffort(entry.pid);
       if (Number.isInteger(entry.pid) && entry.pid > 0) killedPids.add(entry.pid);
       pendingAuthSessions.delete(id);
@@ -252,7 +229,32 @@ async function supersedeAgentAuthSessions(agentId, sessionDir = DEFAULT_AUTH_SES
   }
   for (const pid of killedPids) {
     await waitPidExitBestEffort(pid);
+    if (isPidAlive(pid)) killPidBestEffort(pid, 'SIGKILL');
   }
+}
+
+const BROWSER_CAPTURE_SCRIPT = `#!/bin/sh
+# PuppyOne: record the link the CLI asked to open; the desktop opens it in the
+# user's own browser.
+printf '%s\\n' "$*" >> "$PUPPYONE_AUTH_CAPTURE"
+`;
+
+/**
+ * Points $BROWSER at a script owned by the agent user that appends every link
+ * the CLI tries to open to a per-session file.
+ */
+async function prepareBrowserCapture(homeDir, sessionId) {
+  const dir = path.join(homeDir, '.cache', 'puppyone', 'auth');
+  await ensureAgentOwnedDir(path.join(homeDir, '.cache'));
+  await ensureAgentOwnedDir(path.join(homeDir, '.cache', 'puppyone'));
+  await ensureAgentOwnedDir(dir);
+  const script = path.join(dir, 'open-browser.sh');
+  await writeFile(script, BROWSER_CAPTURE_SCRIPT, { mode: 0o755 });
+  await chmod(script, 0o755);
+  if (isRoot()) await chown(script, AGENT_UID, AGENT_GID).catch(() => {});
+  const captureFile = path.join(dir, `${sessionId}.links`);
+  await rm(captureFile, { force: true });
+  return { script, captureFile };
 }
 
 async function loadPersistedAuthSession(sessionDir, sessionId) {
@@ -281,9 +283,15 @@ export async function startAgentAuth(
   await pruneExpiredAuthSessions(Date.now(), sessionDir);
   const spec = AGENT_CATALOG[agentId];
   if (!spec) throw new Error(`Unsupported agent_id: ${agentId}`);
-  const requestedMethod = method ? String(method).trim().toLowerCase() : null;
-  if (requestedMethod && requestedMethod !== 'loopback' && requestedMethod !== 'device_code') {
-    throw new Error(`Unsupported auth method: ${requestedMethod}`);
+  // No method asked for: browser loopback when the agent has it, otherwise its
+  // only method (GitHub Copilot signs in with a device code).
+  const requestedMethod = method
+    ? String(method).trim().toLowerCase()
+    : spec.authMethods.includes('loopback')
+      ? 'loopback'
+      : spec.authMethods[0];
+  if (!spec.authMethods.includes(requestedMethod)) {
+    throw new Error(`Unsupported auth method for ${agentId}: ${requestedMethod}`);
   }
   if (requestedMethod === 'device_code' && !spec.deviceAuthArgs) {
     throw new Error(`Device code authorization is not supported for ${agentId}`);
@@ -295,14 +303,36 @@ export async function startAgentAuth(
   const args = requestedMethod === 'device_code' ? spec.deviceAuthArgs : spec.authArgs;
   const effectiveTtlMs =
     ttlMs ?? (requestedMethod === 'device_code' ? 15 * 60 * 1000 : DEFAULT_AUTH_TTL_MS);
+  // A loopback sign-in is only usable once the link carries its localhost
+  // redirect port; Claude Code's printed fallback link does not.
   const challengeReady = (parsed) =>
     requestedMethod === 'device_code'
       ? Boolean(parsed.auth_url && parsed.user_code && parsed.mode === 'device_code')
-      : Boolean(parsed.auth_url);
+      : Boolean(parsed.auth_url && parsed.callback_port && parsed.mode === 'loopback');
+  const timeoutMessage =
+    requestedMethod === 'device_code'
+      ? 'Timed out waiting for agent CLI device authorization code'
+      : 'Timed out waiting for agent CLI sign-in link';
 
   const sessionId = randomUUID();
   const homeDir = env.HOME && env.HOME !== '/root' ? env.HOME : DEFAULT_AGENT_HOME;
-  const effectiveEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
+  const baseEnv = homeDir === env.HOME ? env : resolveAgentEnv(env, homeDir);
+  const capture =
+    spec.loginOpensBrowser && requestedMethod === 'loopback'
+      ? await prepareBrowserCapture(homeDir, sessionId)
+      : null;
+  const effectiveEnv = capture
+    ? { ...baseEnv, BROWSER: capture.script, PUPPYONE_AUTH_CAPTURE: capture.captureFile }
+    : baseEnv;
+  // What the CLI printed plus every link it asked $BROWSER to open.
+  const readChallengeText = async (printed) => {
+    if (!capture) return printed;
+    const links = await readFile(capture.captureFile, 'utf8').catch(() => '');
+    return `${links}\n${printed}`;
+  };
+  const dropCapture = async () => {
+    if (capture) await rm(capture.captureFile, { force: true }).catch(() => {});
+  };
   const useDetachedPersistence = spawnImpl === nodeSpawn;
 
   let child;
@@ -336,36 +366,29 @@ export async function startAgentAuth(
     while (Date.now() < deadline) {
       if (spawnErr) {
         await cleanupSessionFiles(sessionDir, sessionId);
+        await dropCapture();
         throw spawnErr;
       }
       const text = await readFile(logPath, 'utf8').catch(() => '');
       capturedOutput = text;
-      const parsed = extractAuthChallenge(text);
+      const parsed = extractAuthChallenge(await readChallengeText(text));
       if (challengeReady(parsed)) {
         challenge = parsed;
         break;
       }
       if (exited) {
         await cleanupSessionFiles(sessionDir, sessionId);
+        await dropCapture();
         const tail = sanitizeAuthDiagnostic(text);
         throw new Error(`Agent login exited before emitting auth URL (code ${exitCode})${tail ? `: ${tail}` : ''}`);
       }
       await new Promise((r) => setTimeout(r, 100));
     }
+    await dropCapture();
     if (!challenge) {
-      killPidBestEffort(child.pid);
+      await terminatePid(child.pid);
       await cleanupSessionFiles(sessionDir, sessionId);
-      throw new Error(
-        requestedMethod === 'device_code'
-          ? 'Timed out waiting for agent CLI device authorization code'
-          : 'Timed out waiting for agent CLI OAuth URL',
-      );
-    }
-    if (challenge.mode === 'code_paste' && !challenge.callback_port && child.pid) {
-      const listenPort = await findPidLoopbackListenPort(child.pid);
-      if (listenPort) {
-        challenge = { ...challenge, callback_port: listenPort, mode: 'loopback' };
-      }
+      throw new Error(timeoutMessage);
     }
   } else {
     child = spawnImpl(binaryPath, args, {
@@ -379,29 +402,24 @@ export async function startAgentAuth(
     let buffer = '';
     challenge = await new Promise((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         if (settled) return;
         settled = true;
-        const parsed = extractAuthChallenge(buffer);
+        const parsed = extractAuthChallenge(await readChallengeText(buffer));
         if (challengeReady(parsed)) {
           resolve(parsed);
         } else {
-          try { child.kill('SIGTERM'); } catch {}
-          reject(
-            new Error(
-              requestedMethod === 'device_code'
-                ? 'Timed out waiting for agent CLI device authorization code'
-                : 'Timed out waiting for agent CLI OAuth URL',
-            ),
-          );
+          try { child.kill('SIGKILL'); } catch {}
+          reject(new Error(timeoutMessage));
         }
       }, timeoutMs);
 
-      const onChunk = (chunk) => {
+      const onChunk = async (chunk) => {
         buffer += String(chunk || '');
         capturedOutput = buffer;
         if (settled) return;
-        const parsed = extractAuthChallenge(buffer);
+        const parsed = extractAuthChallenge(await readChallengeText(buffer));
+        if (settled) return;
         if (challengeReady(parsed)) {
           settled = true;
           clearTimeout(timer);
@@ -416,18 +434,18 @@ export async function startAgentAuth(
         clearTimeout(timer);
         reject(err);
       });
-      child.once('exit', (code) => {
+      child.once('exit', async (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        const parsed = extractAuthChallenge(buffer);
+        const parsed = extractAuthChallenge(await readChallengeText(buffer));
         if (challengeReady(parsed)) resolve(parsed);
         else {
           const tail = sanitizeAuthDiagnostic(buffer);
           reject(new Error(`Agent login exited before emitting auth URL (code ${code})${tail ? `: ${tail}` : ''}`));
         }
       });
-    });
+    }).finally(dropCapture);
   }
 
   const expiresAt = Date.now() + effectiveTtlMs;
@@ -494,8 +512,8 @@ export async function pollAgentAuth(
     throw new Error('Unknown or expired auth session');
   }
   if (session.expiresAt <= Date.now()) {
-    try { session.child?.kill('SIGTERM'); } catch {}
-    killPidBestEffort(session.pid);
+    try { session.child?.kill('SIGKILL'); } catch {}
+    await terminatePid(session.pid);
     pendingAuthSessions.delete(sessionId);
     await cleanupSessionFiles(sessionDir, sessionId);
     return {
@@ -531,8 +549,8 @@ export async function pollAgentAuth(
     if (alive) {
       await waitPidExitBestEffort(session.pid, 400);
       if (isPidAlive(session.pid)) {
-        try { session.child?.kill('SIGTERM'); } catch {}
-        killPidBestEffort(session.pid);
+        try { session.child?.kill('SIGKILL'); } catch {}
+        await terminatePid(session.pid);
       }
     }
     pendingAuthSessions.delete(sessionId);
@@ -589,14 +607,7 @@ export async function logoutAgent(
   const binaryPath = await findBinary(spec.binary, effectiveEnv);
 
   if (binaryPath && Array.isArray(spec.logoutArgs) && spec.logoutArgs.length > 0) {
-    if (agentId === 'pi') {
-      const providers = await readPiConfiguredProviders(homeDir);
-      for (const provider of providers) {
-        await runCliProbeQuick(binaryPath, [...spec.logoutArgs, provider], effectiveEnv, execImpl, 5000);
-      }
-    } else {
-      await runCliProbeQuick(binaryPath, spec.logoutArgs, effectiveEnv, execImpl, 5000);
-    }
+    await runCliProbeQuick(binaryPath, spec.logoutArgs, effectiveEnv, execImpl, 5000);
   }
 
   const normalizedHome = path.resolve(homeDir);
@@ -641,7 +652,7 @@ export function validateLoopbackCallbackUrl(rawUrl, expectedPort) {
 }
 
 export async function completeAgentAuth(
-  { session_id: sessionId, callback_url: callbackUrl, code },
+  { session_id: sessionId, callback_url: callbackUrl },
   { fetchImpl = globalThis.fetch, exitTimeoutMs = 15000, sessionDir = DEFAULT_AUTH_SESSION_DIR } = {},
 ) {
   await pruneExpiredAuthSessions(Date.now(), sessionDir);
@@ -658,7 +669,7 @@ export async function completeAgentAuth(
     }
   }
   if (!session || session.expiresAt <= Date.now()) {
-    killPidBestEffort(session?.pid);
+    await terminatePid(session?.pid);
     await cleanupSessionFiles(sessionDir, sessionId);
     throw new Error('Unknown or expired auth session');
   }
@@ -671,47 +682,38 @@ export async function completeAgentAuth(
   const homeDir = session.homeDir || session.env?.HOME || DEFAULT_AGENT_HOME;
 
   const stopSession = () => {
-    try { session.child?.kill('SIGTERM'); } catch {}
-    killPidBestEffort(session.pid);
+    try { session.child?.kill('SIGKILL'); } catch {}
+    killPidBestEffort(session.pid, 'SIGKILL');
   };
 
   try {
-    if (session.mode === 'loopback') {
-      if (!callbackUrl) {
-        stopSession();
-        throw new Error('callback_url is required for loopback OAuth completion');
+    if (session.mode !== 'loopback') {
+      stopSession();
+      throw new Error(`Auth session mode ${session.mode} cannot be completed with a callback`);
+    }
+    if (!callbackUrl) {
+      stopSession();
+      throw new Error('callback_url is required for loopback OAuth completion');
+    }
+    const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
+    let response;
+    try {
+      response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
+    } catch (err) {
+      stopSession();
+      throw new Error(`Local CLI OAuth callback request failed: ${err?.message || err}`);
+    }
+    if (response.status >= 400) {
+      let snippet = '';
+      if (typeof response.text === 'function') {
+        try {
+          snippet = String(await response.text() || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        } catch {}
       }
-      const localUrl = validateLoopbackCallbackUrl(callbackUrl, session.callbackPort);
-      let response;
-      try {
-        response = await fetchImpl(localUrl, { method: 'GET', redirect: 'manual' });
-      } catch (err) {
-        stopSession();
-        throw new Error(`Local CLI OAuth callback request failed: ${err?.message || err}`);
-      }
-      if (response.status >= 400) {
-        let snippet = '';
-        if (typeof response.text === 'function') {
-          try {
-            snippet = String(await response.text() || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-          } catch {}
-        }
-        stopSession();
-        throw new Error(
-          `Local CLI OAuth callback rejected with HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
-        );
-      }
-    } else {
-      if (!code || typeof code !== 'string' || /[\r\n]/.test(code)) {
-        stopSession();
-        throw new Error('Invalid authorization code');
-      }
-      if (!session.child?.stdin) {
-        stopSession();
-        throw new Error('Interactive code-paste auth session is no longer attached');
-      }
-      session.child.stdin.write(`${code.trim()}\n`);
-      session.child.stdin.end();
+      stopSession();
+      throw new Error(
+        `Local CLI OAuth callback rejected with HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
+      );
     }
 
     let exitCode = null;

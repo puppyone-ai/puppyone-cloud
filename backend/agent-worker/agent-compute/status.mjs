@@ -5,13 +5,15 @@
 
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { access, chown, constants as fsConstants, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, chown, constants as fsConstants, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from '../git.mjs';
 import { screenRuntimeEnv } from '../screen/supervisor.mjs';
-import { probeLiveModels } from './models.mjs';
+import { agentCliEnv } from './agent-env.mjs';
+import { acpModelsToRaw, probeAcpSession } from './acp-probe.mjs';
+import { normalizeLiveModelList, probeLiveModels } from './models.mjs';
 
 export const execFileAsync = promisify(execFile);
 
@@ -63,6 +65,8 @@ export function loadAgentCatalog(catalogPath = CATALOG_PATH) {
       authArgs: loginArgs,
       ...(deviceLoginArgs ? { deviceLoginArgs, deviceAuthArgs: deviceLoginArgs } : {}),
       logoutArgs: Object.freeze([...(entry.logoutArgs || [])]),
+      // The CLI's sign-in hands its callback link only to $BROWSER; see login.mjs.
+      loginOpensBrowser: entry.loginOpensBrowser === true,
       modes: Object.freeze([...(entry.modes || ['agent'])]),
     });
   }
@@ -102,9 +106,7 @@ export function resolveAgentEnv(baseEnv = process.env, homeDir) {
     PIP_CACHE_DIR: path.join(cacheRoot, 'pip'),
     UV_CACHE_DIR: path.join(cacheRoot, 'uv'),
     CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || '/tmp/cargo-target',
-    BROWSER: 'true',
-    DBUS_SESSION_BUS_ADDRESS: '',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: baseEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || '1',
+    ...agentCliEnv(baseEnv),
   };
 }
 
@@ -213,13 +215,14 @@ function decodeJwtPayloadBestEffort(token) {
   }
 }
 
-function formatAccountSummary({ email = null, plan = null, authMethod = null } = {}) {
+function formatAccountSummary({ email = null, login = null, plan = null, authMethod = null } = {}) {
   const cleanEmail = typeof email === 'string' && email.trim() ? email.trim().slice(0, 160) : null;
+  const cleanLogin = typeof login === 'string' && login.trim() ? login.trim().slice(0, 64) : null;
   const cleanPlan = typeof plan === 'string' && plan.trim() ? plan.trim().slice(0, 64) : null;
   const cleanMethod =
     typeof authMethod === 'string' && authMethod.trim() ? authMethod.trim().slice(0, 64) : null;
-  if (!cleanEmail && !cleanPlan && !cleanMethod) return null;
-  let label = cleanEmail || cleanMethod || 'Signed in';
+  if (!cleanEmail && !cleanLogin && !cleanPlan && !cleanMethod) return null;
+  let label = cleanEmail || cleanLogin || cleanMethod || 'Signed in';
   if (cleanPlan) {
     const titledPlan = cleanPlan.charAt(0).toUpperCase() + cleanPlan.slice(1);
     label = cleanEmail ? `${cleanEmail} (${titledPlan})` : `${label} (${titledPlan})`;
@@ -227,6 +230,7 @@ function formatAccountSummary({ email = null, plan = null, authMethod = null } =
   return {
     label,
     ...(cleanEmail ? { email: cleanEmail } : {}),
+    ...(cleanLogin ? { login: cleanLogin } : {}),
     ...(cleanPlan ? { plan: cleanPlan } : {}),
     ...(cleanMethod ? { auth_method: cleanMethod } : {}),
   };
@@ -339,18 +343,28 @@ async function readCodexFileAccount(homeDir) {
   }
 }
 
-export async function readPiConfiguredProviders(homeDir) {
-  const authPath = path.join(homeDir, '.pi', 'agent', 'auth.json');
+const PROBE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** GitHub login the Copilot CLI recorded at sign-in (display only, best effort). */
+async function readCopilotLogin(homeDir) {
   try {
-    const raw = await readFile(authPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    return Object.keys(parsed)
-      .filter((key) => /^[a-z0-9._-]{1,64}$/i.test(key))
-      .slice(0, 8);
+    const parsed = JSON.parse(await readFile(path.join(homeDir, '.copilot', 'config.json'), 'utf8'));
+    const user =
+      parsed?.last_logged_in_user ||
+      (Array.isArray(parsed?.logged_in_users) ? parsed.logged_in_users[0] : null);
+    return typeof user?.login === 'string' ? user.login : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** The status probe opens a real Copilot session; drop its on-disk state again. */
+async function removeCopilotProbeSession(homeDir, sessionId) {
+  if (!PROBE_SESSION_ID_RE.test(String(sessionId || ''))) return;
+  await rm(path.join(homeDir, '.copilot', 'session-state', sessionId), {
+    recursive: true,
+    force: true,
+  }).catch(() => {});
 }
 
 export async function inspectAuthDetails(
@@ -361,6 +375,7 @@ export async function inspectAuthDetails(
     binaryPath = null,
     env = null,
     execImpl = execFileAsync,
+    spawnImpl = nodeSpawn,
     probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
   } = {},
 ) {
@@ -436,69 +451,24 @@ export async function inspectAuthDetails(
     return { authState: 'unknown', account: null };
   }
 
-  if (spec.id === 'opencode') {
-    const statusArgs = spec.statusCommand || ['auth', 'list'];
-    const probe = await runCliProbeQuick(binaryPath, statusArgs, env, execImpl, probeTimeoutMs);
+  if (spec.id === 'copilot') {
+    const probe = await probeAcpSession(binaryPath, [...(spec.statusCommand || ['--acp'])], {
+      env,
+      cwd: homeDir,
+      spawnImpl,
+      timeoutMs: probeTimeoutMs,
+    });
+    if (probe?.sessionId) await removeCopilotProbeSession(homeDir, probe.sessionId);
     if (!probe) return { authState: 'unknown', account: null };
-    const combined = stripAnsi(`${probe.stdout}\n${probe.stderr}`);
-    const match = combined.match(/\b(\d+)\s+credentials?\b/i);
-    if (!match) return { authState: 'unknown', account: null };
-    const count = Number(match[1]);
-    if (count > 0 && probe.exitCode === 0) {
-      return { authState: 'logged_in', account: null };
+    const login = await readCopilotLogin(homeDir);
+    if (probe.status === 'auth_required') {
+      return { authState: login ? 'expired' : 'needs_auth', account: null };
     }
-    if (count === 0) {
-      return { authState: hasCredentialFile ? 'expired' : 'needs_auth', account: null };
-    }
-    return { authState: 'unknown', account: null };
-  }
-
-  if (spec.id === 'pi') {
-    const providers = await readPiConfiguredProviders(homeDir);
-    const targets = providers.length > 0 ? providers : ['anthropic'];
-    const baseArgs = spec.statusCommand || ['auth', 'check', '--json', '--no-refresh'];
-    let sawDefinitiveNotReady = false;
-    let sawUnknown = false;
-    for (const provider of targets) {
-      const probe = await runCliProbeQuick(
-        binaryPath,
-        [...baseArgs, '--provider', provider],
-        env,
-        execImpl,
-        probeTimeoutMs,
-      );
-      if (!probe) {
-        sawUnknown = true;
-        continue;
-      }
-      const trimmed = stripAnsi(probe.stdout).trim();
-      if (!trimmed.startsWith('{')) {
-        sawUnknown = true;
-        continue;
-      }
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed?.status === 'ready') {
-          return {
-            authState: 'logged_in',
-            account: formatAccountSummary({
-              authMethod: parsed.authType || parsed.provider || 'pi',
-            }),
-          };
-        }
-        if (parsed?.status === 'not_ready' || parsed?.status === 'invalid') {
-          sawDefinitiveNotReady = true;
-        } else {
-          sawUnknown = true;
-        }
-      } catch {
-        sawUnknown = true;
-      }
-    }
-    if (sawDefinitiveNotReady && !sawUnknown) {
-      return { authState: hasCredentialFile ? 'expired' : 'needs_auth', account: null };
-    }
-    return { authState: 'unknown', account: null };
+    return {
+      authState: 'logged_in',
+      account: formatAccountSummary({ login, authMethod: 'github' }),
+      models: normalizeLiveModelList(acpModelsToRaw(probe.models)),
+    };
   }
 
   return { authState: 'unknown', account: null };
@@ -527,41 +497,45 @@ async function readVersion(binaryPath, env, execImpl = execFileAsync) {
 export async function discoverAgents({
   env = resolveAgentEnv(),
   execImpl = execFileAsync,
+  spawnImpl = nodeSpawn,
   probeTimeoutMs = AUTH_PROBE_TIMEOUT_MS,
   catalog = AGENT_CATALOG,
 } = {}) {
   const homeDir = env.HOME || DEFAULT_AGENT_HOME;
-  const agents = [];
-  for (const spec of Object.values(catalog)) {
-    const binaryPath = await findBinary(spec.binary, env);
-    const installed = Boolean(binaryPath);
-    const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
-    const receipt = installed ? await readInstalledReceipt(homeDir, spec.id) : null;
-    const installedVersion = installed ? receipt?.version || extractSemver(version) || null : null;
-    const wantedVersion = spec.version || null;
-    const needsUpdate = Boolean(installed && wantedVersion && installedVersion !== wantedVersion);
-    const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
-      binaryPath,
-      env,
-      execImpl,
-      probeTimeoutMs,
-    });
-    agents.push({
-      id: spec.id,
-      name: spec.name,
-      tier: spec.tier,
-      installed,
-      installable: Boolean(spec.package),
-      binary_path: binaryPath,
-      version,
-      installed_version: installedVersion,
-      wanted_version: wantedVersion,
-      needs_update: needsUpdate,
-      auth_state: authState,
-      auth_methods: spec.authMethods || ['loopback'],
-      ...(account ? { account } : {}),
-    });
-  }
+  // Each probe can take seconds (a CLI cold start); run them side by side.
+  const agents = await Promise.all(
+    Object.values(catalog).map(async (spec) => {
+      const binaryPath = await findBinary(spec.binary, env);
+      const installed = Boolean(binaryPath);
+      const version = installed ? await readVersion(binaryPath, env, execImpl) : null;
+      const receipt = installed ? await readInstalledReceipt(homeDir, spec.id) : null;
+      const installedVersion = installed ? receipt?.version || extractSemver(version) || null : null;
+      const wantedVersion = spec.version || null;
+      const needsUpdate = Boolean(installed && wantedVersion && installedVersion !== wantedVersion);
+      const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
+        binaryPath,
+        env,
+        execImpl,
+        spawnImpl,
+        probeTimeoutMs,
+      });
+      return {
+        id: spec.id,
+        name: spec.name,
+        tier: spec.tier,
+        installed,
+        installable: Boolean(spec.package),
+        binary_path: binaryPath,
+        version,
+        installed_version: installedVersion,
+        wanted_version: wantedVersion,
+        needs_update: needsUpdate,
+        auth_state: authState,
+        auth_methods: spec.authMethods || ['loopback'],
+        ...(account ? { account } : {}),
+      };
+    }),
+  );
   return { agents };
 }
 
@@ -587,15 +561,17 @@ export async function inspectAgent(
   const installedVersion = installed ? receipt?.version || extractSemver(version) || null : null;
   const wantedVersion = spec.version || null;
   const needsUpdate = Boolean(installed && wantedVersion && installedVersion !== wantedVersion);
-  const { authState, account } = await inspectAuthDetails(spec, homeDir, installed, {
+  const details = await inspectAuthDetails(spec, homeDir, installed, {
     binaryPath,
     env,
     execImpl,
+    spawnImpl,
     probeTimeoutMs,
   });
+  const { authState, account } = details;
   const models =
     installed && authState === 'logged_in'
-      ? await probeLiveModels(agentId, binaryPath, { env, spawnImpl })
+      ? details.models || (await probeLiveModels(agentId, binaryPath, { env, spawnImpl }))
       : [];
   return {
     id: spec.id,

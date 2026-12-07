@@ -3,15 +3,15 @@
  * `/home/node/.local` without touching user credential files.
  */
 
+import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   AGENT_CATALOG,
   DEFAULT_AGENT_HOME,
   childIdentity,
   ensureAgentOwnedDir,
-  execFileAsync,
   inspectAgent,
   resolveAgentEnv,
   writeInstalledReceipt,
@@ -32,9 +32,76 @@ export function verifyTarballIntegrity(buffer, expectedIntegrity) {
   return { ok, actual };
 }
 
+const PACK_TIMEOUT_MS = 3 * 60 * 1000;
+const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
+const OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Runs an npm step in its own process group and stops the whole group when it
+ * runs out of time. npm's own timeout only stops npm, not the postinstall
+ * scripts it started (Claude Code's postinstall kept the install running).
+ */
+export function runNpmStep(command, args, { env, timeoutMs, spawnImpl = nodeSpawn } = {}) {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const child = spawnImpl(command, args, {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+      ...childIdentity(),
+    });
+    const killGroup = (signal) => {
+      try { process.kill(-child.pid, signal); } catch {}
+      try { child.kill(signal); } catch {}
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup('SIGTERM');
+      setTimeout(() => killGroup('SIGKILL'), 2000).unref?.();
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < OUTPUT_CAP_BYTES) stdout += String(chunk || '');
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < OUTPUT_CAP_BYTES) stderr += String(chunk || '');
+    });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(Object.assign(err, { stdout, stderr }));
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      if (!timedOut && code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      const err = new Error(`${command} ${args[0]} ${timedOut ? 'timed out' : `exited with ${code ?? signal}`}`);
+      reject(Object.assign(err, { code, signal, stdout, stderr, timedOut }));
+    });
+  });
+}
+
+/** One line saying why an npm step failed, without npm's chatter. */
+export function describeNpmFailure(err, timeoutMs) {
+  const lines = String(err?.stderr || err?.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^npm (notice|warn)/i.test(line));
+  const errorLines = lines.filter((line) => /^npm (ERR!|error)/i.test(line));
+  const detail = (errorLines.length > 0 ? errorLines : lines).slice(-6).join(' | ');
+  const reason = err?.timedOut
+    ? `stopped after ${Math.round(timeoutMs / 60000)} min without finishing`
+    : err?.code === 'ENOENT'
+      ? 'npm is not available on this machine'
+      : `npm exited with ${err?.code ?? err?.signal ?? 'an error'}`;
+  return `${reason}${detail ? `: ${detail}` : ''}`.slice(0, 480);
+}
+
 export async function installAgent(
   agentId,
-  { env = resolveAgentEnv(), execImpl = execFileAsync, catalog = AGENT_CATALOG } = {},
+  { env = resolveAgentEnv(), execImpl = null, spawnImpl = nodeSpawn, catalog = AGENT_CATALOG } = {},
 ) {
   const spec = catalog[agentId];
   if (!spec || !spec.package || !spec.version || !spec.integrity) {
@@ -58,24 +125,28 @@ export async function installAgent(
     await ensureAgentOwnedDir(effectiveEnv.npm_config_cache);
   }
 
+  // Tests inject execFile-style doubles; production runs each step in its own
+  // process group so a timeout really stops it.
+  const npm = (args, timeoutMs) =>
+    execImpl
+      ? execImpl('npm', args, {
+          env: effectiveEnv,
+          timeout: timeoutMs,
+          maxBuffer: OUTPUT_CAP_BYTES,
+          ...childIdentity(),
+        })
+      : runNpmStep('npm', args, { env: effectiveEnv, timeoutMs, spawnImpl });
+
   try {
     let packStdout = '';
     try {
-      const packRes = await execImpl(
-        'npm',
+      const packRes = await npm(
         ['pack', pinnedSpec, '--pack-destination', stageDir, '--silent'],
-        {
-          env: effectiveEnv,
-          timeout: 3 * 60 * 1000,
-          maxBuffer: 2 * 1024 * 1024,
-          ...childIdentity(),
-        },
+        PACK_TIMEOUT_MS,
       );
       packStdout = String(packRes?.stdout || '').trim();
     } catch (err) {
-      const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
-      const tail = detail.split(/\r?\n/).slice(-8).join(' | ').slice(0, 360);
-      throw new Error(`Failed to fetch ${pinnedSpec}: ${tail}`);
+      throw new Error(`Failed to download ${pinnedSpec}: ${describeNpmFailure(err, PACK_TIMEOUT_MS)}`);
     }
 
     const stagedTarballs = (await readdir(stageDir)).filter((f) => f.endsWith('.tgz'));
@@ -101,33 +172,12 @@ export async function installAgent(
     }
 
     try {
-      await execImpl(
-        'npm',
+      await npm(
         ['install', '--global', '--no-audit', '--no-fund', '--prefix', prefixDir, tarballPath],
-        {
-          env: effectiveEnv,
-          timeout: 5 * 60 * 1000,
-          maxBuffer: 2 * 1024 * 1024,
-          ...childIdentity(),
-        },
+        INSTALL_TIMEOUT_MS,
       );
     } catch (err) {
-      const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
-      const tail = detail.split(/\r?\n/).slice(-8).join(' | ').slice(0, 360);
-      throw new Error(`Failed to install ${pinnedSpec}: ${tail}`);
-    }
-
-    if (agentId === 'opencode') {
-      const modulesDir = path.join(prefixDir, 'lib', 'node_modules', 'opencode-ai', 'node_modules');
-      const flatDir = path.join(prefixDir, 'lib', 'node_modules');
-      for (const dir of [modulesDir, flatDir]) {
-        const primary = path.join(dir, 'opencode-linux-x64');
-        const baseline = path.join(dir, 'opencode-linux-x64-baseline');
-        const hasPrimary = await stat(primary).then(() => true).catch(() => false);
-        if (hasPrimary) {
-          await rm(baseline, { recursive: true, force: true }).catch(() => {});
-        }
-      }
+      throw new Error(`Failed to install ${pinnedSpec}: ${describeNpmFailure(err, INSTALL_TIMEOUT_MS)}`);
     }
 
     await writeInstalledReceipt(homeDir, spec);
@@ -137,5 +187,10 @@ export async function installAgent(
       await rm(effectiveEnv.npm_config_cache, { recursive: true, force: true }).catch(() => {});
     }
   }
-  return inspectAgent(agentId, { env: effectiveEnv, execImpl, catalog });
+  return inspectAgent(agentId, {
+    env: effectiveEnv,
+    ...(execImpl ? { execImpl } : {}),
+    spawnImpl,
+    catalog,
+  });
 }

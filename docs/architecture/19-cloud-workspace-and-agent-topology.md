@@ -3,7 +3,7 @@
 > Status:
 > - **Implemented on `qubits`**:
 >   - **Pure Thin Project Host VM** (`is_default=true`, `workbench_kind='project_host'`, `profile='base'`): headless storage / Live Files / NFSv4.1 export / Git backup anchor ONLY — never runs desktop/GUI services and never runs any Agent Harness.
->   - **Unified Per-User Personal Agent VM** (`workbench_kind='personal_agent'`, `profile='personal_agent'`): hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks` plus `Claude Code`, `Codex`, `OpenCode`, `Pi` via `execd` / `agent-host`) AND each member's independent lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP + cua-driver pure CLI + WebRTC/VNC Screen streaming`), mounting `/workspace/repo` from the Project Host VM over Fly 6pn NFSv4.1.
+>   - **Unified Per-User Personal Agent VM** (`workbench_kind='personal_agent'`, `profile='personal_agent'`): hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks` plus the user's own `Claude Code`, `Codex`, `GitHub Copilot` via `execd` / `agent-host`) AND each member's independent lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP + cua-driver pure CLI + WebRTC/VNC Screen streaming`), mounting `/workspace/repo` from the Project Host VM over Fly 6pn NFSv4.1.
 >   - **Project-Shared Agent Chat** (`session_visibility='project'`, speaker attribution, visibility lock/unlock, ownership takeover) with sender-scoped execution routing to each speaker's own Personal Agent VM.
 >   - **Pluggable Multi-Agent Collaboration Router** (`shared_machine` Tier 1, `fly_host_export` Tier 2, `juicefs_shared` Tier 3 slot, `isolated_branch` Tier 0).
 
@@ -14,7 +14,7 @@
 In team and organization collaboration, **files and collaboration state are Project-scoped**, whereas **personal third-party AI subscriptions (OAuth credentials) are strictly User-scoped**:
 
 1. **Shared Project Files (Pure Storage / Git Anchor — Project Host VM)**: Every Project has exactly one shared default Workspace VM (**Project Host VM**, `cloud_workbenches` unique on `project_id` where `is_default = true`, `profile = 'base'`). It owns `/data/workspace` → `/workspace/repo` (`refs/heads/workspace`), serves Live Files / SSE watch / Git sync & publish, and exports `/workspace/repo` over Fly 6pn NFSv4.1. **It never starts desktop/GUI processes and never runs any Agent Harness (not even `Cloud Pi`).**
-2. **Unified Personal Agent VM (Execution + Independent Cloud Computer Screen)**: Every active Project member gets one isolated, strictly user-owned **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`, `profile = 'personal_agent'`) mounted onto the Project Host VM's `/workspace/repo` via Fly 6pn NFSv4.1. It hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks`, plus `Claude Code`, `Codex`, `OpenCode`, `Pi` via `execd` / `agent-host`) AND that user's own lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP 127.0.0.1:9222 + cua-driver pure CLI + WebRTC/VNC streaming`).
+2. **Unified Personal Agent VM (Execution + Independent Cloud Computer Screen)**: Every active Project member gets one isolated, strictly user-owned **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`, `profile = 'personal_agent'`) mounted onto the Project Host VM's `/workspace/repo` via Fly 6pn NFSv4.1. It hosts **all interactive Agent Harnesses** (`Cloud Pi` via `SharedTasks`, plus the user's own `Claude Code`, `Codex`, `GitHub Copilot` via `execd` / `agent-host`) AND that user's own lazy-start **Cloud Computer Screen** (`Xvnc + XFCE4 + Chromium CDP 127.0.0.1:9222 + cua-driver pure CLI + WebRTC/VNC streaming`).
 3. **Strict Isolation of Credentials & GUI**: Personal OAuth tokens (`~/.claude`, `~/.codex`, etc.), browser sessions, X11 display (`DISPLAY=:1`), AT-SPI tree, and `cua-driver` daemon (`/run/puppyone-desktop/cua-driver.sock`) stay strictly inside each user's own Personal Agent VM (`/home/node` persistent NVMe) — teammates share `/workspace/repo` and project-visible chat history without ever colliding on screens, mouse/keyboard focus, or personal credentials.
 
 ```text
@@ -115,11 +115,11 @@ External agents (e.g., an external OpenClaw / terminal agent invited via `pai_..
 - Under **Tier 1 (`shared_machine`)**: commands execute directly inside the Project Host VM (max 5 external seats per Project), preceded by a best-effort safety Git snapshot (`_checkpoint_default_workspace`).
 - Under **Tier 2 (`fly_host_export`)**: each approved registration receives its own isolated Agent VM linked via `host_workbench_id`, mounting `/workspace/repo` via NFSv4.1 so edits appear live in PuppyOne while process memory, packages, and `/home/node` remain isolated.
 
-### 3.3 Personal BYO Agent CLIs (`claude` / `codex` / `opencode`) — Target Model
+### 3.3 Personal BYO Agent CLIs (`claude` / `codex` / `copilot`)
 
-When a team member brings their own Claude Pro/Max, ChatGPT Plus/Pro, or personal API key to a Cloud Project:
+When a team member brings their own Claude Pro/Max, ChatGPT Plus/Pro or GitHub Copilot subscription to a Cloud Project:
 
-| Dimension | Built-in Cloud Pi (`cloud_pi`) | Personal BYO Agent (`claude` / `codex` / `opencode` / `pi`) |
+| Dimension | Built-in Cloud Pi (`cloud_pi`) | Personal BYO Agent (`claude` / `codex` / `copilot`) |
 | :--- | :--- | :--- |
 | **Quota / Billing** | PuppyOne managed credits or Org-level commercial API Key | User's own personal subscription (OAuth) or personal API Key; PuppyOne bills only VM compute/storage |
 | **Execution VM** | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) | Caller's isolated **Personal Agent VM** (`workbench_kind = 'personal_agent'`, `user_id = caller`) |
@@ -153,21 +153,14 @@ Each Personal Agent VM has two distinct storage domains:
 | Mount Path | Backing Storage | Scope & Durability | What Lives Here |
 | :--- | :--- | :--- | :--- |
 | `/workspace/repo` | Host VM NVMe via 6pn NFSv4.1 (Tier 2) / JuiceFS (Tier 3) | Project-shared, live | Repository files, docs, code edited collaboratively by humans & agents |
-| `/home/node` | Agent VM's own small persistent local NVMe volume (e.g., 1–5 GiB) | Strictly per-user, survives pause/wake & image upgrade | `~/.claude/`, `~/.codex/`, `~/.config/opencode/`, `~/.local/bin/`, user skills, CLI caches |
+| `/home/node` | Agent VM's own small persistent local NVMe volume (e.g., 1–5 GiB) | Strictly per-user, survives pause/wake & image upgrade | `~/.claude/`, `~/.codex/`, `~/.copilot/`, `~/.local/bin/`, user skills, CLI caches |
 | `/tmp` & `/home/node/.cache` | Local NVMe / tmpfs | Fast local scratch | `npm_config_cache`, `CARGO_TARGET_DIR`, `UV_CACHE_DIR`, build scratch (avoids small-file NFS stalls) |
 
 > **Performance Best Practice**: Do not run tens of thousands of tiny package-manager/compiler writes directly over NFS when avoidable. Default Personal Agent VM environments should point package caches (`npm_config_cache`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`) to `/home/node/.cache` on local NVMe while keeping source edits in `/workspace/repo`.
 
-### 4.2 CLI Distribution & Auto-Update Strategy
+### 4.2 CLI Distribution & Updates
 
-Use a **hybrid strategy** that decouples CLI churn from base OS image rebuilds:
-
-1. **Phase 1 (Immediate)**:
-   - Pre-install Tier-1 CLIs (`claude`, `codex`, `opencode`) in `backend/agent-worker/Dockerfile` under `/opt/puppyone/agents/bin`.
-   - Set `PATH="/home/node/.local/bin:/opt/puppyone/agents/bin:..."` so user self-upgrades or CLI built-in updaters land in persistent `/home/node/.local/bin` and override the baked version without hitting read-only system paths.
-   - Support **1-click on-demand install** for Tier-2 CLIs (`pi`, `hermes`, custom CLIs) into `/home/node/.local/share/puppyone/runtimes/` so they survive VM restarts and don't bloat every base image.
-2. **Phase 2 (Scale)**:
-   - Extract Tier-1 CLIs out of the VM rootfs into a centrally maintained, version-pinned **read-only runtime layer** (`/opt/puppyone/runtimes`) mounted into Agent VMs, enabling fleet-wide CLI updates without rebuilding VM images.
+CLIs are **never** baked into the image. The first time a user picks one on a Cloud Computer, that VM downloads the exact `<package>@<version>` pinned in `backend/agent-worker/agent-compute/catalog.json`, checks its sha512 against the catalog, and installs it into the user's persistent `/home/node/.local`. A catalog bump reinstalls on next use without touching credentials. CLIs that update themselves are held to the pinned version (`COPILOT_AUTO_UPDATE=false` in `agent-compute/agent-env.mjs`). Each user signs in once per Cloud Computer; the key never leaves that VM. Details: `backend/agent-worker/agent-compute/README.md`.
 
 ### 4.3 Headless Credential Storage & Security
 

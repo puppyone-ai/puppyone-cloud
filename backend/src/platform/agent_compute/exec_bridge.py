@@ -64,6 +64,7 @@ ALLOWED_AGENT_BINARIES = frozenset(
     {
         "claude",
         "codex",
+        "copilot",
         "opencode",
         "pi",
         "cursor-agent",
