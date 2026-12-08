@@ -20,7 +20,7 @@ SEND_TIMEOUT = 15
 RESOURCE_POOLS = frozenset({"runtime", "legacy_scope"})
 
 # Registered compute provider adapters (single source of truth shared by catalog & registry).
-REGISTERED_PROVIDERS: Mapping[str, tuple[str, str]] = {
+REGISTERED_PROVIDERS: dict[str, tuple[str, str]] = {
     "docker": (".providers.docker", "DockerRuntimeProvider"),
     "e2b": (".providers.e2b", "E2BRuntimeProvider"),
     "fly": (".providers.fly", "FlyRuntimeProvider"),

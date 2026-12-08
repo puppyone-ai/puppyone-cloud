@@ -23,7 +23,7 @@ from .port import (
 DEFAULT_SPRITES_V1_BUNDLE = Path("/opt/runtime/worker.tar.gz")
 DEFAULT_SPRITES_V1_SHA256 = Path("/opt/runtime/worker.sha256")
 
-PROVIDERS = dict(REGISTERED_PROVIDERS)
+PROVIDERS = REGISTERED_PROVIDERS
 
 
 def sprites_api_mode() -> str:
