@@ -1,5 +1,7 @@
 'use client';
 
+// Legacy editor styles; removed with the legacy editors (the Desktop editor ships its own).
+import '@/shared-ui/src/styles/editor.css';
 import React, { useEffect, useMemo, useState } from 'react';
 import { getInlinePreviewUrl } from '@/lib/contentTreeApi';
 import { resolveFormat } from '@/lib/fileFormats';

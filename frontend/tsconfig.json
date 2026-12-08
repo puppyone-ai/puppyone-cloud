@@ -25,6 +25,21 @@
       "@/*": [
         "./*"
       ],
+      "@puppyone/localization": [
+        "packages/desktop-ui/src/lib/localization/index.ts"
+      ],
+      "@puppyone/localization/*": [
+        "packages/desktop-ui/src/lib/localization/*"
+      ],
+      "@puppyone/shared-ui": [
+        "packages/desktop-ui/src/shared-ui/index.ts"
+      ],
+      "@excalidraw/excalidraw/dist/types/*": [
+        "node_modules/@excalidraw/excalidraw/dist/types/*"
+      ],
+      "@puppyone/shared-ui/markdown-presentation-preview": [
+        "packages/desktop-ui/src/shared-ui/editor/markdown/MarkdownPresentationPreview.tsx"
+      ],
       "react": [
         "node_modules/@types/react/index.d.ts"
       ],

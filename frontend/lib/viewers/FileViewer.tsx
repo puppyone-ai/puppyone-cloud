@@ -1,5 +1,7 @@
 'use client';
 
+// Legacy editor styles; removed with the legacy editors (the Desktop editor ships its own).
+import '@/shared-ui/src/styles/editor.css';
 import { VIEWERS, type ViewerProps } from './registry';
 import { resolveViewer, type PreviewSource } from './resolveViewer';
 
