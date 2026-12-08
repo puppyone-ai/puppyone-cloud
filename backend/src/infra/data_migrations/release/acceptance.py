@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 
+# What every run names its Project; nothing else in the Space is ever touched.
+LEFTOVER_NAME = re.compile(r"Release acceptance [0-9a-f]{8}")
 # Initial allocation budget for a first workspace (machine, volume, checkout).
 WORKBENCH_START_SECONDS = 240
 API_READY_SECONDS = 60
@@ -60,6 +63,25 @@ def accept_billing_reads(call, org_id: str) -> dict:
     ):
         raise RuntimeError("Release billing reads returned an incomplete account")
     return {"billing_catalog_read": True, "billing_summary_read": True, "billing_usage_read": True}
+
+
+def clear_leftovers(call, org_id: str) -> int:
+    """Delete Projects an earlier run left behind in the acceptance Space.
+
+    Each run deletes its own Project when it ends, but one that died before
+    that would hold the place of a free Space (one Project) and fail every
+    later release at creation. Releases of one environment are serialized, so
+    no other run's live Project can match. Only this module's own names match.
+    """
+    listed = call("GET", "/projects/", params={"org_id": org_id, "include_access_counts": "false"})
+    leftovers = [
+        project["id"]
+        for project in listed or []
+        if project.get("org_id") == org_id and LEFTOVER_NAME.fullmatch(project.get("name") or "")
+    ]
+    for project_id in leftovers:
+        call("DELETE", "/projects/" + project_id)
+    return len(leftovers)
 
 
 def open_workbench(call, endpoint: str, *, clock=time.monotonic) -> dict:
@@ -151,6 +173,7 @@ def accept(config: dict) -> dict:
         billing_reads = (
             accept_billing_reads(call, config["org_id"]) if config.get("billing_reads") else {}
         )
+        cleared = clear_leftovers(call, config["org_id"])
         project = call(
             "POST",
             "/projects/",
@@ -214,6 +237,7 @@ def accept(config: dict) -> dict:
                         raise RuntimeError("Agent did not retain the opened workspace")
                     return {
                         **billing_reads,
+                        "leftover_projects_removed": cleared,
                         "authenticated_read_write": True,
                         "git_commit_created": True,
                         "agent_reply": True,
