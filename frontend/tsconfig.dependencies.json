@@ -2,7 +2,13 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "paths": {
-      "@/*": ["./*"]
+      "@/*": ["./*"],
+      "@puppyone/localization": ["packages/desktop-ui/src/lib/localization/index.ts"],
+      "@puppyone/localization/*": ["packages/desktop-ui/src/lib/localization/*"],
+      "@puppyone/shared-ui": ["packages/desktop-ui/src/shared-ui/index.ts"],
+      "@puppyone/shared-ui/markdown-presentation-preview": [
+        "packages/desktop-ui/src/shared-ui/editor/markdown/MarkdownPresentationPreview.tsx"
+      ]
     }
   }
 }
