@@ -1,10 +1,10 @@
 """projects.max counts the Projects a Space has, not the ones it is deleting.
 
-Deleting a Project leaves its row as ``deleting`` for the cleanup window while
-lists already hide it. With limits enforced, a free Space (one Project) that
-deleted its Project was told "Entitlement required" for an hour, and release
-acceptance (create, then delete, in a free acceptance Space) failed every
-release within an hour of the last. Real PostgreSQL.
+A deleted Project stays ``deleting`` until its deletion drains (seconds to
+minutes; longer while work on it still holds a lease), while lists already
+hide it. With limits enforced, a free Space (one Project) that had just
+deleted its Project was told "Entitlement required" during that window.
+Real PostgreSQL.
 """
 import hashlib
 import json
