@@ -27,7 +27,7 @@ from contextlib import suppress
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
-from src.platform.sandbox import row_capabilities
+from src.platform.sandbox import host_transport, row_capabilities
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
@@ -328,18 +328,18 @@ class PersonalAgentExecBridge:
 
     async def bridge(self, websocket, row: dict, context: dict, *, endings=()) -> None:
         host = self.service.channel_factory(row)
+        transport = host_transport(host)
         stream = None
         active_user = context.get("user_id") or row["user_id"]
         try:
-            host.connection = await host.runtime.running_connection(host)
-            stream = await host.runtime.open_stream(host, "agent_exec")
+            stream = await transport.open_stream(host, "agent_exec")
             await self._pump(websocket, stream, row, (*_ENDINGS, *endings), user=active_user)
         finally:
             if stream is not None:
                 with suppress(Exception):
                     await stream.close()
             with suppress(Exception):
-                await host.runtime.aclose()
+                await transport.aclose()
 
     async def _pump(
         self, websocket, stream, row: dict, endings: tuple, *, user: str

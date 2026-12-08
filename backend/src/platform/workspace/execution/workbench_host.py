@@ -92,7 +92,7 @@ class WorkbenchChannel(ControlChannel):
         return dict(self.resource)
 
     async def _open_control(self):
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
 
     def control_command(self):
         if self.purpose == "files":
@@ -111,7 +111,7 @@ class WorkbenchChannel(ControlChannel):
         connection = connection or await self.runtime.running_connection(self)
         await self.runtime.connect_task(self, self.resource, connection)
         if self.purpose == "files":
-            await self.runtime.open_service(self, "files")
+            await self.transport.open_service(self, "files")
             with workspace_stage("connection.service_hello"):
                 receipt = await self.control(
                     "hello",
@@ -203,7 +203,7 @@ class WorkbenchChannel(ControlChannel):
             await self._disconnect_output()
         finally:
             try:
-                await self.runtime.close_channel(self)
+                await self.transport.close_channel(self)
             finally:
                 for task in (*self.git_tasks, self.reader, self.stderr_reader):
                     if task:

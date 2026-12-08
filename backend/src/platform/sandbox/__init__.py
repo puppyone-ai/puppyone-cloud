@@ -120,6 +120,12 @@ from .registry import (
 from .resources import destroy_resource, resource_absent
 from .store import ExecutionSession, ExecutionSessionStore, durable_execution_store
 from .timing import workspace_event, workspace_stage
+from .transport import (
+    ComputerTransport,
+    ProviderExecTransport,
+    computer_transport,
+    host_transport,
+)
 
 __all__ = [
     "BASE_PROFILE",
@@ -139,6 +145,7 @@ __all__ = [
     "BindingMetadata",
     "ComputerCatalog",
     "ComputerRequest",
+    "ComputerTransport",
     "ExecutionSession",
     "ExecutionSessionStore",
     "HostExportHooks",
@@ -149,6 +156,7 @@ __all__ = [
     "OfferingImage",
     "PlacementDecision",
     "PlacementRule",
+    "ProviderExecTransport",
     "ProvisioningHooks",
     "RuntimeCapabilities",
     "RuntimeConnection",
@@ -164,6 +172,7 @@ __all__ = [
     "binding_capabilities",
     "binding_profile",
     "close_provider_transports",
+    "computer_transport",
     "default_capabilities",
     "default_profile",
     "default_provider",
@@ -177,6 +186,7 @@ __all__ = [
     "host_export_endpoint_for",
     "host_export_transport_kind",
     "host_export_transport_wire",
+    "host_transport",
     "is_desktop_installed_for",
     "is_host_export_mode",
     "is_host_export_row",

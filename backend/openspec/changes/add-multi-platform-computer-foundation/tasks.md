@@ -22,9 +22,9 @@
 - [x] 4.4 Add placement parity tests, new-binding field tests, and legacy-binding read tests; commit Stage C.
 
 ## 5. Stage D — Transport Layer Interface
-- [ ] 5.1 Create `backend/src/platform/sandbox/transport/` defining `ComputerTransport` for control channels and byte streams, implementing `ProviderExecTransport` over existing `RuntimeProvider` methods, and documenting future reverse-tunnel transport only.
-- [ ] 5.2 Route `workspace/execution/control_channel.py`, `workspace/screen/{vnc_bridge,webrtc_signaling}.py`, and `agent_compute/exec_bridge.py` through `sandbox.transport` with unchanged behavior.
-- [ ] 5.3 Add transport unit tests and verify existing channel/screen/exec tests; commit Stage D.
+- [x] 5.1 Create `backend/src/platform/sandbox/transport/` defining `ComputerTransport` for control channels and byte streams, implementing `ProviderExecTransport` over existing `RuntimeProvider` methods, and documenting future reverse-tunnel transport only.
+- [x] 5.2 Route `workspace/execution/control_channel.py`, `workspace/screen/{vnc_bridge,webrtc_signaling}.py`, and `agent_compute/exec_bridge.py` through `sandbox.transport` with unchanged behavior.
+- [x] 5.3 Add transport unit tests and verify existing channel/screen/exec tests; commit Stage D.
 
 ## 6. Architecture Decision Record & Verification
 - [ ] 6.1 Write `docs/architecture/20-multi-platform-computers.md` and commit.

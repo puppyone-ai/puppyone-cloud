@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
+from src.platform.sandbox import host_transport
+
 from ..errors import WorkspaceError
 from ..execution.worker_port import WorkerDisconnected
 
@@ -67,10 +69,10 @@ async def bridge_vnc(
     endings: tuple = (),
 ) -> None:
     host = service.channel_factory(row)
+    transport = host_transport(host)
     stream = None
     try:
-        host.connection = await host.runtime.running_connection(host)
-        stream = await host.runtime.open_stream(host, "screen")
+        stream = await transport.open_stream(host, "screen")
         await pump_vnc_stream(
             websocket,
             stream,
@@ -82,4 +84,4 @@ async def bridge_vnc(
             with suppress(Exception):
                 await stream.close()
         with suppress(Exception):
-            await host.runtime.aclose()
+            await transport.aclose()
