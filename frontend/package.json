@@ -20,6 +20,7 @@
     "theme:audit": "node scripts/check-theme-colors.mjs",
     "font:audit": "node scripts/check-font-families.mjs",
     "shared-ui:test-markdown-html": "node scripts/test-shared-ui-markdown-html.mjs",
+    "desktop-ui:check": "node packages/desktop-ui/scripts/sync-from-desktop.mjs --check",
     "lint": "node scripts/readability/run-eslint.mjs",
     "lint:prune": "node scripts/readability/run-eslint.mjs --prune-suppressions",
     "lint:dependencies": "node scripts/readability/run-dependencies.mjs",
