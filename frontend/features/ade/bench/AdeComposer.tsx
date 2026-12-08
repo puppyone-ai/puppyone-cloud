@@ -244,6 +244,8 @@ export interface AdeComposerProps {
   tucked?: boolean;
   hideInlineNotice?: boolean;
   placeholder?: string;
+  /** Each new value puts the caret in the input (Desktop `focus_active`: a new chat is ready to type). */
+  focusKey?: string | null;
   selectedAgentId?: string | null;
   providerKind?: 'hosted' | 'byo';
   selectedPersonalAgentId?: CliAgentId | null;
@@ -477,6 +479,7 @@ export function AdeComposer(props: AdeComposerProps) {
     onRemoveAttachment,
     onSubmit,
     onStop,
+    focusKey,
   } = props;
   const {
     dark,
@@ -492,6 +495,9 @@ export function AdeComposer(props: AdeComposerProps) {
   } = normalizeComposerProps(props);
   const { t } = useAdeI18n();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusKey) textareaRef.current?.focus({ preventScroll: true });
+  }, [focusKey]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);

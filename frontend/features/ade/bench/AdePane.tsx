@@ -184,8 +184,13 @@ function PaneLauncherStage({
   composerProps,
   onSelectProject,
   onNoticeChange,
+  sessionId,
+  focused,
 }: {
   projectId: string;
+  /** The focused pane's composer takes the caret when it appears (Desktop `focus_active`). */
+  sessionId: string;
+  focused: boolean;
   isTeamSpace: boolean;
   visibility: React.ComponentProps<typeof AdeComposer>['visibility'];
   error: string | null;
@@ -206,6 +211,7 @@ function PaneLauncherStage({
         <PlaceTray projectId={projectId} onSelectProject={onSelectProject} />
         <AdeComposer
           {...composerProps}
+          focusKey={focused ? sessionId : null}
           isEmptyTeamDraft={isTeamSpace}
           visibility={visibility}
           tucked
@@ -575,6 +581,8 @@ export function AdePane({
           error={transcript.error}
           notice={launcherNotice}
           composerProps={composerCommon}
+          sessionId={session.id}
+          focused={focused}
           onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
           onNoticeChange={setLauncherNotice}
         />
