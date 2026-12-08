@@ -6,7 +6,8 @@
  * (`FileModeApp` → `FileControls`): the document's own switches as pressed
  * commands, a view as one segmented control, everything else behind ⋯.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { AdeMenu, useAdeMenuDismiss } from '@/features/ade/menu/AdeMenu';
 import { Check, MoreHorizontal } from 'lucide-react';
 import type {
   EditorPaneMenuContribution,
@@ -88,21 +89,7 @@ function MoreMenu({ items, label }: { items: EditorPaneMenuContribution['viewIte
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  useAdeMenuDismiss({ rootRef, open, onDismiss: () => setOpen(false) });
 
   return (
     <div ref={rootRef} className="ade-editor-more">
@@ -118,7 +105,7 @@ function MoreMenu({ items, label }: { items: EditorPaneMenuContribution['viewIte
         <MoreHorizontal size={15} strokeWidth={1.6} />
       </button>
       {open && (
-        <div className="ade-popover-menu ade-editor-more-menu" role="menu">
+        <AdeMenu className="ade-editor-more-menu" label={label}>
           {items.map(item => {
             if (item.kind === 'command') {
               return (
@@ -154,7 +141,7 @@ function MoreMenu({ items, label }: { items: EditorPaneMenuContribution['viewIte
             }
             return null;
           })}
-        </div>
+        </AdeMenu>
       )}
     </div>
   );

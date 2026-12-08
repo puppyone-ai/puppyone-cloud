@@ -234,23 +234,16 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     setContextMenu(null);
   }, [currentDir, projectId]);
 
+  // The open menu dismisses itself (AdeMenu); Escape otherwise closes the search.
   useEffect(() => {
-    if (!contextMenu && !searchOpen) return;
-    const closeMenu = () => setContextMenu(null);
+    if (contextMenu || !searchOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (contextMenu) setContextMenu(null);
-      else if (searchOpen) {
-        setSearchOpen(false);
-        setSearchQuery('');
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      setSearchOpen(false);
+      setSearchQuery('');
     };
-    window.addEventListener('click', closeMenu);
     window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('click', closeMenu);
-      window.removeEventListener('keydown', onKey);
-    };
+    return () => window.removeEventListener('keydown', onKey);
   }, [contextMenu, searchOpen]);
 
   const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');

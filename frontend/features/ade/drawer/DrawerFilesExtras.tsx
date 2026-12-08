@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -18,6 +18,7 @@ import {
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { AdeFileTileIcon } from './AdeFileTileIcon';
 import { AdeSubmenu } from '../menu/AdeSubmenu';
+import { AdeFloatingMenu, AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
 import { useAdeI18n } from '../i18n';
 
 export interface CrumbItem {
@@ -39,23 +40,7 @@ export function DrawerBreadcrumbBar({
   const [ancestorOpen, setAncestorOpen] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!ancestorOpen) return;
-    const onDown = (event: MouseEvent) => {
-      if (popRef.current && !popRef.current.contains(event.target as Node)) {
-        setAncestorOpen(false);
-      }
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setAncestorOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [ancestorOpen]);
+  useAdeMenuDismiss({ rootRef: popRef, open: ancestorOpen, onDismiss: () => setAncestorOpen(false) });
 
   const shouldCollapse = crumbs.length > 3;
   const hiddenAncestors = shouldCollapse ? crumbs.slice(0, crumbs.length - 2) : [];
@@ -70,16 +55,19 @@ export function DrawerBreadcrumbBar({
               type="button"
               className="ade-crumb-ellipsis"
               aria-label={t('dr.parentFolders')}
+              aria-haspopup="menu"
+              aria-expanded={ancestorOpen}
               onClick={() => setAncestorOpen(o => !o)}
             >
               …
             </button>
             {ancestorOpen && (
-              <div className="ade-popover-menu ade-ancestor-menu" role="menu">
+              <AdeMenu className="ade-ancestor-menu" label={t('dr.parentFolders')}>
                 {hiddenAncestors.map(item => (
                   <button
                     key={item.path || '__root__'}
                     type="button"
+                    role="menuitem"
                     className="ade-menu-item"
                     onClick={() => {
                       setAncestorOpen(false);
@@ -90,7 +78,7 @@ export function DrawerBreadcrumbBar({
                     <span className="ade-menu-item-label">{item.label}</span>
                   </button>
                 ))}
-              </div>
+              </AdeMenu>
             )}
           </div>
           <span className="ade-crumb-sep">›</span>
@@ -298,19 +286,13 @@ export function FileBrowserContextMenu({
 
   if (!menu) return null;
 
-  const left = Math.min(menu.x, typeof window !== 'undefined' ? window.innerWidth - 210 : menu.x);
-  const top = Math.min(menu.y, typeof window !== 'undefined' ? window.innerHeight - 240 : menu.y);
-
   if (menu.kind === 'node') {
     const { node } = menu;
     return (
-      <div
-        className="ade-popover-menu ade-floating-menu"
-        style={{ left, top }}
-        onClick={e => e.stopPropagation()}
-      >
+      <AdeFloatingMenu x={menu.x} y={menu.y} label={t('sb.moreActions')} onDismiss={onClose}>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             onOpenNode(node);
@@ -323,6 +305,7 @@ export function FileBrowserContextMenu({
         {node.type !== 'folder' && (
           <button
             type="button"
+            role="menuitem"
             className="ade-menu-item"
             onClick={() => {
               onDownloadNode(node);
@@ -335,6 +318,7 @@ export function FileBrowserContextMenu({
         )}
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             if (navigator.clipboard?.writeText) {
@@ -350,6 +334,7 @@ export function FileBrowserContextMenu({
           <>
             <button
               type="button"
+              role="menuitem"
               className="ade-menu-item"
               onClick={() => {
                 onStartRename(node);
@@ -362,6 +347,7 @@ export function FileBrowserContextMenu({
             <div className="ade-menu-divider" />
             <button
               type="button"
+              role="menuitem"
               className="ade-menu-item ade-menu-item-danger"
               onClick={() => {
                 onRequestDeleteNode(node);
@@ -373,20 +359,17 @@ export function FileBrowserContextMenu({
             </button>
           </>
         )}
-      </div>
+      </AdeFloatingMenu>
     );
   }
 
   return (
-    <div
-      className="ade-popover-menu ade-floating-menu"
-      style={{ left, top }}
-      onClick={e => e.stopPropagation()}
-    >
+    <AdeFloatingMenu x={menu.x} y={menu.y} label={t('sb.moreActions')} onDismiss={onClose}>
       {canEdit && (
         <>
           <button
             type="button"
+            role="menuitem"
             className="ade-menu-item"
             onClick={() => {
               onCreateFolder();
@@ -401,6 +384,7 @@ export function FileBrowserContextMenu({
               <button
                 key={tpl.id}
                 type="button"
+                role="menuitem"
                 className="ade-menu-item"
                 onClick={() => {
                   onCreateTemplateFile(tpl.fileName, tpl.content);
@@ -416,6 +400,7 @@ export function FileBrowserContextMenu({
           </AdeSubmenu>
           <button
             type="button"
+            role="menuitem"
             className="ade-menu-item"
             onClick={() => {
               onUploadClick();
@@ -427,6 +412,7 @@ export function FileBrowserContextMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ade-menu-item"
             onClick={() => {
               onUploadFolderClick();
@@ -441,6 +427,7 @@ export function FileBrowserContextMenu({
       )}
       <button
         type="button"
+        role="menuitem"
         className="ade-menu-item"
         onClick={() => {
           onRefresh();
@@ -450,6 +437,6 @@ export function FileBrowserContextMenu({
         <RefreshCw size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.refresh')}</span>
       </button>
-    </div>
+    </AdeFloatingMenu>
   );
 }

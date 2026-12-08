@@ -8,6 +8,17 @@ export type ContextMenuState =
   | { kind: 'space'; spaceId: string; x: number; y: number }
   | null;
 
+function menuTarget(menu: NonNullable<ContextMenuState>): string {
+  if (menu.kind === 'machine') return `machine:${menu.projectId}`;
+  if (menu.kind === 'card') return `card:${menu.cardId}`;
+  return `space:${menu.spaceId}`;
+}
+
+/** A ⋯ click on the row whose menu is open closes it; anything else opens the new menu. */
+export function toggleMenu(current: ContextMenuState, next: ContextMenuState): ContextMenuState {
+  return current && next && menuTarget(current) === menuTarget(next) ? null : next;
+}
+
 export type GuideCap = 'first' | 'middle' | 'last' | 'only';
 
 export type CardDropPosition = 'before' | 'into' | 'after';

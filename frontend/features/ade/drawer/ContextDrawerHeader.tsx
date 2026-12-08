@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Check,
   History,
@@ -17,6 +17,7 @@ import { ComputerMark } from '../computer/ComputerMark';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
 import { useAdeI18n } from '../i18n';
+import { AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
 
 /** Exact port of Rust `assets/icons/sidebar-drawer-collapse.svg` (»). */
 export function DrawerCollapseIcon({ size = 15 }: { size?: number }) {
@@ -85,57 +86,75 @@ function DrawerActionsMenu({
 }) {
   const { t } = useAdeI18n();
   return (
-    <div className="ade-popover-menu ade-drawer-menu" role="menu">
-      <button type="button" className="ade-menu-item" onClick={() => onSelectView('icons')}>
+    <AdeMenu className="ade-drawer-menu" label={t('dr.computerActions')}>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={filesView === 'icons'}
+        className="ade-menu-item"
+        onClick={() => onSelectView('icons')}
+      >
         <LayoutGrid size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.icons')}</span>
         {filesView === 'icons' && <Check size={13} strokeWidth={2} />}
       </button>
-      <button type="button" className="ade-menu-item" onClick={() => onSelectView('list')}>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={filesView === 'list'}
+        className="ade-menu-item"
+        onClick={() => onSelectView('list')}
+      >
         <List size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.list')}</span>
         {filesView === 'list' && <Check size={13} strokeWidth={2} />}
       </button>
-      <button type="button" className="ade-menu-item" onClick={() => onSelectView('outline')}>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={filesView === 'outline'}
+        className="ade-menu-item"
+        onClick={() => onSelectView('outline')}
+      >
         <ListTree size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.outline')}</span>
         {filesView === 'outline' && <Check size={13} strokeWidth={2} />}
       </button>
       <div className="ade-menu-divider" />
-      <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('history')}>
+      <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onOpenSurface('history')}>
         <History size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.history')}</span>
         {historyActive && <Check size={13} strokeWidth={2} />}
       </button>
-      <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('access')}>
+      <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onOpenSurface('access')}>
         <Shield size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.access')}</span>
         {accessActive && <Check size={13} strokeWidth={2} />}
       </button>
-      <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('settings')}>
+      <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onOpenSurface('settings')}>
         <Settings size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.machineSettings')}</span>
         {settingsActive && <Check size={13} strokeWidth={2} />}
       </button>
       {(screenNeedsActivate || canManage) && <div className="ade-menu-divider" />}
       {screenNeedsActivate && (
-        <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('screen')}>
+        <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onOpenSurface('screen')}>
           <Monitor size={14} strokeWidth={1.7} />
           <span className="ade-menu-item-label">{t('dr.activateScreen')}</span>
         </button>
       )}
       {canManage && (
-        <button type="button" className="ade-menu-item" onClick={onOpenProjectSettings}>
+        <button type="button" role="menuitem" className="ade-menu-item" onClick={onOpenProjectSettings}>
           <SlidersHorizontal size={14} strokeWidth={1.7} />
           <span className="ade-menu-item-label">{t('dr.projectSettings')}</span>
         </button>
       )}
       <div className="ade-menu-divider" />
-      <button type="button" className="ade-menu-item" onClick={onCollapse}>
+      <button type="button" role="menuitem" className="ade-menu-item" onClick={onCollapse}>
         <DrawerCollapseIcon size={14} />
         <span className="ade-menu-item-label">{t('dr.hideRight')}</span>
       </button>
-    </div>
+    </AdeMenu>
   );
 }
 
@@ -164,23 +183,7 @@ export function ContextDrawerHeader({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
+  useAdeMenuDismiss({ rootRef: menuRef, open: menuOpen, onDismiss: () => setMenuOpen(false) });
 
   if (!activeMachine) return null;
 
@@ -269,6 +272,8 @@ export function ContextDrawerHeader({
           className="ade-drawer-more-btn"
           data-active={menuOpen || secondaryActive ? 'true' : 'false'}
           aria-label={t('dr.computerActions')}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
           onClick={() => setMenuOpen(o => !o)}
         >
           <MoreHorizontal size={15} strokeWidth={1.7} />

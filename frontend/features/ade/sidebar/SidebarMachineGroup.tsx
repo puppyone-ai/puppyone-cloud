@@ -25,6 +25,7 @@ import {
 } from './sidebarHelpers';
 import type { AdeCard, AdeCreatingMachine, AdeSpace, CloudMachineCatalogItem } from '../types';
 import { useAdeI18n } from '../i18n';
+import { menuTriggerProps } from '../menu/AdeMenu';
 
 function FoldedStatusChips({
   counts,
@@ -246,6 +247,7 @@ export function SidebarMachineHeading({
 
       <div className="ade-machine-hover-actions">
         <button
+          {...menuTriggerProps}
           type="button"
           className="ade-row-icon-btn"
           aria-label={t('sb.more')}
@@ -437,6 +439,7 @@ export function SidebarSpaceHeaderRow({
             <Plus size={13} strokeWidth={1.8} />
           </button>
           <button
+            {...menuTriggerProps}
             type="button"
             className="ade-row-icon-btn"
             aria-label={t('sb.spaceOptions')}

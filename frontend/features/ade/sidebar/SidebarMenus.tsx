@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -23,6 +23,7 @@ import {
 import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
 import { AdeSubmenu } from '../menu/AdeSubmenu';
+import { AdeFloatingMenu, AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { cardDisplayTitle, isCardBusy, type ContextMenuState } from './sidebarHelpers';
 import { AddToChatMenuItem } from '../chatApps/AddToChatMenuItem';
@@ -35,25 +36,6 @@ export interface ShareConfirmTarget {
   sessionLocalId: string;
   remoteSessionId: string;
   title: string;
-}
-
-function handleMenuArrowKeys(e: React.KeyboardEvent<HTMLDivElement>) {
-  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
-  const items = Array.from(
-    e.currentTarget.querySelectorAll<HTMLButtonElement>('button.ade-menu-item:not(:disabled)'),
-  );
-  if (items.length === 0) return;
-  e.preventDefault();
-  const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (e.key === 'Home') {
-    items[0]?.focus();
-  } else if (e.key === 'End') {
-    items[items.length - 1]?.focus();
-  } else if (e.key === 'ArrowDown') {
-    items[(idx + 1 + items.length) % items.length]?.focus();
-  } else {
-    items[(idx - 1 + items.length) % items.length]?.focus();
-  }
 }
 
 export function SidebarAccountFooter({
@@ -77,16 +59,17 @@ export function SidebarAccountFooter({
     switchOrg,
     openSettings,
   } = useAdeRuntime();
+  const footerRef = useRef<HTMLDivElement>(null);
+  useAdeMenuDismiss({ rootRef: footerRef, open: accountMenuOpen, onDismiss: onCloseMenu });
 
   return (
-    <div className="ade-sidebar-footer">
+    <div ref={footerRef} className="ade-sidebar-footer">
       <button
         type="button"
         className="ade-account-footer-btn"
-        onClick={e => {
-          e.stopPropagation();
-          onToggleMenu();
-        }}
+        aria-haspopup="menu"
+        aria-expanded={accountMenuOpen}
+        onClick={onToggleMenu}
       >
         <span
           className="ade-account-avatar"
@@ -109,12 +92,7 @@ export function SidebarAccountFooter({
       </button>
 
       {accountMenuOpen && (
-        <div
-          className="ade-popover-menu ade-account-popover"
-          role="menu"
-          onClick={e => e.stopPropagation()}
-          onKeyDown={handleMenuArrowKeys}
-        >
+        <AdeMenu className="ade-account-popover" label={t('sb.account')}>
           {(userEmail || userName) && (
             <>
               <div className="ade-account-menu-header">
@@ -195,7 +173,7 @@ export function SidebarAccountFooter({
             <LogOut size={14} strokeWidth={1.7} />
             <span className="ade-menu-item-label">{t('signOut')}</span>
           </button>
-        </div>
+        </AdeMenu>
       )}
     </div>
   );
@@ -230,16 +208,7 @@ function SidebarCardContextMenu({
   const busy = isCardBusy(card, getSessionStatus);
 
   return (
-    <div
-      className="ade-popover-menu ade-floating-menu"
-      role="menu"
-      style={{
-        left: Math.min(x, window.innerWidth - 220),
-        top: Math.min(y, window.innerHeight - 280),
-      }}
-      onClick={e => e.stopPropagation()}
-      onKeyDown={handleMenuArrowKeys}
-    >
+    <AdeFloatingMenu x={x} y={y} label={t('sb.moreActions')} onDismiss={onClose}>
       <button
         type="button"
         role="menuitem"
@@ -302,6 +271,7 @@ function SidebarCardContextMenu({
       {canToggleVis && primary?.remoteSessionId && (
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             if (primary.visibility === 'project') {
@@ -337,6 +307,7 @@ function SidebarCardContextMenu({
       <div className="ade-menu-divider" />
       <button
         type="button"
+        role="menuitem"
         className="ade-menu-item ade-menu-item-danger"
         disabled={busy}
         onClick={() => {
@@ -349,7 +320,7 @@ function SidebarCardContextMenu({
         <span className="ade-menu-item-label">{t('delete')}</span>
         {busy && <span className="ade-menu-item-detail">{t('sb.stillRunning')}</span>}
       </button>
-    </div>
+    </AdeFloatingMenu>
   );
 }
 
@@ -379,16 +350,10 @@ export function SidebarContextMenu({
     const machine = machines.find(m => m.id === menu.projectId);
     if (!machine) return null;
     return (
-      <div
-        className="ade-popover-menu ade-floating-menu"
-        style={{
-          left: Math.min(menu.x, window.innerWidth - 220),
-          top: Math.min(menu.y, window.innerHeight - 352),
-        }}
-        onClick={e => e.stopPropagation()}
-      >
+      <AdeFloatingMenu x={menu.x} y={menu.y} label={machine.name} onDismiss={onClose}>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             library.ensureActiveProject(machine.id);
@@ -401,6 +366,7 @@ export function SidebarContextMenu({
         </button>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             library.ensureActiveProject(machine.id);
@@ -413,6 +379,7 @@ export function SidebarContextMenu({
         </button>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             library.ensureActiveProject(machine.id);
@@ -433,6 +400,7 @@ export function SidebarContextMenu({
         <div className="ade-menu-divider" />
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             library.createBlankCard(machine.id, null);
@@ -444,6 +412,7 @@ export function SidebarContextMenu({
         </button>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             const space = library.createSpace(machine.id, t('sb.newSpace'));
@@ -456,6 +425,7 @@ export function SidebarContextMenu({
         </button>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             setNewMachineOpen(true);
@@ -467,6 +437,7 @@ export function SidebarContextMenu({
         </button>
         <button
           type="button"
+          role="menuitem"
           className="ade-menu-item"
           onClick={() => {
             onOpenCustomize(machine.id, menu.x, menu.y);
@@ -481,6 +452,7 @@ export function SidebarContextMenu({
             <div className="ade-menu-divider" />
             <button
               type="button"
+              role="menuitem"
               className="ade-menu-item ade-menu-item-danger"
               onClick={() => {
                 onRequestDeleteMachine(machine);
@@ -492,7 +464,7 @@ export function SidebarContextMenu({
             </button>
           </>
         )}
-      </div>
+      </AdeFloatingMenu>
     );
   }
 
@@ -517,16 +489,7 @@ export function SidebarContextMenu({
     c => c.spaceId === space.id && isCardBusy(c, getSessionStatus),
   );
   return (
-    <div
-      className="ade-popover-menu ade-floating-menu"
-      role="menu"
-      style={{
-        left: Math.min(menu.x, window.innerWidth - 210),
-        top: Math.min(menu.y, window.innerHeight - 180),
-      }}
-      onClick={e => e.stopPropagation()}
-      onKeyDown={handleMenuArrowKeys}
-    >
+    <AdeFloatingMenu x={menu.x} y={menu.y} label={space.name} onDismiss={onClose}>
       <button
         type="button"
         role="menuitem"
@@ -553,6 +516,7 @@ export function SidebarContextMenu({
       </button>
       <button
         type="button"
+        role="menuitem"
         className="ade-menu-item ade-menu-item-danger"
         disabled={spaceBusy}
         onClick={() => {
@@ -565,7 +529,7 @@ export function SidebarContextMenu({
         <span className="ade-menu-item-label">{t('sb.deleteSpace')}</span>
         {spaceBusy && <span className="ade-menu-item-detail">{t('sb.stillRunning')}</span>}
       </button>
-    </div>
+    </AdeFloatingMenu>
   );
 }
 

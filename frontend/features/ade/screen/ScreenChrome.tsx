@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -17,6 +17,7 @@ import {
 import { AdeLoadingMark, AdeSpinner } from '../loading/AdeLoadingMark';
 import type { RfbDiagnosticsStats } from './rfbClient';
 import { useAdeI18n } from '../i18n';
+import { AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
 
 export const RESOLUTION_PRESETS = [
   { w: 1024, h: 768, ratio: '4:3', tag: 'dr.tagDefault' as const },
@@ -105,14 +106,7 @@ function ScreenDisplayMenu({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [menuOpen]);
+  useAdeMenuDismiss({ rootRef: menuRef, open: menuOpen, onDismiss: () => setMenuOpen(false) });
 
   return (
     <div className="ade-screen-menu-anchor" ref={menuRef}>
@@ -120,6 +114,8 @@ function ScreenDisplayMenu({
         type="button"
         className="ade-screen-icon-btn"
         aria-label={t('dr.displayOptions')}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
         disabled={displaySleeping}
         onClick={() => setMenuOpen(o => !o)}
       >
@@ -127,9 +123,9 @@ function ScreenDisplayMenu({
       </button>
 
       {menuOpen && (
-        <div className="ade-popover-menu ade-screen-res-menu" role="menu">
+        <AdeMenu className="ade-screen-res-menu" label={t('dr.displayOptions')}>
           <div className="ade-menu-section-title">
-            Resolution · {frameDims[0]} × {frameDims[1]}
+            {t('dr.resolution', { width: frameDims[0], height: frameDims[1] })}
           </div>
           {RESOLUTION_PRESETS.map(p => {
             const selected = requestedRes[0] === p.w && requestedRes[1] === p.h;
@@ -138,6 +134,8 @@ function ScreenDisplayMenu({
               <button
                 key={`${p.w}x${p.h}`}
                 type="button"
+                role="menuitemradio"
+                aria-checked={selected}
                 className="ade-menu-item"
                 disabled={!liveConnected}
                 onClick={() => {
@@ -175,6 +173,7 @@ function ScreenDisplayMenu({
           <div className="ade-menu-divider" />
           <button
             type="button"
+            role="menuitem"
             className="ade-menu-item"
             onClick={() => {
               setMenuOpen(false);
@@ -184,7 +183,7 @@ function ScreenDisplayMenu({
             <RefreshCw size={13} strokeWidth={1.8} />
             <span className="ade-menu-item-label">{t('dr.reconnect')}</span>
           </button>
-        </div>
+        </AdeMenu>
       )}
     </div>
   );

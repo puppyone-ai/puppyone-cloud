@@ -17,6 +17,7 @@ import {
 } from './sidebarHelpers';
 import type { AdeCard, CloudMachineCatalogItem, SidebarStatusPriority } from '../types';
 import { useAdeI18n } from '../i18n';
+import { menuTriggerProps } from '../menu/AdeMenu';
 
 /**
  * Where a row sits: `tree` (Default layout, with indent guides) or `section`
@@ -218,6 +219,7 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
   );
   const moreButton = !meta.isBlank && (
     <button
+      {...menuTriggerProps}
       type="button"
       className="ade-row-more-btn"
       aria-label={t('sb.moreActions')}

@@ -30,6 +30,7 @@ import {
 } from './sidebarHelpers';
 import type { AdeCard, CloudMachineCatalogItem, MachineSummary } from '../types';
 import { useAdeI18n } from '../i18n';
+import { menuTriggerProps } from '../menu/AdeMenu';
 
 export interface AltSidebarLayoutProps {
   normalizedQuery: string;
@@ -509,6 +510,7 @@ function ChosenComputerHeader({
         </button>
         {summary.count > 0 && <span className="ade-chosen-header-count">{summary.count}</span>}
         <button
+          {...menuTriggerProps}
           type="button"
           className="ade-row-icon-btn ade-chosen-header-quiet"
           aria-label={t('sb.more')}

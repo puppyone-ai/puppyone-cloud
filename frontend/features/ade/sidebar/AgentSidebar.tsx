@@ -27,6 +27,7 @@ import {
 import {
   cardMatchesQuery,
   parsePaneDragPayload,
+  toggleMenu,
   type CardDropPosition,
   type ContextMenuState,
 } from './sidebarHelpers';
@@ -447,6 +448,7 @@ export function AgentSidebar() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [menu, setMenu] = useState<ContextMenuState>(null);
+  const openMenu = useCallback((next: ContextMenuState) => setMenu(current => toggleMenu(current, next)), []);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [customize, setCustomize] = useState<{ projectId: string; x: number; y: number } | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -494,16 +496,6 @@ export function AgentSidebar() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dismissTopLayer]);
-
-  useEffect(() => {
-    if (!menu && !accountMenuOpen) return;
-    const close = () => {
-      setMenu(null);
-      setAccountMenuOpen(false);
-    };
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
-  }, [accountMenuOpen, menu]);
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current) return;
@@ -607,7 +599,7 @@ export function AgentSidebar() {
     onSetDragCardId: setDragCardId,
     onSetDropTarget: setDropTarget,
     onCardDrop: handleCardDrop,
-    onOpenMenu: setMenu,
+    onOpenMenu: openMenu,
   };
 
   const openSearch = () => {
@@ -676,7 +668,7 @@ export function AgentSidebar() {
             sharedLayoutProps={sharedLayoutProps}
             onScroll={handleScroll}
             onToggleFold={handleToggleMachine}
-            onOpenMenu={setMenu}
+            onOpenMenu={openMenu}
           />
         </>
       )}
