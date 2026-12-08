@@ -1,4 +1,4 @@
-"""Guest platform slot: Linux layout is unchanged, Windows/macOS are reserved and unsellable."""
+"""Guest platform slot: Linux and Windows are available, macOS stays reserved."""
 
 from __future__ import annotations
 
@@ -76,9 +76,13 @@ def _row(binding_extra=None, provider="docker"):
 def test_families_agree_across_catalog_layers_and_platforms():
     assert set(GUEST_PLATFORMS) == set(get_args(OSFamily))
     assert frozenset(GUEST_PLATFORMS) == provisioning_layers.VALID_PLATFORMS
-    assert available_families() == frozenset({"linux"})
-    assert GUEST_PLATFORMS["windows"].status == "reserved"
+    assert available_families() == frozenset({"linux", "windows"})
+    assert GUEST_PLATFORMS["linux"].status == "available"
+    assert GUEST_PLATFORMS["linux"].reserved_reason is None
+    assert GUEST_PLATFORMS["windows"].status == "available"
+    assert GUEST_PLATFORMS["windows"].reserved_reason is None
     assert GUEST_PLATFORMS["macos"].status == "reserved"
+    assert GUEST_PLATFORMS["macos"].reserved_reason
 
 
 def test_linux_stream_commands_are_unchanged():
@@ -195,9 +199,9 @@ def test_platform_family_reads_bindings_like_placement():
 
 def test_reserved_platforms_refuse_to_be_required():
     assert require_available(guest_platform("linux")).family == "linux"
-    for family in ("windows", "macos"):
-        with pytest.raises(PlatformUnavailable, match="reserved"):
-            require_available(guest_platform(family))
+    assert require_available(guest_platform("windows")).family == "windows"
+    with pytest.raises(PlatformUnavailable, match="reserved"):
+        require_available(guest_platform("macos"))
 
 
 @pytest.mark.parametrize("entry", ["", "a/b", "a\\b", "controller.mjs"])
@@ -345,3 +349,9 @@ def test_shipped_catalog_still_loads():
     assert {catalog.os_versions[o.os_version].family for o in catalog.offerings.values()} == {
         "linux"
     }
+    enabled_windows = [
+        o
+        for o in catalog.offerings.values()
+        if catalog.os_versions[o.os_version].family == "windows" and o.status == "enabled"
+    ]
+    assert enabled_windows == []
