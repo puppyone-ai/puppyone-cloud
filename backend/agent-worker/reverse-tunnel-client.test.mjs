@@ -1,0 +1,247 @@
+/** Unit tests for reverse-tunnel-client.mjs (handshake, allowlist, env scrub, renew, reconnect, fatal revoke). */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { startReverseTunnelClient } from './reverse-tunnel-client.mjs';
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+/** Minimal dependency-free RFC 6455 text WebSocket server for cross-platform Node unit tests. */
+function createMiniWsServer(onConnection) {
+  const sockets = new Set();
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.on('upgrade', (req, socket) => {
+    const key = req.headers['sec-websocket-key'];
+    const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    sockets.add(socket);
+
+    const listeners = { message: [], close: [] };
+    let buf = Buffer.alloc(0);
+
+    const sendFrame = (opcode, payload) => {
+      if (socket.destroyed) return;
+      const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+      let header;
+      if (body.length < 126) {
+        header = Buffer.from([0x80 | opcode, body.length]);
+      } else if (body.length < 65536) {
+        header = Buffer.alloc(4);
+        header[0] = 0x80 | opcode;
+        header[1] = 126;
+        header.writeUInt16BE(body.length, 2);
+      } else {
+        header = Buffer.alloc(10);
+        header[0] = 0x80 | opcode;
+        header[1] = 127;
+        header.writeBigUInt64BE(BigInt(body.length), 2);
+      }
+      socket.write(Buffer.concat([header, body]));
+    };
+
+    const peer = {
+      sendJson(obj) {
+        sendFrame(0x1, JSON.stringify(obj));
+      },
+      close(code = 1000) {
+        const b = Buffer.alloc(2);
+        b.writeUInt16BE(code, 0);
+        sendFrame(0x8, b);
+        socket.end();
+      },
+      on(event, fn) {
+        listeners[event]?.push(fn);
+      },
+    };
+
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < offset + maskLen + len) return;
+        const mask = masked ? buf.subarray(offset, offset + 4) : null;
+        offset += maskLen;
+        const payload = Buffer.from(buf.subarray(offset, offset + len));
+        buf = buf.subarray(offset + len);
+        if (mask) {
+          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+        }
+        if (opcode === 0x1) {
+          const msg = JSON.parse(payload.toString('utf8'));
+          for (const fn of listeners.message) fn(msg);
+        } else if (opcode === 0x8) {
+          socket.end();
+        } else if (opcode === 0x9) {
+          sendFrame(0xA, payload);
+        }
+      }
+    });
+
+    socket.on('close', () => {
+      sockets.delete(socket);
+      for (const fn of listeners.close) fn();
+    });
+
+    onConnection(peer);
+  });
+
+  return {
+    listen(port = 0) {
+      return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server.address().port)));
+    },
+    close() {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test('reverse-tunnel-client enforces allowlist, strips token from child env, renews token, reconnects, and stops on 4004', async (t) => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'puppyone-rt-client-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  // Create a fake allowlisted entrypoint inside tmpDir that echoes stdin and reports env leak check.
+  await writeFile(
+    path.join(tmpDir, 'controller.mjs'),
+    `process.stdin.setEncoding('utf8');
+let data = '';
+process.stdin.on('data', (c) => {
+  data += c;
+  if (data.includes('\\n')) {
+    const line = data.trim();
+    const leaked = Boolean(process.env.PUPPYONE_TUNNEL_TOKEN || process.env.PUPPYONE_TUNNEL_URL);
+    process.stdout.write(JSON.stringify({ echo: line, leaked }) + '\\n');
+    process.exit(0);
+  }
+});
+`,
+  );
+
+  const received = [];
+  let peerRef = null;
+  let connectionCount = 0;
+
+  const initialToken = ['p1ct1', 'unit-initial', 'test'].join('.');
+  const renewedToken = ['p1ct1', 'unit-renewed', 'test'].join('.');
+
+  let srv = createMiniWsServer((peer) => {
+    connectionCount++;
+    peerRef = peer;
+    peer.on('message', (msg) => {
+      received.push(msg);
+      if (msg.type === 'hello') {
+        peer.sendJson({ type: 'ready', heartbeat_interval_s: 0.25 });
+      } else if (msg.type === 'renew_token') {
+        peer.sendJson({ type: 'token_renewed', token: renewedToken, expires_at: 9999999999 });
+      } else if (msg.type === 'heartbeat') {
+        peer.sendJson({ type: 'heartbeat_ack' });
+      }
+    });
+  });
+  const port = await srv.listen(0);
+  t.after(() => srv.close().catch(() => {}));
+
+  const states = [];
+  process.env.PUPPYONE_TUNNEL_TOKEN = initialToken;
+  const client = startReverseTunnelClient({
+    url: `ws://127.0.0.1:${port}/api/v1/computers/tunnel/connect`,
+    token: initialToken,
+    agentRoot: tmpDir,
+    heartbeatMs: 250,
+    renewIntervalMs: 500,
+    reconnectBaseMs: 80,
+    reconnectMaxMs: 200,
+    onState: (s) => states.push(s),
+  });
+  t.after(() => client.stop());
+
+  // Process env must already be scrubbed.
+  assert.equal(process.env.PUPPYONE_TUNNEL_TOKEN, undefined);
+
+  const waitFor = async (pred, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('Timed out waiting for condition');
+  };
+
+  await waitFor(() => states.some((s) => s.event === 'ready'));
+  assert.equal(received[0].type, 'hello');
+  assert.equal(received[0].token, initialToken);
+
+  // 1. Disallowed entry must be refused cleanly.
+  peerRef.sendJson({ type: 'stream_open', stream: 'bad-1', command: ['node', '/bin/sh', '-c', 'id'] });
+  await waitFor(() => received.some((m) => m.type === 'stream_refused' && m.stream === 'bad-1'));
+
+  // 2. Allowlisted entry runs, strips tunnel token from child env, and streams stdin/stdout.
+  peerRef.sendJson({ type: 'stream_open', stream: 'ok-1', command: ['node', '/opt/puppyone-agent/controller.mjs'] });
+  await waitFor(() => received.some((m) => m.type === 'stream_opened' && m.stream === 'ok-1'));
+  peerRef.sendJson({
+    type: 'stream_data',
+    stream: 'ok-1',
+    data: Buffer.from('ping-tunnel\n').toString('base64'),
+  });
+  await waitFor(() => received.some((m) => m.type === 'stream_close' && m.stream === 'ok-1'));
+  const outChunk = received.find((m) => m.type === 'stream_data' && m.stream === 'ok-1');
+  assert.ok(outChunk, 'expected stream_data from child stdout');
+  const parsedOut = JSON.parse(Buffer.from(outChunk.data, 'base64').toString('utf8'));
+  assert.equal(parsedOut.echo, 'ping-tunnel');
+  assert.equal(parsedOut.leaked, false);
+
+  // 3. Wait for automatic in-tunnel token renewal.
+  await waitFor(() => client.getToken() === renewedToken);
+
+  // 4. Simulate gateway restart on the same port and verify automatic reconnect with renewed token.
+  await srv.close();
+  let reconnectedHello = null;
+  srv = createMiniWsServer((peer) => {
+    connectionCount++;
+    peerRef = peer;
+    peer.on('message', (msg) => {
+      if (msg.type === 'hello') {
+        reconnectedHello = msg;
+        peer.sendJson({ type: 'ready', heartbeat_interval_s: 5 });
+      }
+    });
+  });
+  await srv.listen(port);
+  await waitFor(() => reconnectedHello !== null);
+  assert.equal(reconnectedHello.token, renewedToken);
+
+  // 5. Fatal revocation close (4004) must stop reconnect loop permanently.
+  const countBeforeRevoke = connectionCount;
+  peerRef.close(4004);
+  await waitFor(() => states.some((s) => s.event === 'closed' && s.code === 4004));
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(connectionCount, countBeforeRevoke);
+});

@@ -21,10 +21,17 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from ..port import TRANSPORT_PROVIDER_EXEC, RuntimeStream, TransportKind
+from ..port import (
+    TRANSPORT_PROVIDER_EXEC,
+    TRANSPORT_REVERSE_TUNNEL,
+    RuntimeStream,
+    TransportKind,
+)
 
 # Transport kinds with a working implementation in this package.
-IMPLEMENTED_TRANSPORTS: frozenset[TransportKind] = frozenset({TRANSPORT_PROVIDER_EXEC})
+IMPLEMENTED_TRANSPORTS: frozenset[TransportKind] = frozenset(
+    {TRANSPORT_PROVIDER_EXEC, TRANSPORT_REVERSE_TUNNEL}
+)
 
 
 class TransportUnavailable(RuntimeError):

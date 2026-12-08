@@ -31,8 +31,14 @@ every provider for that OS family reuses it.
 
    Implement `prepare_connection` only if `connection_preparation` is true and
    `open_stream` only if `streams` is non-empty. Implement the optional hook
-   protocols (`ProvisioningHooks`, `HostExportHooks`, `InPlaceUpgradeHooks`) exactly
-   when the matching capability says so.
+   protocols (`ProvisioningHooks`, `HostExportHooks`, `InPlaceUpgradeHooks`,
+   `ReverseTunnelBootHooks`) matching the adapter's declared capabilities.
+   - For `transport="reverse_tunnel"`, implement `ReverseTunnelBootHooks.prepare_tunnel_boot(host, connect_url=..., token=..., workbench_id=..., generation=...)`
+     to inject **only** the short-lived per-computer tunnel URL and credential into
+     the computer's boot environment/user-data (never provider API keys, never log
+     the token). The in-machine `reverse-tunnel-client.mjs` dials outbound, renews
+     the credential over the tunnel, and carries control channels, `files`, and
+     raw byte streams (`screen`, `screen_signal`, `agent_exec`).
 2. **Register.** Add one line to `REGISTERED_PROVIDERS` in `sandbox/port.py`.
 3. **Offerings.** Add `catalog/offerings/<name>.json`: one row per
    `<os_version>/<arch>` with image source, regions, billing and `status`.

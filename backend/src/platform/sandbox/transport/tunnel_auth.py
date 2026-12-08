@@ -1,0 +1,254 @@
+"""Short-lived signed per-computer credentials for reverse-tunnel Cloud Computers (D7).
+
+Design invariants:
+- Completely separate credential type from human JWTs and `/api/v1/hosts` device proofs:
+  uses an explicit `p1ct1.` prefix, `"typ": "puppyone_computer_tunnel_v1"` claim, and a
+  domain-separated HMAC-SHA256 signing key so it can NEVER authenticate against
+  `/api/v1/hosts/*` or any user JWT route.
+- Stateless signed token bound to `(workbench_id, generation)` with short TTL (default 5m)
+  and in-tunnel renewal; requires zero new database tables or migrations.
+- Live computer validation checks that the workbench still exists, is not deleted/retired,
+  and still matches `generation`, plus an explicit revocation set for immediate fencing on
+  deletion or generation change.
+- Token strings are never logged.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from src.config import settings
+
+TOKEN_PREFIX = "p1ct1."
+TOKEN_TYPE = "puppyone_computer_tunnel_v1"
+DEFAULT_TOKEN_TTL_SECONDS = 300
+MIN_TOKEN_TTL_SECONDS = 1
+MAX_TOKEN_TTL_SECONDS = 3600
+CLOCK_SKEW_SECONDS = 5
+
+# Process-local revocation fences:
+# - revoked workbenches (deleted computers): every generation rejected immediately.
+# - revoked `(workbench_id, generation)` pairs: specific old generation rejected immediately.
+_REVOKED_WORKBENCHES: set[str] = set()
+_REVOKED_GENERATIONS: set[tuple[str, str]] = set()
+
+
+class TunnelCredentialError(PermissionError):
+    """Raised when a Cloud Computer tunnel credential is invalid, expired, or revoked."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ComputerTunnelClaims:
+    workbench_id: str
+    generation: str
+    issued_at: int
+    expires_at: int
+    token_id: str
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padding = "=" * ((4 - len(encoded) % 4) % 4)
+    return base64.urlsafe_b64decode((encoded + padding).encode("ascii"))
+
+
+def _signing_key(secret_override: str | None = None) -> bytes:
+    raw_secret = (
+        secret_override
+        or settings.HOST_GATEWAY_INTERNAL_SECRET
+        or settings.INTERNAL_API_SECRET
+        or settings.JWT_SECRET
+        or "dev-computer-tunnel-signing-key"
+    )
+    # Domain-separate from JWT_SECRET and internal secrets so a tunnel token can
+    # never verify under any other verifier (nor can a user JWT verify here).
+    return hmac.new(
+        raw_secret.encode("utf-8"),
+        b"puppyone:computer_tunnel_token:v1",
+        hashlib.sha256,
+    ).digest()
+
+
+def _normalize_uuid(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise TunnelCredentialError("invalid_token", f"Invalid {label}")
+    try:
+        return str(UUID(value))
+    except ValueError as exc:
+        raise TunnelCredentialError("invalid_token", f"Invalid {label}") from exc
+
+
+def issue_computer_tunnel_token(
+    workbench_id: str,
+    generation: str,
+    *,
+    ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
+    now: float | None = None,
+    secret: str | None = None,
+) -> tuple[str, ComputerTunnelClaims]:
+    """Mint a short-lived HMAC-signed reverse-tunnel credential bound to `(workbench_id, generation)`."""
+    wid = _normalize_uuid(workbench_id, "workbench_id")
+    gen = _normalize_uuid(generation, "generation")
+    ttl = max(MIN_TOKEN_TTL_SECONDS, min(MAX_TOKEN_TTL_SECONDS, int(ttl_seconds)))
+    iat = int(time.time() if now is None else now)
+    exp = iat + ttl
+    jti = secrets.token_hex(16)
+    payload = {
+        "typ": TOKEN_TYPE,
+        "wid": wid,
+        "gen": gen,
+        "iat": iat,
+        "exp": exp,
+        "jti": jti,
+    }
+    encoded = _b64url_encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    sig = hmac.new(_signing_key(secret), encoded.encode("ascii"), hashlib.sha256).digest()
+    token = f"{TOKEN_PREFIX}{encoded}.{_b64url_encode(sig)}"
+    claims = ComputerTunnelClaims(
+        workbench_id=wid,
+        generation=gen,
+        issued_at=iat,
+        expires_at=exp,
+        token_id=jti,
+    )
+    return token, claims
+
+
+def revoke_computer_credentials(workbench_id: str, generation: str | None = None) -> None:
+    """Immediately fence a deleted computer or superseded generation."""
+    wid = str(UUID(workbench_id))
+    if generation is None:
+        _REVOKED_WORKBENCHES.add(wid)
+    else:
+        _REVOKED_GENERATIONS.add((wid, str(UUID(generation))))
+
+
+def clear_revoked_credentials() -> None:
+    """Test helper: clear process-local revocation fences."""
+    _REVOKED_WORKBENCHES.clear()
+    _REVOKED_GENERATIONS.clear()
+
+
+def is_credential_revoked(workbench_id: str, generation: str) -> bool:
+    return (
+        workbench_id in _REVOKED_WORKBENCHES or (workbench_id, generation) in _REVOKED_GENERATIONS
+    )
+
+
+ComputerValidator = Callable[[str, str], bool]
+
+
+def verify_computer_tunnel_token(
+    token: str | None,
+    *,
+    now: float | None = None,
+    secret: str | None = None,
+    validator: ComputerValidator | None = None,
+) -> ComputerTunnelClaims:
+    """Verify signature, type, expiry, revocation, and optional live `(workbench_id, generation)` state."""
+    if not isinstance(token, str) or not token.startswith(TOKEN_PREFIX):
+        raise TunnelCredentialError("invalid_token", "Malformed computer tunnel credential")
+    body = token[len(TOKEN_PREFIX) :]
+    if "." not in body:
+        raise TunnelCredentialError("invalid_token", "Malformed computer tunnel credential")
+    encoded, sig_b64 = body.split(".", 1)
+    if not encoded or not sig_b64 or "." in sig_b64:
+        raise TunnelCredentialError("invalid_token", "Malformed computer tunnel credential")
+
+    expected_sig = _b64url_encode(
+        hmac.new(_signing_key(secret), encoded.encode("ascii"), hashlib.sha256).digest()
+    )
+    if not hmac.compare_digest(sig_b64, expected_sig):
+        raise TunnelCredentialError("invalid_signature", "Invalid computer tunnel signature")
+
+    try:
+        payload = json.loads(_b64url_decode(encoded).decode("utf-8"))
+    except Exception as exc:
+        raise TunnelCredentialError("invalid_token", "Unparseable computer tunnel payload") from exc
+
+    if not isinstance(payload, dict) or payload.get("typ") != TOKEN_TYPE:
+        raise TunnelCredentialError("invalid_type", "Unexpected credential type")
+
+    wid = _normalize_uuid(payload.get("wid"), "workbench_id")
+    gen = _normalize_uuid(payload.get("gen"), "generation")
+    iat = payload.get("iat")
+    exp = payload.get("exp")
+    jti = payload.get("jti")
+    if (
+        isinstance(iat, bool)
+        or not isinstance(iat, int)
+        or isinstance(exp, bool)
+        or not isinstance(exp, int)
+        or not isinstance(jti, str)
+        or not jti
+    ):
+        raise TunnelCredentialError("invalid_token", "Invalid computer tunnel timestamps")
+
+    current = time.time() if now is None else float(now)
+    if current > exp + CLOCK_SKEW_SECONDS:
+        raise TunnelCredentialError("token_expired", "Computer tunnel credential expired")
+    if iat > current + CLOCK_SKEW_SECONDS:
+        raise TunnelCredentialError("invalid_token", "Computer tunnel credential not yet valid")
+
+    if is_credential_revoked(wid, gen):
+        raise TunnelCredentialError("computer_revoked", "Computer tunnel credential revoked")
+
+    if validator is not None:
+        try:
+            active = bool(validator(wid, gen))
+        except Exception as exc:
+            raise TunnelCredentialError(
+                "computer_unavailable", "Computer validation failed"
+            ) from exc
+        if not active:
+            raise TunnelCredentialError(
+                "computer_revoked",
+                "Computer was deleted or its generation changed",
+            )
+
+    return ComputerTunnelClaims(
+        workbench_id=wid,
+        generation=gen,
+        issued_at=iat,
+        expires_at=exp,
+        token_id=jti,
+    )
+
+
+def default_workbench_validator(workbench_id: str, generation: str) -> bool:
+    """Verify `(workbench_id, generation)` is active in existing `cloud_workbenches` (no new table)."""
+    from src.infra.supabase.client import get_supabase_admin_client
+
+    client = get_supabase_admin_client()
+    response = (
+        client.table("cloud_workbenches")
+        .select("id, generation, state")
+        .eq("id", workbench_id)
+        .limit(1)
+        .execute()
+    )
+    rows = response.data or []
+    if not rows:
+        return False
+    row = rows[0]
+    if str(row.get("generation") or "") != generation:
+        return False
+    return str(row.get("state") or "") not in {"deleted", "retired", "destroyed"}

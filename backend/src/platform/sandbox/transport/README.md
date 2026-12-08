@@ -16,15 +16,15 @@ Each provider adapter declares `capabilities.transport` (`TransportKind` in `san
 | Kind | Status | Used when |
 | --- | --- | --- |
 | `provider_exec` | Implemented (`provider_exec.py`); default | The provider offers its own exec/SSH/WebSocket channel |
-| `reverse_tunnel` | Reserved slot; `computer_transport()` raises `TransportUnavailable` | The provider has no usable long-lived exec channel (for example AWS EC2 Windows), so the computer dials out |
+| `reverse_tunnel` | Implemented (`reverse_tunnel.py`) | The provider has no usable long-lived exec channel (for example AWS EC2 Windows), so the computer dials out |
 
 `computer_transport(provider)` reads the declared kind; there is no silent fallback. `IMPLEMENTED_TRANSPORTS` in `port.py` lists usable kinds, and the provider contract test (`tests/platform/sandbox/unit/test_provider_contract.py`) refuses an adapter that sells computers over a kind outside that set.
 
-## Future Reverse-Tunnel Transport (Stage E — Interface Specification Only)
+## Reverse-Tunnel Transport (`reverse_tunnel.py`)
 
-Not implemented yet. To implement it: add `reverse_tunnel.py` with a `ComputerTransport`, add `"reverse_tunnel"` to `IMPLEMENTED_TRANSPORTS`, and return it from `computer_transport()`. When Stage E adds Windows / macOS providers whose native exec channels differ or do not support interactive multiplexing:
+`ReverseTunnelTransport` (`kind = "reverse_tunnel"`) implements `ComputerTransport` over a dedicated Cloud Computer inbound gateway (`tunnel_gateway.py`, `tunnel_auth.py`, `tunnel_routing.py`, `tunnel_router.py`) composed into `device_gateway` (`src.composition.device_gateway`) without touching `platform/hosts` tables, routes, or protocols:
 
-1. A future `ReverseTunnelTransport` (`kind = "reverse_tunnel"`) will implement `ComputerTransport` over the existing Device Gateway (`src.platform.hosts`).
-2. Each Cloud Computer connects outbound using a short-lived per-computer credential issued by the Control Plane (provider credentials never enter the computer).
-3. Idle tunnels disconnect automatically without mutating provider compute state.
-4. Business callers (`ControlChannel`, `workspace/screen/`, `agent_compute/exec_bridge.py`) will require zero code changes because they already speak `ComputerTransport`.
+1. Each Cloud Computer connects outbound to `/api/v1/computers/tunnel/connect` using a short-lived per-computer HMAC-signed credential (`p1ct1.*`) bound to `(workbench_id, generation)` and renewed over the live tunnel (provider credentials never enter the computer; credentials are never logged).
+2. Computer deletion or generation changes immediately invalidate old credentials and close active sockets.
+3. Idle tunnels disconnect cleanly (`4008`) without mutating provider compute state.
+4. Business callers (`ControlChannel`, `workspace/screen/`, `agent_compute/exec_bridge.py`) require zero code changes because they already speak `ComputerTransport`.

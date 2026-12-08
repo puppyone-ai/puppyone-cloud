@@ -10,9 +10,26 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..port import TRANSPORT_PROVIDER_EXEC, provider_capabilities
+from ..port import (
+    TRANSPORT_PROVIDER_EXEC,
+    TRANSPORT_REVERSE_TUNNEL,
+    provider_capabilities,
+)
 from .port import IMPLEMENTED_TRANSPORTS, ComputerTransport, TransportUnavailable
 from .provider_exec import ProviderExecTransport
+from .reverse_tunnel import ReverseTunnelTransport
+from .tunnel_auth import (
+    ComputerTunnelClaims,
+    TunnelCredentialError,
+    issue_computer_tunnel_token,
+    revoke_computer_credentials,
+    verify_computer_tunnel_token,
+)
+from .tunnel_gateway import (
+    ComputerTunnelGateway,
+    get_computer_tunnel_gateway,
+    set_computer_tunnel_gateway,
+)
 
 
 def transport_kind(provider: Any) -> str:
@@ -22,13 +39,15 @@ def transport_kind(provider: Any) -> str:
 
 def computer_transport(provider: Any) -> ComputerTransport:
     """Return the ``ComputerTransport`` declared by ``provider``'s capabilities."""
-    if isinstance(provider, ProviderExecTransport):
+    if isinstance(provider, (ProviderExecTransport, ReverseTunnelTransport)):
         return provider
     kind = transport_kind(provider)
     if kind == TRANSPORT_PROVIDER_EXEC:
         return ProviderExecTransport(provider)
+    if kind == TRANSPORT_REVERSE_TUNNEL:
+        return ReverseTunnelTransport(provider)
     name = getattr(provider, "name", type(provider).__name__)
-    if kind in IMPLEMENTED_TRANSPORTS:  # pragma: no cover - defensive until a 2nd kind lands
+    if kind in IMPLEMENTED_TRANSPORTS:  # pragma: no cover - defensive
         raise TransportUnavailable(f"Transport {kind!r} is implemented but not wired for {name!r}")
     raise TransportUnavailable(
         f"Provider {name!r} declares transport {kind!r}, which is reserved and not implemented"
@@ -46,9 +65,18 @@ def host_transport(host: Any) -> ComputerTransport:
 __all__ = [
     "IMPLEMENTED_TRANSPORTS",
     "ComputerTransport",
+    "ComputerTunnelClaims",
+    "ComputerTunnelGateway",
     "ProviderExecTransport",
+    "ReverseTunnelTransport",
     "TransportUnavailable",
+    "TunnelCredentialError",
     "computer_transport",
+    "get_computer_tunnel_gateway",
     "host_transport",
+    "issue_computer_tunnel_token",
+    "revoke_computer_credentials",
+    "set_computer_tunnel_gateway",
     "transport_kind",
+    "verify_computer_tunnel_token",
 ]
