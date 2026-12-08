@@ -133,7 +133,8 @@ function buildMachineCatalog(
         isTeamSpace: isOrgTeamSpace(owningOrg),
         sessions: [],
         sessionsLoaded: Boolean(sessionsLoaded[project.id]),
-        sessionsLoading: Boolean(sessionsLoading[project.id]),
+        // Not loaded yet reads as loading: "Empty" is only said after the list came back.
+        sessionsLoading: Boolean(sessionsLoading[project.id]) || !sessionsLoaded[project.id],
       };
     });
 }
@@ -646,4 +647,16 @@ export function useAdeRuntime(): AdeRuntimeContextValue {
   const ctx = useContext(AdeRuntimeContext);
   if (!ctx) throw new Error('useAdeRuntime must be used inside AdeRuntimeProvider');
   return ctx;
+}
+
+/**
+ * A computer's chat list loads when the sidebar shows it (an unfolded tree
+ * group, a section, the chosen computer), not only for the active computer.
+ * The read is control-plane only, so it never wakes the computer.
+ */
+export function useMachineChats(projectId: string, shown: boolean) {
+  const { pool, userId } = useAdeRuntime();
+  useEffect(() => {
+    if (shown && userId) void pool.syncMachineSessions(projectId);
+  }, [pool, projectId, shown, userId]);
 }

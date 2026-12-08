@@ -6,7 +6,6 @@ import { computeSubtreeMinSize, countLeaves } from '../store/paneTree';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { ComputerMark } from '../computer/ComputerMark';
 import { DrawerExpandIcon } from '../drawer/ContextDrawerHeader';
-import { AdeLoadingArea } from '../loading/AdeLoadingMark';
 import { AdePane } from './AdePane';
 import type { AdeCard, PaneNode } from '../types';
 import { useAdeI18n } from '../i18n';
@@ -236,27 +235,23 @@ export function AgentBench() {
           {trailingChrome}
         </header>
         <div className="ade-launcher-stage">
-          {machinesLoading ? (
-            <AdeLoadingArea label={t('shell.connecting')} size="md" />
-          ) : (
-            <>
-              <div className="ade-launcher-spacer" />
-              <div className="ade-empty-bench">
-                <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
-                {machines.length === 0 && (
-                  <button
-                    type="button"
-                    className="ade-btn ade-btn-primary"
-                    onClick={() => setNewMachineOpen(true)}
-                  >
-                    <Plus size={14} strokeWidth={2} />
-                    <span>{t('newCloudMachine')}</span>
-                  </button>
-                )}
-              </div>
-              <div className="ade-launcher-spacer" />
-            </>
-          )}
+          {/* Desktop's launcher leads with its headline at once; the computer list loading
+              behind it is not a connection, so nothing here says "Connecting". */}
+          <div className="ade-launcher-spacer" />
+          <div className="ade-empty-bench">
+            <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
+            {!machinesLoading && machines.length === 0 && (
+              <button
+                type="button"
+                className="ade-btn ade-btn-primary"
+                onClick={() => setNewMachineOpen(true)}
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>{t('newCloudMachine')}</span>
+              </button>
+            )}
+          </div>
+          <div className="ade-launcher-spacer" />
         </div>
       </main>
     );

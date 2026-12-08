@@ -16,7 +16,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronUp, MoreHorizontal, Plus, Search, SquarePen } from 'lucide-react';
 import { useWorkspacePreferences, type AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import { ComputerMark } from '../computer/ComputerMark';
-import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeRuntime, useMachineChats } from '../store/adeRuntime';
 import { isCardListed } from '../store/libraryStore';
 import { SidebarCardRow, type CardRowPlacement, type CardRowStyle } from './SidebarCardRow';
 import { SidebarMachineHeading, SidebarSpaceHeaderRow } from './SidebarMachineGroup';
@@ -81,6 +81,7 @@ function SectionMachineBody({
 }) {
   const { t } = useAdeI18n();
   const { library, libraryState, dark, userId, getSessionStatus } = useAdeRuntime();
+  useMachineChats(machine.id, true);
   const query = props.normalizedQuery;
   const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
   const cards = libraryState.cards.filter(c => c.projectId === machine.id && isCardListed(c));

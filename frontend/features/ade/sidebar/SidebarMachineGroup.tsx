@@ -4,7 +4,7 @@ import React from 'react';
 import { ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import type { AdeSidebarCardMark, AdeSidebarLayoutMode } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
-import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeRuntime, useMachineChats } from '../store/adeRuntime';
 import { ComputerMark } from '../computer/ComputerMark';
 import { AdeInlineLoading, AdeSpinner } from '../loading/AdeLoadingMark';
 import { DisclosureReveal } from '../motion/motionPrimitives';
@@ -496,6 +496,7 @@ export function SidebarMachineGroup({
   const { t } = useAdeI18n();
   const { library, libraryState, dark, userId, getSessionStatus } = useAdeRuntime();
   const folded = !normalizedQuery && library.isMachineFolded(machine.id);
+  useMachineChats(machine.id, !folded);
   const machineSpaces = libraryState.spaces.filter(s => s.projectId === machine.id);
   const allCards = libraryState.cards.filter(c => c.projectId === machine.id && isCardListed(c));
   const matchingCards = normalizedQuery

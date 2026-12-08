@@ -532,11 +532,10 @@ export function AgentSidebar() {
 
   const handleToggleMachine = useCallback(
     (projectId: string) => {
-      const folded = library.isMachineFolded(projectId);
-      library.setMachineFolded(projectId, !folded);
-      if (folded) void pool.syncMachineSessions(projectId);
+      // Unfolding shows the group, which loads its chats (useMachineChats).
+      library.setMachineFolded(projectId, !library.isMachineFolded(projectId));
     },
-    [library, pool],
+    [library],
   );
 
   const handleCardDrop = useCallback(
