@@ -923,7 +923,15 @@ class RunSupervisor:
         # endpoint's regex blacklist (even /dev/null used to kill a whole Run).
         # Approval and mutation recovery are separate: ordinary sandbox writes
         # execute automatically and still receive durable receipts/snapshots.
-        approval_required = denial is None and approval_reason(name, frame["input"]) is not None
+        approval_required = (
+            denial is None
+            and approval_reason(
+                name,
+                frame["input"],
+                platform=getattr(self.worker, "guest_platform", None),
+            )
+            is not None
+        )
         value, manifest = await self.conversation_manifest(frame["checkpoint"], "before_tool")
         reply = await self.command(
             self.repo.begin_tool, frame, checkpoint=manifest, approval_required=approval_required

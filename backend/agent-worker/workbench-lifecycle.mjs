@@ -17,10 +17,11 @@ import { discoverAgents, inspectAgent } from './agent-compute/status.mjs';
 import { installAgent } from './agent-compute/install.mjs';
 import { completeAgentAuth, logoutAgent, pollAgentAuth, startAgentAuth } from './agent-compute/login.mjs';
 import { runAgentTurn, stopAgentRun } from './agent-compute/runs.mjs';
+import { applyUmask, isElevated } from './platform/index.mjs';
 
 const [workbench, generation] = process.argv.slice(2);
-if (process.argv.length !== 4 || process.getuid() !== 0) throw new Error('Invalid workspace lifecycle controller');
-process.umask(0o002);
+if (process.argv.length !== 4 || !isElevated()) throw new Error('Invalid workspace lifecycle controller');
+applyUmask(0o002);
 const control = channel();
 let pending = Promise.resolve();
 const WORKSPACE_GIT = new Set(['save', 'snapshot', 'push-snapshot', 'sync', 'sync-finish', 'sync-abort', 'publish']);

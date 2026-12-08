@@ -33,6 +33,8 @@ from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
+    guest_platform,
+    guest_platform_for,
     is_host_export_mode,
     is_host_export_row,
     resolve_host_export_endpoint,
@@ -57,7 +59,7 @@ class WorkspaceMountSpec:
     """Declarative mount configuration handed to the worker boot layer."""
 
     mode: str
-    target_path: str = "/workspace/repo"
+    target_path: str = guest_platform("linux").repo_root
     protocol: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -130,7 +132,11 @@ class _BaseTopology:
         compute_row: dict[str, Any],
         storage_row: dict[str, Any] | None = None,
     ) -> WorkspaceMountSpec:
-        return WorkspaceMountSpec(mode="local")
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
+        return WorkspaceMountSpec(mode="local", target_path=target_path)
 
     async def before_agent_session(
         self,
@@ -303,9 +309,13 @@ class HostExportTopology(_BaseTopology):
                 metadata["port"] = endpoint["port"]
         else:
             metadata["host_app"] = endpoint.get("app")
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
         return WorkspaceMountSpec(
             mode=HOST_EXPORT_COLLABORATION_MODE,
-            target_path="/workspace/repo",
+            target_path=target_path,
             protocol=protocol,
             env=env,
             metadata=metadata,
@@ -348,9 +358,13 @@ class JuiceFsSharedTopology(_BaseTopology):
     ) -> WorkspaceMountSpec:
         project_id = str(compute_row["project_id"])
         schema = _juicefs_schema_name(project_id, settings.CLOUD_AGENT_JUICEFS_META_PREFIX)
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
         return WorkspaceMountSpec(
             mode="juicefs_shared",
-            target_path="/workspace/repo",
+            target_path=target_path,
             protocol="juicefs",
             env={
                 "PUPPYONE_JUICEFS_SCHEMA": schema,

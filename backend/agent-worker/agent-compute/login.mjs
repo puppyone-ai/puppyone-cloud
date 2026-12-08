@@ -35,6 +35,7 @@ import {
   sanitizeAuthDiagnostic,
   stripAnsi,
 } from './status.mjs';
+import { isPathInside, isWindows, killProcessGroup } from '../platform/index.mjs';
 
 export const DEFAULT_AUTH_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_AUTH_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-auth');
@@ -131,8 +132,7 @@ export function isPidAlive(pid) {
 
 export function killPidBestEffort(pid, signal = 'SIGTERM') {
   if (!Number.isInteger(pid) || pid <= 0) return;
-  try { process.kill(-pid, signal); } catch {}
-  try { process.kill(pid, signal); } catch {}
+  killProcessGroup(pid, signal === 'SIGKILL');
 }
 
 /**
@@ -238,6 +238,7 @@ const BROWSER_CAPTURE_SCRIPT = `#!/bin/sh
 # user's own browser.
 printf '%s\\n' "$*" >> "$PUPPYONE_AUTH_CAPTURE"
 `;
+const BROWSER_CAPTURE_CMD = '@echo off\r\n>>"%PUPPYONE_AUTH_CAPTURE%" echo(%*\r\n';
 
 /**
  * Points $BROWSER at a script owned by the agent user that appends every link
@@ -248,10 +249,12 @@ async function prepareBrowserCapture(homeDir, sessionId) {
   await ensureAgentOwnedDir(path.join(homeDir, '.cache'));
   await ensureAgentOwnedDir(path.join(homeDir, '.cache', 'puppyone'));
   await ensureAgentOwnedDir(dir);
-  const script = path.join(dir, 'open-browser.sh');
-  await writeFile(script, BROWSER_CAPTURE_SCRIPT, { mode: 0o755 });
-  await chmod(script, 0o755);
-  if (isRoot()) await chown(script, AGENT_UID, AGENT_GID).catch(() => {});
+  const script = path.join(dir, isWindows ? 'open-browser.cmd' : 'open-browser.sh');
+  await writeFile(script, isWindows ? BROWSER_CAPTURE_CMD : BROWSER_CAPTURE_SCRIPT, { mode: 0o755 });
+  if (!isWindows) {
+    await chmod(script, 0o755);
+    if (isRoot()) await chown(script, AGENT_UID, AGENT_GID).catch(() => {});
+  }
   const captureFile = path.join(dir, `${sessionId}.links`);
   await rm(captureFile, { force: true });
   return { script, captureFile };
@@ -613,7 +616,7 @@ export async function logoutAgent(
   const normalizedHome = path.resolve(homeDir);
   for (const rel of spec.credentialPaths) {
     const full = path.resolve(normalizedHome, rel);
-    if (full.startsWith(normalizedHome + path.sep)) {
+    if (isPathInside(full, normalizedHome) && full !== normalizedHome) {
       await rm(full, { force: true }).catch(() => {});
     }
   }

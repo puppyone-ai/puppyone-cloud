@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ROOT, git, exists } from './git.mjs';
 import { gitControl } from './workbench-git-layout.mjs';
+import { isWindows } from './platform/index.mjs';
 
-const MERGE_STATE = `${ROOT}/.git/puppyone-merge.json`;
+const MERGE_STATE = path.join(ROOT, '.git', 'puppyone-merge.json');
+const EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
 
 async function isAncestor(run, older, newer) {
   try { await run(['merge-base', '--is-ancestor', older, newer]); return true; }
@@ -26,7 +29,7 @@ export async function snapshotCommitMessage(run, { message, parents, tree, inclu
   const changed = parents.length
     ? await run(['diff-tree', '--no-commit-id', '--name-only', '-r', parents[0], tree])
     : await run(['ls-tree', '-r', '--name-only', tree]);
-  const count = changed ? changed.split('\n').filter(Boolean).length : 0;
+  const count = changed ? changed.split(/\r?\n/).filter(Boolean).length : 0;
   return count > 0 ? `${message} (${count} ${count === 1 ? 'file' : 'files'})` : message;
 }
 
@@ -46,10 +49,10 @@ export async function mergeBranch(run, { tip, source, target, message, width }) 
     return { status: 'fast_forward', tip: source };
   }
   let tree, paths = [];
-  try { tree = (await run(['merge-tree', '--write-tree', '--name-only', '--no-messages', tip, source])).split('\n')[0]; }
+  try { tree = (await run(['merge-tree', '--write-tree', '--name-only', '--no-messages', tip, source])).split(/\r?\n/)[0]; }
   catch (error) {
     if (error.code !== 1 || !error.output) throw error;
-    const lines = error.output.split('\n').filter(Boolean);
+    const lines = error.output.split(/\r?\n/).filter(Boolean);
     tree = lines[0]; paths = lines.slice(1);
   }
   if (paths.length) {
@@ -66,12 +69,12 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
   const width = config.object_format === 'sha256' ? 64 : 40;
   if (typeof target !== 'string' || !target.startsWith('refs/heads/')) throw new Error('Invalid workspace target');
   const run = args => git(ROOT, args, { ...transport, GIT_DIR: directory, GIT_WORK_TREE: ROOT,
-    GIT_INDEX_FILE: `${ROOT}/.git/index`, GIT_ATTR_NOSYSTEM: '1' });
+    GIT_INDEX_FILE: path.join(ROOT, '.git', 'index'), GIT_ATTR_NOSYSTEM: '1' });
   await run(['check-ref-format', target]);
 
   // What the Workspace actually has checked out, whatever the task did to it.
   async function currentCommit() {
-    const head = (await readFile(`${ROOT}/.git/HEAD`, 'utf8')).trim();
+    const head = (await readFile(path.join(ROOT, '.git', 'HEAD'), 'utf8')).trim();
     const name = head.startsWith('ref: ') ? head.slice(5) : head;
     try { return await run(['rev-parse', '--verify', '-q', `${name}^{commit}`]); }
     catch (error) { if (error.code === 1 || error.code === 128) return null; throw error; }
@@ -89,7 +92,7 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
     const directory_ = await mkdtemp(path.join(tmpdir(), 'puppyone-snapshot-'));
     try {
       const indexed = args => git(ROOT, args, { ...transport, GIT_DIR: directory, GIT_WORK_TREE: ROOT,
-        GIT_INDEX_FILE: `${directory_}/index`, GIT_ATTR_NOSYSTEM: '1' });
+        GIT_INDEX_FILE: path.join(directory_, 'index'), GIT_ATTR_NOSYSTEM: '1' });
       await indexed(['add', '-A', '--', '.']);
       const tree = await indexed(['write-tree']);
       if (tip && !(await run(['cat-file', '-e', `${tip}^{commit}`]).then(() => true, () => false))) {
@@ -121,7 +124,7 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
       throw new Error('Invalid publication candidate');
     try { return { status: 'pushed', output: await run(['push', '--porcelain', '--no-verify', remote, `${candidate}:${target}`]) }; }
     catch (error) {
-      if (/^!\t[^\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)$/m.test(error.output || '')) return { status: 'rejected' };
+      if (/^!\t[^\r\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)\r?$/m.test(error.output || '')) return { status: 'rejected' };
       throw error;
     }
   }
@@ -130,9 +133,9 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
   if (action === 'push-snapshot') return pushCandidate(value.candidate);
 
   async function inspect() {
-    const dot = await lstat(`${ROOT}/.git`);
+    const dot = await lstat(path.join(ROOT, '.git'));
     if (!dot.isDirectory() || dot.isSymbolicLink()) throw new Error('Invalid Git directory');
-    if ((await readFile(`${ROOT}/.git/HEAD`, 'utf8')).trimEnd() !== `ref: ${target}`)
+    if ((await readFile(path.join(ROOT, '.git', 'HEAD'), 'utf8')).trimEnd() !== `ref: ${target}`)
       throw new Error('Agent changed its selected branch');
     let tip = null;
     try { tip = await run(['rev-parse', '--verify', target]); }
@@ -141,9 +144,9 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
   }
 
   if (action === 'prepare') {
-    if (!(await exists(`${ROOT}/.git`)))
+    if (!(await exists(path.join(ROOT, '.git'))))
       await git(ROOT, ['init', `--object-format=${config.object_format}`, '--initial-branch', target.slice(11), '.']);
-    await mkdir(`${ROOT}/.git/logs`, { recursive: true });
+    await mkdir(path.join(ROOT, '.git', 'logs'), { recursive: true });
     const before = await inspect();
     if (before.tip || await run(['ls-files', '--cached', '--others']))
       throw new Error('Cannot initialize over existing shared work');
@@ -169,9 +172,13 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
   }
   // A waiting merge owns the worktree: its marked files must not become a commit.
   const merging = async () => (await exists(MERGE_STATE)) ? JSON.parse(await readFile(MERGE_STATE, 'utf8')) : null;
+  const emptyTree = async () =>
+    isWindows
+      ? (config.object_format === 'sha256' ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1)
+      : await run(['hash-object', '-w', '-t', 'tree', '/dev/null']);
   async function save(message) {
     await run(['add', '-A', '--', '.']);
-    const previousTree = before.tip || await run(['hash-object', '-w', '-t', 'tree', '/dev/null']);
+    const previousTree = before.tip || await emptyTree();
     try { await run(['diff', '--cached', '--quiet', '--exit-code', previousTree, '--']); return before.tip; }
     catch (error) { if (error.code !== 1) throw error; }
     const tree = await run(['write-tree']);
@@ -183,7 +190,7 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
     if (config.readonly || await merging()) return { ...before, changed: false, automatic_commit: false };
     await run(['add', '-A', '--', '.']);
     let candidate = before.tip;
-    const previousTree = before.tip || await run(['hash-object', '-w', '-t', 'tree', '/dev/null']);
+    const previousTree = before.tip || await emptyTree();
     try { await run(['diff', '--cached', '--quiet', '--exit-code', previousTree, '--']); }
     catch (error) {
       if (error.code !== 1) throw error;
@@ -214,7 +221,7 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
     }
     try { return { output: await run(['push', '--porcelain', '--no-verify', remote, `${candidate}:${target}`]) }; }
     catch (error) {
-      if (/^!\t[^\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)$/m.test(error.output || '')) return { rejected: true };
+      if (/^!\t[^\r\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)\r?$/m.test(error.output || '')) return { rejected: true };
       throw error;
     }
   }
@@ -246,9 +253,9 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
       return { status: 'aborted', tip: before.tip };
     }
     const unresolved = [];
-    for (const path of waiting.paths) {
-      const text = await readFile(`${ROOT}/${path}`, 'utf8').catch(() => '');
-      if (/^(<{7}|>{7})( |$)/m.test(text)) unresolved.push(path);
+    for (const relPath of waiting.paths) {
+      const text = await readFile(path.join(ROOT, relPath), 'utf8').catch(() => '');
+      if (/^(<{7}|>{7})( |$)/m.test(text)) unresolved.push(relPath);
     }
     if (unresolved.length) return { status: 'conflict', tip: before.tip, ...waiting, paths: unresolved };
     await run(['add', '-A', '--', '.']);
@@ -267,7 +274,7 @@ export async function sharedGit(action, config, value, remote, transport = {}) {
     if (!before.tip) return { status: 'no_changes', tip: null };
     try { return { status: 'pushed', tip: before.tip, output: await run(['push', '--porcelain', '--no-verify', remote, `${before.tip}:${destination}`]) }; }
     catch (error) {
-      if (/^!\t[^\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)$/m.test(error.output || '')) return { status: 'rejected', tip: before.tip };
+      if (/^!\t[^\r\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)\r?$/m.test(error.output || '')) return { status: 'rejected', tip: before.tip };
       throw error;
     }
   }
