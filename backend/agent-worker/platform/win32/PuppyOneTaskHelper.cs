@@ -839,9 +839,9 @@ namespace PuppyOne.TaskHelper
                 Native.SetHandleInformation(childStderrRead, Native.HANDLE_FLAG_INHERIT, 0);
 
                 PipeSecurity ioSec = BuildAdminPipeSecurity();
-                stdinServer = new NamedPipeServerStream(stdinPipeShort, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
-                stdoutServer = new NamedPipeServerStream(stdoutPipeShort, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
-                stderrServer = new NamedPipeServerStream(stderrPipeShort, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
+                stdinServer = new NamedPipeServerStream(stdinPipeShort, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
+                stdoutServer = new NamedPipeServerStream(stdoutPipeShort, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
+                stderrServer = new NamedPipeServerStream(stderrPipeShort, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, ioSec);
 
                 StringBuilder cmdLine = new StringBuilder(BuildCommandLine(executable, rawArgs));
                 envBlock = BuildEnvironmentBlock(envObj);

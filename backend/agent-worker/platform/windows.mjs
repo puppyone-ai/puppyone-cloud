@@ -442,22 +442,32 @@ export function spawnViaHelper({ taskKey, username, executable, args = [], cwd =
           }
           if (msg.event === 'spawned') {
             emitter.pid = msg.pid;
-            inSock = net.connect(msg.stdinPipe);
-            outSock = net.connect(msg.stdoutPipe);
-            errSock = net.connect(msg.stderrPipe);
+            Promise.all([
+              connectPipeWithRetry(msg.stdinPipe, 5000),
+              connectPipeWithRetry(msg.stdoutPipe, 5000),
+              connectPipeWithRetry(msg.stderrPipe, 5000),
+            ])
+              .then(([inConn, outConn, errConn]) => {
+                inSock = inConn;
+                outSock = outConn;
+                errSock = errConn;
 
-            inSock.on('error', () => {});
-            stdin.pipe(inSock);
+                inSock.on('error', () => {});
+                stdin.pipe(inSock);
 
-            outSock.on('data', (d) => stdout.write(d));
-            outSock.once('end', endStdout);
-            outSock.once('error', endStdout);
-            outSock.once('close', endStdout);
+                outSock.on('data', (d) => stdout.write(d));
+                outSock.once('end', endStdout);
+                outSock.once('error', endStdout);
+                outSock.once('close', endStdout);
 
-            errSock.on('data', (d) => stderr.write(d));
-            errSock.once('end', endStderr);
-            errSock.once('error', endStderr);
-            errSock.once('close', endStderr);
+                errSock.on('data', (d) => stderr.write(d));
+                errSock.once('end', endStderr);
+                errSock.once('error', endStderr);
+                errSock.once('close', endStderr);
+              })
+              .catch((err) => {
+                failEarly(new Error(`PuppyOneTaskHelper IO pipe connect failed: ${err.message}`));
+              });
           } else if (msg.event === 'exit') {
             if (!exited) {
               exited = true;

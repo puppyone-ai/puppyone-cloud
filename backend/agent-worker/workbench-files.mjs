@@ -91,7 +91,8 @@ function watchDirectories() {
     if (!seen.has(directory)) { entry.watcher.close(); watchers.delete(directory); }
   }
 }
-function helperFailed() {
+function helperFailed(reason = '') {
+  if (reason) console.error('workbench-files helper failed:', reason);
   failed = true;
   active?.reject(new Error('Workspace file operation unavailable'));
   active = undefined;
@@ -109,24 +110,29 @@ async function files(value) {
     // One unprivileged helper per service; requests still reopen the confined
     // root and use native descriptors. No file bytes or revisions are cached.
     helper = spawnFileHelper();
-    helper.on('error', helperFailed);
-    helper.on('exit', () => { if (!closing) helperFailed(); });
-    helper.stdin.on('error', helperFailed);
+    let helperStderr = '';
+    helper.stderr?.on('data', chunk => {
+      helperStderr += chunk.toString('utf8');
+      if (helperStderr.length > 4096) helperStderr = helperStderr.slice(-4096);
+    });
+    helper.on('error', err => helperFailed(`error: ${err?.message || err}`));
+    helper.on('exit', code => { if (!closing) helperFailed(`exit(${code}): ${helperStderr.trim()}`); });
+    helper.stdin.on('error', err => helperFailed(`stdin: ${err?.message || err}`));
     helper.stdout.setEncoding('utf8');
     helper.stdout.on('data', chunk => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) return helperFailed();
+      if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) return helperFailed('stdout limit');
       const end = buffer.indexOf('\n');
       if (end < 0) return;
-      if (!active || end !== buffer.length - 1) return helperFailed();
+      if (!active || end !== buffer.length - 1) return helperFailed(`framing(active=${Boolean(active)},end=${end},len=${buffer.length})`);
       try {
         const result = JSON.parse(buffer.slice(0, end)); buffer = '';
         const waiter = active; active = undefined; waiter.resolve(result);
-      } catch { helperFailed(); }
+      } catch (err) { helperFailed(`json: ${err?.message || err}`); }
     });
   }
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(helperFailed, 20000);
+    const timeout = setTimeout(() => helperFailed('timeout'), 20000);
     active = {
       resolve: value => { clearTimeout(timeout); resolve(value); },
       reject: error => { clearTimeout(timeout); reject(error); },

@@ -352,7 +352,15 @@ export async function runOperation(request, rootDir = repoRoot) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isDirectRun = Boolean(
+  process.argv[1] &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      (process.platform === 'win32' &&
+        path.win32.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
+          path.win32.resolve(process.argv[1]).toLowerCase())),
+);
+
+if (isDirectRun) {
   if (isElevated() && process.env.PUPPYONE_ALLOW_ELEVATED_FILE_HELPER_TEST !== '1') {
     throw new Error('Native file operations require unprivileged workspace ownership');
   }

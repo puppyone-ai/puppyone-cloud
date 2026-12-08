@@ -210,6 +210,7 @@ async function runAcceptance() {
   };
 
   let filesServer = null;
+  let filesServerStderr = '';
   let execdDaemon = null;
   let fixture = null;
   let winPlatform = null;
@@ -300,6 +301,7 @@ async function runAcceptance() {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    filesServer.stderr.on('data', (c) => { filesServerStderr += c.toString('utf8'); });
     assert.equal(await waitForPipe(winPlatform.filesIpcEndpoint, 15000), true, 'Files named pipe did not come up');
 
     const fileClient = createNdjsonProcess(commands.file_client);
@@ -588,6 +590,9 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
     receipt.passed = true;
   } catch (err) {
     console.error('=== F1 ACCEPTANCE DIAGNOSTICS ===');
+    if (filesServerStderr.trim()) {
+      console.error('filesServer stderr:\n' + filesServerStderr.trim());
+    }
     try {
       console.error('sc query:', execFileSync('sc.exe', ['query', SERVICE_NAME], { encoding: 'utf8', windowsHide: true }));
     } catch (e) { console.error('sc query err:', e.message); }
