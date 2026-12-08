@@ -11,6 +11,7 @@ import {
   type RfbDiagnosticsStats,
 } from './rfbClient';
 import type { RfbFramebuffer } from './rfbDecoder';
+import { WebRtcScreenClient, offersWebRtc, type ScreenTransportClient, type WebRtcScreenTicket } from './webrtcClient';
 import {
   ScreenActivateView,
   ScreenOverlayNotices,
@@ -42,7 +43,7 @@ function ScreenViewportStage({
 }: {
   stageRef: React.RefObject<HTMLDivElement>;
   canvasRef: React.RefObject<HTMLCanvasElement>;
-  clientRef: React.MutableRefObject<RfbWebSocketClient | null>;
+  clientRef: React.MutableRefObject<ScreenTransportClient | null>;
   inputRef: React.MutableRefObject<ScreenInputState>;
   frameDims: [number, number];
   interactive: boolean;
@@ -175,14 +176,44 @@ function ScreenViewportStage({
   );
 }
 
+/** WebRTC when the machine offers it and it hasn't just failed, else RFB. */
+function openScreenClient(opts: {
+  projectId: string;
+  ticket: WebRtcScreenTicket;
+  preferWebRtc: boolean;
+  onConnected: (width: number, height: number) => void;
+  paintFrame: (fb: RfbFramebuffer) => void;
+  paintVideo: (video: HTMLVideoElement) => void;
+  onStats: (stats: RfbDiagnosticsStats) => void;
+  onDisconnected: (end: { reason: string; webrtcNeverShowed: boolean }) => void;
+}): ScreenTransportClient {
+  if (opts.preferWebRtc && offersWebRtc(opts.ticket)) {
+    return new WebRtcScreenClient(opts.projectId, opts.ticket, {
+      onConnected: opts.onConnected,
+      onVideoFrame: opts.paintVideo,
+      onStats: opts.onStats,
+      onDisconnected: (reason, beforeFirstFrame) =>
+        opts.onDisconnected({ reason, webrtcNeverShowed: beforeFirstFrame }),
+    });
+  }
+  return new RfbWebSocketClient(buildScreenWebSocketUrl(opts.projectId), opts.ticket, {
+    onConnected: opts.onConnected,
+    onFrame: opts.paintFrame,
+    onStats: opts.onStats,
+    onDisconnected: reason =>
+      opts.onDisconnected({ reason: reason ?? 'Screen stream disconnected.', webrtcNeverShowed: false }),
+  });
+}
+
 function useScreenStreamConnection(opts: {
   projectId: string;
   computeStatus: string;
   disabled: boolean;
   reconnectSeq: number;
-  clientRef: React.MutableRefObject<RfbWebSocketClient | null>;
+  clientRef: React.MutableRefObject<ScreenTransportClient | null>;
   retryCountRef: React.MutableRefObject<number>;
   paintFrame: (fb: RfbFramebuffer) => void;
+  paintVideo: (video: HTMLVideoElement) => void;
   triggerWakePulse: () => void;
   setFrameDims: (dims: [number, number]) => void;
   setInteractive: (next: boolean) => void;
@@ -197,12 +228,15 @@ function useScreenStreamConnection(opts: {
     clientRef,
     retryCountRef,
     paintFrame,
+    paintVideo,
     triggerWakePulse,
     setFrameDims,
     setInteractive,
     setPlanLocked,
     setReconnectSeq,
   } = opts;
+  /** WebRTC first, like the desktop; off after it failed before a picture, back on after an RFB drop. */
+  const preferWebRtcRef = useRef(true);
   const [phase, setPhase] = useState<StreamPhase>('idle');
   const [statusError, setStatusError] = useState<string | null>(null);
   const [stats, setStats] = useState<RfbDiagnosticsStats | null>(null);
@@ -238,21 +272,35 @@ function useScreenStreamConnection(opts: {
       setStatusError(reason);
     };
 
+    const onConnected = (w: number, h: number) => {
+      retryCountRef.current = 0;
+      setFrameDims([w, h]);
+      setPhase('connected');
+      triggerWakePulse();
+    };
+
     void requestScreenSession(projectId, ctrl.signal)
       .then(ticket => {
         if (ctrl.signal.aborted) return;
-        clientRef.current = new RfbWebSocketClient(buildScreenWebSocketUrl(projectId), ticket, {
-          onConnected: (w, h) => {
-            retryCountRef.current = 0;
-            setFrameDims([w, h]);
-            setPhase('connected');
-            triggerWakePulse();
-          },
-          onFrame: paintFrame,
+        clientRef.current = openScreenClient({
+          projectId,
+          ticket,
+          preferWebRtc: preferWebRtcRef.current,
+          onConnected,
+          paintFrame,
+          paintVideo,
           onStats: setStats,
-          onDisconnected: reason => {
+          onDisconnected: ({ reason, webrtcNeverShowed }) => {
             setInteractive(false);
-            if (!ctrl.signal.aborted) scheduleRetry(reason ?? 'Screen stream disconnected.');
+            if (ctrl.signal.aborted) return;
+            if (webrtcNeverShowed) {
+              // No picture over WebRTC (old image, blocked UDP): straight to RFB with a fresh ticket.
+              preferWebRtcRef.current = false;
+              setReconnectSeq(n => n + 1);
+              return;
+            }
+            preferWebRtcRef.current = true;
+            scheduleRetry(reason);
           },
         });
       })
@@ -275,6 +323,7 @@ function useScreenStreamConnection(opts: {
     computeStatus,
     disabled,
     paintFrame,
+    paintVideo,
     projectId,
     reconnectSeq,
     retryCountRef,
@@ -321,7 +370,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
   const { pool, poolState, getMachineSummary } = useAdeRuntime();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const clientRef = useRef<RfbWebSocketClient | null>(null);
+  const clientRef = useRef<ScreenTransportClient | null>(null);
   const inputRef = useRef(new ScreenInputState());
   const retryCountRef = useRef(0);
   const preExpandResRef = useRef<[number, number] | null>(null);
@@ -398,6 +447,18 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     setHasPicture(true);
   }, []);
 
+  const paintVideo = useCallback((video: HTMLVideoElement) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      setFrameDims([video.videoWidth, video.videoHeight]);
+    }
+    canvas.getContext('2d')?.drawImage(video, 0, 0);
+    setHasPicture(true);
+  }, []);
+
   const releaseControl = useCallback(() => {
     setInteractive(false);
     for (const cmd of inputRef.current.releaseAll()) clientRef.current?.sendCommand(cmd);
@@ -421,6 +482,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     clientRef,
     retryCountRef,
     paintFrame,
+    paintVideo,
     triggerWakePulse,
     setFrameDims,
     setInteractive,
