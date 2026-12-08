@@ -282,8 +282,11 @@ def provider_capabilities(
 
     Multi-generation providers (such as Sprites v1 vs v2) implement
     ``capabilities_for(binding=..., resource=...)`` so capabilities always follow
-    the persisted resource rather than active deployment defaults. Lightweight
-    unit-test fakes without ``capabilities`` are inferred safely here.
+    the persisted resource rather than active deployment defaults.
+
+    Method-presence inference below is used *only* when ``provider`` declares neither
+    ``capabilities_for`` nor ``capabilities`` (i.e. lightweight unit-test fakes); it
+    never overrides a declared ``RuntimeCapabilities`` on any registered adapter.
     """
     if provider is None:
         return RuntimeCapabilities(recovery_backend=None)
@@ -293,6 +296,7 @@ def provider_capabilities(
     declared = getattr(provider, "capabilities", None)
     if isinstance(declared, RuntimeCapabilities):
         return declared
+    # Fallback strictly for undeclared unit-test fakes (e.g. SimpleNamespace).
     has_provisioning = any(
         callable(getattr(provider, attr, None))
         for attr in (

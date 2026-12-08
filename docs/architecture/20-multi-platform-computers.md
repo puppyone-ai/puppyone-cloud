@@ -50,7 +50,7 @@ All mutable catalog specifications live under `backend/src/platform/sandbox/cata
 
 - `profiles.json` (with hardcoded image env names removed; kept in lockstep with `backend/agent-worker/sandbox-profiles.json`)
 - `os_versions.json` (`ubuntu-26.04` for Sprites 1, `debian-12` for unified OCI image providers)
-- `offerings/{sprites,fly,docker,e2b}.json` (transitional `setting:*` and `bundle:sprites_v1` image refs resolved identically to legacy `profile_artifact` / `configured_artifact`)
+- `offerings/{sprites,fly,docker,e2b}.json` (transitional `setting:*` and `bundle:sprites_v1` image refs resolved identically to legacy `profile_artifact` / `configured_artifact`; runtime capabilities live solely on provider adapters' `capabilities` / `capabilities_for` and are intentionally not duplicated in offering JSON; Sprites 1 uses `regions: ["auto"]` because the provider selects the region nearest to the creator)
 - `placement.json` (per-OS-family provider lists and fixed allowlisted `prefer` strategies: `listed_order`, `nearest_region_then_cheapest`, `cheapest` — no JSON expressions)
 
 Why repository JSON instead of database tables:

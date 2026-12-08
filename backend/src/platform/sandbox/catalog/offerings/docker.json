@@ -19,16 +19,6 @@
       },
       "minimum": null
     },
-    "capabilities": {
-      "topology": "host_and_agents",
-      "host_export_transport": "none",
-      "pause_keeps_memory": false,
-      "auto_sleep": false,
-      "keep_awake": "none",
-      "custom_images": true,
-      "provisioning_hooks": false,
-      "in_place_upgrade": true
-    },
     "status": "enabled"
   }
 ]

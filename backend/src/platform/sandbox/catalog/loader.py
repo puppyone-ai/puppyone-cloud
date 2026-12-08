@@ -150,7 +150,6 @@ class Offering:
     image: OfferingImage
     regions: tuple[str, ...]
     billing: OfferingBilling
-    capabilities: Mapping[str, Any]
     status: OfferingStatus
     api_version: str | None = None
 
@@ -480,9 +479,11 @@ def _parse_offerings(
             if billing_minimum is not None and not isinstance(billing_minimum, dict):
                 raise ValueError(f"{label} billing.minimum must be a JSON object or null")
 
-            caps_raw = entry.get("capabilities")
-            if not isinstance(caps_raw, dict):
-                raise ValueError(f"{label} capabilities must be a JSON object")
+            if "capabilities" in entry:
+                raise ValueError(
+                    f"{label} must not duplicate capabilities; runtime capabilities live exclusively "
+                    "on each provider adapter's capabilities / capabilities_for"
+                )
 
             offering = Offering(
                 id=offering_id,
@@ -501,7 +502,6 @@ def _parse_offerings(
                     price=dict(billing_price),
                     minimum=dict(billing_minimum) if billing_minimum is not None else None,
                 ),
-                capabilities=dict(caps_raw),
                 status=status,  # type: ignore[arg-type]
                 api_version=api_version,
             )

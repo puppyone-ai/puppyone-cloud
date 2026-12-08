@@ -4,7 +4,8 @@ This directory is the single declarative source of truth for Cloud Computer spec
 
 - `profiles.json` — Workload profiles (`base`, `desktop`, `personal_agent`): features, CPU/RAM shape, persisted paths, and allowed OS families. Never hardcodes provider image env vars.
 - `os_versions.json` — Supported OS versions (`ubuntu-26.04`, `debian-12`, …): OS family, architectures, lifecycle status (`available` / `deprecated` / `retired`), runtime & computer-use support, and known issues.
-- `offerings/<provider>.json` — Provider catalog rows (`<provider>/<os_version>/<arch>`): image source (`oci` / `template` / `snapshot` / `bundle`), regions, billing metadata, capabilities, and enabled status.
+- `offerings/<provider>.json` — Provider catalog rows (`<provider>/<os_version>/<arch>`): image source (`oci` / `template` / `snapshot` / `bundle`), regions, billing metadata, and enabled status. Runtime capabilities are **not** duplicated here; each provider adapter's `capabilities` / `capabilities_for` is the single source of truth.
+  - Note on `regions: ["auto"]` (e.g. Sprites 1): indicates the region is determined automatically by the provider (Sprites 1 allocates in the region closest to the creator; exact region codes have not been verified).
 - `placement.json` — Per-OS-family provider ordering and fixed tie-breaking policy (`listed_order`, `nearest_region_then_cheapest`, `cheapest`).
 
 `loader.py` loads all JSON files into frozen typed dataclasses, validates cross-file referential integrity at startup and in unit tests, and computes a deterministic `catalog_version` SHA-256 digest recorded in new computer bindings.
@@ -31,3 +32,4 @@ This directory is the single declarative source of truth for Cloud Computer spec
 5. Every `available` OS version has at least one `enabled` offering (unless explicitly marked `not_offered: true`).
 6. Every active OS family has at least one provisioning layer declaring that family in `agent-worker/layers/*/layer.json`.
 7. `placement.json` only names registered providers and fixed `prefer` rule identifiers (no expressions).
+8. Offerings must not declare a `capabilities` object (adapter `capabilities` / `capabilities_for` is the sole source of truth).

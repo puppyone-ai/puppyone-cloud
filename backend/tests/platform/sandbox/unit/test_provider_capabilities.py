@@ -46,6 +46,9 @@ def test_every_registered_provider_declares_complete_capabilities():
         cls = provider_class(name)
         caps = cls.capabilities
         assert isinstance(caps, RuntimeCapabilities)
+        assert isinstance(cls().capabilities, RuntimeCapabilities)
+        assert callable(getattr(cls, "capabilities_for", None))
+        assert isinstance(cls.capabilities_for(), RuntimeCapabilities)
         assert caps.platforms == frozenset({"linux"})
         assert caps.topology in {"single_host", "host_and_agents"}
         assert caps.host_export_transport in {
@@ -60,6 +63,40 @@ def test_every_registered_provider_declares_complete_capabilities():
         assert isinstance(caps.custom_images, bool)
         assert isinstance(caps.provisioning_hooks, bool)
         assert isinstance(caps.in_place_upgrade, bool)
+
+
+def test_declared_capabilities_never_fall_back_to_method_inference():
+    class DeclaredAdapter:
+        capabilities = RuntimeCapabilities(
+            recovery_backend=None,
+            custom_images=True,
+            provisioning_hooks=False,
+            in_place_upgrade=False,
+        )
+
+        async def run_layers(self, *_args, **_kwargs):
+            return "{}"
+
+        async def replace_compute(self, *_args, **_kwargs):
+            return None
+
+    adapter = DeclaredAdapter()
+    resolved = provider_capabilities(adapter)
+    assert resolved is DeclaredAdapter.capabilities
+    assert resolved.provisioning_hooks is False
+    assert resolved.custom_images is True
+    assert resolved.in_place_upgrade is False
+    assert supports_provisioning_layers(adapter) is False
+    assert supports_in_place_upgrade(adapter) is False
+
+    # Method inference applies only to undeclared lightweight test fakes.
+    undeclared_fake = SimpleNamespace(
+        run_layers=AsyncMock(return_value="{}"),
+        replace_compute=AsyncMock(),
+    )
+    inferred = provider_capabilities(undeclared_fake)
+    assert inferred.provisioning_hooks is True
+    assert inferred.in_place_upgrade is True
 
 
 def test_sprites_v1_and_v2_capabilities_follow_binding_not_deployment_default(monkeypatch):

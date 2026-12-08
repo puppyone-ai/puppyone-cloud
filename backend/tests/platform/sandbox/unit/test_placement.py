@@ -202,7 +202,6 @@ def _multi_os_catalog() -> ComputerCatalog:
         image=OfferingImage(kind="template", ref="orgo-template://win11"),
         regions=("apac", "us", "eu"),
         billing=OfferingBilling(unit="second", price={"usd_per_hour": 0.10}),
-        capabilities={},
         status="enabled",
     )
     daytona = Offering(
@@ -213,7 +212,6 @@ def _multi_os_catalog() -> ComputerCatalog:
         image=OfferingImage(kind="template", ref="daytona://win11"),
         regions=("us", "eu"),
         billing=OfferingBilling(unit="second", price={"usd_per_hour": 0.08}),
-        capabilities={},
         status="enabled",
     )
     daytona_core = Offering(
@@ -224,7 +222,6 @@ def _multi_os_catalog() -> ComputerCatalog:
         image=OfferingImage(kind="template", ref="daytona://win-core"),
         regions=("us",),
         billing=OfferingBilling(unit="second", price={"usd_per_hour": 0.05}),
-        capabilities={},
         status="enabled",
     )
     offerings = {item.id: item for item in (orgo, daytona, daytona_core)}

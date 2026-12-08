@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib import import_module
 from typing import Any
 
 from src.config import settings
@@ -27,7 +28,7 @@ from ..catalog import (
     profile_provider,
     settings_profile,
 )
-from ..port import REGISTERED_PROVIDERS
+from ..port import REGISTERED_PROVIDERS, RuntimeCapabilities
 
 
 @dataclass(frozen=True)
@@ -286,6 +287,46 @@ def _validate_version_for_profile(
         raise ValueError(f"OS version {os_version_id!r} does not support computer_use/desktop")
 
 
+def _adapter_capabilities(
+    provider_name: str,
+    *,
+    host_row: Mapping[str, Any] | None = None,
+    api_version: str | None = None,
+) -> RuntimeCapabilities:
+    """Query ``RuntimeCapabilities`` directly from the registered provider adapter.
+
+    Capabilities have a single source of truth on each adapter's ``capabilities`` /
+    ``capabilities_for`` declaration rather than being duplicated in catalog JSON.
+    """
+    spec = REGISTERED_PROVIDERS.get(provider_name)
+    if spec is None:
+        return RuntimeCapabilities(recovery_backend=None)
+    module_name, factory_name = spec
+    sandbox_pkg = (__package__ or "src.platform.sandbox.placement").rsplit(".", 1)[0]
+    cls = getattr(import_module(module_name, package=sandbox_pkg), factory_name)
+    resolver = getattr(cls, "capabilities_for", None)
+    if callable(resolver):
+        binding: dict[str, Any] | None = None
+        resource: dict[str, Any] | None = None
+        if isinstance(host_row, Mapping):
+            raw_b = host_row.get("binding")
+            raw_r = host_row.get("resource")
+            if isinstance(raw_b, Mapping):
+                binding = dict(raw_b)
+            if isinstance(raw_r, Mapping):
+                resource = dict(raw_r)
+        if binding is None and api_version is not None:
+            binding = {"provider": provider_name, "api_version": api_version}
+        elif binding is not None and api_version is not None and "api_version" not in binding:
+            binding = {**binding, "api_version": api_version}
+        return resolver(binding=binding, resource=resource)
+    return cls.capabilities
+
+
+def _is_single_host_desktop(caps: RuntimeCapabilities) -> bool:
+    return caps.topology == "single_host" and "screen" in caps.streams
+
+
 def _decision_from_offering(
     catalog: ComputerCatalog,
     offering: Offering,
@@ -330,12 +371,8 @@ def select_computer(
         default_provider_name if default_provider_name is not None else resolve_default_provider()
     )
     preferred = resolve_project_provider(req.host_row, default=effective_default)
-    preferred_api = _resolve_api_version_for_provider(preferred, req.host_row)
-    preferred_offering = cat.offering_for(preferred, arch=req.arch, api_version=preferred_api)
-    single_host_desktop = bool(
-        preferred_offering is not None
-        and preferred_offering.capabilities.get("topology") == "single_host"
-    )
+    preferred_caps = _adapter_capabilities(preferred, host_row=req.host_row)
+    single_host_desktop = _is_single_host_desktop(preferred_caps)
     selected_profile = _resolve_profile(
         req,
         single_host_desktop=single_host_desktop,
@@ -410,9 +447,14 @@ def _select_by_catalog_rules(
         )
     ranked = sort_offerings(candidates, rule=rule, preferred_region=req.region)
     chosen = ranked[0]
+    chosen_caps = _adapter_capabilities(
+        chosen.provider,
+        host_row=req.host_row,
+        api_version=chosen.api_version,
+    )
     if (
         req.profile is None
-        and chosen.capabilities.get("topology") == "single_host"
+        and _is_single_host_desktop(chosen_caps)
         and isinstance(req.row, Mapping)
         and req.row.get("is_default")
         and not req.row.get("agent_registration_id")
