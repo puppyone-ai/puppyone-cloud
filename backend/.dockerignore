@@ -14,4 +14,8 @@ scripts/*
 !scripts/install_flyctl.py
 !scripts/start-service.sh
 # The sandbox artifact is built and published separately (sandbox_image job).
-agent-worker
+# Retain only declarative provisioning manifests, lockfile, and BYO CLI catalog read by backend Python.
+agent-worker/**
+!agent-worker/layers/*/layer.json
+!agent-worker/layers/versions.lock.json
+!agent-worker/agent-compute/catalog.json

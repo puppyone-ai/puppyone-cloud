@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from src.config import Settings, settings
+from src.platform.agent_compute.exec_bridge import PersonalAgentExecBridge
 from src.platform.sandbox import (
     is_sprites_v1_binding,
     uses_sprites_v1_single_host,
@@ -29,7 +30,6 @@ from src.platform.sandbox.providers.sprites.naming import sprite_labels
 from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.lifecycle import new_binding
-from src.platform.agent_compute.exec_bridge import PersonalAgentExecBridge
 from src.platform.workspace.screen import ScreenTickets, WorkspaceScreen
 from src.platform.workspace.screen.session import _DESKTOP_INSTALL_TASKS
 from src.platform.workspace.service import WorkbenchAdmission, WorkbenchService
@@ -213,7 +213,24 @@ async def test_sprites_v1_allocate_start_renew_pause_and_cleanup_omit_beta_heade
             return httpx.Response(204)
         return httpx.Response(200, json=_v1_metadata(host.resource, status="warm" if paused else "running"))
 
-    exec_mock = AsyncMock(return_value="")
+    async def fake_v1_exec(name, argv, **kwargs):
+        if "/opt/puppyone-agent/layers/run.mjs" in argv:
+            if "status" in argv:
+                return json.dumps(
+                    {
+                        "layers": {
+                            "system-base": {"available": 1, "installed": 1, "state": "ready"},
+                            "computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                            "desktop": {"available": 1, "installed": None, "state": "not_installed"},
+                        },
+                        "plan": {},
+                        "plan_written_at": "2026-12-08T10:00:00Z",
+                    }
+                )
+            return ""
+        return ""
+
+    exec_mock = AsyncMock(side_effect=fake_v1_exec)
     provider, v1_http, v2_http, _, _ = _make_routed_provider(v1_handler, v1_exec_mock=exec_mock)
     async with v1_http, v2_http:
         await provider.preflight(artifact)
@@ -221,14 +238,29 @@ async def test_sprites_v1_allocate_start_renew_pause_and_cleanup_omit_beta_heade
         assert host.resource["api_version"] == "v1"
         assert host.resource["allocation_pending"] is False
         assert host.resource["sprites_id"] == "sprite-v1-id"
-        # Bootstrap switched policy to install then restored standard.
+        assert host.resource["provisioning"] == "layers"
+        assert host.resource["layers"]["system-base"] == {"version": 1, "state": "ready"}
+        assert host.resource["layers"]["computer-use"] == {"version": 1, "state": "ready"}
+        # Create-time layers switched policy to Ubuntu domains then restored standard (no dl.google.com at create).
         assert len(policy_history) == 2
-        assert any(r.get("domain") == "dl.google.com" for r in policy_history[0])
-        assert not any(r.get("domain") == "dl.google.com" for r in policy_history[1])
-        # Bootstrap & hold commands both ran via sudo -n --.
+        assert any(r.get("domain") == "archive.ubuntu.com" for r in policy_history[0])
+        assert not any(r.get("domain") == "dl.google.com" for r in policy_history[0])
+        assert not any(r.get("domain") == "archive.ubuntu.com" for r in policy_history[1])
+        # Bootstrap, plan write, create-layer ensure, status read, and hold all ran via sudo -n --.
         cmds = [call.args[1] for call in exec_mock.await_args_list]
         assert cmds[0][:4] == ["sudo", "-n", "--", "python3"]
-        assert cmds[1] == ["sudo", "-n", "--", "python3", "/opt/puppyone-agent/sprites-control.py", "hold", artifact]
+        assert cmds[1] == ["sudo", "-n", "--", "/usr/local/bin/node", "/opt/puppyone-agent/layers/run.mjs", "plan", "--write"]
+        assert cmds[2] == ["sudo", "-n", "--", "/usr/local/bin/node", "/opt/puppyone-agent/layers/run.mjs", "ensure", "system-base", "computer-use"]
+        assert cmds[3] == ["sudo", "-n", "--", "/usr/local/bin/node", "/opt/puppyone-agent/layers/run.mjs", "status"]
+        assert cmds[4] == ["sudo", "-n", "--", "python3", "/opt/puppyone-agent/sprites-control.py", "hold", artifact]
+
+        # Resume on a layered Sprite reconciles create layers and updates resource.layers.
+        await provider.resume(host)
+        assert any(
+            call.args[1][-2:] == ["layers/run.mjs", "status"]
+            or call.args[1][-2:] == ["/opt/puppyone-agent/layers/run.mjs", "status"]
+            for call in exec_mock.await_args_list[5:]
+        )
 
         await provider.renew(host)
         assert exec_mock.await_args.args[1][-2:] == ["hold", artifact]
@@ -300,7 +332,8 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
     _, _, v1_artifact = v1_bundle
     v1_prov = SimpleNamespace(name="sprites", artifact=Mock(return_value=v1_artifact))
     fly_prov = SimpleNamespace(name="fly", artifact=Mock(return_value="registry.fly.io/app@sha256:" + "c" * 64))
-    providers = lambda name: {"sprites": v1_prov, "fly": fly_prov}[name]
+    def providers(name):
+        return {"sprites": v1_prov, "fly": fly_prov}[name]
 
     # New Project Host on Sprites v1 pins desktop profile + api_version=v1.
     v1_host_binding = new_binding(
@@ -576,3 +609,168 @@ async def test_personal_agent_control_calls_ensure_npm_before_agent_install(v1_b
     result = await service.personal_agent_control("owner-1", "proj-npm", "agent-install", {"agent_id": "codex"})
     assert result == {"installed": True}
     assert call_order == ["connect", "control:capabilities", "ensure_npm", "control:agent-install", "close"]
+
+
+@pytest.mark.asyncio
+async def test_layered_v1_desktop_routes_through_reconcile_and_shares_screen_task_table(v1_bundle, monkeypatch):
+    from src.platform.sandbox.port import resource_identity
+    from src.platform.sandbox.provisioning import BACKGROUND_TASKS, clear_background_tasks
+
+    _, _, v1_artifact = v1_bundle
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_EGRESS_DEFAULT", "standard")
+    host = _v1_host(v1_artifact)
+    host.resource["allocation_pending"] = False
+    host.resource["sprites_id"] = "sprite-v1-layered"
+    base_identity = resource_identity(host.resource)
+    host.resource["provisioning"] = "layers"
+    host.resource["layers"] = {"system-base": {"version": 1, "state": "ready"}}
+    # provisioning & layers metadata must never mutate resource_identity().
+    assert resource_identity(host.resource) == base_identity
+
+    desktop_ready = False
+    policy_updates: list[list[dict]] = []
+
+    def v1_handler(request: httpx.Request):
+        if request.url.path.endswith("/policy/network"):
+            policy_updates.append(json.loads(request.content)["rules"])
+            return httpx.Response(204)
+        return httpx.Response(200, json=_v1_metadata(host.resource, status="running"))
+
+    async def fake_exec(name, argv, **kwargs):
+        nonlocal desktop_ready
+        assert "/opt/puppyone-agent/layers/run.mjs" in argv
+        if "ensure" in argv and "desktop" in argv:
+            desktop_ready = True
+            return '{"layer":"desktop","event":"done"}\n'
+        if "status" in argv:
+            return json.dumps(
+                {
+                    "layers": {
+                        "system-base": {"available": 1, "installed": 1, "state": "ready"},
+                        "computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                        "desktop": {
+                            "available": 1,
+                            "installed": 1 if desktop_ready else None,
+                            "state": "ready" if desktop_ready else "not_installed",
+                        },
+                    },
+                    "plan": {"desktop": {"version": 1, "allowed": True, "reason": None}},
+                    "plan_written_at": "2026-12-08T10:00:00Z",
+                }
+            )
+        return ""
+
+    exec_mock = AsyncMock(side_effect=fake_exec)
+    provider, v1_http, v2_http, _, _ = _make_routed_provider(v1_handler, v1_exec_mock=exec_mock)
+    async with v1_http, v2_http:
+        assert await provider.is_desktop_installed(host) is False
+        assert await provider.ensure_desktop_installed(host) is True
+        assert await provider.is_desktop_installed(host) is True
+        # Second call is a fast-path no-op.
+        assert await provider.ensure_desktop_installed(host) is False
+        # Network opened dl.google.com and restored standard once.
+        assert len(policy_updates) == 2
+        assert any(r.get("domain") == "dl.google.com" for r in policy_updates[0])
+        assert not any(r.get("domain") == "dl.google.com" for r in policy_updates[1])
+
+    # Screen session shares BACKGROUND_TASKS with background desktop installs on layered Sprites.
+    clear_background_tasks()
+    try:
+        gate = asyncio.Event()
+        ensure_calls = 0
+        screen_desktop_installed = False
+
+        class SlowLayeredRuntime:
+            @staticmethod
+            def install_network(h, domains=()):
+                from contextlib import asynccontextmanager
+
+                @asynccontextmanager
+                async def _noop():
+                    yield
+
+                return _noop()
+
+            async def run_layers(self, h, argv, *, stdin=None, timeout=120.0):
+                nonlocal ensure_calls, screen_desktop_installed
+                if argv[0] == "plan" and "--status" in argv:
+                    argv = ["status"]
+                if argv[0] == "ensure":
+                    ensure_calls += 1
+                    await gate.wait()
+                    screen_desktop_installed = True
+                    return '{"layer":"desktop","event":"done"}\n'
+                if argv[0] == "status":
+                    return json.dumps(
+                        {
+                            "layers": {
+                                "system-base": {"available": 1, "installed": 1, "state": "ready"},
+                                "computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                                "desktop": {
+                                    "available": 1,
+                                    "installed": 1 if screen_desktop_installed else None,
+                                    "state": "ready" if screen_desktop_installed else "not_installed",
+                                },
+                            }
+                        }
+                    )
+                return ""
+
+            async def aclose(self):
+                pass
+
+        host_row = {
+            "id": host.resource["workbench_id"],
+            "user_id": "owner-1",
+            "project_id": "proj-layered",
+            "is_default": True,
+            "workbench_kind": "project_host",
+            "agent_registration_id": None,
+            "owner_deleted_at": None,
+            "state": "running",
+            "generation": host.execution_id,
+            "binding": {
+                "provider": "sprites",
+                "profile": "desktop",
+                "artifact": v1_artifact,
+                "api_version": "v1",
+            },
+            "resource": dict(host.resource),
+            "sandbox_settings": {},
+        }
+        repo = SimpleNamespace(
+            context=lambda user, project: {"workbench": host_row, "facts": {}, "revision": {"v": 1}},
+            get=lambda wid: host_row,
+            activity=lambda *a, **kw: None,
+        )
+        auth = SimpleNamespace(authorize_facts=lambda *a, **kw: SimpleNamespace(org_id="org-1"))
+        service = WorkbenchService(
+            transport=SimpleNamespace(),
+            filesystem=SimpleNamespace(),
+            billing=SimpleNamespace(),
+            repository=repo,
+            authorization=auth,
+        )
+        service.channel_factory = lambda row: SimpleNamespace(runtime=SlowLayeredRuntime(), resource=row["resource"])
+        service.desktop_entitled = AsyncMock(return_value=(True, "paid"))
+        service.connection = AsyncMock(return_value=None)
+
+        screen = WorkspaceScreen(
+            service,
+            tickets=ScreenTickets(secret="test-screen-secret-0123456789abcdef"),
+            wake_wait_seconds=0.05,
+            wake_poll_seconds=0.01,
+        )
+        with pytest.raises(WorkspaceError) as starting:
+            await screen.session("owner-1", "proj-layered")
+        assert starting.value.status_code == 409
+        assert host.resource["resource_id"] in BACKGROUND_TASKS
+        assert ensure_calls == 1
+
+        gate.set()
+        await asyncio.sleep(0.05)
+        issued = await screen.session("owner-1", "proj-layered")
+        assert issued["ticket"]
+        assert ensure_calls == 1
+    finally:
+        clear_background_tasks()

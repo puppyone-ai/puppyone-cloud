@@ -1,0 +1,14 @@
+{
+  "computer-use": {
+    "version": 1,
+    "sha256": "907712b775ae6d780798c850df98220882ee2b19cc4bbe12c18978910c47ef68"
+  },
+  "desktop": {
+    "version": 1,
+    "sha256": "cf8693579e65873992f0327857c74351065b18879feacbc7f5d91f32b11de12f"
+  },
+  "system-base": {
+    "version": 1,
+    "sha256": "5375e94e993fd9441bb0379939787b13577a6b8d7c0f903df1b5c9911083114c"
+  }
+}

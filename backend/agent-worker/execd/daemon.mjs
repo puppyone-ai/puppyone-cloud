@@ -21,7 +21,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from '../git.mjs';
 import { agentCliEnv } from '../agent-compute/agent-env.mjs';
-import { ensureScreenRunning, screenEnabled, screenRuntimeEnv } from '../screen/supervisor.mjs';
+import {
+  desktopRuntimeEnv,
+  ensureScreenRunning,
+  screenEnabled,
+  screenRuntimeEnv,
+} from '../screen/supervisor.mjs';
+import { readComputerUseState } from '../layers/state.mjs';
 
 export const EXEC_RUN_DIR = '/run/puppyone-workbench';
 export const EXEC_SOCKET = `${EXEC_RUN_DIR}/exec.sock`;
@@ -136,10 +142,25 @@ export function resolveJailedCwd(requestedCwd, cwdMode, { repoRoot = ROOT, homeD
   return resolved;
 }
 
-export function buildSafeChildEnv(baseEnv, homeDir, allowedBinRoots, envOverrides = null) {
+export function buildSafeChildEnv(
+  baseEnv,
+  homeDir,
+  allowedBinRoots,
+  envOverrides = null,
+  { computerUseState } = {},
+) {
   const cacheRoot = path.join(homeDir, '.cache');
   const dedupedPath = [...new Set(allowedBinRoots.filter(Boolean))].join(':');
-  const desktopEnv = screenRuntimeEnv(baseEnv);
+  const cuState =
+    computerUseState !== undefined
+      ? computerUseState
+      : readComputerUseState({ stateDir: baseEnv?.PUPPYONE_LAYERS_STATE_DIR || undefined });
+  const desktopEnv =
+    cuState !== null
+      ? cuState.state === 'ready' || cuState.state === 'preparing'
+        ? desktopRuntimeEnv(baseEnv)
+        : {}
+      : screenRuntimeEnv(baseEnv);
   const env = {
     ...baseEnv,
     ...desktopEnv,
@@ -330,10 +351,15 @@ export function createExecDaemon({
       let resolvedBinary;
       let safeCwd;
       let childEnv;
+      const cuState = readComputerUseState({
+        stateDir: baseEnv?.PUPPYONE_LAYERS_STATE_DIR || undefined,
+      });
       try {
         resolvedBinary = await resolveAllowedBinary(msg.binary, allowedBinRoots);
         safeCwd = resolveJailedCwd(msg.cwd, cwdMode, { repoRoot, homeDir });
-        childEnv = buildSafeChildEnv(baseEnv, homeDir, allowedBinRoots, msg.env_overrides);
+        childEnv = buildSafeChildEnv(baseEnv, homeDir, allowedBinRoots, msg.env_overrides, {
+          computerUseState: cuState,
+        });
       } catch (err) {
         replyErr('spawn_rejected', err?.message || String(err));
         return;
@@ -343,7 +369,11 @@ export function createExecDaemon({
         await supersedeGroup(groupKey);
       }
 
-      if (isRoot() && screenEnabled(baseEnv.PUPPYONE_SANDBOX_FEATURES)) {
+      const shouldStartScreen =
+        cuState !== null
+          ? cuState.state === 'ready'
+          : screenEnabled(baseEnv.PUPPYONE_SANDBOX_FEATURES);
+      if (isRoot() && shouldStartScreen) {
         void ensureScreenRunning().catch(() => {});
       }
 

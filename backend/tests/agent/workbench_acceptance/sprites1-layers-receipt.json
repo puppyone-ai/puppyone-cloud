@@ -1,0 +1,56 @@
+{
+  "artifact": "sha256:0c6dfa8917b70eb3a499265f99871afe7c9b12aba10412166290874e91a94bb1",
+  "started_at": "2026-12-08T06:44:40Z",
+  "sprite": "pw-231dafd0c6e3469fb3ee877c8bfeace3",
+  "resource_layers_after_create": {
+    "computer-use": {
+      "version": 1,
+      "state": "ready"
+    },
+    "desktop": {
+      "version": 1,
+      "state": "not_installed"
+    },
+    "system-base": {
+      "version": 1,
+      "state": "ready"
+    },
+    "agent-runtime": {
+      "version": "sha256:0c6dfa8917b70eb3a499265f99871afe7c9b12aba10412166290874e91a94bb1",
+      "state": "ready"
+    }
+  },
+  "create_checks": "command, puppyone-desktop, both skills, helper socket, plan, agent-runtime receipt",
+  "pending_call": {
+    "rc": 75,
+    "tail": [
+      "Desktop is still being prepared (about 265 s left). Run the same command again shortly."
+    ]
+  },
+  "keep_awake_hold_seen": true,
+  "interrupted_after_s": 79.7,
+  "after_interrupt": "AUDIT\nThe following packages are in a mess due to serious problems during\ninstallation.  They must be reinstalled for them (and any packages\nthat depend on them) to function properly:\n xclip                command line interface to X selections\n\nRECEIPT\n{\n  \"id\": \"desktop\",\n  \"version\": 1,\n  \"state\": \"installing\",\n  \"started_at\": \"2026-12-08T06:46:23.715Z\",\n  \"finished_at\": null,\n  \"pid\": 4356,\n  \"child_pid\": 4373,\n  \"boot_id\": \"0b2e13b1-14a4-4505-8b99-635658c8da57\",\n  \"error\": null,\n  \"reason\": null,\n  \"log\": \"/var/log/puppyone/layers/desktop.log\"\n}",
+  "call_after_interrupt": {
+    "rc": 0,
+    "tail": [
+      "}"
+    ]
+  },
+  "screenshot_bytes": 370333,
+  "process_reset": "files service restart with /run cleared",
+  "after_reset": "reset-ok",
+  "free_org_call": {
+    "rc": 77,
+    "tail": [
+      "Computer use is not enabled for this project (needs a plan with Cloud Computer desktop)."
+    ]
+  },
+  "result": "passed",
+  "timings": {
+    "allocate_s": 91.91,
+    "recover_install_s": 8.45,
+    "first_screenshot_s": 2.61,
+    "screenshot_after_reset_s": 3.15
+  },
+  "sprite_deleted": true
+}

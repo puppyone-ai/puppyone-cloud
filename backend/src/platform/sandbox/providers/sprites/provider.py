@@ -13,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from contextlib import suppress
+from collections.abc import Sequence
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from src.config import settings
@@ -25,6 +26,14 @@ from src.platform.sandbox.port import (
     RuntimeStream,
     RuntimeTransition,
     resource_identity,
+)
+from src.platform.sandbox.provisioning import (
+    create_layer_ids,
+    initial_plan_for_features,
+    is_layered_resource,
+    reconcile,
+    required_network_domains,
+    summarize_receipts,
 )
 
 from . import bootstrap
@@ -60,6 +69,7 @@ from .policy import (
     POLICY_INSTALL,
     POLICY_OPEN,
     apply_initial_policy,
+    rules_for_install_domains,
     select_policy_profile,
     task_internet_mode,
     update_policy,
@@ -67,6 +77,7 @@ from .policy import (
 from .services import (
     FILES_SERVICE,
     MOUNT_SERVICE,
+    NODE_BIN,
     build_services_for_host,
     build_v1_files_service,
     service_is_running,
@@ -77,6 +88,7 @@ from .streams import SUPPORTED_STREAMS, open_service_stream
 logger = logging.getLogger(__name__)
 
 CONTROL_SCRIPT = "/opt/puppyone-agent/sprites-control.py"
+LAYERS_RUN_SCRIPT = "/opt/puppyone-agent/layers/run.mjs"
 _DESKTOP_INSTALL_LOCKS: dict[str, asyncio.Lock] = {}
 
 
@@ -232,6 +244,41 @@ class SpritesRuntimeProvider:
             version="v1",
         )
 
+    async def run_layers(
+        self,
+        host: Any,
+        argv: Sequence[str],
+        *,
+        stdin: str | bytes | None = None,
+        timeout: float = 120.0,
+    ) -> str:
+        """Execute ``/opt/puppyone-agent/layers/run.mjs`` as root inside a Sprites 1.0 VM."""
+        data = stdin.encode("utf-8") if isinstance(stdin, str) else (stdin or b"")
+        return await self._exec_root(
+            host.resource,
+            NODE_BIN,
+            LAYERS_RUN_SCRIPT,
+            *argv,
+            version="v1",
+            data=data,
+            timeout=timeout,
+        )
+
+    @asynccontextmanager
+    async def install_network(self, host: Any, domains: Sequence[str] = ()):
+        """Temporarily allow ``domains`` during layer install when egress is restricted."""
+        name = validate_sprite_name(host.resource)
+        policy_profile = select_policy_profile(host, api_version="v1")
+        if policy_profile == POLICY_OPEN or not domains:
+            yield
+            return
+        await self.v1.set_network_policy(name, rules_for_install_domains(domains))
+        try:
+            yield
+        finally:
+            with suppress(Exception):
+                await update_policy(self.v1, name, policy_profile)
+
     # -- Allocation (routed by v1 vs v2) --------------------------------------
 
     async def allocate(self, host: Any) -> None:
@@ -274,28 +321,31 @@ class SpritesRuntimeProvider:
         host.resource["sprites_id"] = row["id"]
 
         policy_profile = select_policy_profile(host, api_version="v1")
-        if policy_profile != POLICY_OPEN:
-            await apply_initial_policy(self.v1, name, POLICY_INSTALL)
-        try:
-            command, preamble = bootstrap.invocation(inspect.getsource(bootstrap), host.artifact)
-            await self._exec_root(
-                host.resource,
-                *command,
-                version="v1",
-                data=preamble + bundle,
-                timeout=300.0,
-            )
-        finally:
-            if policy_profile != POLICY_OPEN:
-                with suppress(Exception):
-                    await update_policy(self.v1, name, policy_profile)
+        command, preamble = bootstrap.invocation(inspect.getsource(bootstrap), host.artifact)
+        await self._exec_root(
+            host.resource,
+            *command,
+            version="v1",
+            data=preamble + bundle,
+            timeout=300.0,
+        )
+
+        # Write allocation-time plan (background layers start `pending`) and ensure
+        # `when=create` layers (`system-base`, `computer-use`) before starting files service.
+        init_plan = initial_plan_for_features(getattr(host, "sandbox_features", ()) or ())
+        create_ids = create_layer_ids(init_plan)
+        if policy_profile != POLICY_OPEN and not required_network_domains(create_ids):
+            await apply_initial_policy(self.v1, name, policy_profile)
+        status_payload = await reconcile.ensure(host, self, create_ids, plan=init_plan)
+        host.resource["provisioning"] = "layers"
+        host.resource["layers"] = summarize_receipts(status_payload)
 
         definition = build_v1_files_service(
             host,
             internet_mode=task_internet_mode(policy_profile),
         )
         await self.v1.put_service(name, FILES_SERVICE, definition)
-        await self._start_v1(host)
+        await self._start_v1(host, _reconcile_layers=False)
         host.resource["allocation_pending"] = False
 
     async def _allocate_v2(self, host: Any) -> None:
@@ -360,7 +410,7 @@ class SpritesRuntimeProvider:
             return
         await self._start_v2(host)
 
-    async def _start_v1(self, host: Any) -> None:
+    async def _start_v1(self, host: Any, *, _reconcile_layers: bool = True) -> None:
         self.validate(host.artifact, host.resource)
         name = validate_sprite_name(host.resource)
         row = await self.inspect(host.resource)
@@ -372,6 +422,19 @@ class SpritesRuntimeProvider:
         # Waits for boot-specific readiness marker and renews a 5m hold via sealed api.sock.
         await self._control_v1(host, "hold")
         host.attached = True
+        if _reconcile_layers and is_layered_resource(host.resource):
+            status_payload = await reconcile.read(host, self)
+            init_plan = initial_plan_for_features(getattr(host, "sandbox_features", ()) or ())
+            expected_create = create_layer_ids(init_plan)
+            layers_map = status_payload.get("layers") or {}
+            missing_create = [
+                layer_id
+                for layer_id in expected_create
+                if (layers_map.get(layer_id) or {}).get("state") not in {"ready", "outdated"}
+            ]
+            if missing_create:
+                status_payload = await reconcile.ensure(host, self, missing_create)
+            host.resource["layers"] = summarize_receipts(status_payload)
 
     async def _start_v2(self, host: Any) -> None:
         self.validate(host.artifact, host.resource)
@@ -395,6 +458,12 @@ class SpritesRuntimeProvider:
         version = self._version(resource=host.resource, artifact=getattr(host, "artifact", None))
         if version != "v1":
             return True
+        if is_layered_resource(host.resource):
+            try:
+                status_payload = await reconcile.read(host, self)
+            except Exception:
+                return False
+            return (status_payload.get("layers") or {}).get("desktop", {}).get("state") == "ready"
         try:
             await self._exec_root(
                 host.resource,
@@ -420,6 +489,9 @@ class SpritesRuntimeProvider:
         async with _desktop_lock_for(name):
             if await self.is_desktop_installed(host):
                 return False
+            if is_layered_resource(host.resource):
+                await reconcile.ensure(host, self, ["desktop"])
+                return True
             policy_profile = select_policy_profile(host, api_version="v1")
             if policy_profile != POLICY_OPEN:
                 await update_policy(self.v1, name, POLICY_INSTALL)

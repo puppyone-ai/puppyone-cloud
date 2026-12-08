@@ -87,7 +87,9 @@ COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/install-runtime-v1.sh screen/verify.mjs /opt/puppyone-agent/screen/
 COPY screen/assets/ /opt/puppyone-agent/screen/assets/
+COPY layers/ /opt/puppyone-agent/layers/
 RUN chmod 755 /opt/puppyone-agent/screen/install.sh /opt/puppyone-agent/screen/install-runtime-v1.sh \
+    /opt/puppyone-agent/layers/*.mjs /opt/puppyone-agent/layers/*/*.sh \
     && /opt/puppyone-agent/screen/install.sh \
     && node /opt/puppyone-agent/screen/verify.mjs --installed
 COPY git-gate.sh /usr/local/bin/git

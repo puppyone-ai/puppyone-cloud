@@ -2,8 +2,12 @@
 # Thin PuppyOne wrapper for Cua Driver so every sandbox agent (Claude Code,
 # Codex, OpenCode, Pi, Cloud Pi with per-task HOME) automatically connects to
 # the supervised desktop daemon without passing --socket on every call.
-BIN="/usr/local/libexec/cua-driver"
+BIN="${PUPPYONE_CUA_BIN:-/usr/local/libexec/cua-driver}"
 SOCK="${PUPPYONE_CUA_SOCKET:-/run/puppyone-desktop/cua-driver.sock}"
+HELPER_SOCK="${PUPPYONE_LAYERS_HELPER_SOCK:-/run/puppyone-layers/helper.sock}"
+ENSURE_CLIENT="${PUPPYONE_ENSURE_CLIENT:-/opt/puppyone-agent/layers/ensure-client.mjs}"
+NODE_BIN="${PUPPYONE_NODE_BIN:-/usr/local/bin/node}"
+WAIT_SECONDS="${PUPPYONE_DESKTOP_WAIT_SECONDS:-100}"
 
 if [ $# -eq 0 ]; then
   exec "$BIN"
@@ -21,6 +25,14 @@ done
 
 case "$subcmd" in
   call|status|stop|revoke|mcp|sessions|history)
+    if [ "$has_socket" -eq 0 ] && [ ! -S "$SOCK" ] && [ -S "$HELPER_SOCK" ] && [ -f "$ENSURE_CLIENT" ]; then
+      if [ ! -x "$NODE_BIN" ]; then
+        NODE_BIN="$(command -v node || true)"
+      fi
+      if [ -n "$NODE_BIN" ]; then
+        "$NODE_BIN" "$ENSURE_CLIENT" desktop --wait "$WAIT_SECONDS" || exit $?
+      fi
+    fi
     if [ "$has_socket" -eq 0 ] && [ -S "$SOCK" ]; then
       exec "$BIN" "$subcmd" --socket "$SOCK" "$@"
     fi

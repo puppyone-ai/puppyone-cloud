@@ -45,6 +45,35 @@ export const COMPUTER_USE_PROMPT = [
   'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `click`, `type`, `key`, `scroll`, `drag`, `status`).',
 ].join('\n');
 
+export const COMPUTER_USE_FAILED_PROMPT =
+  'Computer use is temporarily unavailable here (desktop setup failed). If the user asks for it, say so; do not call cua-driver.';
+
+export const COMPUTER_USE_NOT_ENABLED_PROMPT =
+  'Computer use (desktop, screenshots, browser control) is not enabled for this project. If the user asks for it, tell them it needs a plan with the Cloud Computer desktop.';
+
+export function computerUsePreparingPrompt(etaSeconds = 265) {
+  const eta = Number.isFinite(Number(etaSeconds)) && Number(etaSeconds) > 0
+    ? Math.round(Number(etaSeconds))
+    : 265;
+  return `The desktop for computer use is being prepared on this cloud computer (about ${eta} s). You can start other work; cua-driver commands will wait for it or tell you to retry.\n\n${COMPUTER_USE_PROMPT}`;
+}
+
+export function computerUsePromptForState(computerUse) {
+  if (!computerUse || typeof computerUse !== 'object') return null;
+  switch (computerUse.state) {
+    case 'ready':
+      return COMPUTER_USE_PROMPT;
+    case 'preparing':
+      return computerUsePreparingPrompt(computerUse.eta_seconds);
+    case 'failed':
+      return COMPUTER_USE_FAILED_PROMPT;
+    case 'not_enabled':
+      return COMPUTER_USE_NOT_ENABLED_PROMPT;
+    default:
+      return null;
+  }
+}
+
 export { DEFAULT_SCREEN_ASSETS, DEFAULT_SCREEN_DIR, ensureScreenProfile };
 
 export function screenEnabled(features = process.env.PUPPYONE_SANDBOX_FEATURES) {
@@ -63,11 +92,8 @@ export function screenAvailable(
   );
 }
 
-/** Environment variables that let any Agent CLI or shell drive the Cloud Computer's X11 desktop. */
-export function screenRuntimeEnv(baseEnv = process.env, opts = {}) {
-  if (!screenAvailable(baseEnv, opts)) {
-    return {};
-  }
+/** Desktop runtime env exported unconditionally when layered provisioning enables desktop. */
+export function desktopRuntimeEnv(baseEnv = process.env) {
   return {
     DISPLAY: baseEnv?.DISPLAY || DESKTOP_DISPLAY,
     XDG_RUNTIME_DIR: baseEnv?.XDG_RUNTIME_DIR || `${SCREEN_RUN}/xdg`,
@@ -79,6 +105,14 @@ export function screenRuntimeEnv(baseEnv = process.env, opts = {}) {
     CUA_DRIVER_TELEMETRY: '0',
     DO_NOT_TRACK: '1',
   };
+}
+
+/** Environment variables that let any Agent CLI or shell drive the Cloud Computer's X11 desktop. */
+export function screenRuntimeEnv(baseEnv = process.env, opts = {}) {
+  if (!screenAvailable(baseEnv, opts)) {
+    return {};
+  }
+  return desktopRuntimeEnv(baseEnv);
 }
 
 /** Eager boot autostart is opt-in; by default the virtual display stays idle

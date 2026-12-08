@@ -1,0 +1,17 @@
+{
+  "id": "desktop",
+  "version": 1,
+  "needs": [
+    "system-base",
+    "computer-use"
+  ],
+  "feature": "desktop",
+  "when": "background",
+  "network": [
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "*.ubuntu.com",
+    "dl.google.com"
+  ],
+  "timeout_seconds": 420
+}

@@ -93,7 +93,23 @@ if ! have_browser && { [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ]; }; then
   chrome_pid=$!
 fi
 
+# An earlier attempt cut off by a pause or crash leaves dpkg half-configured, and
+# every later install fails until it is finished. Both commands are no-ops otherwise.
+rm -f "$DPKG_SPEED_CFG"
+dpkg --configure -a >>"$INSTALL_LOG" 2>&1 </dev/null || true
+
 apt-get update -qq >>"$INSTALL_LOG" 2>&1
+# Packages an interrupted unpack left half-installed or "reinstall required" block
+# every later apt run, and dpkg --configure -a cannot finish them: reinstall them.
+broken_pkgs="$(dpkg-query -W -f='${db:Status-Abbrev}|${binary:Package}\n' 2>/dev/null \
+  | awk -F'|' 'substr($1,2,1)=="H" || substr($1,3,1)=="R" {print $2}')"
+if [ -n "$broken_pkgs" ]; then
+  # shellcheck disable=SC2086
+  apt-get install -y -qq --reinstall $broken_pkgs >>"$INSTALL_LOG" 2>&1 </dev/null \
+    || dpkg --remove --force-remove-reinstreq $broken_pkgs >>"$INSTALL_LOG" 2>&1 \
+    || true
+fi
+apt-get install -y -qq -f >>"$INSTALL_LOG" 2>&1 </dev/null || true
 
 if [ -n "$chrome_pid" ]; then
   wait "$chrome_pid"

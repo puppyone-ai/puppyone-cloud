@@ -9,6 +9,13 @@ This sandbox runs its own live X11 XFCE desktop on `DISPLAY=:1` (default `1024x7
 
 > Always call `cua-driver` directly via shell (`cua-driver call ...`). Do **not** register or launch `cua-driver mcp`.
 
+## On-Demand Desktop Preparation
+
+On a freshly created or newly woken Cloud Computer, the first `cua-driver` or `puppyone-desktop` command may automatically prepare or start the virtual desktop before executing:
+- If the command exits with `"still being prepared"` (exit code `75`), wait briefly or work on other steps first, then run the same command again.
+- If the command reports `"not enabled"` (exit code `77`), tell the user that Cloud Computer desktop is not enabled for this project; do not keep retrying.
+- If setup reports a failure, tell the user and do not retry immediately.
+
 ## Primary Workflow (`cua-driver` Pure CLI — Accessibility & CDP First)
 
 1. **Discover windows & inspect tools on demand**:

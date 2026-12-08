@@ -35,8 +35,15 @@ from src.platform.agent.runtime.execution.port import BoundToolPort, ExecutionPo
 from src.platform.agent.runtime.loop.port import LoopPort, LoopProtocolError
 from src.platform.managed_ai.contracts import InferenceFailed, ModelChunk
 from src.platform.managed_ai.schemas import CompletionRequest
-from src.platform.sandbox import WorkspaceUnavailable, is_sprites_v1_binding
+from src.platform.sandbox import (
+    PROFILES,
+    WorkspaceUnavailable,
+    binding_profile,
+    is_sprites_v1_binding,
+    provisioning,
+)
 from src.platform.workspace.desktop_access import check_desktop_entitled
+from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.execution.worker_port import WorkerLifecycle, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemPort
 
@@ -642,21 +649,7 @@ class RunSupervisor:
                 if enriched_run.get(key) is not None
             },
         }
-        desktop_enabled, _ = await check_desktop_entitled(
-            user_id=self.run["user_id"],
-            org_id=getattr(self.context.grant, "org_id", None),
-        )
-        if desktop_enabled and self.worker is not None:
-            runtime = getattr(self.worker, "runtime", None)
-            installed_check = getattr(runtime, "is_desktop_installed", None)
-            if callable(installed_check) and is_sprites_v1_binding(
-                (getattr(self.shared_tasks, "row", None) or {}).get("binding"),
-                getattr(self.worker, "resource", None),
-            ):
-                try:
-                    desktop_enabled = bool(await installed_check(self.worker))
-                except Exception:
-                    desktop_enabled = False
+        desktop_enabled, computer_use = await self._resolve_computer_use_config()
         config = {
             **self.run["policy"],
             **self.loop.checkpoint(self.value),
@@ -668,6 +661,7 @@ class RunSupervisor:
             "tools": definitions,
             "receipts": tools,
             "desktop_enabled": desktop_enabled,
+            **({"computer_use": computer_use} if computer_use is not None else {}),
         }
         self.value["recovery"] = await self.filesystem.prepare(
             self.worker, self.value["workspace"], resume=config["resume_workspace"]
@@ -677,6 +671,61 @@ class RunSupervisor:
         self.mark("agent_started")
         await self.consume()
         await self.publish(self.context.grant)
+
+    async def _resolve_computer_use_config(self) -> tuple[bool, dict | None]:
+        """Resolve ``(desktop_enabled, computer_use)`` for one Agent run (Moment 4)."""
+        desktop_enabled, _ = await check_desktop_entitled(
+            user_id=self.run["user_id"],
+            org_id=getattr(self.context.grant, "org_id", None),
+        )
+        worker_resource = (
+            getattr(self.worker, "resource", None) if self.worker is not None else None
+        )
+        if self.worker is not None and provisioning.is_layered_resource(worker_resource):
+            runtime = getattr(self.worker, "runtime", None)
+            row = getattr(self.shared_tasks, "row", None) or {}
+            profile = (
+                binding_profile(row.get("binding"))
+                if isinstance(row, dict) and row.get("binding")
+                else PROFILES["desktop"]
+            )
+            plan_payload = provisioning.plan(
+                profile,
+                entitled=lambda key: desktop_enabled if key == "desktop" else True,
+            )
+            receipts: dict = {}
+            if runtime is not None and callable(getattr(runtime, "run_layers", None)):
+                try:
+                    receipts = await provisioning.sync(self.worker, runtime, plan_payload)
+                except Exception:
+                    logger.debug(
+                        "runner_layered_provisioning_probe_failed",
+                        extra={"run_id": self.run.get("id")},
+                    )
+            computer_use = provisioning.computer_use_state(plan_payload, receipts)
+            desktop_enabled = provisioning.desktop_enabled_compat(computer_use)
+            if (
+                computer_use["state"] == "preparing"
+                and computer_use.get("reason") != "installing"
+                and (bg_ids := provisioning.background_layer_ids(plan_payload))
+                and isinstance(row, dict)
+                and row.get("binding")
+                and row.get("resource")
+            ):
+                provisioning.schedule_background(row, WorkbenchChannel, plan_payload, ids=bg_ids)
+            return desktop_enabled, computer_use
+        if desktop_enabled and self.worker is not None:
+            runtime = getattr(self.worker, "runtime", None)
+            installed_check = getattr(runtime, "is_desktop_installed", None)
+            if callable(installed_check) and is_sprites_v1_binding(
+                (getattr(self.shared_tasks, "row", None) or {}).get("binding"),
+                worker_resource,
+            ):
+                try:
+                    desktop_enabled = bool(await installed_check(self.worker))
+                except Exception:
+                    desktop_enabled = False
+        return desktop_enabled, None
 
     async def start_activity_meter(self):
         """Meter this run's agent time inside a person's workspace.

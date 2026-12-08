@@ -1,14 +1,42 @@
-/** Sprites 2 Service: durable mounts, role-aware UID 1000 egress firewall, file service. */
+/** Sprites Service: durable mounts, role-aware UID 1000 egress firewall, file service, and v1 layers helper. */
+import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egressRules } from './fly-egress.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 
+export const LAYERS_RUN_SCRIPT = fileURLToPath(new URL('./layers/run.mjs', import.meta.url));
+
+export function shouldStartLayersHelper(env = process.env, { runScriptExists = existsSync(LAYERS_RUN_SCRIPT) } = {}) {
+  return (env.PUPPYONE_SPRITES_API_VERSION || '').trim().toLowerCase() === 'v1' && Boolean(runScriptExists);
+}
+
+/** The helper is optional: a failure here must never keep the file service from
+ * reporting ready, so it is loaded lazily and every error is only logged. */
+export async function startLayersHelper({ load = () => import('./layers/helper.mjs') } = {}) {
+  try {
+    const { createLayersHelper } = await load();
+    const helper = createLayersHelper();
+    await helper.start();
+    const stopHelper = () => {
+      void helper.close().catch(() => {});
+    };
+    process.once('SIGTERM', stopHelper);
+    process.once('SIGINT', stopHelper);
+    return helper;
+  } catch (error) {
+    console.error('PuppyOne layers helper failed to start:', error?.message || error);
+    return null;
+  }
+}
+
 export const SPRITES_WORKSPACE_SRC = '/var/lib/puppyone/workspace';
 export const SPRITES_CONTROL_SRC = '/var/lib/puppyone/control';
 export const SPRITES_HOME_SRC = '/var/lib/puppyone/home';
+// Written once the first boot has copied creation-time files into the persistent home.
+export const SPRITES_HOME_SEEDED = '/var/lib/puppyone/.home-seeded';
 export const SPRITES_READY_FILE = '/run/puppyone-sprites-ready';
 
 /**
@@ -38,7 +66,13 @@ export function resolveSpritesLayout(env = process.env) {
     { source: SPRITES_CONTROL_SRC, target: '/run/puppyone-workbench', mode: 0o711 },
   ];
   if (persistHome) {
-    mounts.push({ source: SPRITES_HOME_SRC, target: '/home/node', mode: 0o755, owner: '1000:1000' });
+    mounts.push({
+      source: SPRITES_HOME_SRC,
+      target: '/home/node',
+      mode: 0o755,
+      owner: '1000:1000',
+      seedMarker: SPRITES_HOME_SEEDED,
+    });
   }
   return {
     mountMode,
@@ -46,6 +80,23 @@ export function resolveSpritesLayout(env = process.env) {
     prepareEmptyRepoMountpoint: mountMode === 'fly_host_export',
     mounts,
   };
+}
+
+/**
+ * Files installed into /home/node before the first boot (the computer-use skills,
+ * ~/.cua-driver, ~/.pi) would be hidden by the bind mount of the persistent home.
+ * Copy them into the mount source once, without overwriting anything there.
+ */
+export function seedMountSource(item, { run = execFileSync, exists = existsSync, write = writeFileSync } = {}) {
+  if (exists(item.seedMarker)) return false;
+  try {
+    run('cp', ['-a', '-n', `${item.target}/.`, `${item.source}/`]);
+  } catch (error) {
+    console.error('Seeding the persistent home failed:', error?.message || error);
+    return false;
+  }
+  write(item.seedMarker, '', { mode: 0o600 });
+  return true;
 }
 
 async function placeholder(filePath, mode) {
@@ -122,6 +173,7 @@ export async function bootSpritesInit(env = process.env) {
       execFileSync('chown', [item.owner, item.source]);
     }
     if (spawnSync('mountpoint', ['-q', item.target]).status !== 0) {
+      if (item.seedMarker) seedMountSource(item);
       execFileSync('mount', ['--bind', item.source, item.target]);
     }
   }
@@ -132,6 +184,7 @@ export async function bootSpritesInit(env = process.env) {
   execFileSync('chown', ['1000:1000', '/home/node', '/home/node/.pi']);
 
   await superviseFiles();
+  if (shouldStartLayersHelper(env)) await startLayersHelper();
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });

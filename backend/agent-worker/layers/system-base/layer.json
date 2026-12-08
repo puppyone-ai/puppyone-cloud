@@ -1,0 +1,13 @@
+{
+  "id": "system-base",
+  "version": 1,
+  "needs": [],
+  "feature": null,
+  "when": "create",
+  "network": [
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "*.ubuntu.com"
+  ],
+  "timeout_seconds": 300
+}

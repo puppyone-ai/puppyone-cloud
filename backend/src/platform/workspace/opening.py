@@ -156,7 +156,7 @@ class WorkspaceOpening:
     async def prepare(self, user, project, generation, *, context=None, connection=None):
         from src.shared_types.grants import ProjectAction
 
-        from .lifecycle import meter_id
+        from .lifecycle import meter_id, schedule_post_ready_provisioning
 
         service = self.service
         if context is None:
@@ -175,7 +175,8 @@ class WorkspaceOpening:
             return row, root
         if not awaiting_files(row):
             raise WorkspaceError(409, {"code": "workbench_not_ready"})
-        service.authorization.authorize_facts(
+        was_allocating = row["state"] == "allocating"
+        grant = service.authorization.authorize_facts(
             context["facts"], project, user, ProjectAction.AGENT_RUN
         )
         async with asyncio.timeout(35):
@@ -193,4 +194,11 @@ class WorkspaceOpening:
                     row = await run_blocking(
                         service.repository.finish_open, row, current["revision"]
                     )
+            await schedule_post_ready_provisioning(
+                service,
+                row,
+                org_id=getattr(grant, "org_id", None),
+                user_id=row.get("user_id") or user,
+                only_if_missing_desktop=not was_allocating,
+            )
             return row, root

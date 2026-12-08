@@ -12,6 +12,7 @@ switches to ``install`` during package installation when needed.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -95,6 +96,18 @@ def rules_for_profile(policy_profile: str) -> list[dict[str, Any]] | None:
     if policy_profile == POLICY_OPEN:
         return None
     raise ValueError(f"Unsupported Sprites egress policy profile: {policy_profile}")
+
+
+def rules_for_install_domains(domains: Iterable[str]) -> list[dict[str, Any]]:
+    """Build temporary install egress rules from layer-declared ``network`` domains."""
+    rules: list[dict[str, Any]] = [{"include": "defaults"}]
+    seen: set[str] = set()
+    for domain in (*domains, *_extra_standard_domains()):
+        cleaned = (domain or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            rules.append({"domain": cleaned, "action": "allow"})
+    return rules
 
 
 async def apply_initial_policy(api: Any, sprite_name: str, policy_profile: str) -> None:
