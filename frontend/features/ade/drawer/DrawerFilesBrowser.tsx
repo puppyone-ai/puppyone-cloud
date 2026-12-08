@@ -20,6 +20,7 @@ import {
   uniqueSiblingName,
   uploadWorkspaceFiles,
 } from './drawerFilesOps';
+import { useAdeI18n, adeT } from '../i18n';
 
 const dirCache = new Map<string, NodeInfo[]>();
 const DIR_CACHE_MAX = 128;
@@ -96,6 +97,7 @@ function useDirEntries(opts: {
   filesRef: React.MutableRefObject<ReturnType<typeof useWorkspaceFiles>['files']>;
   pool: ReturnType<typeof useAdeRuntime>['pool'];
 }) {
+  const { t } = useAdeI18n();
   const { projectId, targetPath, cacheKey, identity, revision, filesRef, pool } = opts;
   const [entries, setEntries] = useState<NodeInfo[]>(() => dirCache.get(cacheKey) ?? []);
   const [loading, setLoading] = useState(() => !dirCache.has(cacheKey));
@@ -123,7 +125,7 @@ function useDirEntries(opts: {
         setEntries(sorted);
       } catch (err) {
         if (signal?.aborted) return;
-        setError(err instanceof Error ? err.message : 'Failed to load files.');
+        setError(err instanceof Error ? err.message : adeT('dr.loadFilesFailed'));
         if (!cached) setEntries([]);
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -177,6 +179,7 @@ function FilesUploadInputs({
 
 /** Exact port of Rust `right_sidebar/files_browser/views.rs` (38px nav, 82px Icons, 30px List, 32px Outline). */
 export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
+  const { t } = useAdeI18n();
   const { library, libraryState, pool, dark, activeMachine, getIdentity } = useAdeRuntime();
   const { files, identity, revision, workspace } = useWorkspaceFiles();
   const { mode: filesSourceMode, retryLive } = useAdeFilesStatus();
@@ -249,7 +252,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     };
   }, [contextMenu, searchOpen]);
 
-  const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : 'Files';
+  const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const segments = useMemo(() => (currentDir ? currentDir.split('/').filter(Boolean) : []), [currentDir]);
   const displayedEntries = searchQuery.trim() ? searchResults : entries;
   const canBack = filesView !== 'outline' && dirHistoryIndex > 0;
@@ -275,7 +278,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     setError(null);
     await runMutation(
       () => uploadWorkspaceFiles({ projectId, currentDir, filesList, fileClient: filesRef.current, isLiveWorkspace }),
-      'Failed to upload files.',
+      t('dr.uploadFailed'),
     );
     setUploading(false);
   };
@@ -286,7 +289,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     void runMutation(async () => {
       await files.writeFile(projectId, fullPath, content);
       library.openPreview({ projectId, path: fullPath, name: safeName });
-    }, 'Failed to create file.');
+    }, t('dr.createFileFailed'));
   };
 
   return (
@@ -341,10 +344,10 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
 
       {filesSourceMode === 'published-fallback' && (
         <div className="ade-files-fallback-bar" role="status">
-          <span>Live sandbox unreachable · showing published files</span>
+          <span>{t('dr.liveDownPublished')}</span>
           <button type="button" className="ade-inline-link" onClick={retryLive}>
             <RefreshCw size={11} />
-            <span>Retry live</span>
+            <span>{t('dr.retryLive')}</span>
           </button>
         </div>
       )}
@@ -352,14 +355,14 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
       {uploading && (
         <div className="ade-files-fallback-bar" role="status">
           <AdeLoadingMark layout="inline" size="xs" ariaHidden />
-          <span>Uploading files…</span>
+          <span>{t('dr.uploading')}</span>
         </div>
       )}
 
       {creatingFolder && (
         <DrawerInlineInputBar
-          placeholder="New folder name…"
-          submitLabel="Create"
+          placeholder={t('dr.newFolderName')}
+          submitLabel={t('dr.create')}
           value={folderNameDraft}
           onChange={setFolderNameDraft}
           onSubmit={() => {
@@ -369,7 +372,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
             const safeName = uniqueSiblingName(raw, entries.map(e => e.name));
             const fullPath = currentDir ? `${currentDir}/${safeName}` : safeName;
             setFolderNameDraft('');
-            void runMutation(async () => { await files.mkdir(projectId, fullPath); }, 'Failed to create folder.');
+            void runMutation(async () => { await files.mkdir(projectId, fullPath); }, t('dr.createFolderFailed'));
           }}
           onCancel={() => setCreatingFolder(false)}
         />
@@ -377,8 +380,8 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
 
       {renamingNode && (
         <DrawerInlineInputBar
-          placeholder="New name…"
-          submitLabel="Rename"
+          placeholder={t('dr.newName')}
+          submitLabel={t('dr.rename')}
           value={renameDraft}
           onChange={setRenameDraft}
           onSubmit={() => {
@@ -388,7 +391,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
             if (!clean || clean === node.name) return;
             const parent = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : '';
             const nextPath = parent ? `${parent}/${clean}` : clean;
-            void runMutation(async () => { await files.moveFile(projectId, node.path, nextPath); }, 'Failed to rename item.');
+            void runMutation(async () => { await files.moveFile(projectId, node.path, nextPath); }, t('dr.renameFailed'));
           }}
           onCancel={() => setRenamingNode(null)}
         />
@@ -426,7 +429,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
             if (!name) return;
             const dest = targetFolder ? `${targetFolder}/${name}` : name;
             if (dest === src) return;
-            void runMutation(async () => { await files.moveFile(projectId, src, dest); }, 'Failed to move item.');
+            void runMutation(async () => { await files.moveFile(projectId, src, dest); }, t('dr.moveFailed'));
           }}
           onCreateFile={handleCreateTemplateFile}
           onCreateFolder={() => setCreatingFolder(true)}
@@ -464,7 +467,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
             await runMutation(async () => {
               await files.removeFile(projectId, deleteTarget.path);
               setDeleteTarget(null);
-            }, 'Failed to delete item.');
+            }, t('dr.deleteItemFailed'));
             setDeleting(false);
           }}
         />

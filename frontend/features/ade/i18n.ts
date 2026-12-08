@@ -11,6 +11,7 @@
  */
 import { useCallback, useSyncExternalStore } from 'react';
 import {
+  getWorkspacePreferences,
   resolveAdeLanguage,
   useWorkspacePreferences,
   type AdeLanguage,
@@ -67,4 +68,9 @@ export function useAdeI18n() {
 /** The current language outside React (stores, toasts). */
 export function currentAdeLanguage(preference: AdeLanguage): ResolvedAdeLanguage {
   return resolveAdeLanguage(preference);
+}
+
+/** `t` outside React: stores, toasts and helpers read the language when they speak. */
+export function adeT(key: AdeMessageKey, params?: AdeParams): string {
+  return translateAde(currentAdeLanguage(getWorkspacePreferences().adeLanguage), key, params);
 }

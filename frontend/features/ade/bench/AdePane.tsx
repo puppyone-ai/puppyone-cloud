@@ -65,6 +65,7 @@ function PaneHeaderBar({
   trailingChrome?: React.ReactNode;
   onRequestClose: () => void;
 }) {
+  const { t } = useAdeI18n();
   const { library } = useAdeRuntime();
   const brandSrc = dark
     ? '/icons/agents/built-in-agent-dark.svg'
@@ -84,7 +85,7 @@ function PaneHeaderBar({
           <div
             className="ade-pane-grip"
             draggable
-            title="Drag to rearrange or move pane"
+            title={t('pane.drag')}
             onDragStart={e => {
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData(
@@ -116,8 +117,8 @@ function PaneHeaderBar({
             <button
               type="button"
               className="ade-pane-action-btn"
-              title="Split right"
-              aria-label="Split right"
+              title={t('pane.splitRight')}
+              aria-label={t('pane.splitRight')}
               disabled={!canSplitRight}
               onClick={() => library.splitSession(cardId, sessionId, 'horizontal')}
             >
@@ -126,8 +127,8 @@ function PaneHeaderBar({
             <button
               type="button"
               className="ade-pane-action-btn"
-              title="Split down"
-              aria-label="Split down"
+              title={t('pane.splitDown')}
+              aria-label={t('pane.splitDown')}
               disabled={!canSplitDown}
               onClick={() => library.splitSession(cardId, sessionId, 'vertical')}
             >
@@ -139,7 +140,7 @@ function PaneHeaderBar({
           <button
             type="button"
             className="ade-pane-action-btn"
-            aria-label="Close pane"
+            aria-label={t('pane.close')}
             onClick={onRequestClose}
           >
             <X size={14} strokeWidth={1.8} />
@@ -196,11 +197,12 @@ function PaneLauncherStage({
   onSelectProject: (nextId: string) => void;
   onNoticeChange: (next: string | null) => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-launcher-stage">
       <div className="ade-launcher-spacer" />
       <div className="ade-launcher-column">
-        <h1 className="ade-launcher-heading">What do you want to do today?</h1>
+        <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
         <PlaceTray projectId={projectId} onSelectProject={onSelectProject} />
         <AdeComposer
           {...composerProps}
@@ -297,15 +299,16 @@ function PaneCloseConfirmBar({
   onKeepOpen: () => void;
   onConfirmClose: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
-    <div className="ade-pane-close-confirm" role="alertdialog" aria-label="Confirm close running pane">
-      <span>This agent run is still active. Close this pane?</span>
+    <div className="ade-pane-close-confirm" role="alertdialog" aria-label={t('pane.confirmClose')}>
+      <span>{t('pane.stillRunning')}</span>
       <div className="ade-pane-close-confirm-actions">
         <button type="button" className="ade-btn ade-btn-secondary" onClick={onKeepOpen}>
-          Keep open
+          {t('pane.keepOpen')}
         </button>
         <button type="button" className="ade-btn ade-btn-danger" onClick={onConfirmClose}>
-          Close pane
+          {t('pane.close')}
         </button>
       </div>
     </div>
@@ -443,6 +446,7 @@ export function AdePane({
   leadingChrome,
   trailingChrome,
 }: AdePaneProps) {
+  const { t } = useAdeI18n();
   const { library, pool, dark, machines, userId, userName } = useAdeRuntime();
   const paneRef = useRef<HTMLElement>(null);
   const paneSize = usePaneDimensions(paneRef);
@@ -500,7 +504,7 @@ export function AdePane({
 
   const handleFork = () => {
     const created = library.createBlankCard(session.projectId, card.spaceId);
-    const label = `Continuing from ${session.ownerName || 'teammate'}'s task "${session.title || 'this chat'}": `;
+    const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
     pool.setDraft(created.focusedSessionId, session.projectId, label);
   };
 
@@ -542,7 +546,7 @@ export function AdePane({
       <PaneHeaderBar
         cardId={card.id}
         sessionId={session.id}
-        paneTitle={session.title || 'New chat'}
+        paneTitle={session.title || t('newChat')}
         isBlank={isBlank}
         paneCount={paneCount}
         canSplitRight={canSplitRight}

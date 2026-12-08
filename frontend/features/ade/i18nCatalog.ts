@@ -4,10 +4,18 @@
  */
 import { CHAT_APPS_EN, CHAT_APPS_ZH } from './strings/chatApps';
 import { HOSTS_EN, HOSTS_ZH } from './strings/hosts';
+import { SIDEBAR_EN, SIDEBAR_ZH } from './strings/sidebar';
+import { BENCH_EN, BENCH_ZH } from './strings/bench';
+import { DRAWER_EN, DRAWER_ZH } from './strings/drawer';
+import { COMPUTER_EN, COMPUTER_ZH } from './strings/computer';
 
 export const ADE_EN = {
   ...CHAT_APPS_EN,
   ...HOSTS_EN,
+  ...SIDEBAR_EN,
+  ...BENCH_EN,
+  ...DRAWER_EN,
+  ...COMPUTER_EN,
   // Shell
   newChat: 'New chat',
   search: 'Search',
@@ -117,9 +125,13 @@ export type AdeMessageKey = keyof typeof ADE_EN;
 export const ADE_ZH: Partial<Record<AdeMessageKey, string>> = {
   ...CHAT_APPS_ZH,
   ...HOSTS_ZH,
-  newChat: '新建对话',
+  ...SIDEBAR_ZH,
+  ...BENCH_ZH,
+  ...DRAWER_ZH,
+  ...COMPUTER_ZH,
+  newChat: '新对话',
   search: '搜索',
-  newCloudMachine: '新建云电脑',
+  newCloudMachine: '新建云端电脑',
   whatDoYouWant: '今天想做点什么？',
   askPlaceholder: '向 PuppyOne 提问…',
   files: '文件',

@@ -41,6 +41,7 @@ import {
   extractReasoningFromRun,
 } from './AdeTranscriptExtras';
 import type { TranscriptSessionState } from '../types';
+import { useAdeI18n, adeT } from '../i18n';
 
 export interface AdeTranscriptProps {
   projectId: string;
@@ -85,12 +86,12 @@ function resolveTaskStatus(
   lastRun: AgentRun | undefined,
   waitingTool: AgentTool | null,
 ): { kind: TaskBarStatusKind; label: string } {
-  if (transcript.waking) return { kind: 'waking', label: 'Waking Cloud Computer…' };
-  if (waitingTool) return { kind: 'waiting', label: 'Waiting approval' };
-  if (runActive(lastRun) || transcript.submitting) return { kind: 'working', label: 'Working' };
-  if (lastRun?.state === 'failed') return { kind: 'failed', label: 'Failed' };
-  if (lastRun?.state === 'stopped') return { kind: 'stopped', label: 'Stopped' };
-  return { kind: 'done', label: 'Done' };
+  if (transcript.waking) return { kind: 'waking', label: adeT('tr.waking') };
+  if (waitingTool) return { kind: 'waiting', label: adeT('tr.waitingApproval') };
+  if (runActive(lastRun) || transcript.submitting) return { kind: 'working', label: adeT('tr.working') };
+  if (lastRun?.state === 'failed') return { kind: 'failed', label: adeT('tr.failed') };
+  if (lastRun?.state === 'stopped') return { kind: 'stopped', label: adeT('tr.stopped') };
+  return { kind: 'done', label: adeT('tr.done') };
 }
 
 function AssistantRunBlock({
@@ -108,6 +109,7 @@ function AssistantRunBlock({
   onOpenUrl?: (url: string) => void;
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [copied, setCopied] = useState(false);
   const tools = useMemo(() => run.tools ?? [], [run.tools]);
   const touchedFiles = useMemo(() => extractTouchedFiles(tools), [tools]);
@@ -221,7 +223,7 @@ function AssistantRunBlock({
               <button
                 type="button"
                 className="ade-msg-copy-btn"
-                aria-label="Copy response"
+                aria-label={t('tr.copyResponse')}
                 onClick={() => {
                   void navigator.clipboard?.writeText(text);
                   setCopied(true);
@@ -258,12 +260,13 @@ function TranscriptTaskBar({
   isOwner: boolean;
   visibility: SessionVisibility;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-task-bar">
       <div className="ade-task-bar-inner">
         <span className="ade-task-status" data-kind={statusKind}>
           {(statusKind === 'working' || statusKind === 'waking') && (
-            <AdeSpinner size={11} ariaLabel="Working" />
+            <AdeSpinner size={11} ariaLabel={t('tr.working')} />
           )}
           {statusKind === 'waiting' && <span className="ade-task-dot-accent" />}
           {statusKind === 'done' && <Check size={12} strokeWidth={2} />}
@@ -279,19 +282,19 @@ function TranscriptTaskBar({
               >
                 {memberAvatarInitial(effectiveOwnerName, null)}
               </span>
-              <span>{isOwner ? 'You' : effectiveOwnerName}</span>
+              <span>{isOwner ? t('tr.you') : effectiveOwnerName}</span>
             </span>
           )}
-          <span className="ade-visibility-chip" aria-label={visibility === 'project' ? 'Team visible' : 'Only you'}>
+          <span className="ade-visibility-chip" aria-label={visibility === 'project' ? t('tr.teamVisible') : t('tr.onlyYou')}>
             {visibility === 'project' ? (
               <>
                 <Users size={12} strokeWidth={1.8} />
-                <span>Team visible</span>
+                <span>{t('tr.teamVisible')}</span>
               </>
             ) : (
               <>
                 <LockKeyhole size={12} strokeWidth={1.8} />
-                <span>Only you</span>
+                <span>{t('tr.onlyYou')}</span>
               </>
             )}
           </span>
@@ -312,6 +315,7 @@ function TranscriptApprovalDock({
   resolving: string | null;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
 }) {
+  const { t } = useAdeI18n();
   const tool = waitingTools[0]!;
   const pendingCount = waitingTools.length;
   const isResolving = resolving === tool.call_id;
@@ -327,8 +331,8 @@ function TranscriptApprovalDock({
         </span>
         <div className="ade-approval-title-group">
           <div className="ade-approval-title">
-            Approval required
-            {pendingCount > 1 && <span className="ade-approval-queue-badge">{pendingCount} pending</span>}
+            {t('tr.approvalRequired')}
+            {pendingCount > 1 && <span className="ade-approval-queue-badge">{t('tr.pending', { n: pendingCount })}</span>}
           </div>
           <div className="ade-approval-sub">
             {tool.name}
@@ -351,7 +355,7 @@ function TranscriptApprovalDock({
           disabled={isResolving}
           onClick={() => onApprove(runId, tool.call_id, false)}
         >
-          Deny
+          {t('tr.deny')}
         </button>
         <button
           type="button"
@@ -359,7 +363,7 @@ function TranscriptApprovalDock({
           disabled={isResolving}
           onClick={() => onApprove(runId, tool.call_id, true)}
         >
-          Allow once
+          {t('tr.allowOnce')}
         </button>
       </div>
     </div>
@@ -377,6 +381,7 @@ function TranscriptReadOnlyDock({
   onFork: () => void;
   onTakeover: () => Promise<boolean> | void;
 }) {
+  const { t } = useAdeI18n();
   const [takingOver, setTakingOver] = useState(false);
 
   const handleTakeover = async () => {
@@ -405,7 +410,7 @@ function TranscriptReadOnlyDock({
       </div>
       <div className="ade-readonly-actions">
         <button type="button" className="ade-btn ade-btn-secondary" disabled={takingOver} onClick={onFork}>
-          Start my own task
+          {t('tr.startOwn')}
         </button>
         <button
           type="button"
@@ -413,7 +418,7 @@ function TranscriptReadOnlyDock({
           disabled={takingOver}
           onClick={() => void handleTakeover()}
         >
-          {takingOver ? 'Taking over…' : 'Take over'}
+          {takingOver ? t('tr.takingOver') : t('tr.takeOver')}
         </button>
       </div>
     </div>
@@ -429,6 +434,7 @@ function TranscriptStatusBand({
   onRetry?: () => void;
   onDismissError: () => void;
 }) {
+  const { t } = useAdeI18n();
   const [showDiag, setShowDiag] = useState(false);
   if (!transcript.waking && !transcript.reconnecting && !transcript.error) return null;
   return (
@@ -437,13 +443,13 @@ function TranscriptStatusBand({
         {transcript.waking && (
           <div className="ade-status-card" data-tone="neutral">
             <AdeLoadingMark layout="inline" size="xs" ariaHidden />
-            <span>Waking Cloud Computer before running your task…</span>
+            <span>{t('tr.wakingBeforeTask')}</span>
           </div>
         )}
         {transcript.reconnecting && (
           <div className="ade-reconnecting-notice">
             <AdeLoadingMark layout="inline" size="xs" ariaHidden />
-            <span>Reconnecting to live stream…</span>
+            <span>{t('tr.reconnecting')}</span>
           </div>
         )}
         {transcript.error && (
@@ -461,15 +467,15 @@ function TranscriptStatusBand({
                   className="ade-inline-link"
                   onClick={() => setShowDiag(prev => !prev)}
                 >
-                  {showDiag ? 'Hide details' : 'Details'}
+                  {showDiag ? t('tr.hideDetails') : t('tr.details')}
                 </button>
                 {onRetry && (
                   <button type="button" className="ade-inline-link" onClick={onRetry}>
-                    Retry
+                    {t('retry')}
                   </button>
                 )}
                 <button type="button" className="ade-inline-link" onClick={onDismissError}>
-                  Dismiss
+                  {t('tr.dismiss')}
                 </button>
               </div>
             </div>
@@ -504,6 +510,7 @@ function TranscriptTurnPair({
   onOpenUrl?: (url: string) => void;
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [copiedUser, setCopiedUser] = useState(false);
   const isOwnMsg = !run.user_id || run.user_id === currentUserId;
 
@@ -523,7 +530,7 @@ function TranscriptTurnPair({
             >
               {memberAvatarInitial(run.sender_name, null)}
             </span>
-            <span>{run.sender_name || 'Teammate'}</span>
+            <span>{run.sender_name || t('tr.teammate')}</span>
           </div>
         )}
         <div className="ade-user-row">
@@ -548,7 +555,7 @@ function TranscriptTurnPair({
           <button
             type="button"
             className="ade-msg-copy-btn"
-            aria-label="Copy message"
+            aria-label={t('tr.copyMessage')}
             onClick={() => {
               void navigator.clipboard?.writeText(run.prompt);
               setCopiedUser(true);
@@ -587,7 +594,7 @@ function deriveTranscriptMeta(
   const waitingTools = (lastRun?.tools ?? []).filter(t => t.state === 'waiting');
   const waitingTool = waitingTools[0] ?? null;
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? ownerUserId;
-  const effectiveOwnerName = lastRun?.session_owner_name ?? ownerName ?? 'Teammate';
+  const effectiveOwnerName = lastRun?.session_owner_name ?? ownerName ?? adeT('tr.teammate');
   const isOwner = !effectiveOwnerId || !currentUserId || effectiveOwnerId === currentUserId;
   const effectiveVis: SessionVisibility = lastRun?.session_visibility ?? visibility;
   const status = resolveTaskStatus(transcript, lastRun, waitingTool);
@@ -618,8 +625,8 @@ function resolveTurnHandoff(
   currentUserId: string | null,
 ): string | null {
   if (!prevRun?.user_id || !run.user_id || prevRun.user_id === run.user_id) return null;
-  if (run.user_id === currentUserId) return 'You';
-  return run.sender_name || 'Teammate';
+  if (run.user_id === currentUserId) return adeT('tr.you');
+  return run.sender_name || adeT('tr.teammate');
 }
 
 function TranscriptBottomDock({
@@ -687,6 +694,7 @@ export function AdeTranscript({
   onRetry,
   onDismissError,
 }: AdeTranscriptProps) {
+  const { t } = useAdeI18n();
   const { dark } = useAdeRuntime();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -753,13 +761,13 @@ export function AdeTranscript({
                 disabled={transcript.loading}
                 onClick={onLoadEarlier}
               >
-                {transcript.loading ? 'Loading earlier messages…' : 'Load earlier messages'}
+                {transcript.loading ? t('tr.loadingEarlier') : t('tr.loadEarlier')}
               </button>
             )}
 
             {transcript.loading && !meta.hasRuns && (
               <div className="ade-transcript-loading">
-                <AdeLoadingArea label="Loading conversation…" size="md" />
+                <AdeLoadingArea label={t('tr.loadingConversation')} size="md" />
               </div>
             )}
 
@@ -783,7 +791,7 @@ export function AdeTranscript({
           type="button"
           className="ade-jump-latest"
           data-visible={!atBottom ? 'true' : 'false'}
-          aria-label="Jump to latest"
+          aria-label={t('tr.jumpLatest')}
           aria-hidden={atBottom}
           tabIndex={atBottom ? -1 : 0}
           onClick={() => scrollToBottom(true)}

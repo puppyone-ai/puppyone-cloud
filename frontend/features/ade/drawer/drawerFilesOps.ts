@@ -5,6 +5,7 @@ import {
 } from '@/lib/contentTreeApi';
 import { uploadFilesWithAuth } from '@/lib/uploadApi';
 import type { FileClient } from '@/lib/workspaceFiles';
+import { adeT } from '../i18n';
 
 /** Produces a collision-safe sibling name (`untitled.md` -> `untitled 2.md`). */
 export function uniqueSiblingName(desiredName: string, existingNames: readonly string[]): string {
@@ -54,7 +55,7 @@ export async function uploadWorkspaceFiles(params: {
     });
     const failed = results.find(r => r.status !== 'completed');
     if (failed) {
-      throw new Error(failed.error || `Failed to upload ${failed.filename}`);
+      throw new Error(failed.error || adeT('dr.uploadOneFailed', { name: failed.filename }));
     }
     return;
   }

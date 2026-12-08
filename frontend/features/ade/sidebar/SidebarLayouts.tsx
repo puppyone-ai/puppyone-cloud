@@ -18,6 +18,7 @@ import {
 } from './sidebarHelpers';
 import { SidebarMachineGroup } from './SidebarMachineGroup';
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
+import { useAdeI18n } from '../i18n';
 
 export interface AltSidebarLayoutProps {
   normalizedQuery: string;
@@ -38,6 +39,7 @@ export interface AltSidebarLayoutProps {
 
 /** Rust `computer_rail` layout: vertical computer icon rail + active machine's chats. */
 export function SidebarComputerRailLayout(props: AltSidebarLayoutProps) {
+  const { t } = useAdeI18n();
   const {
     machines,
     activeMachine,
@@ -51,7 +53,7 @@ export function SidebarComputerRailLayout(props: AltSidebarLayoutProps) {
 
   return (
     <div className="ade-sidebar-rail-layout">
-      <div className="ade-sidebar-computer-rail" role="tablist" aria-label="Cloud Computers">
+      <div className="ade-sidebar-computer-rail" role="tablist" aria-label={t('sb.cloudComputers')}>
         {machines.map(machine => {
           const id = getIdentity(machine.id);
           const summary = getMachineSummary(machine.id);
@@ -92,8 +94,8 @@ export function SidebarComputerRailLayout(props: AltSidebarLayoutProps) {
         <button
           type="button"
           className="ade-rail-machine-btn ade-rail-add-btn"
-          title="New cloud machine"
-          aria-label="New cloud machine"
+          title={t('newCloudMachine')}
+          aria-label={t('newCloudMachine')}
           onClick={() => setNewMachineOpen(true)}
         >
           <Plus size={15} strokeWidth={1.8} />
@@ -128,6 +130,7 @@ export function SidebarComputerRailLayout(props: AltSidebarLayoutProps) {
 
 /** Rust `computer_grid` layout: compact 2-column computer picker above active chats. */
 export function SidebarComputerGridLayout(props: AltSidebarLayoutProps) {
+  const { t } = useAdeI18n();
   const {
     machines,
     activeMachine,
@@ -141,7 +144,7 @@ export function SidebarComputerGridLayout(props: AltSidebarLayoutProps) {
 
   return (
     <div className="ade-sidebar-grid-layout">
-      <div className="ade-sidebar-computer-grid" role="tablist" aria-label="Cloud Computers">
+      <div className="ade-sidebar-computer-grid" role="tablist" aria-label={t('sb.cloudComputers')}>
         {machines.map(machine => {
           const id = getIdentity(machine.id);
           const summary = getMachineSummary(machine.id);
@@ -183,7 +186,7 @@ export function SidebarComputerGridLayout(props: AltSidebarLayoutProps) {
           onClick={() => setNewMachineOpen(true)}
         >
           <Plus size={14} strokeWidth={1.8} />
-          <span>New machine</span>
+          <span>{t('sb.newMachine')}</span>
         </button>
       </div>
 
@@ -221,6 +224,7 @@ export function SidebarTwoLineLayout({
   cardMarkStyle: AdeSidebarCardMark;
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t } = useAdeI18n();
   const { library, libraryState, machines, dark, getIdentity, getSessionStatus } = useAdeRuntime();
   const machineById = new Map(machines.map(m => [m.id, m]));
   const spaceById = new Map(libraryState.spaces.map(s => [s.id, s]));
@@ -231,7 +235,7 @@ export function SidebarTwoLineLayout({
     .sort((a, b) => b.updatedAt - a.updatedAt);
 
   if (rows.length === 0) {
-    return <div className="ade-sidebar-empty">{normalizedQuery ? 'No matches' : 'No chats yet'}</div>;
+    return <div className="ade-sidebar-empty">{normalizedQuery ? t('sb.noMatches') : t('sb.noChats')}</div>;
   }
 
   return (

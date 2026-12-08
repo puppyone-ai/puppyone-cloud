@@ -14,6 +14,7 @@ import {
   type GuideCap,
 } from './sidebarHelpers';
 import type { AdeCard, CloudMachineCatalogItem, SidebarStatusPriority } from '../types';
+import { useAdeI18n } from '../i18n';
 
 export interface SidebarCardRowProps {
   card: AdeCard;
@@ -82,6 +83,7 @@ function CardRowTitleSlot({
   onCommit: () => void;
   onCancel: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (isRenaming) {
     return (
       <input
@@ -107,7 +109,7 @@ function CardRowTitleSlot({
           size={11}
           strokeWidth={1.8}
           className="ade-card-lock-icon"
-          aria-label="Only me"
+          aria-label={t('sb.onlyMe')}
         />
       )}
     </span>
@@ -127,7 +129,8 @@ function CardRowTrailingBadges({
   status: SidebarStatusPriority | null;
   dark: boolean;
 }) {
-  const teammateLabel = ownerName ? `${ownerName}'s task` : "Teammate's task";
+  const { t } = useAdeI18n();
+  const teammateLabel = ownerName ? t('sb.ownerTask', { name: ownerName }) : t('sb.teammateTask');
   return (
     <>
       {isTeammateOwned && (
@@ -149,6 +152,7 @@ function CardRowTrailingBadges({
 }
 
 export function SidebarCardRow(props: SidebarCardRowProps) {
+  const { t } = useAdeI18n();
   const {
     card,
     machine,
@@ -247,7 +251,7 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
           <button
             type="button"
             className="ade-row-more-btn"
-            aria-label="More actions"
+            aria-label={t('sb.moreActions')}
             onClick={e => {
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();

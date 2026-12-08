@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Check, Copy, Globe2, Image as ImageIcon } from 'lucide-react';
 import { AdeFileTileIcon } from '../drawer/AdeFileTileIcon';
 import { AdeSyntaxCode } from './AdeTranscriptExtras';
+import { useAdeI18n, adeT, type AdeMessageKey } from '../i18n';
 
 const ZERO_NETWORK_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
@@ -27,31 +28,33 @@ function buildSandboxedSrcDoc(code: string, dark: boolean): string {
   return `<!DOCTYPE html><html><head><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="${ZERO_NETWORK_CSP}" /><style>html,body{margin:0;padding:0;font-family:system-ui,-apple-system,sans-serif;background:${bg};color:${fg};color-scheme:${dark ? 'dark' : 'light'};}</style></head><body>${code}</body></html>`;
 }
 
-const FILE_KIND_LABELS: Record<string, string> = {
-  html: 'Interactive HTML',
-  htm: 'Interactive HTML',
-  svg: 'SVG Vector',
+const FILE_KIND_LABELS: Record<string, AdeMessageKey | 'Markdown'> = {
+  html: 'card.html',
+  htm: 'card.html',
+  svg: 'card.svg',
   md: 'Markdown',
   mdx: 'Markdown',
-  csv: 'Table',
-  tsv: 'Table',
-  xlsx: 'Table',
-  xls: 'Table',
-  pdf: 'PDF Document',
-  json: 'Structured Data',
-  yaml: 'Structured Data',
-  yml: 'Structured Data',
-  toml: 'Structured Data',
-  png: 'Image',
-  jpg: 'Image',
-  jpeg: 'Image',
-  gif: 'Image',
-  webp: 'Image',
+  csv: 'card.table',
+  tsv: 'card.table',
+  xlsx: 'card.table',
+  xls: 'card.table',
+  pdf: 'card.pdf',
+  json: 'card.data',
+  yaml: 'card.data',
+  yml: 'card.data',
+  toml: 'card.data',
+  png: 'card.image',
+  jpg: 'card.image',
+  jpeg: 'card.image',
+  gif: 'card.image',
+  webp: 'card.image',
 };
 
 function describeFileKind(name: string): string {
   const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-  return FILE_KIND_LABELS[ext] ?? (ext ? ext.toUpperCase() : 'File');
+  const kind = FILE_KIND_LABELS[ext];
+  if (kind) return kind === 'Markdown' ? kind : adeT(kind);
+  return ext ? ext.toUpperCase() : adeT('card.file');
 }
 
 export interface AdeArtifactCardProps {
@@ -70,6 +73,7 @@ export function AdeArtifactCard({
   dark = false,
   onOpenInteractive,
 }: AdeArtifactCardProps) {
+  const { t } = useAdeI18n();
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -134,13 +138,13 @@ export function AdeArtifactCard({
             className="ade-artifact-btn"
             onClick={() => setShowSource(prev => !prev)}
           >
-            <span>{showSource ? 'Preview' : 'View source'}</span>
+            <span>{showSource ? t('card.preview') : t('card.viewSource')}</span>
           </button>
           {onOpenInteractive && (
             <button
               type="button"
               className="ade-artifact-btn ade-artifact-btn-accent"
-              aria-label="Open preview"
+              aria-label={t('card.openPreview')}
               onClick={() => onOpenInteractive(srcDoc, label)}
             >
               <span>Preview</span>
@@ -150,8 +154,8 @@ export function AdeArtifactCard({
           <button
             type="button"
             className="ade-artifact-copy-btn"
-            aria-label={copied ? 'Copied' : 'Copy source'}
-            title={copied ? 'Copied' : 'Copy'}
+            aria-label={copied ? t('copied') : t('card.copySource')}
+            title={copied ? t('copied') : t('copy')}
             onClick={handleCopy}
           >
             {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}

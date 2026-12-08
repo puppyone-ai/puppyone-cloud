@@ -16,6 +16,8 @@ import {
   CLOUD_PICKER_SHAPES,
   COMPUTER_COLORS,
   COMPUTER_SHAPE_META,
+  colorLabel,
+  shapeLabel,
   computerMarkBodyHex,
   pickFreshCloudModel,
   uniqueDefaultComputerName,
@@ -24,10 +26,11 @@ import { ComputerMark } from '../computer/ComputerMark';
 import { memberAvatarColor, memberAvatarInitial, resolveSpaceLivery } from '../livery/liveryEngine';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeCreatingMachine, ComputerShape } from '../types';
+import { useAdeI18n, adeT } from '../i18n';
 
 type OwnerChoice = 'personal' | 'team';
 
-const BOOT_STEPS = ['Getting machine', 'Setting up workspace', 'Connecting'] as const;
+const BOOT_STEPS = ['nm.stepMachine', 'nm.stepWorkspace', 'nm.stepConnecting'] as const;
 
 function formatElapsedSeconds(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -49,10 +52,10 @@ function isTeamOrg(org: OrganizationInfo | undefined): boolean {
 }
 
 function formatBootSubtitle(ownerChoice: OwnerChoice, collaboratorCount: number): string {
-  if (ownerChoice !== 'team') return 'Just for you';
-  if (collaboratorCount <= 0) return 'Shared with your team';
-  const noun = collaboratorCount === 1 ? 'teammate' : 'teammates';
-  return `Shared with ${collaboratorCount} ${noun}`;
+  if (ownerChoice !== 'team') return adeT('nm.justForYou');
+  if (collaboratorCount <= 0) return adeT('nm.sharedTeam');
+  if (collaboratorCount === 1) return adeT('nm.sharedOne');
+  return adeT('nm.sharedMany', { n: collaboratorCount });
 }
 
 function MachineAppearancePicker({
@@ -91,7 +94,7 @@ function MachineAppearancePicker({
             type="button"
             className="ade-color-swatch ade-color-swatch-sm"
             data-active={color === swatch.value ? 'true' : 'false'}
-            title={swatch.label}
+            title={colorLabel(swatch.value)}
             onClick={() => onSelectColor(swatch.value)}
           >
             <span
@@ -130,9 +133,10 @@ function MachineTeamCollaborators({
   onAddInvite: () => void;
   onRemoveInvite: (email: string) => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-collab-box">
-      <div className="ade-collab-heading">Share with teammates</div>
+      <div className="ade-collab-heading">{t('nm.shareTeammates')}</div>
       {orgs.length > 1 && (
         <select
           className="ade-collab-select"
@@ -149,12 +153,12 @@ function MachineTeamCollaborators({
       {orgMembers.length > 0 && (
         <div className="ade-collab-member-list">
           <div className="ade-collab-sublabel">
-            Select specific teammates (leave empty to share with everyone in space)
+            {t('nm.pickTeammates')}
           </div>
           <div className="ade-collab-chips">
             {orgMembers.map(member => {
               const selected = selectedMemberIds.includes(member.user_id);
-              const label = member.display_name || member.email || 'Teammate';
+              const label = member.display_name || member.email || t('nm.teammate');
               return (
                 <button
                   key={member.user_id}
@@ -181,7 +185,7 @@ function MachineTeamCollaborators({
         <input
           type="text"
           className="ade-collab-email-input"
-          placeholder="Invite by email (comma or space separated)…"
+          placeholder={t('nm.invitePlaceholder')}
           value={inviteEmail}
           onChange={e => onInviteEmailChange(e.target.value)}
           onKeyDown={e => {
@@ -192,7 +196,7 @@ function MachineTeamCollaborators({
           }}
         />
         <button type="button" className="ade-btn ade-btn-secondary ade-collab-add-btn" onClick={onAddInvite}>
-          Add
+          {t('nm.add')}
         </button>
       </div>
       {inviteList.length > 0 && (
@@ -203,7 +207,7 @@ function MachineTeamCollaborators({
               <span>{email}</span>
               <button
                 type="button"
-                aria-label={`Remove ${email}`}
+                aria-label={t('nm.removeEmail', { email })}
                 onClick={() => onRemoveInvite(email)}
               >
                 <X size={11} />
@@ -229,6 +233,7 @@ function MachineBootCard({
   onKeepWorking: () => void;
   onDismissError: () => void;
 }) {
+  const { t } = useAdeI18n();
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
@@ -244,7 +249,8 @@ function MachineBootCard({
   return (
     <div className="ade-boot-card">
       <div className="ade-boot-steps">
-        {BOOT_STEPS.map((label, idx) => {
+        {BOOT_STEPS.map((step, idx) => {
+          const label = t(step);
           const done = idx < creating.step;
           const active = idx === creating.step && !creating.error;
           let stepState: 'done' | 'active' | 'waiting' = 'waiting';
@@ -279,15 +285,15 @@ function MachineBootCard({
           {creating.error ? (
             <>
               <button type="button" className="ade-btn ade-btn-secondary" onClick={onDismissError}>
-                Back
+                {t('nm.back')}
               </button>
               <button type="button" className="ade-btn ade-btn-primary" onClick={onRetry}>
-                Retry
+                {t('retry')}
               </button>
             </>
           ) : (
             <button type="button" className="ade-btn ade-btn-secondary" onClick={onKeepWorking}>
-              Keep working
+              {t('nm.keepWorking')}
             </button>
           )}
         </div>
@@ -319,6 +325,7 @@ function MachineHeroSlot({
   onToggleAppearance: () => void;
   onNameChange: (value: string) => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-new-machine-hero">
       <div className="ade-new-machine-hero-slot">
@@ -326,7 +333,7 @@ function MachineHeroSlot({
           type="button"
           className="ade-hero-logo-btn"
           disabled={booting}
-          aria-label="Toggle appearance picker"
+          aria-label={t('nm.toggleLook')}
           onClick={onToggleAppearance}
         >
           <span key={shape} className="ade-hero-swap">
@@ -338,7 +345,7 @@ function MachineHeroSlot({
             type="button"
             className="ade-hero-edit-badge"
             data-open={appearanceOpen ? 'true' : 'false'}
-            aria-label="Customize appearance"
+            aria-label={t('nm.customizeLook')}
             onClick={onToggleAppearance}
           >
             {appearanceOpen ? <Check size={12} strokeWidth={2} /> : <Pencil size={12} strokeWidth={1.9} />}
@@ -372,9 +379,10 @@ function MachineOwnerOptions({
   ownerChoice: OwnerChoice;
   onChange: (choice: OwnerChoice) => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-owner-section">
-      <div className="ade-owner-heading">For</div>
+      <div className="ade-owner-heading">{t('nm.for')}</div>
       <div className="ade-owner-options">
         <button
           type="button"
@@ -384,8 +392,8 @@ function MachineOwnerOptions({
         >
           <span className="ade-owner-icon"><User size={16} strokeWidth={1.7} /></span>
           <span className="ade-owner-copy">
-            <span className="ade-owner-title">Just me</span>
-            <span className="ade-owner-detail">Private cloud computer visible only to you</span>
+            <span className="ade-owner-title">{t('nm.justMe')}</span>
+            <span className="ade-owner-detail">{t('nm.justMeDetail')}</span>
           </span>
           <span className="ade-owner-radio" data-selected={ownerChoice === 'personal' ? 'true' : 'false'} />
         </button>
@@ -398,8 +406,8 @@ function MachineOwnerOptions({
         >
           <span className="ade-owner-icon"><Users size={16} strokeWidth={1.7} /></span>
           <span className="ade-owner-copy">
-            <span className="ade-owner-title">Team computer</span>
-            <span className="ade-owner-detail">Shared files and team chat sessions with collaborators</span>
+            <span className="ade-owner-title">{t('nm.team')}</span>
+            <span className="ade-owner-detail">{t('nm.teamDetail')}</span>
           </span>
           <span className="ade-owner-radio" data-selected={ownerChoice === 'team' ? 'true' : 'false'} />
         </button>
@@ -446,7 +454,7 @@ async function executeCloudMachineCreate(params: {
     ownerChoice,
     inviteCount: totalCollabs,
     step: 0,
-    detail: 'Creating Cloud Computer…',
+    detail: adeT('nm.creating'),
     startedAt: Date.now(),
     error: null,
     minimized: false,
@@ -476,7 +484,7 @@ async function executeCloudMachineCreate(params: {
             ...prev,
             projectId: created.id,
             step: 1,
-            detail: totalCollabs > 0 ? 'Configuring team access…' : 'Setting up workspace…',
+            detail: totalCollabs > 0 ? adeT('nm.configuringTeam') : adeT('nm.settingUp'),
           }
         : null,
     );
@@ -498,7 +506,7 @@ async function executeCloudMachineCreate(params: {
     await refreshProjects(targetOrg.id);
     await refreshMachines();
     setCreatingMachine(prev =>
-      prev ? { ...prev, step: 2, detail: 'Starting sandbox container…' } : null,
+      prev ? { ...prev, step: 2, detail: adeT('nm.startingSandbox') } : null,
     );
 
     const workbenchId = await pool.ensureWorkbench(created.id);
@@ -515,7 +523,7 @@ async function executeCloudMachineCreate(params: {
       library.createBlankCard(created.id, null);
       setNewMachineOpen(false);
     } else {
-      pushNotice(`${trimmedName} is ready.`, 'success');
+      pushNotice(adeT('nm.ready', { name: trimmedName }), 'success');
     }
     setCreatingMachine(null);
   } catch (error) {
@@ -523,7 +531,7 @@ async function executeCloudMachineCreate(params: {
       prev
         ? {
             ...prev,
-            error: error instanceof Error ? error.message : 'Failed to create Cloud Computer.',
+            error: error instanceof Error ? error.message : adeT('nm.failed'),
           }
         : null,
     );
@@ -634,6 +642,7 @@ function NewMachineFormBody({
   onClose: () => void;
   onCreate: () => void;
 }) {
+  const { t } = useAdeI18n();
   const trimmedName = form.name.trim();
   return (
     <>
@@ -680,7 +689,7 @@ function NewMachineFormBody({
 
       <div className="ade-new-machine-footer">
         <button type="button" className="ade-btn ade-btn-secondary" onClick={onClose}>
-          Cancel
+          {t('cancel')}
         </button>
         <button
           type="button"
@@ -688,7 +697,7 @@ function NewMachineFormBody({
           disabled={!form.targetOrg || !trimmedName}
           onClick={onCreate}
         >
-          Turn on {trimmedName || metaLabel}
+          {t('nm.turnOn', { computer: trimmedName || metaLabel })}
         </button>
       </div>
     </>
@@ -697,6 +706,7 @@ function NewMachineFormBody({
 
 /** Exact port of Rust `app/agent_bench/new_machine/view.rs` (432px modal, 72px hero mark). */
 export function NewCloudMachineModal() {
+  const { t } = useAdeI18n();
   const runtime = useAdeRuntime();
   const { newMachineOpen, setNewMachineOpen, creatingMachine, setCreatingMachine, poolState, dark } = runtime;
   const form = useNewMachineForm(runtime);
@@ -771,13 +781,13 @@ export function NewCloudMachineModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="New cloud machine"
+        aria-label={t('newCloudMachine')}
         className="ade-new-machine-dialog"
         onClick={e => e.stopPropagation()}
       >
         <div className="ade-new-machine-topbar">
-          <span className="ade-new-machine-title">New cloud machine</span>
-          <button type="button" className="ade-icon-close-22" aria-label="Close" onClick={handleClose}>
+          <span className="ade-new-machine-title">{t('newCloudMachine')}</span>
+          <button type="button" className="ade-icon-close-22" aria-label={t('close')} onClick={handleClose}>
             <X size={14} strokeWidth={1.8} />
           </button>
         </div>
@@ -803,7 +813,7 @@ export function NewCloudMachineModal() {
             <NewMachineFormBody
               form={form}
               dark={dark}
-              metaLabel={meta.label}
+              metaLabel={shapeLabel(activeShape)}
               onClose={handleClose}
               onCreate={() => void handleCreate()}
             />

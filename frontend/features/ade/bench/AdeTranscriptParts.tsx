@@ -29,6 +29,7 @@ import {
   ViewedImagesStrip,
   extractPlanItems,
 } from './AdeTranscriptExtras';
+import { useAdeI18n } from '../i18n';
 
 const PLAIN_LANGS = new Set(['text', 'plaintext', 'txt', 'plain']);
 
@@ -146,7 +147,8 @@ const TOOL_GLYPH_RULES: ReadonlyArray<{
 ];
 
 function SemanticToolGlyph({ toolName, isRunning }: { toolName: string; isRunning: boolean }) {
-  if (isRunning) return <AdeSpinner size={13} ariaLabel={`Running ${toolName}`} />;
+  const { t } = useAdeI18n();
+  if (isRunning) return <AdeSpinner size={13} ariaLabel={t('tr.runningTool', { tool: toolName })} />;
   const lower = toolName.toLowerCase();
   const matched = TOOL_GLYPH_RULES.find(rule => rule.keywords.some(k => lower.includes(k)));
   const Icon = matched?.Icon ?? Wrench;
@@ -169,6 +171,7 @@ function extractToolDetailMeta(tool: AgentTool, output: string) {
 }
 
 function ToolCommandHeader({ commandStr }: { commandStr: string }) {
+  const { t } = useAdeI18n();
   const [copiedCmd, setCopiedCmd] = useState(false);
   return (
     <div className="ade-tool-cmd-head">
@@ -176,7 +179,7 @@ function ToolCommandHeader({ commandStr }: { commandStr: string }) {
       <button
         type="button"
         className="ade-artifact-copy-btn"
-        aria-label="Copy command"
+        aria-label={t('tr.copyCommand')}
         onClick={() => {
           void navigator.clipboard?.writeText(commandStr);
           setCopiedCmd(true);
@@ -235,6 +238,7 @@ function ToolExpandedDetail({
   output: string;
   onOpenFile?: (path: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [showAllLines, setShowAllLines] = useState(false);
   const meta = extractToolDetailMeta(tool, output);
   const outputLines = output ? output.split('\n') : [];
@@ -255,7 +259,7 @@ function ToolExpandedDetail({
           className="ade-tool-show-all"
           onClick={() => setShowAllLines(prev => !prev)}
         >
-          {showAllLines ? 'Show less' : `Show all ${outputLines.length} lines`}
+          {showAllLines ? t('tr.showLess') : t('tr.showAllLines', { n: outputLines.length })}
         </button>
       )}
     </div>
@@ -364,8 +368,9 @@ function SemanticToolGroupRow({
   tools: readonly AgentTool[];
   onOpenFile?: (path: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [expanded, setExpanded] = useState(false);
-  const label = category === 'explore' ? 'Explored' : `Ran ${tools.length} commands`;
+  const label = category === 'explore' ? t('tr.explored') : t('tr.ranCommands', { n: tools.length });
   const detail = category === 'explore' ? summarizeExploreGroup(tools) : '';
 
   return (
@@ -440,6 +445,7 @@ export function AssistantCodeBlock({
   streaming: boolean;
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [copied, setCopied] = useState(false);
   const langMatch = /language-([\w-]+)/.exec(className || '');
   const lang = (langMatch?.[1] ?? '').toLowerCase();
@@ -475,7 +481,7 @@ export function AssistantCodeBlock({
         }}
       >
         {copied ? <Check size={11.5} strokeWidth={2} /> : <Copy size={11.5} strokeWidth={1.85} />}
-        <span>{copied ? 'Copied' : 'Copy'}</span>
+        <span>{copied ? t('copied') : t('copy')}</span>
       </button>
       <pre className="ade-code-pre">
         {isDiff ? (
@@ -509,6 +515,7 @@ export function LiveThinkingTail({
   startedAtIso: string;
   hasTools: boolean;
 }) {
+  const { t } = useAdeI18n();
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
@@ -520,8 +527,8 @@ export function LiveThinkingTail({
   }, [startedAtIso]);
 
   return (
-    <div className="ade-assistant-thinking" role="status" aria-label={hasTools ? 'Working' : 'Thinking'}>
-      <span>{hasTools ? 'Working' : 'Thinking'}</span>
+    <div className="ade-assistant-thinking" role="status" aria-label={hasTools ? t('tr.working') : t('tr.thinking')}>
+      <span>{hasTools ? t('tr.working') : t('tr.thinking')}</span>
       <AdeLoadingMark layout="inline" size="xs" ariaHidden />
       {elapsedSec >= 5 && <span className="ade-thinking-elapsed">{elapsedSec}s</span>}
     </div>

@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, GitBranch } from 'lucide-react';
+import { useAdeI18n } from '../i18n';
 
 interface ParsedEdge {
   from: string;
@@ -143,6 +144,7 @@ function layoutMermaidNodes(
  * renders flowcharts/graphs/sequence/state diagrams as themed SVG with View source & Copy.
  */
 export function AdeMermaidCard({ code }: { code: string }) {
+  const { t } = useAdeI18n();
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -175,14 +177,14 @@ export function AdeMermaidCard({ code }: { code: string }) {
               className="ade-artifact-btn"
               onClick={() => setShowSource(prev => !prev)}
             >
-              <span>{showSource ? 'Diagram' : 'View source'}</span>
+              <span>{showSource ? t('card.diagram') : t('card.viewSource')}</span>
             </button>
           )}
           <button
             type="button"
             className="ade-artifact-copy-btn"
-            aria-label={copied ? 'Copied' : 'Copy diagram source'}
-            title={copied ? 'Copied' : 'Copy'}
+            aria-label={copied ? t('copied') : t('card.copyDiagram')}
+            title={copied ? t('copied') : t('copy')}
             onClick={handleCopy}
           >
             {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}
@@ -201,7 +203,7 @@ export function AdeMermaidCard({ code }: { code: string }) {
             width={layout.width}
             height={layout.height}
             role="img"
-            aria-label="Mermaid diagram"
+            aria-label={t('card.mermaid')}
             className="ade-mermaid-svg"
           >
             <defs>

@@ -16,14 +16,15 @@ import {
 } from 'lucide-react';
 import { AdeLoadingMark, AdeSpinner } from '../loading/AdeLoadingMark';
 import type { RfbDiagnosticsStats } from './rfbClient';
+import { useAdeI18n } from '../i18n';
 
 export const RESOLUTION_PRESETS = [
-  { w: 1024, h: 768, ratio: '4:3', tag: 'Default' },
+  { w: 1024, h: 768, ratio: '4:3', tag: 'dr.tagDefault' as const },
   { w: 1280, h: 720, ratio: '16:9', tag: '' },
   { w: 1280, h: 800, ratio: '16:10', tag: '' },
   { w: 1440, h: 900, ratio: '16:10', tag: '' },
   { w: 1920, h: 1080, ratio: '16:9', tag: '' },
-  { w: 900, h: 1200, ratio: '3:4', tag: 'Tall' },
+  { w: 900, h: 1200, ratio: '3:4', tag: 'dr.tagTall' as const },
 ] as const;
 
 export type StreamPhase = 'idle' | 'connecting' | 'connected' | 'asleep' | 'failed';
@@ -41,14 +42,15 @@ export function ScreenActivateView({
   onActivate: () => void;
   onOpenBilling: () => void;
 }) {
-  let title = 'Activate Cloud Screen';
-  let detail = 'Install the live desktop environment in place while keeping all your workspace files.';
+  const { t } = useAdeI18n();
+  let title = t('dr.activateCloudScreen');
+  let detail = t('dr.installDetail');
   if (activating) {
-    title = 'Activating Screen…';
-    detail = 'Updating your Cloud Computer profile and enabling live screen streaming.';
+    title = t('dr.activatingScreen');
+    detail = t('dr.updatingDetail');
   } else if (planRequired) {
-    title = 'Upgrade to unlock Cloud Screen';
-    detail = 'Live Cloud Computer desktop streaming requires a plan with desktop sandboxes enabled.';
+    title = t('dr.upgradeUnlock');
+    detail = t('dr.planDetail');
   }
 
   return (
@@ -64,7 +66,7 @@ export function ScreenActivateView({
           className="ade-btn ade-btn-primary ade-screen-activate-btn"
           onClick={onOpenBilling}
         >
-          <span>Upgrade / Top up</span>
+          <span>{t('dr.upgradeTopUp')}</span>
         </button>
       ) : (
         <button
@@ -73,8 +75,8 @@ export function ScreenActivateView({
           disabled={activating}
           onClick={onActivate}
         >
-          {activating ? <AdeSpinner size={12} ariaLabel="Activating" /> : <Monitor size={13} strokeWidth={1.8} />}
-          <span>{activating ? 'Activating Screen…' : 'Activate Screen'}</span>
+          {activating ? <AdeSpinner size={12} ariaLabel={t('dr.activatingShort')} /> : <Monitor size={13} strokeWidth={1.8} />}
+          <span>{activating ? t('dr.activatingScreen') : t('dr.activateScreen')}</span>
         </button>
       )}
       {error && <div className="ade-screen-activate-err">{error}</div>}
@@ -99,6 +101,7 @@ function ScreenDisplayMenu({
   onSelectResolution: (w: number, h: number) => void;
   onReconnect: () => void;
 }) {
+  const { t } = useAdeI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -116,7 +119,7 @@ function ScreenDisplayMenu({
       <button
         type="button"
         className="ade-screen-icon-btn"
-        aria-label="Display options"
+        aria-label={t('dr.displayOptions')}
         disabled={displaySleeping}
         onClick={() => setMenuOpen(o => !o)}
       >
@@ -130,7 +133,7 @@ function ScreenDisplayMenu({
           </div>
           {RESOLUTION_PRESETS.map(p => {
             const selected = requestedRes[0] === p.w && requestedRes[1] === p.h;
-            const suffix = p.tag ? `${p.ratio} · ${p.tag}` : p.ratio;
+            const suffix = p.tag ? `${p.ratio} · ${t(p.tag)}` : p.ratio;
             return (
               <button
                 key={`${p.w}x${p.h}`}
@@ -155,12 +158,12 @@ function ScreenDisplayMenu({
           <div className="ade-screen-diag-section">
             <div className="ade-screen-diag-heading">
               <Activity size={11} strokeWidth={1.8} />
-              <span>Diagnostics</span>
+              <span>{t('dr.diagnostics')}</span>
             </div>
             <div className="ade-screen-diag-grid">
-              <span>Transport</span>
+              <span>{t('dr.transport')}</span>
               <span>{stats?.continuousUpdates ? 'RFB · Continuous' : 'RFB 3.8'}</span>
-              <span>Encoding</span>
+              <span>{t('dr.encoding')}</span>
               <span>{stats?.encoding ?? '—'}</span>
               <span>FPS</span>
               <span>{liveConnected ? `${stats?.fps ?? 0}` : '0'}</span>
@@ -179,7 +182,7 @@ function ScreenDisplayMenu({
             }}
           >
             <RefreshCw size={13} strokeWidth={1.8} />
-            <span className="ade-menu-item-label">Reconnect</span>
+            <span className="ade-menu-item-label">{t('dr.reconnect')}</span>
           </button>
         </div>
       )}
@@ -224,14 +227,15 @@ export function ScreenToolbar({
   onReconnect: () => void;
   onPressPower: () => void;
 }) {
+  const { t } = useAdeI18n();
   const liveConnected = phase === 'connected' && !displaySleeping;
   const poweredOff = displaySleeping || phase === 'asleep';
   let ledTone: 'on' | 'sleep' | 'off' = 'off';
   if (poweredOff || phase === 'connecting') ledTone = 'sleep';
   else if (liveConnected) ledTone = 'on';
 
-  const powerLabel = poweredOff || phase === 'failed' ? 'Wake display' : 'Sleep display';
-  const expandLabel = expanded ? 'Exit fullscreen' : 'Expand screen';
+  const powerLabel = poweredOff || phase === 'failed' ? t('dr.wakeDisplay') : t('dr.sleepDisplay');
+  const expandLabel = expanded ? t('dr.exitFullscreen') : t('dr.expandScreen');
 
   return (
     <div className="ade-screen-toolbar">
@@ -243,7 +247,7 @@ export function ScreenToolbar({
             onClick={onToggleControl}
           >
             <MousePointer2 size={12.5} strokeWidth={1.8} />
-            <span>Release control</span>
+            <span>{t('dr.releaseControl')}</span>
             <kbd className="ade-screen-esc-hint">esc</kbd>
           </button>
         ) : (
@@ -254,7 +258,7 @@ export function ScreenToolbar({
             onClick={onToggleControl}
           >
             <MousePointer2 size={12.5} strokeWidth={1.75} />
-            <span>Take control</span>
+            <span>{t('dr.takeControl')}</span>
           </button>
         )}
 
@@ -266,7 +270,7 @@ export function ScreenToolbar({
           onClick={onScreenshot}
         >
           {screenshotCopied ? <Check size={12.5} strokeWidth={2} /> : <Scissors size={12.5} strokeWidth={1.75} />}
-          <span>{screenshotCopied ? 'Copied' : 'Screenshot'}</span>
+          <span>{screenshotCopied ? t('copied') : t('screenshot')}</span>
         </button>
 
         {agentWorking && operatorName && (
@@ -351,17 +355,18 @@ export function ScreenOverlayNotices({
   onReconnect: () => void;
   onEnableStream: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (streamOff) {
     return (
       <div className="ade-screen-notice">
-        <p className="ade-screen-notice-msg">Showing the screen is turned off for this project.</p>
+        <p className="ade-screen-notice-msg">{t('dr.screenOff')}</p>
         <button
           type="button"
           className="ade-screen-notice-btn"
           disabled={activating}
           onClick={onEnableStream}
         >
-          {activating ? 'Turning on…' : 'Show screen'}
+          {activating ? t('dr.turningOn') : t('dr.showScreen')}
         </button>
       </div>
     );
@@ -370,7 +375,7 @@ export function ScreenOverlayNotices({
     const caption =
       agentWorking && operatorName
         ? `${operatorName} is working · Click to wake display`
-        : 'Display asleep · Click to wake';
+        : t('dr.displayAsleep');
     return (
       <button type="button" className="ade-screen-sleep-glass" onClick={onWakeDisplay}>
         <span className="ade-screen-sleep-caption">{caption}</span>
@@ -382,7 +387,7 @@ export function ScreenOverlayNotices({
       <div className="ade-screen-hover-veil">
         <button type="button" className="ade-screen-glass-pill" onClick={onTakeControl}>
           <MousePointer2 size={14} strokeWidth={2} />
-          <span>Take control</span>
+          <span>{t('dr.takeControl')}</span>
         </button>
       </div>
     );
@@ -393,7 +398,7 @@ export function ScreenOverlayNotices({
         <div className="ade-screen-connecting-glow" aria-hidden="true" />
         <AdeLoadingMark layout="area" size="md" ariaHidden />
         <span className="ade-screen-glass-pill ade-screen-glass-pill-sm">
-          <span>Connecting this computer…</span>
+          <span>{t('dr.connectingComputer')}</span>
         </span>
       </div>
     );
@@ -401,9 +406,9 @@ export function ScreenOverlayNotices({
   if (phase === 'asleep') {
     return (
       <div className="ade-screen-notice">
-        <p className="ade-screen-notice-msg">Cloud Computer is sleeping.</p>
+        <p className="ade-screen-notice-msg">{t('dr.sleeping')}</p>
         <button type="button" className="ade-screen-notice-btn" onClick={onWakeComputer}>
-          Wake it
+          {t('dr.wakeIt')}
         </button>
       </div>
     );
@@ -411,9 +416,9 @@ export function ScreenOverlayNotices({
   if (phase === 'failed') {
     return (
       <div className="ade-screen-notice">
-        <p className="ade-screen-notice-msg">{statusError || 'Screen disconnected.'}</p>
+        <p className="ade-screen-notice-msg">{statusError || t('dr.screenDisconnected')}</p>
         <button type="button" className="ade-screen-notice-btn" onClick={onReconnect}>
-          Reconnect
+          {t('dr.reconnect')}
         </button>
       </div>
     );

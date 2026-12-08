@@ -10,6 +10,7 @@ import { resolveBannerStyle } from '../livery/liveryHelpers';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { WorkbenchMemberPresence } from '../types';
+import { useAdeI18n } from '../i18n';
 
 export interface PlaceTrayProps {
   projectId: string;
@@ -25,6 +26,7 @@ function PlacePickerMenu({
   onSelectProject: (nextProjectId: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useAdeI18n();
   const {
     machines,
     getIdentity,
@@ -35,7 +37,7 @@ function PlacePickerMenu({
     resumeCreatingMachine,
   } = useAdeRuntime();
   return (
-    <div className="ade-place-menu" role="menu" aria-label="Where the Agent works">
+    <div className="ade-place-menu" role="menu" aria-label={t('place.where')}>
       {machines.map(m => {
         const mId = getIdentity(m.id);
         const mState = pool.getComputeState(m.id);
@@ -62,9 +64,9 @@ function PlacePickerMenu({
             <span className="ade-place-menu-name-wrap">
               <span className="ade-place-menu-name">{mId.name || m.name}</span>
               {mState.status === 'connecting' && (
-                <AdeSpinner size={11} ariaLabel="Connecting" />
+                <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
               )}
-              {mState.status === 'live' && <span className="ade-live-dot" title="Running" />}
+              {mState.status === 'live' && <span className="ade-live-dot" title={t('place.running')} />}
               {mState.status === 'failed' && <span className="ade-failed-dot" title={mState.message} />}
             </span>
             {selected && (
@@ -90,9 +92,9 @@ function PlacePickerMenu({
           <ComputerMark shape={creatingMachine.shape} color={creatingMachine.color} size={16} dark={dark} busy />
           <span className="ade-place-menu-name-wrap">
             <span className="ade-place-menu-name">{creatingMachine.name}</span>
-            <AdeSpinner size={11} ariaLabel="Creating" />
+            <AdeSpinner size={11} ariaLabel={t('place.creating')} />
           </span>
-          <span className="ade-place-menu-creating-tag">Creating…</span>
+          <span className="ade-place-menu-creating-tag">{t('place.creatingMore')}</span>
         </button>
       )}
       <button
@@ -107,7 +109,7 @@ function PlacePickerMenu({
         <span className="ade-place-menu-plus-slot">
           <Plus size={14} strokeWidth={1.7} />
         </span>
-        <span className="ade-place-menu-action-label">New cloud machine</span>
+        <span className="ade-place-menu-action-label">{t('newCloudMachine')}</span>
       </button>
     </div>
   );
@@ -126,6 +128,7 @@ function PresencePopover({
   awayCount: number;
   onCustomize: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-presence-popover">
       <div className="ade-presence-popover-header">
@@ -146,13 +149,13 @@ function PresencePopover({
               <div className="ade-presence-popover-meta">
                 <div className="ade-presence-popover-name-row">
                   <span className="ade-presence-popover-name">
-                    {member.display_name || member.email || 'Member'}
+                    {member.display_name || member.email || t('place.member')}
                   </span>
                   {isYou && <span className="ade-presence-you-tag">· You</span>}
                 </div>
                 <div className="ade-presence-popover-sub">
                   <span className="ade-live-dot" />
-                  <span>{member.doing || member.active_path || 'Online'}</span>
+                  <span>{member.doing || member.active_path || t('place.online')}</span>
                 </div>
               </div>
             </div>
@@ -168,7 +171,7 @@ function PresencePopover({
       <div className="ade-menu-divider" />
       <button type="button" className="ade-presence-customize-btn" onClick={onCustomize}>
         <Sparkles size={14} strokeWidth={1.7} />
-        <span>Customize livery…</span>
+        <span>{t('place.livery')}</span>
       </button>
     </div>
   );
@@ -183,10 +186,11 @@ function PresenceBareFaces({
   onlineMembers: readonly WorkbenchMemberPresence[];
   onClick: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (onlineMembers.length === 0) return null;
   const visibleFaces = onlineMembers.slice(0, 3);
   const overflowCount = Math.max(0, onlineMembers.length - visibleFaces.length);
-  const label = `On ${displayName} now · ${onlineMembers.length} online`;
+  const label = t('place.onNow', { computer: displayName, n: onlineMembers.length });
 
   return (
     <button
@@ -221,6 +225,7 @@ function PresenceBareFaces({
 
 /** Exact port of Rust `app/agent_bench/{view.rs, place.rs}` 48px tucked banner tray. */
 export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
+  const { t } = useAdeI18n();
   const { machines, getIdentity, getPresence, pool, dark, library, userId } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
@@ -249,7 +254,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const machine = machines.find(m => m.id === projectId) ?? machines[0] ?? null;
   const effectiveId = machine?.id ?? projectId;
   const identity = getIdentity(effectiveId);
-  const displayName = identity.name || machine?.name || 'Cloud computer';
+  const displayName = identity.name || machine?.name || t('place.cloudComputer');
   const compute = pool.getComputeState(effectiveId);
   const presence = getPresence(effectiveId);
   const allMembers = presence?.members ?? [];
@@ -299,10 +304,10 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
               />
             </span>
             <span className="ade-place-trigger-name">{displayName}</span>
-            {compute.status === 'live' && <span className="ade-live-dot" title="Running" />}
+            {compute.status === 'live' && <span className="ade-live-dot" title={t('place.running')} />}
             {compute.status === 'connecting' && (
               <span style={{ color: style.mutedColor, display: 'inline-flex' }}>
-                <AdeSpinner size={11} ariaLabel="Connecting" />
+                <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
               </span>
             )}
             <ChevronDown size={12} strokeWidth={1.9} style={{ color: style.mutedColor, flexShrink: 0 }} />

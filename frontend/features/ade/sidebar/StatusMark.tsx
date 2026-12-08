@@ -2,6 +2,7 @@
 
 import React from 'react';
 import type { SidebarStatusPriority } from '../types';
+import { useAdeI18n } from '../i18n';
 
 export interface StatusMarkProps {
   kind: SidebarStatusPriority;
@@ -17,6 +18,7 @@ export interface StatusMarkProps {
  * - `unread`: quiet monochrome text-ink dot (`var(--po-text)`)
  */
 export function StatusMark({ kind, size = 16 }: StatusMarkProps) {
+  const { t } = useAdeI18n();
   if (kind === 'running') {
     return (
       <svg
@@ -24,7 +26,7 @@ export function StatusMark({ kind, size = 16 }: StatusMarkProps) {
         height={size}
         viewBox="0 0 24 24"
         fill="none"
-        aria-label="Running"
+        aria-label={t('sb.running')}
         className="ade-status-ring"
         style={{ flexShrink: 0, display: 'block' }}
       >
@@ -54,7 +56,7 @@ export function StatusMark({ kind, size = 16 }: StatusMarkProps) {
         height={size}
         viewBox="0 0 24 24"
         fill="none"
-        aria-label="Waiting for approval"
+        aria-label={t('sb.waitingApproval')}
         style={{ flexShrink: 0, display: 'block' }}
       >
         <circle cx="12" cy="12" r="7.5" fill="var(--po-ade-running-amber)" fillOpacity="0.22" />
@@ -70,7 +72,7 @@ export function StatusMark({ kind, size = 16 }: StatusMarkProps) {
         height={size}
         viewBox="0 0 24 24"
         fill="none"
-        aria-label="Failed"
+        aria-label={t('sb.failed')}
         style={{ flexShrink: 0, display: 'block' }}
       >
         <circle cx="12" cy="12" r="4" fill="var(--po-danger)" />
@@ -84,7 +86,7 @@ export function StatusMark({ kind, size = 16 }: StatusMarkProps) {
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      aria-label="Unread"
+      aria-label={t('sb.unread')}
       style={{ flexShrink: 0, display: 'block' }}
     >
       <circle cx="12" cy="12" r="3.5" fill="var(--po-text)" fillOpacity="0.82" />

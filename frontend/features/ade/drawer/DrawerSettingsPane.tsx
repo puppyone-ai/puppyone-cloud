@@ -19,6 +19,8 @@ import {
   COMPUTER_COLORS,
   COMPUTER_SHAPES,
   COMPUTER_SHAPE_META,
+  colorLabel,
+  shapeLabel,
   computerBannerSurfaceCss,
   computerMarkBodyHex,
 } from '../computer/computerShapes';
@@ -33,12 +35,13 @@ import { LiveryBanner } from '../livery/LiveryBanner';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
 import type { ComputeState, ComputerIdentity } from '../types';
+import { useAdeI18n, adeT, type AdeMessageKey } from '../i18n';
 
 function formatComputeStatus(compute: ComputeState): string {
-  if (compute.status === 'live') return 'Running';
+  if (compute.status === 'live') return adeT('dr.running');
   if (compute.status === 'connecting') return compute.detail;
   if (compute.status === 'failed') return 'Offline';
-  return 'Sleeping';
+  return adeT('dr.sleepingShort');
 }
 
 function DrawerAppearanceSubview({
@@ -52,6 +55,7 @@ function DrawerAppearanceSubview({
   identity: ComputerIdentity;
   dark: boolean;
 }) {
+  const { t } = useAdeI18n();
   const { library } = useAdeRuntime();
   const activeLivery = identity.banner.kind === 'livery' ? identity.banner : null;
   const fallbackSeed = resolveSpaceLivery({ id: machineId }).seed;
@@ -68,10 +72,10 @@ function DrawerAppearanceSubview({
           onClick={() => library.setSettingsSubview('overview')}
         >
           <ChevronLeft size={14} strokeWidth={1.7} />
-          <span>Settings</span>
+          <span>{t('dr.settings')}</span>
         </button>
         <span className="ade-crumb-sep">/</span>
-        <span className="ade-subview-title">Appearance</span>
+        <span className="ade-subview-title">{t('dr.appearance')}</span>
       </div>
 
       <div className="ade-appearance-body">
@@ -108,7 +112,7 @@ function DrawerAppearanceSubview({
         {/* Unified "Looks like" section (shape grid + color swatches, matching Rust appearance.rs) */}
         <div className="ade-customize-section">
           <div className="ade-customize-banner-header">
-            <span className="ade-customize-label">Looks like</span>
+            <span className="ade-customize-label">{t('dr.looksLike')}</span>
             <span className="ade-customize-shape-hint">
               {shapeMeta.realName} · {shapeMeta.year}
             </span>
@@ -134,8 +138,8 @@ function DrawerAppearanceSubview({
                 type="button"
                 className="ade-color-swatch ade-color-swatch-sm"
                 data-active={identity.color === swatch.value ? 'true' : 'false'}
-                title={swatch.label}
-                aria-label={swatch.label}
+                title={colorLabel(swatch.value)}
+                aria-label={colorLabel(swatch.value)}
                 onClick={() =>
                   library.setIdentity(machineId, { ...identity, color: swatch.value })
                 }
@@ -152,7 +156,7 @@ function DrawerAppearanceSubview({
         <div className="ade-customize-section">
           <div className="ade-customize-banner-header">
             <span className="ade-customize-banner-title-group">
-              <span className="ade-customize-label">Banner</span>
+              <span className="ade-customize-label">{t('dr.banner')}</span>
               {activeLivery && (
                 <span className="ade-livery-serial">
                   · {LIVERY_LABELS[activeLivery.family]} {formatLiverySerial(activeLivery.seed)}
@@ -175,7 +179,7 @@ function DrawerAppearanceSubview({
                 }
               >
                 <RefreshCw size={10} strokeWidth={2} />
-                <span>Reroll</span>
+                <span>{t('dr.reroll')}</span>
               </button>
             )}
           </div>
@@ -191,7 +195,7 @@ function DrawerAppearanceSubview({
               <span className="ade-banner-swatch-ring">
                 <span className="ade-banner-preview ade-banner-preview-lg ade-banner-preview-neutral" />
               </span>
-              <span className="ade-banner-label">Neutral</span>
+              <span className="ade-banner-label">{t('dr.neutral')}</span>
             </button>
             {LIVERY_FAMILIES.map(family => {
               const active = identity.banner.kind === 'livery' && identity.banner.family === family;
@@ -224,10 +228,10 @@ function DrawerAppearanceSubview({
   );
 }
 
-const FILE_VIEW_OPTIONS: { id: AdeFilesViewMode; label: string; icon: React.ReactNode }[] = [
-  { id: 'icons', label: 'Icons', icon: <LayoutGrid size={13} strokeWidth={1.7} /> },
-  { id: 'list', label: 'List', icon: <List size={13} strokeWidth={1.7} /> },
-  { id: 'outline', label: 'Outline', icon: <ListTree size={13} strokeWidth={1.7} /> },
+const FILE_VIEW_OPTIONS: { id: AdeFilesViewMode; label: AdeMessageKey; icon: React.ReactNode }[] = [
+  { id: 'icons', label: 'dr.icons', icon: <LayoutGrid size={13} strokeWidth={1.7} /> },
+  { id: 'list', label: 'dr.list', icon: <List size={13} strokeWidth={1.7} /> },
+  { id: 'outline', label: 'dr.outline', icon: <ListTree size={13} strokeWidth={1.7} /> },
 ];
 
 function ScreenSettingControl({
@@ -247,10 +251,11 @@ function ScreenSettingControl({
   onToggleStream: () => void;
   onActivate: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (planLocked) {
     return (
       <button type="button" className="ade-inline-link" onClick={onUpgrade}>
-        Upgrade plan
+        {t('dr.upgradePlan')}
       </button>
     );
   }
@@ -264,7 +269,7 @@ function ScreenSettingControl({
         disabled={updatingKey === 'screen_stream'}
         onClick={onToggleStream}
       >
-        <span>{screenEnabled ? 'Shown' : 'Hidden'}</span>
+        <span>{screenEnabled ? t('dr.shown') : t('dr.hidden')}</span>
       </button>
     );
   }
@@ -277,11 +282,11 @@ function ScreenSettingControl({
     >
       {updatingKey === 'activate' ? (
         <>
-          <AdeSpinner size={11} ariaLabel="Activating" />
-          <span>Activating…</span>
+          <AdeSpinner size={11} ariaLabel={t('dr.activatingShort')} />
+          <span>{t('dr.activating')}</span>
         </>
       ) : (
-        'Activate Screen'
+        t('dr.activateScreen')
       )}
     </button>
   );
@@ -294,6 +299,7 @@ function DeleteComputerZone({
   displayName: string;
   onDelete: () => Promise<void>;
 }) {
+  const { t } = useAdeI18n();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -307,7 +313,7 @@ function DeleteComputerZone({
           onClick={() => setConfirmDelete(true)}
         >
           <Trash2 size={14} strokeWidth={1.7} />
-          <span>Delete computer…</span>
+          <span>{t('dr.deleteComputerMore')}</span>
         </button>
       </div>
     );
@@ -338,14 +344,14 @@ function DeleteComputerZone({
                 setConfirmDelete(false);
               } catch (err) {
                 setDeleteError(
-                  err instanceof Error ? err.message : 'Failed to delete Cloud Computer.',
+                  err instanceof Error ? err.message : t('dr.deleteMachineFailed'),
                 );
               } finally {
                 setDeleting(false);
               }
             }}
           >
-            {deleting ? 'Deleting…' : 'Delete computer'}
+            {deleting ? t('dr.deleting') : t('dr.deleteComputer')}
           </button>
         </div>
         {deleteError && <div className="ade-drawer-error-bar">{deleteError}</div>}
@@ -374,6 +380,7 @@ export function DrawerSettingsPane({
 }: {
   onOpenProjectSettings: () => void;
 }) {
+  const { t } = useAdeI18n();
   const navigation = useOptionalWorkspaceNavigation();
   const openBilling = () => {
     if (navigation) navigation.navigate('/billing');
@@ -427,11 +434,11 @@ export function DrawerSettingsPane({
     try {
       await pool.updateSandboxSettings(activeMachine.id, patch);
       if (patch.apply_now) {
-        pushNotice('Screen activated for this Cloud Computer.', 'success');
+        pushNotice(t('dr.screenActivated'), 'success');
         library.openDrawerSurface('screen');
       }
     } catch (err) {
-      setSandboxError(err instanceof Error ? err.message : 'Failed to update Cloud Computer settings.');
+      setSandboxError(err instanceof Error ? err.message : t('dr.settingsFailed'));
     } finally {
       setUpdatingSandbox(null);
     }
@@ -445,22 +452,22 @@ export function DrawerSettingsPane({
       <div className="ade-settings-overview">
         <div className="ade-settings-zebra-table">
           <div className="ade-info-row" data-zebra="even">
-            <span className="ade-info-key">Name</span>
+            <span className="ade-info-key">{t('dr.name')}</span>
             <span className="ade-info-val">{displayName}</span>
           </div>
           <div className="ade-info-row" data-zebra="odd">
-            <span className="ade-info-key">Status</span>
+            <span className="ade-info-key">{t('dr.status')}</span>
             <span className="ade-info-val ade-info-status">
               {compute.status === 'live' && <span className="ade-live-dot" />}
               <span>{formatComputeStatus(compute)}</span>
             </span>
           </div>
           <div className="ade-info-row" data-zebra="even">
-            <span className="ade-info-key">Folder</span>
+            <span className="ade-info-key">{t('dr.folder')}</span>
             <span className="ade-info-val ade-info-mono">{sandboxMeta.folderLabel}</span>
           </div>
           <div className="ade-info-row" data-zebra="odd">
-            <span className="ade-info-key">Screen</span>
+            <span className="ade-info-key">{t('dr.screen')}</span>
             <span className="ade-info-val">
               <ScreenSettingControl
                 planLocked={sandboxMeta.planLocked}
@@ -484,7 +491,7 @@ export function DrawerSettingsPane({
             </span>
           </div>
           <div className="ade-info-row" data-zebra="even">
-            <span className="ade-info-key">Isolated sandboxes</span>
+            <span className="ade-info-key">{t('dr.isolated')}</span>
             <span className="ade-info-val">
               <button
                 type="button"
@@ -498,12 +505,12 @@ export function DrawerSettingsPane({
                   })
                 }
               >
-                <span>{sandboxMeta.isolatedSandboxes ? 'On' : 'Off'}</span>
+                <span>{sandboxMeta.isolatedSandboxes ? t('dr.on') : t('dr.off')}</span>
               </button>
             </span>
           </div>
           <div className="ade-info-row" data-zebra="odd">
-            <span className="ade-info-key">Files view</span>
+            <span className="ade-info-key">{t('dr.filesView')}</span>
             <div className="ade-segmented-mini">
               {FILE_VIEW_OPTIONS.map(opt => (
                 <button
@@ -514,7 +521,7 @@ export function DrawerSettingsPane({
                   onClick={() => library.setFilesView(opt.id)}
                 >
                   {opt.icon}
-                  <span>{opt.label}</span>
+                  <span>{t(opt.label)}</span>
                 </button>
               ))}
             </div>
@@ -525,7 +532,7 @@ export function DrawerSettingsPane({
             data-zebra="even"
             onClick={() => library.setSettingsSubview('appearance')}
           >
-            <span className="ade-info-key">Appearance</span>
+            <span className="ade-info-key">{t('dr.appearance')}</span>
             <span className="ade-settings-nav-trailing">
               <span
                 className="ade-settings-banner-chip"
@@ -537,7 +544,7 @@ export function DrawerSettingsPane({
                 )}
               </span>
               <ComputerMark shape={identity.shape} color={identity.color} size={15} dark={dark} />
-              <span className="ade-info-val">{shapeMeta.label}</span>
+              <span className="ade-info-val">{shapeLabel(identity.shape)}</span>
               <ChevronRight size={13} strokeWidth={1.8} style={{ color: 'var(--po-text-subtle)' }} />
             </span>
           </button>
@@ -549,7 +556,7 @@ export function DrawerSettingsPane({
           <div className="ade-settings-actions-row">
             <button type="button" className="ade-btn ade-btn-secondary" onClick={onOpenProjectSettings}>
               <Settings2 size={13} strokeWidth={1.7} />
-              <span>Project settings</span>
+              <span>{t('dr.projectSettings')}</span>
             </button>
           </div>
         )}

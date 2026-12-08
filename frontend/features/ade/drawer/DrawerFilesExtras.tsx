@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { AdeFileTileIcon } from './AdeFileTileIcon';
+import { useAdeI18n } from '../i18n';
 
 export interface CrumbItem {
   label: string;
@@ -34,6 +35,7 @@ export function DrawerBreadcrumbBar({
   crumbs: readonly CrumbItem[];
   onNavigate: (dirPath: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [ancestorOpen, setAncestorOpen] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
 
@@ -67,7 +69,7 @@ export function DrawerBreadcrumbBar({
             <button
               type="button"
               className="ade-crumb-ellipsis"
-              aria-label="Parent folders"
+              aria-label={t('dr.parentFolders')}
               onClick={() => setAncestorOpen(o => !o)}
             >
               …
@@ -150,12 +152,13 @@ export function EmptyFolderOnboardingCard({
   onUploadFolderClick?: () => void;
   onConnectAgent?: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (!canEdit) {
     return (
       <div className="ade-empty-folder-stage">
         <div className="ade-empty-folder-card">
-          <div className="ade-empty-folder-title">This folder is empty</div>
-          <div className="ade-empty-folder-hint">You have read-only access to this workspace.</div>
+          <div className="ade-empty-folder-title">{t('dr.emptyFolder')}</div>
+          <div className="ade-empty-folder-hint">{t('dr.readOnly')}</div>
         </div>
       </div>
     );
@@ -163,7 +166,7 @@ export function EmptyFolderOnboardingCard({
   return (
     <div className="ade-empty-folder-stage">
       <div className="ade-empty-folder-card">
-        <div className="ade-empty-folder-title">This folder is empty</div>
+        <div className="ade-empty-folder-title">{t('dr.emptyFolder')}</div>
         <div className="ade-empty-folder-list">
           {FILE_CREATE_TEMPLATES.map(tpl => (
             <button
@@ -173,24 +176,24 @@ export function EmptyFolderOnboardingCard({
               onClick={() => onCreateFile(tpl.fileName, tpl.content)}
             >
               <AdeFileTileIcon name={tpl.fileName} type="file" dark={dark} size={18} />
-              <span className="ade-empty-folder-label">{tpl.label}</span>
+              <span className="ade-empty-folder-label">{tpl.id === 'txt' ? t('dr.text') : tpl.label}</span>
               <span className="ade-empty-folder-ext">{tpl.ext}</span>
             </button>
           ))}
           <button type="button" className="ade-empty-folder-row" onClick={onCreateFolder}>
             <AdeFileTileIcon name="folder" type="folder" childrenCount={0} dark={dark} size={18} />
-            <span className="ade-empty-folder-label">Folder</span>
+            <span className="ade-empty-folder-label">{t('dr.folder')}</span>
           </button>
         </div>
         <div className="ade-menu-divider" />
         <button type="button" className="ade-empty-folder-row" onClick={onUploadClick}>
           <Upload size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
-          <span className="ade-empty-folder-label">Upload files</span>
+          <span className="ade-empty-folder-label">{t('dr.uploadFiles')}</span>
         </button>
         {onUploadFolderClick && (
           <button type="button" className="ade-empty-folder-row" onClick={onUploadFolderClick}>
             <FolderUp size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
-            <span className="ade-empty-folder-label">Upload folder</span>
+            <span className="ade-empty-folder-label">{t('dr.uploadFolder')}</span>
           </button>
         )}
         {onConnectAgent && (
@@ -198,11 +201,11 @@ export function EmptyFolderOnboardingCard({
             <div className="ade-menu-divider" />
             <button type="button" className="ade-empty-folder-row" onClick={onConnectAgent}>
               <Shield size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
-              <span className="ade-empty-folder-label">Connect an agent</span>
+              <span className="ade-empty-folder-label">{t('dr.connectAgent')}</span>
             </button>
           </>
         )}
-        <div className="ade-empty-folder-hint">Or drop files or folders here</div>
+        <div className="ade-empty-folder-hint">{t('dr.dropHint')}</div>
       </div>
     </div>
   );
@@ -219,12 +222,13 @@ export function DeleteFileConfirmModal({
   onCancel: () => void;
   onConfirm: () => Promise<void>;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-modal-backdrop" onClick={() => !deleting && onCancel()}>
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Delete item"
+        aria-label={t('dr.deleteItem')}
         className="ade-confirm-dialog"
         onClick={e => e.stopPropagation()}
       >
@@ -250,7 +254,7 @@ export function DeleteFileConfirmModal({
             disabled={deleting}
             onClick={() => void onConfirm()}
           >
-            {deleting ? 'Deleting…' : 'Delete'}
+            {deleting ? t('dr.deleting') : 'Delete'}
           </button>
         </div>
       </div>
@@ -290,6 +294,7 @@ export function FileBrowserContextMenu({
   onUploadFolderClick: () => void;
   onRefresh: () => void;
 }) {
+  const { t } = useAdeI18n();
   const [createSubOpen, setCreateSubOpen] = useState(false);
 
   if (!menu) return null;
@@ -314,7 +319,7 @@ export function FileBrowserContextMenu({
           }}
         >
           <FolderOpen size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Open</span>
+          <span className="ade-menu-item-label">{t('dr.open')}</span>
         </button>
         {node.type !== 'folder' && (
           <button
@@ -326,7 +331,7 @@ export function FileBrowserContextMenu({
             }}
           >
             <Download size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Download</span>
+            <span className="ade-menu-item-label">{t('dr.download')}</span>
           </button>
         )}
         <button
@@ -340,7 +345,7 @@ export function FileBrowserContextMenu({
           }}
         >
           <Copy size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Copy path</span>
+          <span className="ade-menu-item-label">{t('dr.copyPath')}</span>
         </button>
         {canEdit && (
           <>
@@ -353,7 +358,7 @@ export function FileBrowserContextMenu({
               }}
             >
               <Pencil size={14} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">Rename</span>
+              <span className="ade-menu-item-label">{t('dr.rename')}</span>
             </button>
             <div className="ade-menu-divider" />
             <button
@@ -365,7 +370,7 @@ export function FileBrowserContextMenu({
               }}
             >
               <Trash2 size={14} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">Delete…</span>
+              <span className="ade-menu-item-label">{t('dr.deleteMore')}</span>
             </button>
           </>
         )}
@@ -390,7 +395,7 @@ export function FileBrowserContextMenu({
             }}
           >
             <FolderPlus size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">New folder</span>
+            <span className="ade-menu-item-label">{t('dr.newFolder')}</span>
           </button>
           <div
             className="ade-submenu-anchor"
@@ -403,7 +408,7 @@ export function FileBrowserContextMenu({
               onClick={() => setCreateSubOpen(o => !o)}
             >
               <FilePlus2 size={14} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">New file</span>
+              <span className="ade-menu-item-label">{t('dr.newFile')}</span>
               <ChevronRight size={13} strokeWidth={1.8} style={{ color: 'var(--po-text-subtle)' }} />
             </button>
             {createSubOpen && (
@@ -418,7 +423,7 @@ export function FileBrowserContextMenu({
                       onClose();
                     }}
                   >
-                    <span className="ade-menu-item-label">{tpl.label}</span>
+                    <span className="ade-menu-item-label">{tpl.id === 'txt' ? t('dr.text') : tpl.label}</span>
                     <span className="ade-menu-item-detail">{tpl.ext}</span>
                   </button>
                 ))}
@@ -434,7 +439,7 @@ export function FileBrowserContextMenu({
             }}
           >
             <Upload size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Upload files</span>
+            <span className="ade-menu-item-label">{t('dr.uploadFiles')}</span>
           </button>
           <button
             type="button"
@@ -445,7 +450,7 @@ export function FileBrowserContextMenu({
             }}
           >
             <FolderUp size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Upload folder</span>
+            <span className="ade-menu-item-label">{t('dr.uploadFolder')}</span>
           </button>
           <div className="ade-menu-divider" />
         </>
@@ -459,7 +464,7 @@ export function FileBrowserContextMenu({
         }}
       >
         <RefreshCw size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Refresh</span>
+        <span className="ade-menu-item-label">{t('dr.refresh')}</span>
       </button>
     </div>
   );

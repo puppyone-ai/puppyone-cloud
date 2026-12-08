@@ -11,6 +11,7 @@ import {
 } from '@/lib/workspaceFiles';
 import { WorkspaceFilesContext } from '@/lib/hooks/useWorkspaceFiles';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeI18n, adeT } from '../i18n';
 
 export type AdeFileSourceMode = 'published' | 'live' | 'published-fallback';
 
@@ -79,7 +80,7 @@ export function createResilientFileClient(
       return await liveOp();
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
-      const reason = error instanceof Error ? error.message : 'Live sandbox unreachable';
+      const reason = error instanceof Error ? error.message : adeT('dr.liveDown');
       markLiveFailed(reason);
       return publishedOp();
     }
@@ -93,9 +94,9 @@ export function createResilientFileClient(
       return await liveOp();
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
-      const reason = error instanceof Error ? error.message : 'Live sandbox unreachable';
+      const reason = error instanceof Error ? error.message : adeT('dr.liveDown');
       markLiveFailed(reason);
-      throw new Error(`Live workspace is unreachable (${reason}). Retry live before saving.`);
+      throw new Error(adeT('dr.liveDownSave', { reason }));
     }
   }
 
@@ -171,6 +172,7 @@ export function AdeFilesProvider({
   projectId: string;
   children: ReactNode;
 }) {
+  const { t } = useAdeI18n();
   const { userId, pool, poolState } = useAdeRuntime();
   const workspace = poolState.workspaces[projectId] ?? null;
   const isRunning = Boolean(
@@ -237,7 +239,7 @@ export function AdeFilesProvider({
       workspace,
       () => false,
       reason => {
-        setFallbackState({ key: workspaceKey, reason: reason || 'Live sandbox unreachable' });
+        setFallbackState({ key: workspaceKey, reason: reason || adeT('dr.liveDown') });
       },
     );
   }, [isRunning, liveDisabled, workspace, workspaceKey]);

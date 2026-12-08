@@ -7,6 +7,7 @@ import {
 } from '@/lib/workspacePreferences';
 import { OrderedDither } from './OrderedDither';
 import type { OrderedDitherLight } from './orderedDitherField';
+import { useAdeI18n } from '../i18n';
 
 export type AdeLoaderSize = 'xs' | 'sm' | 'md';
 export type AdeLoaderTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
@@ -83,9 +84,10 @@ export function AdeLoadingMark({
   loadingStyle,
   className,
   style,
-  ariaLabel = 'Loading',
+  ariaLabel,
   ariaHidden = false,
 }: AdeLoadingMarkProps) {
+  const { t } = useAdeI18n();
   const { adeLoadingStyle } = useWorkspacePreferences();
   const resolvedStyle = loadingStyle ?? adeLoadingStyle;
   const dither = resolvedStyle === 'dither';
@@ -102,7 +104,7 @@ export function AdeLoadingMark({
     <span
       {...(ariaHidden
         ? { 'aria-hidden': true }
-        : { role: 'status', 'aria-label': ariaLabel })}
+        : { role: 'status', 'aria-label': ariaLabel ?? t('loading.generic') })}
       data-puppy-loader="mark"
       data-loading-style={resolvedStyle}
       data-loading-layout={layout}
@@ -141,7 +143,8 @@ export function AdeLoadingArea({
   className?: string;
   children?: ReactNode;
 }) {
-  const aria = typeof label === 'string' ? label : 'Loading';
+  const { t } = useAdeI18n();
+  const aria = typeof label === 'string' ? label : t('loading.generic');
   return (
     <div
       className={`ade-loading-area${className ? ` ${className}` : ''}`}
@@ -172,7 +175,8 @@ export function AdeInlineLoading({
   tone?: AdeLoaderTone;
   className?: string;
 }) {
-  const aria = typeof label === 'string' ? label : 'Loading';
+  const { t } = useAdeI18n();
+  const aria = typeof label === 'string' ? label : t('loading.generic');
   return (
     <span
       className={`ade-inline-loading${className ? ` ${className}` : ''}`}
@@ -191,13 +195,14 @@ export function AdeInlineLoading({
  */
 export function AdeSpinner({
   size = 12,
-  ariaLabel = 'Loading',
+  ariaLabel,
   className,
 }: {
   size?: number;
   ariaLabel?: string;
   className?: string;
 }) {
+  const { t } = useAdeI18n();
   return (
     <svg
       width={size}
@@ -205,7 +210,7 @@ export function AdeSpinner({
       viewBox="0 0 16 16"
       fill="none"
       role="status"
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? t('loading.generic')}
       className={`ade-rust-spinner${className ? ` ${className}` : ''}`}
     >
       <circle
@@ -256,8 +261,9 @@ const SIDEBAR_SKELETON_ROWS = [
 
 /** Exact port of Rust `ProjectPreparation::explorer_skeleton` tailored to ADE Machine+Chat rows. */
 export function AdeSidebarSkeleton() {
+  const { t } = useAdeI18n();
   return (
-    <div className="ade-sidebar-skeleton" role="status" aria-label="Loading Cloud Computers">
+    <div className="ade-sidebar-skeleton" role="status" aria-label={t('loading.machines')}>
       <AdePlaceholderSurface className="ade-sidebar-skeleton-list" halo>
         {SIDEBAR_SKELETON_ROWS.map((row, idx) => (
           <div key={idx} className="ade-skel-row" data-kind={row.kind}>
@@ -279,13 +285,14 @@ const FILES_LIST_SKELETON = ['58%', '44%', '70%', '52%', '62%', '40%'] as const;
 
 export function AdeFilesSkeleton({
   viewMode,
-  label = 'Loading files…',
+  label,
 }: {
   viewMode: 'icons' | 'list' | 'outline';
   label?: string;
 }) {
+  const { t } = useAdeI18n();
   return (
-    <div className="ade-files-skeleton-host" role="status" aria-label={label}>
+    <div className="ade-files-skeleton-host" role="status" aria-label={label ?? t('loading.files')}>
       <AdePlaceholderSurface className="ade-files-skeleton-surface" halo>
         {viewMode === 'icons' ? (
           <div className="ade-files-skeleton-grid">
@@ -322,8 +329,9 @@ export function AdeFilesSkeleton({
 const HISTORY_SKELETON_WIDTHS = ['68%', '54%', '76%', '48%', '62%'] as const;
 
 export function AdeHistorySkeleton() {
+  const { t } = useAdeI18n();
   return (
-    <div className="ade-history-skeleton" role="status" aria-label="Loading history">
+    <div className="ade-history-skeleton" role="status" aria-label={t('loading.history')}>
       <AdePlaceholderSurface className="ade-history-skeleton-list" halo>
         {HISTORY_SKELETON_WIDTHS.map((width, idx) => (
           <div key={idx} className="ade-history-skel-row">

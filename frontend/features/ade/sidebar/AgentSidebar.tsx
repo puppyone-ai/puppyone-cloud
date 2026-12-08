@@ -33,6 +33,7 @@ import {
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
 import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDialog';
 import { OwnComputersSection } from '../hosts/OwnComputersSection';
+import { useAdeI18n } from '../i18n';
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -72,6 +73,7 @@ function SidebarSearchRow({
   onSelectFirst: (cardId: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (!open) return null;
   return (
     <div className="ade-sidebar-search">
@@ -80,7 +82,7 @@ function SidebarSearchRow({
         ref={inputRef}
         type="text"
         value={query}
-        placeholder="Search"
+        placeholder={t('search')}
         className="ade-sidebar-search-input"
         onChange={e => onQueryChange(e.target.value)}
         onKeyDown={e => {
@@ -96,7 +98,7 @@ function SidebarSearchRow({
         <button
           type="button"
           className="ade-search-clear"
-          aria-label="Clear search"
+          aria-label={t('sb.clearSearch')}
           onClick={() => onQueryChange('')}
         >
           <X size={12} />
@@ -125,15 +127,16 @@ function SidebarEmptyNotices({
   onRetry: () => void;
   onNewMachine: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (machinesLoading && machinesCount === 0) {
     return <AdeSidebarSkeleton />;
   }
   if (!machinesLoading && machinesError && machinesCount === 0) {
     return (
       <div className="ade-sidebar-empty">
-        <span>Could not load Cloud Computers.</span>
+        <span>{t('sb.loadFailed')}</span>
         <button type="button" className="ade-inline-link" onClick={onRetry}>
-          Retry
+          {t('retry')}
         </button>
       </div>
     );
@@ -141,15 +144,15 @@ function SidebarEmptyNotices({
   if (!machinesLoading && !machinesError && machinesCount === 0) {
     return (
       <div className="ade-sidebar-empty">
-        <span>No Cloud Computers in this space yet.</span>
+        <span>{t('sb.noMachines')}</span>
         <button type="button" className="ade-inline-link" onClick={onNewMachine}>
-          + New cloud machine
+          {t('sb.newMachinePlus')}
         </button>
       </div>
     );
   }
   if (normalizedQuery && !hasAnySearchMatch) {
-    return <div className="ade-sidebar-empty">No matches</div>;
+    return <div className="ade-sidebar-empty">{t('sb.noMatches')}</div>;
   }
   return null;
 }
@@ -289,6 +292,7 @@ function SidebarScrollBody({
   onToggleFold: (projectId: string) => void;
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t } = useAdeI18n();
   const {
     dark,
     machines,
@@ -375,7 +379,7 @@ function SidebarScrollBody({
             onClick={() => setNewMachineOpen(true)}
           >
             <Plus size={14} strokeWidth={1.8} />
-            <span>New cloud machine</span>
+            <span>{t('newCloudMachine')}</span>
           </button>
         )}
 
@@ -386,6 +390,7 @@ function SidebarScrollBody({
 }
 
 export function AgentSidebar() {
+  const { t } = useAdeI18n();
   const {
     library,
     libraryState,
@@ -566,20 +571,20 @@ export function AgentSidebar() {
   };
 
   return (
-    <aside className="ade-sidebar" data-layout={leftSidebarLayout} aria-label="Agent sidebar">
+    <aside className="ade-sidebar" data-layout={leftSidebarLayout} aria-label={t('sb.label')}>
       <div className="ade-sidebar-top">
         <button type="button" className="ade-new-chat-btn" onClick={handleNewChat}>
           <span className="ade-machine-mark-box">
             <SquarePen size={16} strokeWidth={1.8} />
           </span>
-          <span className="ade-new-chat-label">New chat</span>
+          <span className="ade-new-chat-label">{t('newChat')}</span>
           <span className="ade-new-chat-kbd">Alt+N</span>
         </button>
         <button
           type="button"
           className="ade-row-icon-btn ade-search-trigger-btn"
-          aria-label="Search chats"
-          title="Search (⌘K)"
+          aria-label={t('sb.searchChats')}
+          title={t('sb.searchShortcut')}
           onClick={() => {
             setSearchOpen(prev => !prev);
             window.setTimeout(() => searchInputRef.current?.focus(), 0);
@@ -590,8 +595,8 @@ export function AgentSidebar() {
         <button
           type="button"
           className="ade-row-icon-btn ade-sidebar-collapse-btn"
-          aria-label="Hide sidebar"
-          title="Hide sidebar (⌘\)"
+          aria-label={t('sb.hide')}
+          title={t('sb.hideShortcut')}
           onClick={() => library.setSidebarCollapsed(true)}
         >
           <PanelLeftClose size={14} strokeWidth={1.8} />

@@ -5,7 +5,7 @@ import { ArrowUp, FileText, LockKeyhole, Plus, Users, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
 import type { ImageAttachmentMime, SessionVisibility } from '@/features/agent/runtime/types';
 import type { StagedImageAttachment } from '../types';
-import { useAdeI18n } from '../i18n';
+import { useAdeI18n, adeT } from '../i18n';
 import type { CliAgentId } from '../byo/api';
 import { listProjectAgentConfigs, type ProjectAgentConfig } from './hostedAgents';
 import { ByoStatusStrip, ComposerSessionMenu } from './AdeAgentPicker';
@@ -27,7 +27,7 @@ function readFileAsBase64(file: File): Promise<string> {
       const idx = result.indexOf(',');
       resolve(idx >= 0 ? result.slice(idx + 1) : result);
     };
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
+    reader.onerror = () => reject(reader.error ?? new Error(adeT('composer.readImageFailed')));
     reader.readAsDataURL(file);
   });
 }

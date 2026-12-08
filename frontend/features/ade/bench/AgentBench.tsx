@@ -9,6 +9,7 @@ import { DrawerExpandIcon } from '../drawer/ContextDrawerHeader';
 import { AdeLoadingArea } from '../loading/AdeLoadingMark';
 import { AdePane } from './AdePane';
 import type { AdeCard, PaneNode } from '../types';
+import { useAdeI18n } from '../i18n';
 
 const MIN_PANE_WIDTH = 280;
 const MIN_PANE_HEIGHT = 260;
@@ -159,6 +160,7 @@ function SplitTreeView({
 
 /** Center column: renders active Card's binary split tree + collapsed rail toggles. */
 export function AgentBench() {
+  const { t } = useAdeI18n();
   const {
     library,
     libraryState,
@@ -178,8 +180,8 @@ export function AgentBench() {
     <button
       type="button"
       className="ade-chrome-toggle-btn ade-chrome-trigger-enter"
-      aria-label="Show sidebar"
-      title="Show sidebar"
+      aria-label={t('shell.showSidebar')}
+      title={t('shell.showSidebar')}
       onClick={() => library.setSidebarCollapsed(false)}
     >
       <PanelLeft size={15} strokeWidth={1.7} />
@@ -194,8 +196,8 @@ export function AgentBench() {
       <button
         type="button"
         className="ade-drawer-expand-chip ade-chrome-trigger-enter"
-        aria-label="Show right sidebar"
-        title="Show right sidebar (⌘J)"
+        aria-label={t('shell.showRight')}
+        title={t('shell.showRightShortcut')}
         data-hovered={rightTriggerHovered ? 'true' : 'false'}
         onMouseEnter={() => setRightTriggerHovered(true)}
         onMouseLeave={() => setRightTriggerHovered(false)}
@@ -235,12 +237,12 @@ export function AgentBench() {
         </header>
         <div className="ade-launcher-stage">
           {machinesLoading ? (
-            <AdeLoadingArea label="Connecting…" size="md" />
+            <AdeLoadingArea label={t('shell.connecting')} size="md" />
           ) : (
             <>
               <div className="ade-launcher-spacer" />
               <div className="ade-empty-bench">
-                <h1 className="ade-launcher-heading">What do you want to do today?</h1>
+                <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
                 {machines.length === 0 && (
                   <button
                     type="button"
@@ -248,7 +250,7 @@ export function AgentBench() {
                     onClick={() => setNewMachineOpen(true)}
                   >
                     <Plus size={14} strokeWidth={2} />
-                    <span>New cloud machine</span>
+                    <span>{t('newCloudMachine')}</span>
                   </button>
                 )}
               </div>

@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, Globe, RotateCw } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeI18n } from '../i18n';
 
 function normalizeBrowserUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -19,6 +20,7 @@ function normalizeBrowserUrl(raw: string): string | null {
 
 /** Embedded ADE Browser surface (`Surface::Browser` in ContextDrawer). */
 export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null }) {
+  const { t } = useAdeI18n();
   const { library } = useAdeRuntime();
   const [history, setHistory] = useState<string[]>(() => (initialUrl ? [initialUrl] : []));
   const [historyIdx, setHistoryIdx] = useState<number>(() => (initialUrl ? 0 : -1));
@@ -44,7 +46,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
         <button
           type="button"
           className="ade-subbar-icon-btn"
-          aria-label="Back"
+          aria-label={t('dr.back')}
           disabled={historyIdx <= 0}
           onClick={() => {
             const next = Math.max(0, historyIdx - 1);
@@ -57,7 +59,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
         <button
           type="button"
           className="ade-subbar-icon-btn"
-          aria-label="Forward"
+          aria-label={t('dr.forward')}
           disabled={historyIdx < 0 || historyIdx >= history.length - 1}
           onClick={() => {
             const next = Math.min(history.length - 1, historyIdx + 1);
@@ -70,7 +72,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
         <button
           type="button"
           className="ade-subbar-icon-btn"
-          aria-label="Reload page"
+          aria-label={t('dr.reloadPage')}
           disabled={!safeUrl}
           onClick={() => setReloadTick(t => t + 1)}
         >
@@ -90,7 +92,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
             className="ade-browser-url-input"
             value={addressDraft}
             placeholder="https://…"
-            aria-label="Browser address"
+            aria-label={t('dr.browserAddress')}
             onChange={e => setAddressDraft(e.target.value)}
           />
         </form>
@@ -101,8 +103,8 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
             target="_blank"
             rel="noopener noreferrer"
             className="ade-subbar-icon-btn"
-            aria-label="Open in new tab"
-            title="Open in new tab"
+            aria-label={t('dr.openNewTab')}
+            title={t('dr.openNewTab')}
           >
             <ExternalLink size={14} strokeWidth={1.6} />
           </a>
@@ -121,7 +123,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
           <div className="ade-browser-footer-note">
             Some sites block embedding via X-Frame-Options.{' '}
             <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="ade-inline-link">
-              Open externally
+              {t('dr.openExternally')}
             </a>
           </div>
         </div>

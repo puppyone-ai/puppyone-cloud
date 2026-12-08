@@ -16,6 +16,7 @@ import {
   type ByoTurnOutcome,
   type CliTurnDriver,
 } from './turnTypes';
+import { adeT } from '../i18n';
 
 const ACP_PROTOCOL_VERSION = 1;
 const TERMINAL_TOOL_STATES = new Set(['completed', 'failed']);
@@ -145,7 +146,7 @@ export const runCopilotTurn: CliTurnDriver = async ctx => {
     .then((result): ByoTurnOutcome => {
       const reason = String(asRecord(result).stopReason ?? 'end_turn');
       if (reason === 'cancelled') return { kind: 'stopped' };
-      if (reason === 'refusal') return { kind: 'failed', message: 'GitHub Copilot refused this request.' };
+      if (reason === 'refusal') return { kind: 'failed', message: adeT('run.copilotRefused') };
       return { kind: 'completed' };
     })
     .catch((error: unknown): ByoTurnOutcome => {

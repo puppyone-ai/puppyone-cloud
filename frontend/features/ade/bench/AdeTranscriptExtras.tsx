@@ -5,6 +5,7 @@ import { Brain, Check, ChevronRight, Circle, Clock, ExternalLink, FileCode2, Fil
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import type { AgentRun, AgentTool } from '@/features/agent/runtime/types';
 import { DisclosureReveal } from '../motion/motionPrimitives';
+import { useAdeI18n } from '../i18n';
 
 const SYNTAX_KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'default',
@@ -101,6 +102,7 @@ export function WorkspaceMarkdownImage({
   alt?: string;
   onOpenFile: (path: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const { files } = useWorkspaceFiles();
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -155,7 +157,7 @@ export function WorkspaceMarkdownImage({
     <button
       type="button"
       className="ade-md-image-btn"
-      title={`Open ${cleanWorkspacePath}`}
+      title={t('tr.open', { path: cleanWorkspacePath })}
       onClick={() => onOpenFile(cleanWorkspacePath)}
     >
       <img src={blobUrl} alt={alt ?? cleanWorkspacePath} className="ade-md-image" />
@@ -244,8 +246,9 @@ export function ThinkingBlock({
   reasoning: string;
   durationSec: number;
 }) {
+  const { t } = useAdeI18n();
   const [expanded, setExpanded] = useState(false);
-  const label = durationSec >= 2 ? `Thought for ${durationSec}s` : 'Thought briefly';
+  const label = durationSec >= 2 ? t('tr.thoughtFor', { n: durationSec }) : t('tr.thoughtBriefly');
 
   return (
     <div className="ade-thinking-block">
@@ -436,6 +439,7 @@ export function TurnTimelineRibbon({
   run: AgentRun;
   active: boolean;
 }) {
+  const { t } = useAdeI18n();
   const [expanded, setExpanded] = useState(false);
   const tools = run.tools ?? [];
   const startMs = Date.parse(run.created_at) || 0;
@@ -446,11 +450,11 @@ export function TurnTimelineRibbon({
 
   const lanes = tallyTimelineLanes(tools);
   const breakdownItems = [
-    lanes.explore > 0 ? `Explore: ${lanes.explore}` : null,
-    lanes.cmd > 0 ? `Commands: ${lanes.cmd}` : null,
-    lanes.edit > 0 ? `Edits: ${lanes.edit}` : null,
-    lanes.wait > 0 ? `Waiting: ${lanes.wait}` : null,
-    `Total: ${durationSec}s`,
+    lanes.explore > 0 ? t('tr.laneExplore', { n: lanes.explore }) : null,
+    lanes.cmd > 0 ? t('tr.laneCommands', { n: lanes.cmd }) : null,
+    lanes.edit > 0 ? t('tr.laneEdits', { n: lanes.edit }) : null,
+    lanes.wait > 0 ? t('tr.laneWaiting', { n: lanes.wait }) : null,
+    t('tr.laneTotal', { n: durationSec }),
   ].filter((item): item is string => item !== null);
 
   return (
@@ -461,7 +465,7 @@ export function TurnTimelineRibbon({
         onClick={() => setExpanded(prev => !prev)}
       >
         <Clock size={11.5} strokeWidth={1.7} />
-        <span>{active ? `Working for ${durationSec}s` : `Worked for ${durationSec}s`}</span>
+        <span>{active ? t('tr.workingFor', { n: durationSec }) : t('tr.workedFor', { n: durationSec })}</span>
         <span className="ade-turn-ribbon" aria-hidden="true">
           {lanes.explore > 0 && <span className="ade-ribbon-seg" data-lane="explore" style={{ flex: lanes.explore }} />}
           {lanes.cmd > 0 && <span className="ade-ribbon-seg" data-lane="run" style={{ flex: lanes.cmd }} />}

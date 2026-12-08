@@ -23,6 +23,7 @@ import {
   type SpaceStatusCounts,
 } from './sidebarHelpers';
 import type { AdeCard, AdeCreatingMachine, AdeSpace, CloudMachineCatalogItem } from '../types';
+import { useAdeI18n } from '../i18n';
 
 function FoldedStatusChips({
   counts,
@@ -80,20 +81,21 @@ export function CreatingMachineRow({
   dark: boolean;
   onResume: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <button
       type="button"
       className="ade-machine-header ade-machine-creating-row"
       onClick={onResume}
-      title="View Cloud Computer boot progress"
+      title={t('sb.bootProgress')}
     >
       <span className="ade-machine-mark-box">
         <ComputerMark shape={creating.shape} color={creating.color} size={16} dark={dark} busy />
       </span>
       <span className="ade-machine-name ade-machine-creating-name">{creating.name}</span>
       <span className="ade-machine-creating-badge">
-        {!creating.error && <AdeSpinner size={11} ariaLabel="Creating" />}
-        <span>{creating.error ? 'Failed' : 'Creating…'}</span>
+        {!creating.error && <AdeSpinner size={11} ariaLabel={t('place.creating')} />}
+        <span>{creating.error ? t('sb.failed') : 'Creating…'}</span>
       </span>
     </button>
   );
@@ -110,6 +112,7 @@ export function SidebarMachineHeading({
   onToggleFold: (projectId: string) => void;
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t } = useAdeI18n();
   const { library, libraryState, pool, dark, getIdentity, getMachineSummary } = useAdeRuntime();
   const identity = getIdentity(machine.id);
   const displayName = identity.name || machine.name;
@@ -166,14 +169,14 @@ export function SidebarMachineHeading({
           {displayName}
         </span>
         {compute.status === 'connecting' && (
-          <AdeSpinner size={11} ariaLabel="Connecting" />
+          <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
         )}
         {folded && summary.count > 0 && <span className="ade-machine-count">{summary.count}</span>}
         <button
           type="button"
           className="ade-machine-chevron"
           data-folded={folded ? 'true' : 'false'}
-          aria-label={folded ? 'Expand chats' : 'Collapse chats'}
+          aria-label={folded ? t('sb.expandChats') : t('sb.collapseChats')}
           onClick={e => {
             e.stopPropagation();
             onToggleFold(machine.id);
@@ -191,8 +194,8 @@ export function SidebarMachineHeading({
         <button
           type="button"
           className="ade-row-icon-btn"
-          aria-label="New chat here"
-          title="New chat"
+          aria-label={t('sb.newChatHere')}
+          title={t('newChat')}
           onClick={e => {
             e.stopPropagation();
             library.createBlankCard(machine.id, null);
@@ -278,6 +281,7 @@ function SidebarSpaceHeaderRow({
   onSetDragCardId: (id: string | null) => void;
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t } = useAdeI18n();
   const { library, dark, getSessionStatus } = useAdeRuntime();
   const statusCounts = computeSpaceStatusCounts(spaceCards, getSessionStatus);
 
@@ -353,7 +357,7 @@ function SidebarSpaceHeaderRow({
           <button
             type="button"
             className="ade-row-icon-btn"
-            aria-label="New chat in space"
+            aria-label={t('sb.newChatInSpace')}
             onClick={e => {
               e.stopPropagation();
               library.createBlankCard(machine.id, space.id);
@@ -364,7 +368,7 @@ function SidebarSpaceHeaderRow({
           <button
             type="button"
             className="ade-row-icon-btn"
-            aria-label="Space options"
+            aria-label={t('sb.spaceOptions')}
             onClick={e => {
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
@@ -418,6 +422,7 @@ export function SidebarMachineGroup({
   onCardDrop,
   onOpenMenu,
 }: SidebarMachineGroupProps) {
+  const { t } = useAdeI18n();
   const { library, libraryState, dark, userId, getSessionStatus } = useAdeRuntime();
   const folded = !normalizedQuery && library.isMachineFolded(machine.id);
   const machineSpaces = libraryState.spaces.filter(s => s.projectId === machine.id);
@@ -572,7 +577,7 @@ export function SidebarMachineGroup({
                         aria-hidden="true"
                       />
                       <span className="ade-guide-space" data-cap="only" aria-hidden="true" />
-                      <div className="ade-empty-machine-row">Drag chats here</div>
+                      <div className="ade-empty-machine-row">{t('sb.dragHere')}</div>
                     </div>
                   )}
                 </DisclosureReveal>
@@ -603,7 +608,7 @@ export function SidebarMachineGroup({
                 data-cap={resolveGuideCap(spaceSections.length === 0, looseCards.length === 0)}
                 aria-hidden="true"
               />
-              <div className="ade-chats-subheading">Chats</div>
+              <div className="ade-chats-subheading">{t('sb.chats')}</div>
             </div>
           )}
 
@@ -618,9 +623,9 @@ export function SidebarMachineGroup({
               <span className="ade-guide-machine" data-cap="only" aria-hidden="true" />
               <div className="ade-empty-machine-row">
                 {machine.sessionsLoading ? (
-                  <AdeInlineLoading label="Loading chats…" size="xs" />
+                  <AdeInlineLoading label={t('sb.loadingChats')} size="xs" />
                 ) : (
-                  'No chats yet'
+                  t('sb.noChats')
                 )}
               </div>
             </div>

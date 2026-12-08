@@ -9,6 +9,7 @@ import {
   getErrorStatus,
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
+import { adeT } from '../i18n';
 
 const STARTING_STATES = new Set([
   'allocating',
@@ -43,7 +44,7 @@ export async function runWorkbenchWakeFlow(params: {
     const ws = recordPayload(initial);
     if (ws?.state === 'running') return ws.id;
     if (isWorkbenchUnrecoverable(ws)) {
-      setCompute({ status: 'failed', message: 'Cloud machine requires recovery before starting.' });
+      setCompute({ status: 'failed', message: adeT('run.needsRecovery') });
       return null;
     }
     if (!isWorkbenchTransitioning(ws)) {
@@ -59,14 +60,14 @@ export async function runWorkbenchWakeFlow(params: {
       const cur = recordPayload(next);
       if (cur?.state === 'running') return cur.id;
       if (isWorkbenchUnrecoverable(cur)) {
-        setCompute({ status: 'failed', message: 'Cloud machine requires recovery.' });
+        setCompute({ status: 'failed', message: adeT('run.needsRecoveryShort') });
         return null;
       }
       const phase = cur?.operation?.phase || cur?.state || 'starting';
       setCompute({ status: 'connecting', generation: gen, detail: `Waking (${phase})…` });
       await delay(500);
     }
-    setCompute({ status: 'failed', message: 'Timed out waiting for Cloud Computer to wake.' });
+    setCompute({ status: 'failed', message: adeT('run.wakeTimeout') });
     return null;
   } catch (error) {
     setCompute({ status: 'failed', message: formatError(error) });

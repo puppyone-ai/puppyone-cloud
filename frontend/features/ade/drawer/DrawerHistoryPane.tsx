@@ -20,6 +20,7 @@ import { useCommitUpdates } from '@/contexts/VersionWebSocketContext';
 import { CommitDetail } from '@/features/history/components/CommitDetail';
 import { formatOperatorLabel, parseOperator } from '@/features/history/historyPresentation';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeI18n } from '../i18n';
 
 function formatRelative(iso?: string | null): string {
   if (!iso) return '';
@@ -50,6 +51,7 @@ function HistoryCommitDetailView({
   onBack: () => void;
   onRestored: () => Promise<void>;
 }) {
+  const { t } = useAdeI18n();
   const { pushNotice } = useAdeRuntime();
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -62,10 +64,10 @@ function HistoryCommitDetailView({
     try {
       await rollbackToVersion(selectedCommit.commit_id, projectId);
       setConfirmRestore(false);
-      pushNotice(`Restored project to commit ${selectedCommit.commit_id.slice(0, 7)}.`, 'success');
+      pushNotice(t('dr.restoredTo', { commit: selectedCommit.commit_id.slice(0, 7) }), 'success');
       await onRestored();
     } catch (err) {
-      setRestoreError(err instanceof Error ? err.message : 'Failed to restore version.');
+      setRestoreError(err instanceof Error ? err.message : t('dr.restoreFailed'));
     } finally {
       setRestoring(false);
     }
@@ -76,7 +78,7 @@ function HistoryCommitDetailView({
       <div className="ade-drawer-subbar">
         <button type="button" className="ade-subbar-back-label" onClick={onBack}>
           <ChevronLeft size={15} strokeWidth={1.6} />
-          <span>History</span>
+          <span>{t('dr.history')}</span>
         </button>
         <span className="ade-crumb-sep">/</span>
         <span className="ade-crumb" data-current="true">
@@ -86,7 +88,7 @@ function HistoryCommitDetailView({
         {canRestore && !isLatest && (
           <button type="button" className="ade-save-chip" onClick={() => setConfirmRestore(true)}>
             <RotateCcw size={12} strokeWidth={1.8} />
-            <span>Restore</span>
+            <span>{t('dr.restore')}</span>
           </button>
         )}
       </div>
@@ -112,7 +114,7 @@ function HistoryCommitDetailView({
               disabled={restoring}
               onClick={() => void handleRestore()}
             >
-              {restoring ? 'Restoring…' : 'Confirm restore'}
+              {restoring ? t('dr.restoring') : t('dr.confirmRestore')}
             </button>
           </div>
         </div>
@@ -138,6 +140,7 @@ function HistoryCommitRow({
   commit: VersionCommitInfo;
   onSelect: (commitId: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const op = parseOperator(commit.who);
   const who = op.id
     ? `${formatOperatorLabel(op.type)} · ${op.id.slice(0, 8)}`
@@ -149,7 +152,7 @@ function HistoryCommitRow({
       onClick={() => onSelect(commit.commit_id)}
     >
       <div className="ade-history-row-top">
-        <span className="ade-history-msg">{commit.message || 'Untitled change'}</span>
+        <span className="ade-history-msg">{commit.message || t('dr.untitledChange')}</span>
         <span className="ade-history-time">{formatRelative(commit.created_at)}</span>
       </div>
       <div className="ade-history-row-meta">
@@ -175,13 +178,14 @@ function HistoryListEmptyStates({
   error: unknown;
   count: number;
 }) {
+  const { t } = useAdeI18n();
   if (isLoading && count === 0) {
     return <AdeHistorySkeleton />;
   }
   if (error) {
     return (
       <div className="ade-drawer-empty">
-        <span style={{ color: 'var(--po-danger)' }}>Could not load history.</span>
+        <span style={{ color: 'var(--po-danger)' }}>{t('dr.historyFailed')}</span>
       </div>
     );
   }
@@ -189,7 +193,7 @@ function HistoryListEmptyStates({
     return (
       <div className="ade-drawer-empty">
         <GitCommitHorizontal size={18} strokeWidth={1.5} style={{ color: 'var(--po-text-subtle)' }} />
-        <span>No commits yet.</span>
+        <span>{t('dr.noCommits')}</span>
       </div>
     );
   }
@@ -204,6 +208,7 @@ export function DrawerHistoryPane({
   projectId: string;
   canRestore?: boolean;
 }) {
+  const { t } = useAdeI18n();
   const { pool } = useAdeRuntime();
   const [limit, setLimit] = useState(50);
   const { data, error, isLoading, mutate } = useSWR(
@@ -261,12 +266,12 @@ export function DrawerHistoryPane({
   return (
     <div className={returnedFromDetail ? 'ade-history-pane ade-subview-pop' : 'ade-history-pane'}>
       <div className="ade-drawer-subbar">
-        <span className="ade-subbar-heading">Commit history</span>
+        <span className="ade-subbar-heading">{t('dr.commitHistory')}</span>
         <div className="ade-drawer-header-spacer" />
         <button
           type="button"
           className="ade-subbar-icon-btn"
-          aria-label="Refresh history"
+          aria-label={t('dr.refreshHistory')}
           onClick={refreshHistory}
         >
           <RefreshCw size={13} strokeWidth={1.6} />
@@ -302,7 +307,7 @@ export function DrawerHistoryPane({
               disabled={isLoading}
               onClick={() => setLimit(prev => prev + 50)}
             >
-              {isLoading ? 'Loading…' : `Load more (${remaining} remaining)`}
+              {isLoading ? t('dr.loading') : t('dr.loadMore', { n: remaining })}
             </button>
           </div>
         )}

@@ -5,6 +5,7 @@ import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/r
 import { Code2, Database, Download, Eye, GitBranch, Layers, PenTool } from 'lucide-react';
 import { AdeLoadingArea } from '../loading/AdeLoadingMark';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
+import { useAdeI18n, adeT } from '../i18n';
 
 export type AdeCustomViewerKind =
   | 'excalidraw'
@@ -44,6 +45,7 @@ interface ExcalidrawElement {
 }
 
 function ExcalidrawSvgScene({ rawJson }: { rawJson: string }) {
+  const { t } = useAdeI18n();
   const scene = useMemo(() => {
     try {
       const parsed = JSON.parse(rawJson) as { elements?: ExcalidrawElement[] };
@@ -74,12 +76,12 @@ function ExcalidrawSvgScene({ rawJson }: { rawJson: string }) {
   }, [rawJson]);
 
   if (!scene) {
-    return <div className="ade-drawer-empty">Empty or invalid Excalidraw scene.</div>;
+    return <div className="ade-drawer-empty">{t('dr.badExcalidraw')}</div>;
   }
 
   return (
     <div className="ade-custom-viewer-canvas">
-      <svg viewBox={scene.viewBox} className="ade-excalidraw-svg" role="img" aria-label="Whiteboard preview">
+      <svg viewBox={scene.viewBox} className="ade-excalidraw-svg" role="img" aria-label={t('dr.whiteboard')}>
         {scene.elements.map((el, idx) => {
           const key = el.id ?? String(idx);
           const x = el.x ?? 0;
@@ -114,6 +116,7 @@ function ExcalidrawSvgScene({ rawJson }: { rawJson: string }) {
 }
 
 function ContextMapGraph({ rawJson }: { rawJson: string }) {
+  const { t } = useAdeI18n();
   const graph = useMemo(() => {
     try {
       const parsed = JSON.parse(rawJson) as {
@@ -140,7 +143,7 @@ function ContextMapGraph({ rawJson }: { rawJson: string }) {
   }, [rawJson]);
 
   if (!graph || graph.nodes.length === 0) {
-    return <div className="ade-drawer-empty">No nodes found in this Context Map.</div>;
+    return <div className="ade-drawer-empty">{t('dr.noNodes')}</div>;
   }
 
   return (
@@ -154,6 +157,7 @@ function ContextMapGraph({ rawJson }: { rawJson: string }) {
 }
 
 function PuppyFlowPreview({ rawJson }: { rawJson: string }) {
+  const { t } = useAdeI18n();
   const parsed = useMemo(() => {
     try {
       const obj = JSON.parse(rawJson) as {
@@ -168,13 +172,13 @@ function PuppyFlowPreview({ rawJson }: { rawJson: string }) {
       } else if (Array.isArray(obj.nodes)) {
         steps = obj.nodes.map(n => ({ id: n.id, name: n.label, type: n.type }));
       }
-      return { name: obj.name || 'Workflow', description: obj.description, steps };
+      return { name: obj.name || adeT('dr.workflow'), description: obj.description, steps };
     } catch {
       return null;
     }
   }, [rawJson]);
 
-  if (!parsed) return <div className="ade-drawer-empty">Invalid PuppyFlow JSON.</div>;
+  if (!parsed) return <div className="ade-drawer-empty">{t('dr.badFlow')}</div>;
 
   return (
     <div className="ade-custom-viewer-cards">
@@ -185,7 +189,7 @@ function PuppyFlowPreview({ rawJson }: { rawJson: string }) {
       {parsed.description && <p className="ade-custom-viewer-desc">{parsed.description}</p>}
       <div className="ade-flow-step-list">
         {parsed.steps.length === 0 ? (
-          <div className="ade-drawer-empty">No workflow steps defined yet.</div>
+          <div className="ade-drawer-empty">{t('dr.noSteps')}</div>
         ) : (
           parsed.steps.map((step, idx) => (
             <div key={step.id ?? idx} className="ade-flow-step-card">
@@ -204,6 +208,7 @@ function PuppyFlowPreview({ rawJson }: { rawJson: string }) {
 }
 
 function PuppyOneAppPreview({ rawJson }: { rawJson: string }) {
+  const { t } = useAdeI18n();
   const app = useMemo(() => {
     try {
       return JSON.parse(rawJson) as {
@@ -219,7 +224,7 @@ function PuppyOneAppPreview({ rawJson }: { rawJson: string }) {
     }
   }, [rawJson]);
 
-  if (!app) return <div className="ade-drawer-empty">Invalid PuppyOne App manifest.</div>;
+  if (!app) return <div className="ade-drawer-empty">{t('dr.badApp')}</div>;
 
   return (
     <div className="ade-custom-viewer-cards">
@@ -231,19 +236,19 @@ function PuppyOneAppPreview({ rawJson }: { rawJson: string }) {
       {app.description && <p className="ade-custom-viewer-desc">{app.description}</p>}
       {app.entry && (
         <div className="ade-db-meta-row">
-          <span>Entry</span>
+          <span>{t('dr.entry')}</span>
           <code>{app.entry}</code>
         </div>
       )}
       {Array.isArray(app.permissions) && app.permissions.length > 0 && (
         <div className="ade-db-meta-row">
-          <span>Permissions</span>
+          <span>{t('dr.permissions')}</span>
           <span>{app.permissions.join(', ')}</span>
         </div>
       )}
       {app.html && (
         <iframe
-          title={app.name || 'App preview'}
+          title={app.name || t('dr.appPreview')}
           sandbox="allow-scripts"
           srcDoc={app.html}
           className="ade-app-preview-iframe"
@@ -262,6 +267,7 @@ function DatabaseBinaryInspector({
   filePath: string;
   nodeName: string;
 }) {
+  const { t } = useAdeI18n();
   const { files } = useWorkspaceFiles();
   const [info, setInfo] = useState<{
     engine: string;
@@ -293,7 +299,7 @@ function DatabaseBinaryInspector({
         const scanText = new TextDecoder('latin1').decode(bytes);
         const tableMatches = scanText.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`[]?([A-Za-z0-9_.-]+)["`\]]?/gi) ?? [];
         const tables = [...new Set(tableMatches.map(m => m.replace(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/i, '').replace(/["`[\]]/g, '')))].slice(0, 40);
-        let engine = 'Database file';
+        let engine = adeT('dr.dbFile');
         if (isSqlite) engine = 'SQLite 3';
         else if (isDuck) engine = 'DuckDB';
         setInfo({
@@ -305,7 +311,7 @@ function DatabaseBinaryInspector({
       })
       .catch(err => {
         if (!ctrl.signal.aborted) {
-          setError(err instanceof Error ? err.message : 'Could not inspect database.');
+          setError(err instanceof Error ? err.message : adeT('dr.inspectDbFailed'));
         }
       })
       .finally(() => {
@@ -317,12 +323,12 @@ function DatabaseBinaryInspector({
   if (loading) {
     return (
       <div className="ade-drawer-empty">
-        <AdeLoadingArea label="Inspecting database schema…" size="sm" />
+        <AdeLoadingArea label={t('dr.inspectingDb')} size="sm" />
       </div>
     );
   }
   if (error || !info) {
-    return <div className="ade-drawer-empty">{error || 'Could not inspect database.'}</div>;
+    return <div className="ade-drawer-empty">{error || t('dr.inspectDbFailed')}</div>;
   }
 
   return (
@@ -333,19 +339,19 @@ function DatabaseBinaryInspector({
         <span className="ade-flow-step-type">{info.engine}</span>
       </div>
       <div className="ade-db-meta-row">
-        <span>File size</span>
+        <span>{t('dr.fileSize')}</span>
         <span>{Math.max(1, Math.round(info.sizeBytes / 1024))} KB</span>
       </div>
       {info.pageSize && (
         <div className="ade-db-meta-row">
-          <span>Page size</span>
+          <span>{t('dr.pageSize')}</span>
           <span>{info.pageSize} bytes</span>
         </div>
       )}
       <div className="ade-db-schema-section">
         <div className="ade-db-schema-heading">Detected tables ({info.tables.length})</div>
         {info.tables.length === 0 ? (
-          <div className="ade-db-schema-empty">No inline SQLite DDL found in initial pages.</div>
+          <div className="ade-db-schema-empty">{t('dr.noDdl')}</div>
         ) : (
           <div className="ade-db-table-chips">
             {info.tables.map(t => (
@@ -362,7 +368,7 @@ function DatabaseBinaryInspector({
         onClick={() => void files.downloadNode(projectId, filePath)}
       >
         <Download size={13} />
-        <span>Download database</span>
+        <span>{t('dr.downloadDb')}</span>
       </button>
     </div>
   );
@@ -385,6 +391,7 @@ export function AdeCustomFileViewer({
   editable: boolean;
   onTextChange: (next: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [viewMode, setViewMode] = useState<'visual' | 'source'>('visual');
 
   if (kind === 'database') {
@@ -409,7 +416,7 @@ export function AdeCustomFileViewer({
             onClick={() => setViewMode('visual')}
           >
             <Eye size={12} />
-            <span>Preview</span>
+            <span>{t('dr.preview')}</span>
           </button>
           <button
             type="button"
@@ -418,7 +425,7 @@ export function AdeCustomFileViewer({
             onClick={() => setViewMode('source')}
           >
             <Code2 size={12} />
-            <span>Source</span>
+            <span>{t('dr.source')}</span>
           </button>
         </div>
       </div>

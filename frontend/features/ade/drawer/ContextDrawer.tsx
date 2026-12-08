@@ -17,11 +17,13 @@ import { DrawerBrowserPane } from './DrawerBrowserPane';
 import { DrawerHistoryPane } from './DrawerHistoryPane';
 import { DrawerSettingsPane } from './DrawerSettingsPane';
 import { DrawerScreenPane } from '../screen/DrawerScreenPane';
+import { useAdeI18n } from '../i18n';
 
 const ProjectSettingsDialog = lazy(() => import('@/components/project/ProjectSettingsDialog'));
 
 /** Exact port of Rust `right_sidebar/context_drawer/mod.rs` (560px default, canvas ground, 1px left divider). */
 export function ContextDrawer() {
+  const { t } = useAdeI18n();
   const { library, libraryState, activeMachine } = useAdeRuntime();
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   // Track which machines have opened Screen so switching drawer tabs keeps the live RFB session warm.
@@ -42,7 +44,7 @@ export function ContextDrawer() {
   const keepScreenAlive = screenMountedMachineId === activeMachine.id;
 
   return (
-    <aside className="ade-drawer" aria-label="Computer inspector">
+    <aside className="ade-drawer" aria-label={t('dr.inspector')}>
       <ContextDrawerHeader onOpenProjectSettings={() => setProjectSettingsOpen(true)} />
 
       <ProjectSessionProvider key={`session:${activeMachine.id}`} projectId={activeMachine.id}>
@@ -63,13 +65,13 @@ export function ContextDrawer() {
                 {surface === 'preview' && !preview && (
                   <div key="surface-preview-empty" className="ade-drawer-empty ade-drawer-surface-stage">
                     <FileText size={24} strokeWidth={1.4} style={{ color: 'var(--po-text-subtle)', opacity: 0.7 }} />
-                    <span>Select a file from Files or an Agent message to preview or edit it here.</span>
+                    <span>{t('dr.selectFile')}</span>
                     <button
                       type="button"
                       className="ade-btn ade-btn-secondary"
                       onClick={() => library.openDrawerSurface('files')}
                     >
-                      Browse files
+                      {t('dr.browseFiles')}
                     </button>
                   </div>
                 )}
@@ -127,7 +129,7 @@ export function ContextDrawer() {
         <Suspense
           fallback={
             <ProjectSettingsDialogFrame onClose={() => setProjectSettingsOpen(false)}>
-              <AdeLoadingArea label="Loading settings…" size="md" />
+              <AdeLoadingArea label={t('dr.loadingSettings')} size="md" />
             </ProjectSettingsDialogFrame>
           }
         >

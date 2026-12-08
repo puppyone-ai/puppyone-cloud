@@ -14,6 +14,7 @@ import {
   type CrumbItem,
 } from './DrawerFilesExtras';
 import { sortFileNodes } from './drawerFilesOps';
+import { useAdeI18n, adeT } from '../i18n';
 
 function formatByteSize(bytes?: number | null): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '';
@@ -40,7 +41,7 @@ function formatShortDate(iso?: string | null): string {
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate()
   ) {
-    return `Today ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return adeT('dr.today', { time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` });
   }
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (
@@ -48,7 +49,7 @@ function formatShortDate(iso?: string | null): string {
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate()
   ) {
-    return 'Yesterday';
+    return adeT('dr.yesterday');
   }
   if (d.getFullYear() === now.getFullYear()) {
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -95,6 +96,7 @@ function OutlineNode({
   onContextMenu: (node: NodeInfo, event: React.MouseEvent) => void;
   onDropIntoFolder: (sourcePath: string, targetFolderPath: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const { files } = useWorkspaceFiles();
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<NodeInfo[] | null>(null);
@@ -191,7 +193,7 @@ function OutlineNode({
           {stem}
           {ext && <span className="ade-outline-ext"> · {ext}</span>}
         </span>
-        {loading && <AdeSpinner size={11} ariaLabel="Loading folder" />}
+        {loading && <AdeSpinner size={11} ariaLabel={t('dr.loadingFolder')} />}
       </button>
       <DisclosureReveal open={open && Boolean(children && children.length > 0)}>
         <div className="ade-outline-children">
@@ -246,6 +248,7 @@ export function FilesSubbar({
   onCloseSearch: () => void;
   onSearchQueryChange: (q: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const crumbs: CrumbItem[] = useMemo(() => {
     if (isOutline || segments.length === 0) {
       return [{ label: rootName, path: '', current: true }];
@@ -262,10 +265,10 @@ export function FilesSubbar({
 
   return (
     <div className="ade-drawer-subbar">
-      <button type="button" className="ade-subbar-icon-btn" aria-label="Back" disabled={!canBack} onClick={onBack}>
+      <button type="button" className="ade-subbar-icon-btn" aria-label={t('dr.back')} disabled={!canBack} onClick={onBack}>
         <ChevronLeft size={15} strokeWidth={1.5} />
       </button>
-      <button type="button" className="ade-subbar-icon-btn" aria-label="Forward" disabled={!canForward} onClick={onForward}>
+      <button type="button" className="ade-subbar-icon-btn" aria-label={t('dr.forward')} disabled={!canForward} onClick={onForward}>
         <ChevronRight size={15} strokeWidth={1.5} />
       </button>
 
@@ -276,7 +279,7 @@ export function FilesSubbar({
             ref={searchRef}
             type="text"
             className="ade-subbar-search-input"
-            placeholder="Search workspace files…"
+            placeholder={t('dr.searchWorkspaceMore')}
             value={searchQuery}
             onChange={e => onSearchQueryChange(e.target.value)}
             onKeyDown={e => {
@@ -294,8 +297,8 @@ export function FilesSubbar({
           <button
             type="button"
             className="ade-subbar-icon-btn"
-            aria-label="Search files"
-            title="Search workspace files"
+            aria-label={t('dr.searchFiles')}
+            title={t('dr.searchWorkspace')}
             onClick={onOpenSearch}
           >
             <Search size={15} strokeWidth={1.5} />
@@ -464,13 +467,14 @@ export function FilesBody({
   onUploadFolderClick: () => void;
   onConnectAgent: () => void;
 }) {
+  const { t } = useAdeI18n();
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null);
 
   if ((loading || searching) && entries.length === 0) {
     return (
       <AdeFilesSkeleton
         viewMode={filesView}
-        label={searching ? 'Searching files…' : 'Loading files…'}
+        label={searching ? t('dr.searchingFiles') : t('dr.loadingFiles')}
       />
     );
   }
@@ -485,7 +489,7 @@ export function FilesBody({
     );
   }
   if (!loading && entries.length === 0) {
-    if (searchQuery) return <div className="ade-drawer-empty"><span>No matching files.</span></div>;
+    if (searchQuery) return <div className="ade-drawer-empty"><span>{t('dr.noMatchingFiles')}</span></div>;
     return (
       <EmptyFolderOnboardingCard
         dark={dark}

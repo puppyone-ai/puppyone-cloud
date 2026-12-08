@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { useAdeI18n } from '../i18n';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { cardDisplayTitle, isCardBusy, type ContextMenuState } from './sidebarHelpers';
 import { AddToChatMenuItem } from '../chatApps/AddToChatMenuItem';
@@ -64,6 +65,7 @@ export function SidebarAccountFooter({
   onToggleMenu: () => void;
   onCloseMenu: () => void;
 }) {
+  const { t } = useAdeI18n();
   const {
     userId,
     userEmail,
@@ -101,7 +103,7 @@ export function SidebarAccountFooter({
           )}
         </span>
         <span className="ade-account-meta">
-          <span className="ade-account-email">{userEmail ?? userName ?? 'Account'}</span>
+          <span className="ade-account-email">{userEmail ?? userName ?? t('sb.account')}</span>
         </span>
         <ChevronsUpDown size={13} strokeWidth={1.7} style={{ color: 'var(--po-text-subtle)', flexShrink: 0 }} />
       </button>
@@ -124,7 +126,7 @@ export function SidebarAccountFooter({
           )}
           {orgs.length > 0 && (
             <>
-              <div className="ade-menu-section-title">Spaces</div>
+              <div className="ade-menu-section-title">{t('sb.spaces')}</div>
               {orgs.map(org => (
                 <button
                   key={org.id}
@@ -154,7 +156,7 @@ export function SidebarAccountFooter({
             }}
           >
             <SlidersHorizontal size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Experimental (IDE / ADE)</span>
+            <span className="ade-menu-item-label">{t('sb.experimental')}</span>
           </button>
           <button
             type="button"
@@ -166,7 +168,7 @@ export function SidebarAccountFooter({
             }}
           >
             <Palette size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Appearance</span>
+            <span className="ade-menu-item-label">{t('sb.appearance')}</span>
           </button>
           <button
             type="button"
@@ -178,7 +180,7 @@ export function SidebarAccountFooter({
             }}
           >
             <Settings size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Account &amp; Settings</span>
+            <span className="ade-menu-item-label">{t('sb.accountSettings')}</span>
           </button>
           <div className="ade-menu-divider" />
           <button
@@ -191,7 +193,7 @@ export function SidebarAccountFooter({
             }}
           >
             <LogOut size={14} strokeWidth={1.7} />
-            <span className="ade-menu-item-label">Sign out</span>
+            <span className="ade-menu-item-label">{t('signOut')}</span>
           </button>
         </div>
       )}
@@ -214,6 +216,7 @@ function SidebarCardContextMenu({
   onStartRename: (id: string, draft: string) => void;
   onRequestShare: (target: ShareConfirmTarget) => void;
 }) {
+  const { t } = useAdeI18n();
   const { library, libraryState, pool, machines, userId, getSessionStatus } = useAdeRuntime();
   const machine = machines.find(m => m.id === card.projectId);
   const primary = card.sessions.find(s => s.id === card.focusedSessionId) ?? card.sessions[0];
@@ -248,7 +251,7 @@ function SidebarCardContextMenu({
         }}
       >
         <Pencil size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Rename</span>
+        <span className="ade-menu-item-label">{t('sb.rename')}</span>
       </button>
 
       <div
@@ -264,7 +267,7 @@ function SidebarCardContextMenu({
           onClick={() => setMoveOpen(o => !o)}
         >
           <FolderInput size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Move to</span>
+          <span className="ade-menu-item-label">{t('sb.moveTo')}</span>
           <ChevronRight size={13} strokeWidth={1.8} style={{ color: 'var(--po-text-subtle)' }} />
         </button>
 
@@ -296,7 +299,7 @@ function SidebarCardContextMenu({
                 }}
               >
                 <ArrowLeft size={13} strokeWidth={1.7} />
-                <span className="ade-menu-item-label">Move out of space</span>
+                <span className="ade-menu-item-label">{t('sb.moveOut')}</span>
               </button>
             )}
             {(otherSpaces.length > 0 || card.spaceId) && <div className="ade-menu-divider" />}
@@ -305,13 +308,13 @@ function SidebarCardContextMenu({
               role="menuitem"
               className="ade-menu-item"
               onClick={() => {
-                const sp = library.createSpace(card.projectId, 'New space', card.id);
+                const sp = library.createSpace(card.projectId, t('sb.newSpace'), card.id);
                 onStartRename(sp.id, sp.name);
                 onClose();
               }}
             >
               <Layers size={13} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">New space…</span>
+              <span className="ade-menu-item-label">{t('sb.newSpaceMore')}</span>
             </button>
           </div>
         )}
@@ -347,7 +350,7 @@ function SidebarCardContextMenu({
             <Users size={14} strokeWidth={1.7} />
           )}
           <span className="ade-menu-item-label">
-            {primary.visibility === 'project' ? 'Lock, only me' : 'Share with team'}
+            {primary.visibility === 'project' ? t('sb.lockOnlyMe') : t('sb.shareTeam')}
           </span>
         </button>
       )}
@@ -364,8 +367,8 @@ function SidebarCardContextMenu({
         }}
       >
         <Trash2 size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Delete</span>
-        {busy && <span className="ade-menu-item-detail">Still running</span>}
+        <span className="ade-menu-item-label">{t('delete')}</span>
+        {busy && <span className="ade-menu-item-detail">{t('sb.stillRunning')}</span>}
       </button>
     </div>
   );
@@ -388,6 +391,7 @@ export function SidebarContextMenu({
   onRequestShare: (target: ShareConfirmTarget) => void;
   onAddToChat: (target: AddToChatTarget) => void;
 }) {
+  const { t } = useAdeI18n();
   const { library, libraryState, machines, setNewMachineOpen, getSessionStatus } = useAdeRuntime();
 
   if (!menu) return null;
@@ -414,7 +418,7 @@ export function SidebarContextMenu({
           }}
         >
           <FolderOpen size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Open files</span>
+          <span className="ade-menu-item-label">{t('sb.openFiles')}</span>
         </button>
         <button
           type="button"
@@ -426,7 +430,7 @@ export function SidebarContextMenu({
           }}
         >
           <Monitor size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Open screen</span>
+          <span className="ade-menu-item-label">{t('sb.openScreen')}</span>
         </button>
         <button
           type="button"
@@ -438,7 +442,7 @@ export function SidebarContextMenu({
           }}
         >
           <Settings size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Computer settings</span>
+          <span className="ade-menu-item-label">{t('sb.computerSettings')}</span>
         </button>
         <AddToChatMenuItem
           projectId={machine.id}
@@ -457,19 +461,19 @@ export function SidebarContextMenu({
           }}
         >
           <SquarePen size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">New chat</span>
+          <span className="ade-menu-item-label">{t('newChat')}</span>
         </button>
         <button
           type="button"
           className="ade-menu-item"
           onClick={() => {
-            const space = library.createSpace(machine.id, 'New space');
+            const space = library.createSpace(machine.id, t('sb.newSpace'));
             onStartRename(space.id, space.name);
             onClose();
           }}
         >
           <Layers size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">New space</span>
+          <span className="ade-menu-item-label">{t('sb.newSpace')}</span>
         </button>
         <button
           type="button"
@@ -480,7 +484,7 @@ export function SidebarContextMenu({
           }}
         >
           <Plus size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">New cloud machine</span>
+          <span className="ade-menu-item-label">{t('newCloudMachine')}</span>
         </button>
         <button
           type="button"
@@ -491,7 +495,7 @@ export function SidebarContextMenu({
           }}
         >
           <SlidersHorizontal size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Customize…</span>
+          <span className="ade-menu-item-label">{t('sb.customize')}</span>
         </button>
         {machine.canDelete && (
           <>
@@ -505,7 +509,7 @@ export function SidebarContextMenu({
               }}
             >
               <Trash2 size={14} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">Delete computer…</span>
+              <span className="ade-menu-item-label">{t('sb.deleteComputerMore')}</span>
             </button>
           </>
         )}
@@ -554,7 +558,7 @@ export function SidebarContextMenu({
         }}
       >
         <SquarePen size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">New chat here</span>
+        <span className="ade-menu-item-label">{t('sb.newChatHere')}</span>
       </button>
       <button
         type="button"
@@ -566,7 +570,7 @@ export function SidebarContextMenu({
         }}
       >
         <Pencil size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Rename</span>
+        <span className="ade-menu-item-label">{t('sb.rename')}</span>
       </button>
       <button
         type="button"
@@ -579,8 +583,8 @@ export function SidebarContextMenu({
         }}
       >
         <Trash2 size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Delete space</span>
-        {spaceBusy && <span className="ade-menu-item-detail">Still running</span>}
+        <span className="ade-menu-item-label">{t('sb.deleteSpace')}</span>
+        {spaceBusy && <span className="ade-menu-item-detail">{t('sb.stillRunning')}</span>}
       </button>
     </div>
   );
@@ -595,6 +599,7 @@ export function SidebarShareConfirmModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-modal-backdrop" onClick={onCancel}>
       <div
@@ -603,17 +608,14 @@ export function SidebarShareConfirmModal({
         className="ade-confirm-dialog"
         onClick={e => e.stopPropagation()}
       >
-        <h3 className="ade-confirm-title">Share chat with team</h3>
-        <p className="ade-confirm-desc">
-          Share &ldquo;{target.title}&rdquo;? Teammates on this Cloud Computer will be able to read
-          its transcript, fork it, or take over.
-        </p>
+        <h3 className="ade-confirm-title">{t('sb.shareTitle')}</h3>
+        <p className="ade-confirm-desc">{t('sb.shareDesc', { title: target.title })}</p>
         <div className="ade-confirm-actions">
           <button type="button" className="ade-btn ade-btn-secondary" onClick={onCancel}>
-            Cancel
+            {t('cancel')}
           </button>
           <button type="button" className="ade-btn ade-btn-primary" onClick={onConfirm}>
-            Share with team
+            {t('sb.shareTeam')}
           </button>
         </div>
       </div>
@@ -632,6 +634,7 @@ export function SidebarDeleteMachineModal({
   onCancel: () => void;
   onConfirm: () => Promise<void>;
 }) {
+  const { t } = useAdeI18n();
   const { getIdentity } = useAdeRuntime();
   return (
     <div className="ade-modal-backdrop" onClick={() => !deleting && onCancel()}>
@@ -641,10 +644,9 @@ export function SidebarDeleteMachineModal({
         className="ade-confirm-dialog"
         onClick={e => e.stopPropagation()}
       >
-        <h3 className="ade-confirm-title">Delete cloud computer</h3>
+        <h3 className="ade-confirm-title">{t('sb.deleteTitle')}</h3>
         <p className="ade-confirm-desc">
-          Delete &ldquo;{getIdentity(target.id).name || target.name}&rdquo;? Its files, chat
-          history, and cloud environment will be permanently removed for everyone.
+          {t('sb.deleteDesc', { name: getIdentity(target.id).name || target.name })}
         </p>
         <div className="ade-confirm-actions">
           <button
@@ -653,7 +655,7 @@ export function SidebarDeleteMachineModal({
             disabled={deleting}
             onClick={onCancel}
           >
-            Cancel
+            {t('cancel')}
           </button>
           <button
             type="button"
@@ -661,7 +663,7 @@ export function SidebarDeleteMachineModal({
             disabled={deleting}
             onClick={() => void onConfirm()}
           >
-            {deleting ? 'Deleting…' : 'Delete computer'}
+            {deleting ? t('sb.deleting') : t('sb.deleteComputer')}
           </button>
         </div>
       </div>

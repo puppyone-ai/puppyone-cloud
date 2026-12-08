@@ -6,6 +6,8 @@ import {
   COMPUTER_COLORS,
   COMPUTER_SHAPES,
   COMPUTER_SHAPE_META,
+  colorLabel,
+  shapeLabel,
   computerMarkBodyHex,
 } from './computerShapes';
 import { ComputerMark } from './ComputerMark';
@@ -18,6 +20,7 @@ import {
 import { LIVERY_LABELS } from '../livery/liveryHelpers';
 import { LiveryBanner } from '../livery/LiveryBanner';
 import type { ComputerIdentity } from '../types';
+import { useAdeI18n } from '../i18n';
 
 export interface ComputerCustomizePopoverProps {
   projectId: string;
@@ -39,6 +42,7 @@ export function ComputerCustomizePopover({
   onChange,
   onClose,
 }: ComputerCustomizePopoverProps) {
+  const { t } = useAdeI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [nameDraft, setNameDraft] = useState(identity.name ?? defaultName);
 
@@ -84,7 +88,7 @@ export function ComputerCustomizePopover({
     <div
       ref={ref}
       role="dialog"
-      aria-label="Customize computer"
+      aria-label={t('look.customize')}
       className="ade-customize-popover"
       style={{ left, top }}
     >
@@ -115,7 +119,7 @@ export function ComputerCustomizePopover({
 
       {/* Looks like: 6×2 shape grid */}
       <div className="ade-customize-section">
-        <div className="ade-customize-label">Looks like</div>
+        <div className="ade-customize-label">{t('look.shape')}</div>
         <div className="ade-shape-grid">
           {COMPUTER_SHAPES.map(shape => {
             const active = identity.shape === shape;
@@ -138,7 +142,7 @@ export function ComputerCustomizePopover({
 
       {/* Color: 8 curated quiet swatches (lifted in dark mode via computerMarkBodyHex) */}
       <div className="ade-customize-section">
-        <div className="ade-customize-label">Color</div>
+        <div className="ade-customize-label">{t('look.color')}</div>
         <div className="ade-color-row">
           {COMPUTER_COLORS.map(swatch => {
             const active = identity.color === swatch.value;
@@ -148,8 +152,8 @@ export function ComputerCustomizePopover({
                 type="button"
                 className="ade-color-swatch"
                 data-active={active ? 'true' : 'false'}
-                title={swatch.label}
-                aria-label={swatch.label}
+                title={colorLabel(swatch.value)}
+                aria-label={colorLabel(swatch.value)}
                 onClick={() => onChange({ ...identity, color: swatch.value })}
               >
                 <span
@@ -166,7 +170,7 @@ export function ComputerCustomizePopover({
       <div className="ade-customize-section">
         <div className="ade-customize-banner-header">
           <span className="ade-customize-banner-title-group">
-            <span className="ade-customize-label">Banner</span>
+            <span className="ade-customize-label">{t('look.banner')}</span>
             {activeLivery && (
               <span className="ade-livery-serial">{formatLiverySerial(activeLivery.seed)}</span>
             )}
@@ -187,7 +191,7 @@ export function ComputerCustomizePopover({
               }
             >
               <RefreshCw size={10} strokeWidth={2} />
-              <span>Reroll</span>
+              <span>{t('look.reroll')}</span>
             </button>
           )}
         </div>
@@ -201,7 +205,7 @@ export function ComputerCustomizePopover({
             <span className="ade-banner-swatch-ring">
               <span className="ade-banner-preview ade-banner-preview-neutral" />
             </span>
-            <span className="ade-banner-label">Neutral</span>
+            <span className="ade-banner-label">{t('look.neutral')}</span>
           </button>
           {LIVERY_FAMILIES.map(family => {
             const active = identity.banner.kind === 'livery' && identity.banner.family === family;

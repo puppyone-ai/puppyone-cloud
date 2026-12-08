@@ -16,6 +16,7 @@ import {
 import { ComputerMark } from '../computer/ComputerMark';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
+import { useAdeI18n } from '../i18n';
 
 /** Exact port of Rust `assets/icons/sidebar-drawer-collapse.svg` (»). */
 export function DrawerCollapseIcon({ size = 15 }: { size?: number }) {
@@ -82,56 +83,57 @@ function DrawerActionsMenu({
   onOpenProjectSettings: () => void;
   onCollapse: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-popover-menu ade-drawer-menu" role="menu">
       <button type="button" className="ade-menu-item" onClick={() => onSelectView('icons')}>
         <LayoutGrid size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Icons</span>
+        <span className="ade-menu-item-label">{t('dr.icons')}</span>
         {filesView === 'icons' && <Check size={13} strokeWidth={2} />}
       </button>
       <button type="button" className="ade-menu-item" onClick={() => onSelectView('list')}>
         <List size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">List</span>
+        <span className="ade-menu-item-label">{t('dr.list')}</span>
         {filesView === 'list' && <Check size={13} strokeWidth={2} />}
       </button>
       <button type="button" className="ade-menu-item" onClick={() => onSelectView('outline')}>
         <ListTree size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Outline</span>
+        <span className="ade-menu-item-label">{t('dr.outline')}</span>
         {filesView === 'outline' && <Check size={13} strokeWidth={2} />}
       </button>
       <div className="ade-menu-divider" />
       <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('history')}>
         <History size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">History</span>
+        <span className="ade-menu-item-label">{t('dr.history')}</span>
         {historyActive && <Check size={13} strokeWidth={2} />}
       </button>
       <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('access')}>
         <Shield size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Access</span>
+        <span className="ade-menu-item-label">{t('dr.access')}</span>
         {accessActive && <Check size={13} strokeWidth={2} />}
       </button>
       <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('settings')}>
         <Settings size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">Cloud Computer settings</span>
+        <span className="ade-menu-item-label">{t('dr.machineSettings')}</span>
         {settingsActive && <Check size={13} strokeWidth={2} />}
       </button>
       {(screenNeedsActivate || canManage) && <div className="ade-menu-divider" />}
       {screenNeedsActivate && (
         <button type="button" className="ade-menu-item" onClick={() => onOpenSurface('screen')}>
           <Monitor size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Activate Screen</span>
+          <span className="ade-menu-item-label">{t('dr.activateScreen')}</span>
         </button>
       )}
       {canManage && (
         <button type="button" className="ade-menu-item" onClick={onOpenProjectSettings}>
           <SlidersHorizontal size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">Project settings</span>
+          <span className="ade-menu-item-label">{t('dr.projectSettings')}</span>
         </button>
       )}
       <div className="ade-menu-divider" />
       <button type="button" className="ade-menu-item" onClick={onCollapse}>
         <DrawerCollapseIcon size={14} />
-        <span className="ade-menu-item-label">Hide right sidebar</span>
+        <span className="ade-menu-item-label">{t('dr.hideRight')}</span>
       </button>
     </div>
   );
@@ -146,6 +148,7 @@ export function ContextDrawerHeader({
 }: {
   onOpenProjectSettings: () => void;
 }) {
+  const { t } = useAdeI18n();
   const {
     library,
     libraryState,
@@ -203,8 +206,8 @@ export function ContextDrawerHeader({
       <button
         type="button"
         className="ade-drawer-computer-chip"
-        aria-label="Hide right sidebar"
-        title="Hide right sidebar (⌘J)"
+        aria-label={t('dr.hideRight')}
+        title={t('dr.hideRightShortcut')}
         onMouseEnter={() => setChipHovered(true)}
         onMouseLeave={() => setChipHovered(false)}
         onClick={() => {
@@ -226,10 +229,10 @@ export function ContextDrawerHeader({
           )}
         </span>
         <span className="ade-drawer-chip-name">{displayName}</span>
-        {compute.status === 'live' && <span className="ade-live-dot" title="Running" />}
+        {compute.status === 'live' && <span className="ade-live-dot" title={t('dr.running')} />}
       </button>
 
-      <nav className="ade-drawer-tabs" aria-label="Computer surfaces">
+      <nav className="ade-drawer-tabs" aria-label={t('dr.surfaces')}>
         <button
           type="button"
           className="ade-drawer-tab"
@@ -244,7 +247,7 @@ export function ContextDrawerHeader({
           data-selected={screenActive ? 'true' : 'false'}
           onClick={() => library.openDrawerSurface('screen')}
         >
-          Screen
+          {t('dr.screen')}
         </button>
         {libraryState.drawer.browserUrl && (
           <button
@@ -265,7 +268,7 @@ export function ContextDrawerHeader({
           type="button"
           className="ade-drawer-more-btn"
           data-active={menuOpen || secondaryActive ? 'true' : 'false'}
-          aria-label="Computer actions"
+          aria-label={t('dr.computerActions')}
           onClick={() => setMenuOpen(o => !o)}
         >
           <MoreHorizontal size={15} strokeWidth={1.7} />
@@ -295,7 +298,7 @@ export function ContextDrawerHeader({
                   })
                   .catch(err => {
                     pushNotice(
-                      err instanceof Error ? err.message : 'Could not activate screen.',
+                      err instanceof Error ? err.message : t('dr.activateFailed'),
                       'error',
                     );
                   });

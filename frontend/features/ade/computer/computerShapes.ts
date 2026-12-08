@@ -1,6 +1,8 @@
 import { hashLiveryString, resolveSpaceLivery, type LiveryFamily } from '../livery/liveryEngine';
 import { liveryIsDark } from '../livery/liveryHelpers';
 import type { ComputerBanner, ComputerIdentity, ComputerShape } from '../types';
+import { adeT } from '../i18n';
+import type { ComputerMessageKey } from '../strings/computer';
 
 export interface ComputerShapeMeta {
   id: ComputerShape;
@@ -145,7 +147,7 @@ export function pickFreshCloudModel(
 }
 
 export function uniqueDefaultComputerName(shape: ComputerShape, existingNames: readonly string[]): string {
-  const base = COMPUTER_SHAPE_META[shape].label;
+  const base = shapeLabel(shape);
   const taken = new Set(existingNames.map(n => n.trim().toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
   for (let i = 2; i < 100; i += 1) {
@@ -189,3 +191,26 @@ export function polygonPath(points: readonly (readonly [number, number])[]): str
   const [first, ...rest] = points;
   return `M${first[0]} ${first[1]}${rest.map(([px, py]) => `L${px} ${py}`).join('')}Z`;
 }
+
+const COLOR_KEYS: Record<number, ComputerMessageKey> = {
+  0x5f6670: 'color.slate',
+  0x5d7d9c: 'color.steel',
+  0x8c71a8: 'color.violet',
+  0x618f78: 'color.sage',
+  0x9c7c57: 'color.ochre',
+  0x9c616e: 'color.rose',
+  0x7a8c5c: 'color.olive',
+  0x5c8a8a: 'color.teal',
+};
+
+/** A shape's nickname in the window language (the desktop's `puppytwo.computer.shape.*`). */
+export function shapeLabel(shape: ComputerShape): string {
+  return adeT(`shape.${shape}` as ComputerMessageKey);
+}
+
+/** A swatch's name in the window language. */
+export function colorLabel(value: number): string {
+  const key = COLOR_KEYS[value];
+  return key ? adeT(key) : (COMPUTER_COLORS.find(c => c.value === value)?.label ?? '');
+}
+

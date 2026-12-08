@@ -25,7 +25,7 @@ import {
 import { byoStore } from '../byo/byoStore';
 import { byoErrorText } from '../byo/errors';
 import { startByoTurn, type ByoTurnHandle } from '../byo/byoTurn';
-import { currentAdeLanguage } from '../i18n';
+import { adeT, currentAdeLanguage } from '../i18n';
 
 const BYO_FLUSH_MS = 50;
 
@@ -98,7 +98,7 @@ export class ByoChats {
   ): Promise<boolean> {
     const cli = parseCliAgentId(state.personalAgentId);
     if (!cli) {
-      this.host.patchTranscript(params.localSessionId, { submitting: false, error: 'Pick an Agent first.' });
+      this.host.patchTranscript(params.localSessionId, { submitting: false, error: adeT('run.pickAgent') });
       return false;
     }
     const sessionId =

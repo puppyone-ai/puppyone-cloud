@@ -14,6 +14,7 @@ import { ContextDrawer } from './drawer/ContextDrawer';
 import { NewCloudMachineModal } from './bench/NewCloudMachineModal';
 import type { AdeNotice } from './types';
 import './ade.css';
+import { useAdeI18n } from './i18n';
 
 function AdeNoticeStack({
   notices,
@@ -22,6 +23,7 @@ function AdeNoticeStack({
   notices: readonly AdeNotice[];
   onDismiss: (id: string) => void;
 }) {
+  const { t } = useAdeI18n();
   if (notices.length === 0) return null;
   return (
     <div className="ade-notice-stack" role="status" aria-live="polite">
@@ -31,7 +33,7 @@ function AdeNoticeStack({
           <button
             type="button"
             className="ade-notice-close"
-            aria-label="Dismiss notice"
+            aria-label={t('shell.dismissNotice')}
             onClick={() => onDismiss(notice.id)}
           >
             <X size={12} strokeWidth={1.9} />
@@ -122,6 +124,7 @@ function useAdeGlobalShortcuts() {
 }
 
 function AdeShellInner() {
+  const { t } = useAdeI18n();
   const {
     library,
     libraryState,
@@ -251,7 +254,7 @@ function AdeShellInner() {
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label="Resize left sidebar"
+            aria-label={t('shell.resizeLeft')}
             aria-valuenow={libraryState.sidebarWidth}
             className="ade-resize-gutter ade-resize-gutter-right"
             data-dragging={draggingEdge === 'left' ? 'true' : 'false'}
@@ -277,7 +280,7 @@ function AdeShellInner() {
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label="Resize right drawer"
+            aria-label={t('shell.resizeRight')}
             aria-valuenow={libraryState.drawer.width}
             className="ade-resize-gutter ade-resize-gutter-left"
             data-dragging={draggingEdge === 'right' ? 'true' : 'false'}

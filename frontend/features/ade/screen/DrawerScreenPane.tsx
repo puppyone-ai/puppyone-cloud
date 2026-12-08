@@ -19,6 +19,7 @@ import {
   type StreamPhase,
 } from './ScreenChrome';
 import type { WorkbenchSandboxInfo } from '../types';
+import { useAdeI18n, adeT } from '../i18n';
 
 const WHEEL_STEP_PX = 24;
 const MAX_WHEEL_STEPS = 16;
@@ -201,7 +202,7 @@ function openScreenClient(opts: {
     onFrame: opts.paintFrame,
     onStats: opts.onStats,
     onDisconnected: reason =>
-      opts.onDisconnected({ reason: reason ?? 'Screen stream disconnected.', webrtcNeverShowed: false }),
+      opts.onDisconnected({ reason: reason ?? adeT('dr.streamDisconnected'), webrtcNeverShowed: false }),
   });
 }
 
@@ -220,6 +221,7 @@ function useScreenStreamConnection(opts: {
   setPlanLocked: (next: boolean) => void;
   setReconnectSeq: React.Dispatch<React.SetStateAction<number>>;
 }) {
+  const { t } = useAdeI18n();
   const {
     projectId,
     computeStatus,
@@ -309,7 +311,7 @@ function useScreenStreamConnection(opts: {
         const code = (err as { data?: { detail?: { code?: string } } })?.data?.detail?.code;
         if (code === 'desktop_plan_required') setPlanLocked(true);
         else if (code === 'workbench_not_running' || code === 'workbench_not_found') setPhase('asleep');
-        else scheduleRetry(err instanceof Error ? err.message : 'Screen unavailable.');
+        else scheduleRetry(err instanceof Error ? err.message : adeT('dr.screenUnavailable'));
       });
 
     return () => {
@@ -362,6 +364,7 @@ async function copyCanvasPngToClipboard(canvas: HTMLCanvasElement): Promise<void
 
 /** Exact port of Rust `features/cloud/screen/{mod.rs, stage.rs, motion.rs}` + Tight/Continuous/Fence + Lightbox. */
 export function DrawerScreenPane({ projectId }: { projectId: string }) {
+  const { t } = useAdeI18n();
   const navigation = useOptionalWorkspaceNavigation();
   const openBilling = () => {
     if (navigation) navigation.navigate('/billing');
@@ -505,7 +508,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     } catch (err) {
       const code = (err as { data?: { detail?: { code?: string } } })?.data?.detail?.code;
       if (code === 'desktop_plan_required') setPlanLocked(true);
-      else setActivateErr(err instanceof Error ? err.message : 'Failed to activate Cloud Screen.');
+      else setActivateErr(err instanceof Error ? err.message : t('dr.activateCloudFailed'));
     } finally {
       setActivating(false);
     }

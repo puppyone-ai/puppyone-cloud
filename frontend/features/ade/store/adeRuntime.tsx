@@ -38,6 +38,7 @@ import type {
   WorkbenchMemberPresence,
 } from '../types';
 import { runActive } from '@/features/agent/runtime/types';
+import { adeT } from '../i18n';
 
 export interface AdeRuntimeContextValue {
   library: AdeLibraryStore;
@@ -336,9 +337,9 @@ function useRecoveryLifecycle(args: {
 
   useEffect(() => {
     if (!authToken || !activeProjectId) return;
-    const onOffline = () => pushNotice('Connection offline. Reconnecting when network returns.', 'warning');
+    const onOffline = () => pushNotice(adeT('shell.offline'), 'warning');
     const onOnline = () => {
-      pushNotice('Back online. Refreshing active workspace…', 'info');
+      pushNotice(adeT('shell.backOnline'), 'info');
       void pool.peekWorkbench(activeProjectId);
       void pool.syncMachineSessions(activeProjectId, true);
     };

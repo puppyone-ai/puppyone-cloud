@@ -11,6 +11,7 @@ import { useAdeRuntime } from '../store/adeRuntime';
 import { DrawerBreadcrumbBar, type CrumbItem } from './DrawerFilesExtras';
 import { AdeCustomFileViewer, resolveAdeCustomViewerKind } from './AdeCustomViewers';
 import type { PreviewTarget } from '../types';
+import { useAdeI18n, adeT } from '../i18n';
 
 const DRAFT_JOURNAL_PREFIX = 'puppyone_ade_file_draft_v1:';
 
@@ -51,25 +52,26 @@ function DirtyLeaveDialog({
   onDiscardAndLeave: () => void;
   onCancel: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-modal-backdrop" onClick={onCancel}>
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Unsaved changes"
+        aria-label={t('dr.unsaved')}
         className="ade-confirm-dialog"
         onClick={e => e.stopPropagation()}
       >
-        <h3 className="ade-confirm-title">Unsaved changes</h3>
+        <h3 className="ade-confirm-title">{t('dr.unsaved')}</h3>
         <p className="ade-confirm-desc">
-          &ldquo;{fileName}&rdquo; has unsaved edits. Save before leaving?
+          {t('dr.unsavedDesc', { name: fileName })}
         </p>
         <div className="ade-confirm-actions">
           <button type="button" className="ade-btn ade-btn-secondary" onClick={onCancel}>
             Cancel
           </button>
           <button type="button" className="ade-btn ade-btn-danger" onClick={onDiscardAndLeave}>
-            Discard
+            {t('dr.discard')}
           </button>
           <button
             type="button"
@@ -77,7 +79,7 @@ function DirtyLeaveDialog({
             disabled={saving}
             onClick={onSaveAndLeave}
           >
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? t('dr.saving') : 'Save'}
           </button>
         </div>
       </div>
@@ -114,12 +116,13 @@ function PreviewSubbar({
   onHtmlModeChange: (mode: HtmlArtifactMode) => void;
   onSave: () => void;
 }) {
+  const { t } = useAdeI18n();
   return (
     <div className="ade-drawer-subbar">
-      <button type="button" className="ade-subbar-icon-btn" aria-label="Back to files" title="Back" onClick={onBack}>
+      <button type="button" className="ade-subbar-icon-btn" aria-label={t('dr.backToFiles')} title={t('dr.back')} onClick={onBack}>
         <ChevronLeft size={15} strokeWidth={1.5} />
       </button>
-      <button type="button" className="ade-subbar-icon-btn" aria-label="Forward" disabled>
+      <button type="button" className="ade-subbar-icon-btn" aria-label={t('dr.forward')} disabled>
         <ChevronRight size={15} strokeWidth={1.5} />
       </button>
 
@@ -127,31 +130,31 @@ function PreviewSubbar({
       <div className="ade-drawer-header-spacer" />
 
       {isCsv && (
-        <div className="ade-segmented-mini" role="group" aria-label="CSV view mode">
+        <div className="ade-segmented-mini" role="group" aria-label={t('dr.csvMode')}>
           <button type="button" className="ade-segmented-mini-btn" data-active={csvViewMode === 'edit' ? 'true' : 'false'} onClick={() => onCsvModeChange('edit')}>
             <Pencil size={11} />
-            <span>Edit</span>
+            <span>{t('dr.edit')}</span>
           </button>
           <button type="button" className="ade-segmented-mini-btn" data-active={csvViewMode === 'preview' ? 'true' : 'false'} onClick={() => onCsvModeChange('preview')}>
             <Eye size={11} />
-            <span>Preview</span>
+            <span>{t('dr.preview')}</span>
           </button>
           <button type="button" className="ade-segmented-mini-btn" data-active={csvViewMode === 'source' ? 'true' : 'false'} onClick={() => onCsvModeChange('source')}>
             <Code2 size={11} />
-            <span>Raw</span>
+            <span>{t('dr.raw')}</span>
           </button>
         </div>
       )}
 
       {isHtml && (
-        <div className="ade-segmented-mini" role="group" aria-label="HTML view mode">
+        <div className="ade-segmented-mini" role="group" aria-label={t('dr.htmlMode')}>
           <button type="button" className="ade-segmented-mini-btn" data-active={htmlArtifactMode === 'preview' ? 'true' : 'false'} onClick={() => onHtmlModeChange('preview')}>
             <Eye size={11} />
-            <span>Preview</span>
+            <span>{t('dr.preview')}</span>
           </button>
           <button type="button" className="ade-segmented-mini-btn" data-active={htmlArtifactMode === 'source' ? 'true' : 'false'} onClick={() => onHtmlModeChange('source')}>
             <Code2 size={11} />
-            <span>Source</span>
+            <span>{t('dr.source')}</span>
           </button>
         </div>
       )}
@@ -168,13 +171,13 @@ function PreviewSubbar({
           ) : (
             <Save size={12} strokeWidth={1.8} />
           )}
-          <span>{saving ? 'Saving…' : 'Save'}</span>
+          <span>{saving ? t('dr.saving') : 'Save'}</span>
         </button>
       )}
       {!isDirty && justSaved && (
         <span className="ade-save-chip ade-save-chip-saved ade-save-chip-enter" role="status">
           <Check size={12} strokeWidth={2.2} />
-          <span>Saved</span>
+          <span>{t('dr.saved')}</span>
         </span>
       )}
     </div>
@@ -265,6 +268,7 @@ const BINARY_VIEWERS = new Set([
 
 /** Exact port of Rust `right_sidebar/context_drawer/preview_bar.rs` + shared FileViewer + Draft Journal. */
 export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
+  const { t } = useAdeI18n();
   const { library, activeMachine, getIdentity } = useAdeRuntime();
   const { files, identity, revision } = useWorkspaceFiles();
   const filesRef = useRef(files);
@@ -309,7 +313,7 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
         setRecoveredDraft(storedDraft !== null && storedDraft !== text ? storedDraft : null);
       })
       .catch(err => {
-        if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load file.');
+        if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : adeT('dr.loadFileFailed'));
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
@@ -353,7 +357,7 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
       savedTimerRef.current = window.setTimeout(() => setJustSaved(false), 1800);
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save file.');
+      setError(err instanceof Error ? err.message : adeT('dr.saveFailed'));
       return false;
     } finally {
       setSaving(false);
@@ -386,7 +390,7 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
     [isDirty],
   );
 
-  const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : 'Files';
+  const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const crumbs: CrumbItem[] = useMemo(() => {
     const ancestors = target.path.split('/').filter(Boolean).slice(0, -1);
     return [
@@ -419,13 +423,13 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
 
       {recoveredDraft !== null && (
         <div className="ade-files-fallback-bar" role="status">
-          <span>Unsaved local draft found for this file.</span>
+          <span>{t('dr.draftFound')}</span>
           <div style={{ display: 'inline-flex', gap: 8 }}>
             <button type="button" className="ade-inline-link" onClick={() => { setTextContent(recoveredDraft); setRecoveredDraft(null); }}>
-              Restore draft
+              {t('dr.restoreDraft')}
             </button>
             <button type="button" className="ade-inline-link" onClick={() => { writeDraftJournal(target.projectId, target.path, null); setRecoveredDraft(null); }}>
-              Discard
+              {t('dr.discard')}
             </button>
           </div>
         </div>
