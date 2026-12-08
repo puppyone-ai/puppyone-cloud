@@ -90,13 +90,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     vi.unstubAllGlobals();
   });
 
-  it('defaults Experimental workspace view mode to ADE and switches cleanly to IDE and back', () => {
+  it('defaults the workspace view to IDE like the desktop and switches cleanly to ADE and back', () => {
     resetWorkspacePreferencesForTests();
-    expect(getWorkspacePreferences().workspaceView).toBe('ade');
-    setWorkspaceViewMode('ide');
     expect(getWorkspacePreferences().workspaceView).toBe('ide');
     setWorkspaceViewMode('ade');
     expect(getWorkspacePreferences().workspaceView).toBe('ade');
+    setWorkspaceViewMode('ide');
+    expect(getWorkspacePreferences().workspaceView).toBe('ide');
   });
 
   it('loads files cleanly via published fallback on live 500 without retrying agent-config in a loop', async () => {

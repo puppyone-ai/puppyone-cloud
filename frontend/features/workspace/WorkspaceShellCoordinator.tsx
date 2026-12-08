@@ -38,10 +38,10 @@ function CoordinatorInner({ ideShell }: { ideShell: React.ReactNode }) {
  * Unified Dual-Core Outer Shell Coordinator (mirrors Rust `src/app/views.rs`).
  *
  * Cleanly switches between:
- * - `ADE View` (`workspaceView === 'ade'`, default): mounts the standalone
+ * - `ADE View` (`workspaceView === 'ade'`, opt-in under Settings › Experimental): mounts the standalone
  *   Space-scoped `AdeWorkspaceShell` directly on `/home` and `/projects/*`
  *   without touching or remounting the legacy IDE shell.
- * - `IDE View` (`workspaceView === 'ide'`): renders the classic file-first
+ * - `IDE View` (`workspaceView === 'ide'`, the default like the desktop): renders the classic file-first
  *   IDE shell (`ideShell`) 100% untouched.
  *
  * Management routes (`/team`, `/billing`, `/templates`, `/settings/*`) always
