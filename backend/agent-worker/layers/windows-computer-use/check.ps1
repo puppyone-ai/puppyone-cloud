@@ -37,6 +37,7 @@ if ($LASTEXITCODE -ne 0 -or $verOut -notmatch '0\.73\.1') {
 
 foreach ($req in @(
   (Join-Path $BinDir 'cua-driver.cmd'),
+  (Join-Path $BinDir 'cua-driver-win.mjs'),
   (Join-Path $BinDir 'puppyone-desktop.cmd'),
   (Join-Path $DataRoot 'skills\computer-use\SKILL.md'),
   (Join-Path $AgentHome '.claude\skills\computer-use\SKILL.md'),

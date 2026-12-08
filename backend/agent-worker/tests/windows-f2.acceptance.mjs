@@ -670,11 +670,19 @@ async function main() {
     assert.equal(secretReadRes.code, 42, `Task unexpectedly read machine secret! stdout=${secretReadRes.stdout}`);
 
     const taskShotPath = path.win32.join(taskHome, 'cua-task-shot.png');
-    const cuaCallArgs = ['call', '--direct', 'get_desktop_state', '{}', '--screenshot-out-file', taskShotPath];
+    const cuaWrapperScript = path.win32.join(BIN_DIR, 'cua-driver-win.mjs');
+    const cuaCallArgs = [
+      cuaWrapperScript,
+      'call',
+      'get_desktop_state',
+      '{}',
+      '--screenshot-out-file',
+      taskShotPath,
+    ];
     let cuaExec = await runTaskHelperProcess(winPlatform, {
       taskKey,
       username: taskUser,
-      executable: path.win32.join(BIN_DIR, 'cua-driver.exe'),
+      executable: process.execPath,
       args: cuaCallArgs,
       cwd: taskHome,
       env: baseTaskEnv,
@@ -684,7 +692,7 @@ async function main() {
 
     let cuaHelpDiag = null;
     if (cuaExec.code !== 0) {
-      cuaHelpDiag = runCmd(path.win32.join(BIN_DIR, 'cua-driver.exe'), ['call', '--help'], {
+      cuaHelpDiag = runCmd(path.win32.join(BIN_DIR, 'cua-driver.exe'), ['serve', '--help'], {
         env: layerEnv,
         timeout: 15_000,
       });
@@ -714,7 +722,7 @@ async function main() {
       ok: cuaOk,
       task_whoami: whoamiRes.stdout.trim(),
       secret_read_denied_code: secretReadRes.stdout.trim(),
-      command: [path.win32.join(BIN_DIR, 'cua-driver.exe'), ...cuaCallArgs],
+      command: [process.execPath, ...cuaCallArgs],
       exit_code: cuaExec.code,
       stdout_preview: cuaExec.stdout.slice(0, 1000),
       stderr_preview: cuaExec.stderr.slice(0, 1000),

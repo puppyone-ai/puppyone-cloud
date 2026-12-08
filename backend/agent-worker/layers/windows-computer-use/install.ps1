@@ -98,7 +98,7 @@ if ($NeedsInstall) {
 }
 
 # Install Windows CLI wrappers
-foreach ($wrapper in @('cua-driver.cmd', 'puppyone-desktop.cmd')) {
+foreach ($wrapper in @('cua-driver.cmd', 'cua-driver-win.mjs', 'puppyone-desktop.cmd')) {
   $src = Join-Path $AssetsDir "bin\$wrapper"
   if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
     throw "Missing Windows asset wrapper: $src"
