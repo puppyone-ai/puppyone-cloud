@@ -66,7 +66,9 @@ async def read(host: Any, runtime: Any) -> dict[str, Any]:
 async def sync(host: Any, runtime: Any, plan_payload: Mapping[str, Any]) -> dict[str, Any]:
     """Write ``plan.json`` and read receipts in one remote exec (``plan --write --status``)."""
     payload = json.dumps(plan_payload, separators=(",", ":"), sort_keys=True)
-    raw = await runtime.run_layers(host, ["plan", "--write", "--status"], stdin=payload, timeout=30.0)
+    raw = await runtime.run_layers(
+        host, ["plan", "--write", "--status"], stdin=payload, timeout=30.0
+    )
     return _parse_status(raw)
 
 

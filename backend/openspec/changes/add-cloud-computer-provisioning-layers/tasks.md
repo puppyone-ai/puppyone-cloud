@@ -28,6 +28,15 @@
 - [x] P1.16 接入 `agent/runtime/control/runner.py`：有 `layers` 标记时写计划、读回执、传 `computer_use` 与兼容 `desktop_enabled`，允许且未装时排后台
 - [x] P1.17 补齐后端单元测试（`test_provisioning_layers.py`、`test_provisioning_reconcile.py`、`test_provisioning_status.py` 及更新 `test_sprites_v1_router.py`、`test_sprites_bundle.py`）与更新 `backend/agent-worker/SPRITES.md`
 
+### 审阅后修复（2026-12-08）
+- [x] P1.19 `sprites-init.mjs`：懒加载并兜住 `helper.mjs` 的启动错误，小助手失败不再拖住文件服务的就绪标记
+- [x] P1.20 `run.mjs`：安装期间用 Tasks API 保活（`puppyone-layers-install`），锁和回执记录 `install.sh` 自己的 pid 与 boot id，执行器被杀时不放锁、冷启动后不把旧 pid 当成活的
+- [x] P1.21 `system-base`、`install-runtime-v1.sh`：先收尾被打断的安装（`dpkg --configure -a`；真机上强行打断后会留下“必须重装”的包，`dpkg --configure -a` 修不了，所以再重装这类包，最后 `apt-get -f install`）
+- [x] P1.22 缺网络不再说成"还在准备"（`ensure-client` 退出码 1）；"找不到包"不再算缺网络
+- [x] P1.23 `run.mjs plan --write --status` + `reconcile.sync`：每次 Agent 运行只做一次远程执行；删掉 Python 里没用到的提示文字副本
+- [x] P1.24 真机发现：建机时装进 `/home/node` 的使用说明会被持久家目录的绑定挂载盖住。`sprites-init.mjs` 第一次挂载前把这些文件复制进持久目录（只做一次，不覆盖）
+- [x] P1.25 `tests/agent/workbench_acceptance/accept_sprites1_layers.py`：临时 Sprite 上的端到端验收，产出 `sprites1-layers-receipt.json`
+
 ### 托管验收（需用户批准部署 staging 后执行）
 - [ ] P1.18 部署 staging 后按 `handoff.md §7` 跑托管验收并产出 receipt JSON 至 `backend/tests/agent/workbench_acceptance/`
 

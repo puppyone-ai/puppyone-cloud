@@ -4,7 +4,9 @@ import {
   SPRITES_CONTROL_SRC,
   SPRITES_HOME_SRC,
   SPRITES_WORKSPACE_SRC,
+  SPRITES_HOME_SEEDED,
   resolveSpritesLayout,
+  seedMountSource,
   spritesEgressRules,
   startLayersHelper,
 } from './sprites-init.mjs';
@@ -81,4 +83,33 @@ test('startLayersHelper never throws when the optional helper cannot load or sta
   assert.equal(logged.length, 2);
   assert.match(logged[0], /missing module/);
   assert.match(logged[1], /EADDRINUSE/);
+});
+
+test('the persistent home is seeded once with files installed before the first boot', () => {
+  const layout = resolveSpritesLayout({ PUPPYONE_PERSIST_HOME: '1' });
+  const home = layout.mounts.find((m) => m.target === '/home/node');
+  assert.equal(home.seedMarker, SPRITES_HOME_SEEDED);
+
+  const calls = [];
+  const markers = new Set();
+  const deps = {
+    run: (cmd, args) => calls.push([cmd, ...args]),
+    exists: (path) => markers.has(path),
+    write: (path) => markers.add(path),
+  };
+  assert.equal(seedMountSource(home, deps), true);
+  assert.deepEqual(calls, [['cp', '-a', '-n', '/home/node/.', `${SPRITES_HOME_SRC}/`]]);
+  // Later boots never copy again, so files the user deleted stay deleted.
+  assert.equal(seedMountSource(home, deps), false);
+  assert.equal(calls.length, 1);
+
+  // A failed copy is logged and retried on the next boot instead of being marked done.
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    const failing = { ...deps, run: () => { throw new Error('cp failed'); }, exists: () => false };
+    assert.equal(seedMountSource(home, failing), false);
+  } finally {
+    console.error = originalError;
+  }
 });

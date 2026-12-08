@@ -1,5 +1,5 @@
 /** Sprites Service: durable mounts, role-aware UID 1000 egress firewall, file service, and v1 layers helper. */
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,6 +35,8 @@ export async function startLayersHelper({ load = () => import('./layers/helper.m
 export const SPRITES_WORKSPACE_SRC = '/var/lib/puppyone/workspace';
 export const SPRITES_CONTROL_SRC = '/var/lib/puppyone/control';
 export const SPRITES_HOME_SRC = '/var/lib/puppyone/home';
+// Written once the first boot has copied creation-time files into the persistent home.
+export const SPRITES_HOME_SEEDED = '/var/lib/puppyone/.home-seeded';
 export const SPRITES_READY_FILE = '/run/puppyone-sprites-ready';
 
 /**
@@ -64,7 +66,13 @@ export function resolveSpritesLayout(env = process.env) {
     { source: SPRITES_CONTROL_SRC, target: '/run/puppyone-workbench', mode: 0o711 },
   ];
   if (persistHome) {
-    mounts.push({ source: SPRITES_HOME_SRC, target: '/home/node', mode: 0o755, owner: '1000:1000' });
+    mounts.push({
+      source: SPRITES_HOME_SRC,
+      target: '/home/node',
+      mode: 0o755,
+      owner: '1000:1000',
+      seedMarker: SPRITES_HOME_SEEDED,
+    });
   }
   return {
     mountMode,
@@ -72,6 +80,23 @@ export function resolveSpritesLayout(env = process.env) {
     prepareEmptyRepoMountpoint: mountMode === 'fly_host_export',
     mounts,
   };
+}
+
+/**
+ * Files installed into /home/node before the first boot (the computer-use skills,
+ * ~/.cua-driver, ~/.pi) would be hidden by the bind mount of the persistent home.
+ * Copy them into the mount source once, without overwriting anything there.
+ */
+export function seedMountSource(item, { run = execFileSync, exists = existsSync, write = writeFileSync } = {}) {
+  if (exists(item.seedMarker)) return false;
+  try {
+    run('cp', ['-a', '-n', `${item.target}/.`, `${item.source}/`]);
+  } catch (error) {
+    console.error('Seeding the persistent home failed:', error?.message || error);
+    return false;
+  }
+  write(item.seedMarker, '', { mode: 0o600 });
+  return true;
 }
 
 async function placeholder(filePath, mode) {
@@ -148,6 +173,7 @@ export async function bootSpritesInit(env = process.env) {
       execFileSync('chown', [item.owner, item.source]);
     }
     if (spawnSync('mountpoint', ['-q', item.target]).status !== 0) {
+      if (item.seedMarker) seedMountSource(item);
       execFileSync('mount', ['--bind', item.source, item.target]);
     }
   }

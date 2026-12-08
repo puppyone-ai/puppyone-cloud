@@ -26,6 +26,15 @@ if [ "$need_apt" -eq 1 ]; then
   # Finish an install an earlier pause or crash cut off; a no-op otherwise.
   dpkg --configure -a </dev/null || true
   apt-get update -qq
+  # Half-installed or "reinstall required" packages need a reinstall, not a configure.
+  broken_pkgs="$(dpkg-query -W -f='${db:Status-Abbrev}|${binary:Package}\n' 2>/dev/null \
+    | awk -F'|' 'substr($1,2,1)=="H" || substr($1,3,1)=="R" {print $2}')"
+  if [ -n "$broken_pkgs" ]; then
+    # shellcheck disable=SC2086
+    apt-get install -y -qq --reinstall $broken_pkgs </dev/null \
+      || dpkg --remove --force-remove-reinstreq $broken_pkgs \
+      || true
+  fi
   apt-get install -y -qq -f --no-install-recommends \
     git \
     ca-certificates \

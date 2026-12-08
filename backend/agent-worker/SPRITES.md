@@ -40,6 +40,14 @@ coexist cleanly with zero DB migrations and zero breaking client API changes.
   demand strictly within `plan.json` (waiting up to 100s, returning exit `75` while
   preparing or `77` when not entitled). Pre-existing v1 Sprites without
   `resource.provisioning = "layers"` remain on the legacy lazy-desktop path untouched.
+- **Installs survive pauses**: `layers/run.mjs` holds the Sprite awake through the Tasks
+  API (`puppyone-layers-install`, 5m, renewed) while an `install.sh` runs, because a
+  Sprite pauses when no exec, console or connection is active. Interrupted installs
+  are finished on the next attempt (`dpkg --configure -a`, `apt-get -f install`); the
+  install lock and receipt record `install.sh`'s own pid and the boot id, so a killed
+  runner never lets a second apt start and a cold wake never reads a stale pid as alive.
+  Network failures are reported as failures (`cua-driver` exit `1`), never as "still
+  being prepared".
 - **Truthful Four-State Agent Reporting**: Built-in Agents (`runner.py` -> `loop.mjs`)
   and Cloud BYO CLIs (`execd/daemon.mjs`, `agent-compute/runs.mjs` via `layers/state.mjs`)
   always receive truthful computer-use state (`ready`, `preparing`, `failed`, or

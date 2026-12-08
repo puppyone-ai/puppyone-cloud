@@ -712,9 +712,7 @@ class RunSupervisor:
                 and row.get("binding")
                 and row.get("resource")
             ):
-                provisioning.schedule_background(
-                    row, WorkbenchChannel, plan_payload, ids=bg_ids
-                )
+                provisioning.schedule_background(row, WorkbenchChannel, plan_payload, ids=bg_ids)
             return desktop_enabled, computer_use
         if desktop_enabled and self.worker is not None:
             runtime = getattr(self.worker, "runtime", None)

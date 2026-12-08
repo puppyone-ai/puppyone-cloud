@@ -79,6 +79,10 @@ Probe executed against a disposable Sprites 1.0 VM (`pw-78ffade2b7e84d22a02a99fd
 2. **`workbench-controller.mjs` 防空转**：`runner.py` 在 `preparing` 状态也传 `desktop_enabled=True` 兼容旧 worker，因此新版 `workbench-controller.mjs` 在 `value.computer_use` 存在时仅当 `value.computer_use.state === 'ready'` 才预启动 `ensureScreenRunning()`，避免在 `desktop` 安装完成前拉起空转的 `supervisor.mjs`。
 3. **`backend/.dockerignore` 线上缺陷实锤**：直接检查线上镜像 `ghcr.io/puppyone-ai/puppyone-cloud-backend@sha256:314343a2...` 证实 `/app/agent-worker` 与 `/app/agent-worker/agent-compute/catalog.json` 均缺失。P1 已一并修复 `.dockerignore`，增加单测校验，并在 `_environment-release.yml` 后端镜像冒烟步骤加入真实镜像文件与 `load_layers()`/`load_cli_catalog()` 断言。
 
+## 审阅后的补充（2026-12-08）
+- 建机时的层（`system-base`、`computer-use`）在文件服务之前安装，而 `sprites-init.mjs` 启动时会把持久家目录 `/var/lib/puppyone/home` 绑定挂载到 `/home/node`，盖住此前写进去的使用说明和 `~/.cua-driver`。真机验收发现后，改为第一次挂载前把 `/home/node` 里已有的文件复制进持久目录（`cp -a -n`，标记 `/var/lib/puppyone/.home-seeded`，只做一次）。
+- Sprite 在没有 exec、控制台或连接时会暂停；桌面安装约 4.5 分钟，所以 `run.mjs` 安装期间持有 Tasks API 的保活，脚本在安装前收尾被打断的 dpkg。
+
 ## Decisions
 - **Backend orchestrates, VM executes**: `sandbox/provisioning/` owns layer registry, plan generation, reconciliation, background task deduplication, and four-state computation. Inside the VM, `layers/run.mjs` (root-only) executes layers with a global lock `/run/puppyone-layers/install.lock`, and `layers/helper.mjs` serves `/run/puppyone-layers/helper.sock` (`0666`) restricted to capability `"desktop"` and bounded by `/opt/puppyone/layers/plan.json`.
 - **No DB schema changes**: New v1 computers carry `resource.provisioning = "layers"` and `resource.layers = {...}` updated only during `allocate` / `resume`. Background tasks never write to `cloud_workbenches` to avoid optimistic version-fence `409` conflicts.
