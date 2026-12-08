@@ -753,6 +753,9 @@ namespace PuppyOne.TaskHelper
                 {
                     SetSingleUserHomeAcl(homeDir, username);
                 }
+                Directory.CreateDirectory(Path.Combine(homeDir, "tmp"));
+                Directory.CreateDirectory(Path.Combine(homeDir, "AppData", "Roaming"));
+                Directory.CreateDirectory(Path.Combine(homeDir, "AppData", "Local"));
             }
 
             TaskRecord rec = _tasks.GetOrAdd(taskKey, delegate(string k)

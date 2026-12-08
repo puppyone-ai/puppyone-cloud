@@ -10,6 +10,7 @@
  *               `{"action":"signal","signal":"INT"|"TERM"|"HUP"|"KILL"}`
  */
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { killProcessGroup } from './platform/index.mjs';
 
@@ -18,6 +19,8 @@ function emit(kind, fields, cb) {
 }
 
 function resolvePowerShell() {
+  const pwsh7 = `${process.env.ProgramFiles || 'C:\\Program Files'}\\PowerShell\\7\\pwsh.exe`;
+  if (existsSync(pwsh7)) return pwsh7;
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   return `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 }
@@ -26,7 +29,7 @@ function main(config) {
   const ps = resolvePowerShell();
   const args = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass'];
   if (config.command) {
-    args.push('-NonInteractive', '-InputFormat', 'None', '-Command', config.command);
+    args.push('-NonInteractive', '-Command', config.command);
   } else {
     args.push('-NoExit', '-Command', '-');
   }
@@ -39,6 +42,10 @@ function main(config) {
   });
 
   let closedInput = false;
+  if (config.command && !config.term) {
+    closedInput = true;
+    child.stdin.end();
+  }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', (line) => {

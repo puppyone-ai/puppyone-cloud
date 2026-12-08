@@ -427,7 +427,7 @@ async function runAcceptance() {
       .map((e) => Buffer.from(e.data, 'base64').toString('utf8'))
       .join('');
     const shellExit = shellProc.events.find((e) => e.type === 'shell_exit');
-    assert.ok(shellExit && shellExit.status === 0, `Shell exit unexpected: ${JSON.stringify(shellExit)}`);
+    assert.ok(shellExit && shellExit.status === 0, `Shell exit unexpected: ${JSON.stringify(shellExit)}; events=${JSON.stringify(shellProc.events)}; stderr=${shellProc.getStderr()}`);
     assert.ok(
       shellStdout.toLowerCase().includes(`\\po_t_${uidShell}:po_t_${uidShell}`),
       `Expected shell output to run as po_t_${uidShell}, got: ${shellStdout}`,
