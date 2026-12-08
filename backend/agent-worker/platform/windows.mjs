@@ -661,7 +661,7 @@ function windowsBasePath() {
   return [...new Set(parts.filter(Boolean))].join(';');
 }
 
-function windowsEssentialEnv(home) {
+function windowsEssentialEnv(home, username = '') {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const temp = path.win32.join(home, 'tmp');
   return {
@@ -669,6 +669,7 @@ function windowsEssentialEnv(home) {
     SYSTEMDRIVE: process.env.SystemDrive || 'C:',
     COMSPEC: process.env.ComSpec || path.win32.join(systemRoot, 'System32', 'cmd.exe'),
     PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
+    ...(username ? { USERNAME: username } : {}),
     USERPROFILE: home,
     HOME: home,
     TEMP: temp,
@@ -680,9 +681,9 @@ function windowsEssentialEnv(home) {
   };
 }
 
-export function buildWorkerEnv({ home, extra = {} }) {
+export function buildWorkerEnv({ home, extra = {}, username = '' }) {
   return {
-    ...windowsEssentialEnv(home),
+    ...windowsEssentialEnv(home, username),
     NODE_ENV: 'production',
     PUPPYONE_AGENT_DIR: path.win32.join(home, 'pi'),
     PUPPYONE_AGENT_ROOT: agentRoot,
@@ -698,7 +699,7 @@ export function buildWorkerEnv({ home, extra = {} }) {
 export function buildLegacyWorkerEnv() {
   const home = path.win32.join(controlRoot, 'homes', 'legacy-worker');
   return {
-    ...windowsEssentialEnv(home),
+    ...windowsEssentialEnv(home, LEGACY_WORKER_ACCOUNT),
     NODE_ENV: 'production',
     PUPPYONE_AGENT_ROOT: agentRoot,
     PUPPYONE_REPO_ROOT: repoRoot,
@@ -706,9 +707,9 @@ export function buildLegacyWorkerEnv() {
   };
 }
 
-export function buildShellEnv({ home, term, extra = {} }) {
+export function buildShellEnv({ home, term, extra = {}, username = '' }) {
   return {
-    ...windowsEssentialEnv(home),
+    ...windowsEssentialEnv(home, username),
     TERM: term || 'dumb',
     PUPPYONE_AGENT_ROOT: agentRoot,
     PUPPYONE_REPO_ROOT: repoRoot,
@@ -723,13 +724,14 @@ export function buildShellEnv({ home, term, extra = {} }) {
 export function spawnTaskWorker(task, { home, env }) {
   // Ensure task temp directory exists inside its isolated home.
   void mkdir(path.win32.join(home, 'tmp'), { recursive: true }).catch(() => {});
+  const username = taskAccountName(task.uid);
   return spawnViaHelper({
     taskKey: taskKeyFor(task.uid),
-    username: taskAccountName(task.uid),
+    username,
     executable: process.execPath,
     args: [agentPath('worker.mjs')],
     cwd: repoRoot,
-    env,
+    env: { USERNAME: username, ...env },
   });
 }
 
@@ -740,22 +742,23 @@ export function spawnLegacyWorker({ env }) {
     executable: process.execPath,
     args: [agentPath('worker.mjs')],
     cwd: repoRoot,
-    env,
+    env: { USERNAME: LEGACY_WORKER_ACCOUNT, ...env },
   });
 }
 
 export function spawnTaskShell(task, value, { home, env }) {
   void mkdir(path.win32.join(home, 'tmp'), { recursive: true }).catch(() => {});
+  const username = taskAccountName(task.uid);
   return spawnViaHelper({
     taskKey: taskKeyFor(task.uid),
-    username: taskAccountName(task.uid),
+    username,
     executable: process.execPath,
     args: [
       agentPath('workbench-shell-win.mjs'),
       Buffer.from(JSON.stringify(value)).toString('base64'),
     ],
     cwd: repoRoot,
-    env,
+    env: { USERNAME: username, ...env },
   });
 }
 
@@ -771,7 +774,7 @@ export function spawnFileHelper() {
     args: [agentPath('workbench-files-win.mjs'), '--stream'],
     cwd: repoRoot,
     env: {
-      ...windowsEssentialEnv(home),
+      ...windowsEssentialEnv(home, WORKSPACE_FILE_ACCOUNT),
       PUPPYONE_REPO_ROOT: repoRoot,
       PUPPYONE_AGENT_ROOT: agentRoot,
       PUPPYONE_CONTROL_ROOT: controlRoot,

@@ -414,7 +414,7 @@ async function runAcceptance() {
     const shellCaps = await shellProc.control('capabilities');
     assert.equal(shellCaps.workspace_shell, 1);
     await shellProc.control('start', {
-      command: 'Write-Output ("WIN_SHELL_OK:" + $env:USERNAME)',
+      command: 'Write-Output ("WIN_SHELL_OK:" + (whoami.exe).Trim() + ":" + $env:USERNAME)',
       term: '',
       size: [80, 24],
     });
@@ -429,7 +429,7 @@ async function runAcceptance() {
     const shellExit = shellProc.events.find((e) => e.type === 'shell_exit');
     assert.ok(shellExit && shellExit.status === 0, `Shell exit unexpected: ${JSON.stringify(shellExit)}`);
     assert.ok(
-      shellStdout.includes(`WIN_SHELL_OK:po_t_${uidShell}`),
+      shellStdout.toLowerCase().includes(`\\po_t_${uidShell}:po_t_${uidShell}`),
       `Expected shell output to run as po_t_${uidShell}, got: ${shellStdout}`,
     );
     await shellProc.control('stop');
@@ -466,8 +466,9 @@ async function runAcceptance() {
     const probeScript = `
 const fs = require('fs');
 const net = require('net');
-const { spawn } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const out = {};
+out.whoami = execFileSync('whoami.exe', [], { encoding: 'utf8' }).trim();
 out.username = process.env.USERNAME || '';
 try { out.own_home = fs.readFileSync(process.argv[1], 'utf8'); } catch (e) { out.own_home_err = e.code; }
 try { out.other_home = fs.readFileSync(process.argv[2], 'utf8'); } catch (e) { out.other_home_err = e.code; }
@@ -509,6 +510,7 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
     });
 
     assert.equal(probeOut.own_home, 'TASK_A_OWN_DATA');
+    assert.ok(probeOut.whoami.toLowerCase().endsWith(`\\po_t_${uidA}`), `Expected Task A kernel token po_t_${uidA}, got ${probeOut.whoami}`);
     assert.equal(probeOut.other_home, undefined, 'Task A must NEVER read Task B home');
     assert.ok(['EPERM', 'EACCES'].includes(probeOut.other_home_err), `Expected EPERM/EACCES on Task B home, got ${probeOut.other_home_err}`);
     assert.equal(probeOut.machine_secret, undefined, 'Task A must NEVER read machine secrets');
@@ -536,6 +538,7 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
     receipt.checks.task_isolation_and_reclamation = {
       passed: true,
       task_a_account: `po_t_${uidA}`,
+      task_a_whoami: probeOut.whoami,
       task_b_account: `po_t_${uidB}`,
       own_home_read: true,
       cross_home_denied_code: probeOut.other_home_err,
