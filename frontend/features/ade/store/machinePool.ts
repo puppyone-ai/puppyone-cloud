@@ -23,15 +23,16 @@ import type { AdeLibraryStore } from './libraryStore';
 import {
   TRANSCRIPT_LRU_MAX,
   TYPING_WAKE_DEBOUNCE_MS,
-  buildSyntheticByoRun,
   createEmptyTranscript,
   formatError,
   getErrorStatus,
   isWorkbenchStaleError,
+  loadByoPrefs,
   loadModelPrefs,
   loadPersistedDrafts,
   loadPersistedSwrCache,
   mergeRun,
+  saveByoPrefs,
   saveModelPrefs,
   savePersistedDraft,
   savePersistedSwrCache,
@@ -40,12 +41,11 @@ import {
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
 import { runSseObservationLoop, runWorkbenchWakeFlow } from './machinePoolNetwork';
-import {
-  runPersonalAgentTurn,
-  stopPersonalAgentRun,
-  type PersonalAgentId,
-  type ReasoningEffort,
-} from '../bench/personalAgentApi';
+import type { CliAgentId } from '../byo/api';
+import { isByoSessionId, listByoSessions, type ByoSessionSummary } from '../byo/byoRecord';
+import { ByoChats, byoSummaryToSession } from './byoChats';
+
+export { byoSummaryToSession } from './byoChats';
 
 export { createEmptyTranscript, type MachinePoolSnapshot } from './machinePoolHelpers';
 
@@ -80,8 +80,22 @@ export class AdeMachinePool {
   private currentUserId: string | null = null;
   private onCommittedCallbacks = new Set<(projectId: string) => void>();
   private unsubRemovedSessions: () => void;
+  /** The member's own CLI chats (Codex, Claude Code, GitHub Copilot). */
+  private readonly byo: ByoChats;
 
   constructor(private readonly library: AdeLibraryStore) {
+    this.byo = new ByoChats({
+      library: this.library,
+      currentUserId: () => this.currentUserId,
+      getTranscript: id => this.getTranscript(id),
+      patchTranscript: (id, patch) => this.patchTranscript(id, patch),
+      cacheRuns: (sessionId, runs) => this.cacheRuns(sessionId, runs),
+      cachedRuns: sessionId => this.transcriptLru.get(sessionId),
+      clearDraft: id => {
+        delete this.persistedDrafts[id];
+        savePersistedDraft(id, '');
+      },
+    });
     this.unsubRemovedSessions = library.onSessionsRemoved(ids => {
       this.abortSessions(ids);
     });
@@ -95,6 +109,7 @@ export class AdeMachinePool {
     if (sessionLocalIds.length === 0) return;
     let changed = false;
     const nextTranscripts = { ...this.snapshot.transcripts };
+    this.byo.abort(sessionLocalIds);
     for (const id of sessionLocalIds) {
       const ctrl = this.sseControllers.get(id);
       if (ctrl) {
@@ -136,6 +151,7 @@ export class AdeMachinePool {
     this.typingTimers.clear();
     for (const ctrl of this.sseControllers.values()) ctrl.abort();
     this.sseControllers.clear();
+    this.byo.dispose();
   }
 
   private emit(patch: Partial<Omit<MachinePoolSnapshot, 'revision'>>) {
@@ -197,23 +213,53 @@ export class AdeMachinePool {
   }
 
   setSessionModel(localSessionId: string, model: string | null) {
-    const prev = loadModelPrefs();
-    saveModelPrefs({ ...prev, model });
+    const state = this.getTranscript(localSessionId);
+    if (state.providerKind === 'byo' && state.personalAgentId) {
+      saveByoPrefs(state.personalAgentId, { model, effort: state.reasoningEffort ?? null });
+    } else {
+      saveModelPrefs({ ...loadModelPrefs(), model });
+    }
     this.patchTranscript(localSessionId, { model });
   }
 
-  setSessionReasoningEffort(localSessionId: string, effort: ReasoningEffort) {
-    const prev = loadModelPrefs();
-    saveModelPrefs({ ...prev, reasoningEffort: effort });
+  setSessionReasoningEffort(localSessionId: string, effort: string) {
+    const state = this.getTranscript(localSessionId);
+    if (state.providerKind === 'byo' && state.personalAgentId) {
+      saveByoPrefs(state.personalAgentId, { model: state.model ?? null, effort });
+    } else if (['none', 'low', 'medium', 'high', 'max'].includes(effort)) {
+      saveModelPrefs({ ...loadModelPrefs(), reasoningEffort: effort as 'none' | 'low' | 'medium' | 'high' | 'max' });
+    }
     this.patchTranscript(localSessionId, { reasoningEffort: effort });
   }
 
+  /** Picks the chat's Agent; each provider brings back its own last model + effort. */
   setSessionProvider(
     localSessionId: string,
     providerKind: 'hosted' | 'byo',
-    personalAgentId: PersonalAgentId | null = null,
+    personalAgentId: CliAgentId | null = null,
   ) {
-    this.patchTranscript(localSessionId, { providerKind, personalAgentId });
+    if (providerKind === 'byo' && personalAgentId) {
+      const prefs = loadByoPrefs(personalAgentId);
+      this.patchTranscript(localSessionId, {
+        providerKind,
+        personalAgentId,
+        model: prefs.model,
+        reasoningEffort: prefs.effort,
+      });
+      return;
+    }
+    const prefs = loadModelPrefs();
+    this.patchTranscript(localSessionId, {
+      providerKind: 'hosted',
+      personalAgentId: null,
+      model: prefs.model,
+      reasoningEffort: prefs.reasoningEffort,
+    });
+  }
+
+  /** True while a BYO turn of this chat is running in this tab. */
+  hasLiveByoTurn(localSessionId: string): boolean {
+    return this.byo.hasLiveTurn(localSessionId);
   }
 
   setDraftVisibility(localSessionId: string, visibility: SessionVisibility) {
@@ -250,7 +296,10 @@ export class AdeMachinePool {
     });
     try {
       const client = new WebAgentClient(projectId);
-      const agentIds = await client.projectAgents();
+      const [agentIds, byoSummaries] = await Promise.all([
+        client.projectAgents(),
+        listByoSessions(projectId).catch(() => [] as ByoSessionSummary[]),
+      ]);
       const defaultAgentId = agentIds[0] ?? null;
       const settled = await Promise.all(
         agentIds.map(id => client.sessions(undefined, id).catch(() => [] as AgentSession[])),
@@ -258,6 +307,9 @@ export class AdeMachinePool {
       const deduped = new Map<string, AgentSession>();
       for (const list of settled) {
         for (const item of list) deduped.set(item.id, item);
+      }
+      for (const summary of byoSummaries) {
+        deduped.set(summary.sessionId, byoSummaryToSession(summary, this.currentUserId));
       }
       const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       this.library.mergeRemoteSessions(projectId, sessions, this.currentUserId);
@@ -278,6 +330,10 @@ export class AdeMachinePool {
 
   /** Plane 1: 0ms SWR hydration + remote runs fetch + active SSE observation. */
   async loadSession(localSessionId: string, projectId: string, remoteSessionId: string) {
+    if (isByoSessionId(remoteSessionId)) {
+      await this.byo.load(localSessionId, projectId, remoteSessionId);
+      return;
+    }
     const cached = this.transcriptLru.get(remoteSessionId);
     if (cached) {
       this.patchTranscript(localSessionId, {
@@ -506,7 +562,7 @@ export class AdeMachinePool {
     this.patchTranscript(params.localSessionId, { submitting: true, error: null });
 
     if (state.providerKind === 'byo' && state.personalAgentId) {
-      return this.sendByoMessage(params, effectivePrompt, state);
+      return this.byo.send(params, effectivePrompt, state);
     }
 
     try {
@@ -572,95 +628,13 @@ export class AdeMachinePool {
     }
   }
 
-  private async sendByoMessage(
-    params: {
-      cardId: string;
-      localSessionId: string;
-      projectId: string;
-      remoteSessionId: string | null;
-    },
-    prompt: string,
-    state: TranscriptSessionState,
-  ): Promise<boolean> {
-    const byoId = state.personalAgentId as PersonalAgentId;
-    const runId = `byo_${crypto.randomUUID().slice(0, 12)}`;
-    const sessionId = params.remoteSessionId ?? `byo_sess_${crypto.randomUUID().slice(0, 10)}`;
-    const pendingRun = buildSyntheticByoRun({
-      runId,
-      sessionId,
-      projectId: params.projectId,
-      agentId: byoId,
-      prompt,
-      state: 'running',
-      text: '',
-      sequence: 1,
-    });
-    delete this.persistedDrafts[params.localSessionId];
-    savePersistedDraft(params.localSessionId, '');
-    this.patchTranscript(params.localSessionId, {
-      sessionId,
-      runs: mergeRun(state.runs, pendingRun),
-      draft: '',
-      attachments: [],
-      submitting: false,
-      waking: false,
-      error: null,
-    });
-    this.library.bindRemoteSession(params.cardId, params.localSessionId, {
-      remoteSessionId: sessionId,
-      agentId: byoId,
-      title: prompt.slice(0, 80),
-      visibility: 'private',
-    });
-    try {
-      const res = await runPersonalAgentTurn(params.projectId, {
-        agent_id: byoId,
-        prompt,
-        model: state.model ?? null,
-        reasoning_effort: (state.reasoningEffort ?? 'medium') as ReasoningEffort,
-        session_id: sessionId,
-        run_id: runId,
-      });
-      const completed = buildSyntheticByoRun({
-        runId,
-        sessionId,
-        projectId: params.projectId,
-        agentId: byoId,
-        prompt,
-        state: res.error ? 'failed' : 'succeeded',
-        text: res.text ?? res.output ?? '',
-        error: res.error ?? null,
-        sequence: 2,
-      });
-      this.acceptObservedRun(params.localSessionId, completed);
-      return !res.error;
-    } catch (error) {
-      const msg = formatError(error);
-      const failed = buildSyntheticByoRun({
-        runId,
-        sessionId,
-        projectId: params.projectId,
-        agentId: byoId,
-        prompt,
-        state: 'failed',
-        text: '',
-        error: msg,
-        sequence: 2,
-      });
-      this.acceptObservedRun(params.localSessionId, failed);
-      this.patchTranscript(params.localSessionId, { error: msg });
-      return false;
-    }
-  }
-
   async stopRun(localSessionId: string, projectId: string, runId: string) {
     this.patchTranscript(localSessionId, { resolving: 'stop', error: null });
     try {
-      if (runId.startsWith('byo_')) {
-        await stopPersonalAgentRun(projectId, runId);
+      if (this.byo.stop(localSessionId) || runId.startsWith('byo-')) {
         const cur = this.getTranscript(localSessionId);
         this.patchTranscript(localSessionId, {
-          runs: cur.runs.map(r => (r.id === runId ? { ...r, state: 'stopped', stop_requested: true } : r)),
+          runs: cur.runs.map(r => (r.id === runId ? { ...r, stop_requested: true } : r)),
         });
         return;
       }

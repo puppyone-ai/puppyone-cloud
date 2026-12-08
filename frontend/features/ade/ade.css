@@ -6617,6 +6617,59 @@
   color: var(--po-ade-accent-text);
 }
 
+.ade-byo-setup-card {
+  position: relative;
+}
+
+.ade-byo-strip-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--po-text-muted);
+}
+
+.ade-byo-strip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ade-byo-strip-spacer {
+  flex: 1;
+}
+
+.ade-byo-strip-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.ade-byo-setup-card .ade-byo-auth-box {
+  padding-top: 0;
+  border-top: none;
+}
+
+.ade-session-model-mark {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ade-session-model-row:disabled {
+  opacity: 0.5;
+}
+
+.ade-session-model-mark + .ade-session-model-info {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ── Batch 4: Files Fallback, Search Hits, Browser, Custom Viewers, History ─ */
 .ade-files-fallback-bar {
   padding: 6px 12px;

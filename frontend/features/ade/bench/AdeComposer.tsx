@@ -5,15 +5,10 @@ import { ArrowUp, FileText, LockKeyhole, Plus, Users, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
 import type { ImageAttachmentMime, SessionVisibility } from '@/features/agent/runtime/types';
 import type { StagedImageAttachment } from '../types';
-import {
-  discoverPersonalAgents,
-  listProjectAgentConfigs,
-  type PersonalAgentDiscoveryItem,
-  type PersonalAgentId,
-  type ProjectAgentConfig,
-  type ReasoningEffort,
-} from './personalAgentApi';
-import { AdeByoSetupCard, ComposerSessionMenu } from './AdeByoSetupCard';
+import { useAdeI18n } from '../i18n';
+import type { CliAgentId } from '../byo/api';
+import { listProjectAgentConfigs, type ProjectAgentConfig } from './hostedAgents';
+import { ByoStatusStrip, ComposerSessionMenu } from './AdeAgentPicker';
 
 const ALLOWED_IMAGE_MIMES = new Set<ImageAttachmentMime>([
   'image/png',
@@ -37,9 +32,12 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+type Translate = ReturnType<typeof useAdeI18n>['t'];
+
 async function processImageFiles(
   files: File[],
   existingCount: number,
+  t: Translate,
 ): Promise<{
   accepted: StagedImageAttachment[];
   rejectedReason: string | null;
@@ -50,15 +48,15 @@ async function processImageFiles(
 
   for (const file of files) {
     if (!ALLOWED_IMAGE_MIMES.has(file.type as ImageAttachmentMime)) {
-      errors.push(`${file.name}: only PNG, JPEG, GIF, and WebP images are supported.`);
+      errors.push(t('composer.imageType', { name: file.name }));
       continue;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      errors.push(`${file.name} exceeds the 10 MB image limit.`);
+      errors.push(t('composer.imageTooBig', { name: file.name }));
       continue;
     }
     if (remaining <= 0) {
-      errors.push(`Maximum ${MAX_ATTACHMENTS} images per message.`);
+      errors.push(t('composer.imageLimit', { count: MAX_ATTACHMENTS }));
       break;
     }
     const dataBase64 = await readFileAsBase64(file);
@@ -109,6 +107,7 @@ function ComposerPrimaryButton({
   onSubmit: () => void;
   onStop: () => void;
 }) {
+  const { t } = useAdeI18n();
   if (isRunning) {
     return (
       <button
@@ -116,12 +115,12 @@ function ComposerPrimaryButton({
         className="ade-composer-primary-btn"
         data-active="true"
         data-stopping={isStopping ? 'true' : 'false'}
-        aria-label="Stop agent"
-        title="Stop"
+        aria-label={t('composer.stop')}
+        title={t('composer.stop')}
         disabled={isStopping}
         onClick={onStop}
       >
-        {isStopping ? <AdeSpinner size={13} ariaLabel="Stopping" /> : <span className="ade-stop-square" />}
+        {isStopping ? <AdeSpinner size={13} ariaLabel={t('composer.stopping')} /> : <span className="ade-stop-square" />}
       </button>
     );
   }
@@ -131,10 +130,10 @@ function ComposerPrimaryButton({
         type="button"
         className="ade-composer-primary-btn"
         data-active="true"
-        aria-label="Starting"
+        aria-label={t('composer.starting')}
         disabled
       >
-        <AdeSpinner size={13} ariaLabel="Starting" />
+        <AdeSpinner size={13} ariaLabel={t('composer.starting')} />
       </button>
     );
   }
@@ -143,8 +142,8 @@ function ComposerPrimaryButton({
       type="button"
       className="ade-composer-primary-btn"
       data-active={canSend ? 'true' : 'false'}
-      aria-label="Send message"
-      title="Send (Enter or ⌘Enter)"
+      aria-label={t('composer.send')}
+      title={t('composer.sendHint')}
       disabled={!canSend}
       onClick={onSubmit}
     >
@@ -160,8 +159,9 @@ function VisibilityToggle({
   visibility: SessionVisibility;
   onChange: (next: SessionVisibility) => void;
 }) {
+  const { t } = useAdeI18n();
   return (
-    <div className="ade-visibility-toggle" role="group" aria-label="Task visibility">
+    <div className="ade-visibility-toggle" role="group" aria-label={t('composer.visibility')}>
       <button
         type="button"
         className="ade-visibility-seg"
@@ -169,7 +169,7 @@ function VisibilityToggle({
         onClick={() => onChange('project')}
       >
         <Users size={12} strokeWidth={1.8} />
-        <span>Team visible</span>
+        <span>{t('composer.teamVisible')}</span>
       </button>
       <button
         type="button"
@@ -178,7 +178,7 @@ function VisibilityToggle({
         onClick={() => onChange('private')}
       >
         <LockKeyhole size={12} strokeWidth={1.8} />
-        <span>Only me</span>
+        <span>{t('composer.onlyMe')}</span>
       </button>
     </div>
   );
@@ -195,6 +195,7 @@ function ComposerAttachmentShelf({
   onRemoveAttachment: (id: string) => void;
   onRemoveMention: (path: string) => void;
 }) {
+  const { t } = useAdeI18n();
   if (attachments.length === 0 && mentions.length === 0) return null;
   return (
     <div className="ade-attachment-shelf">
@@ -205,7 +206,7 @@ function ComposerAttachmentShelf({
           <button
             type="button"
             className="ade-mention-chip-remove"
-            aria-label={`Remove @${relPath}`}
+            aria-label={t('composer.remove', { name: `@${relPath}` })}
             onClick={() => onRemoveMention(relPath)}
           >
             <X size={10} strokeWidth={2} />
@@ -218,7 +219,7 @@ function ComposerAttachmentShelf({
           <button
             type="button"
             className="ade-attachment-remove"
-            aria-label={`Remove ${att.name}`}
+            aria-label={t('composer.remove', { name: att.name })}
             onClick={() => onRemoveAttachment(att.id)}
           >
             <X size={12} strokeWidth={2} />
@@ -245,13 +246,18 @@ export interface AdeComposerProps {
   placeholder?: string;
   selectedAgentId?: string | null;
   providerKind?: 'hosted' | 'byo';
-  selectedPersonalAgentId?: PersonalAgentId | null;
+  selectedPersonalAgentId?: CliAgentId | null;
   selectedModel?: string | null;
-  reasoningEffort?: ReasoningEffort;
+  reasoningEffort?: string | null;
+  /** The cloud computer's name, for the CLI status strip. */
+  computerName?: string | null;
+  /** A message waits for the picked CLI to be ready. */
+  byoQueued?: boolean;
+  onDismissByoQueued?: () => void;
   onSelectHostedAgent?: (agentId: string | null) => void;
-  onSelectByoAgent?: (agentId: PersonalAgentId) => void;
+  onSelectByoAgent?: (agentId: CliAgentId) => void;
   onSelectModel?: (model: string | null) => void;
-  onSelectReasoningEffort?: (effort: ReasoningEffort) => void;
+  onSelectReasoningEffort?: (effort: string) => void;
   onNoticeChange?: (notice: string | null) => void;
   onDraftChange: (value: string) => void;
   onVisibilityChange: (visibility: SessionVisibility) => void;
@@ -261,31 +267,21 @@ export interface AdeComposerProps {
   onStop: () => void;
 }
 
-function useComposerProviders(projectId: string | undefined, open: boolean) {
+function useHostedAgents(projectId: string | undefined, open: boolean) {
   const [hostedAgents, setHostedAgents] = useState<ProjectAgentConfig[]>([]);
-  const [byoAgents, setByoAgents] = useState<PersonalAgentDiscoveryItem[]>([]);
-  const [byoLoading, setByoLoading] = useState(false);
-
-  const refreshProviders = useCallback(async () => {
-    if (!projectId) return;
-    setByoLoading(true);
-    try {
-      const [hosted, byo] = await Promise.all([
-        listProjectAgentConfigs(projectId).catch(() => [] as ProjectAgentConfig[]),
-        discoverPersonalAgents(projectId).catch(() => [] as PersonalAgentDiscoveryItem[]),
-      ]);
-      setHostedAgents(hosted);
-      setByoAgents(byo);
-    } finally {
-      setByoLoading(false);
-    }
-  }, [projectId]);
-
   useEffect(() => {
-    if (open && projectId) void refreshProviders();
-  }, [open, projectId, refreshProviders]);
-
-  return { hostedAgents, byoAgents, byoLoading, refreshProviders };
+    if (!open || !projectId) return;
+    let cancelled = false;
+    void listProjectAgentConfigs(projectId)
+      .catch(() => [] as ProjectAgentConfig[])
+      .then(list => {
+        if (!cancelled) setHostedAgents(list);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, projectId]);
+  return hostedAgents;
 }
 
 function useDismissOnOutsideOrEsc(
@@ -323,9 +319,8 @@ function ComposerToolbarRow({
   visibility,
   dark,
   sessionMenuOpen,
+  projectId,
   hostedAgents,
-  byoAgents,
-  byoLoading,
   providerKind,
   selectedAgentId,
   selectedPersonalAgentId,
@@ -339,7 +334,6 @@ function ComposerToolbarRow({
   onVisibilityChange,
   onToggleMenu,
   onCloseMenu,
-  onRefreshByo,
   onSelectHosted,
   onSelectByo,
   onSelectModel,
@@ -355,14 +349,13 @@ function ComposerToolbarRow({
   visibility: SessionVisibility;
   dark: boolean;
   sessionMenuOpen: boolean;
+  projectId: string | undefined;
   hostedAgents: readonly ProjectAgentConfig[];
-  byoAgents: readonly PersonalAgentDiscoveryItem[];
-  byoLoading: boolean;
   providerKind: 'hosted' | 'byo';
   selectedAgentId: string | null;
-  selectedPersonalAgentId: PersonalAgentId | null;
+  selectedPersonalAgentId: CliAgentId | null;
   selectedModel: string | null;
-  reasoningEffort: ReasoningEffort;
+  reasoningEffort: string | null;
   isRunning: boolean;
   isStopping: boolean;
   isBusy: boolean;
@@ -371,17 +364,17 @@ function ComposerToolbarRow({
   onVisibilityChange: (visibility: SessionVisibility) => void;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
-  onRefreshByo: () => void;
   onSelectHosted: (agentId: string | null) => void;
-  onSelectByo: (agent: PersonalAgentDiscoveryItem) => void;
+  onSelectByo: (cli: CliAgentId) => void;
   onSelectModel: (model: string | null) => void;
-  onSelectReasoningEffort: (effort: ReasoningEffort) => void;
+  onSelectReasoningEffort: (effort: string) => void;
   onSubmit: () => void;
   onStop: () => void;
 }) {
+  const { t } = useAdeI18n();
   const attachTitle = atAttachmentLimit
-    ? `Maximum ${MAX_ATTACHMENTS} images attached`
-    : 'Attach image (PNG, JPEG, GIF, WebP)';
+    ? t('composer.attachLimit', { count: MAX_ATTACHMENTS })
+    : t('composer.attachHint');
   return (
     <div className="ade-composer-toolbar">
       <div className="ade-composer-toolbar-left">
@@ -399,7 +392,7 @@ function ComposerToolbarRow({
         <button
           type="button"
           className="ade-composer-icon-btn"
-          aria-label="Attach image"
+          aria-label={t('composer.attach')}
           title={attachTitle}
           disabled={disabled || atAttachmentLimit}
           onClick={() => fileInputRef.current?.click()}
@@ -414,21 +407,19 @@ function ComposerToolbarRow({
 
       <div className="ade-composer-toolbar-right" ref={menuRef}>
         <ComposerSessionMenu
+          projectId={projectId}
           dark={dark}
           open={sessionMenuOpen}
           hostedAgents={hostedAgents}
-          byoAgents={byoAgents}
-          byoLoading={byoLoading}
           providerKind={providerKind}
           selectedAgentId={selectedAgentId}
-          selectedPersonalAgentId={selectedPersonalAgentId}
+          selectedCli={selectedPersonalAgentId}
           selectedModel={selectedModel}
           reasoningEffort={reasoningEffort}
           onToggle={onToggleMenu}
           onClose={onCloseMenu}
-          onRefreshByo={onRefreshByo}
           onSelectHosted={onSelectHosted}
-          onSelectByo={onSelectByo}
+          onSelectCli={onSelectByo}
           onSelectModel={onSelectModel}
           onSelectReasoningEffort={onSelectReasoningEffort}
         />
@@ -452,12 +443,12 @@ function normalizeComposerProps(props: AdeComposerProps) {
     disabled: props.disabled ?? false,
     tucked: props.tucked ?? false,
     hideInlineNotice: props.hideInlineNotice ?? false,
-    placeholder: props.placeholder ?? 'Ask PuppyOne…',
+    placeholder: props.placeholder ?? null,
     selectedAgentId: props.selectedAgentId ?? null,
     providerKind: props.providerKind ?? ('hosted' as const),
     selectedPersonalAgentId: props.selectedPersonalAgentId ?? null,
     selectedModel: props.selectedModel ?? null,
-    reasoningEffort: props.reasoningEffort ?? ('medium' as const),
+    reasoningEffort: props.reasoningEffort ?? null,
   };
 }
 
@@ -472,6 +463,9 @@ export function AdeComposer(props: AdeComposerProps) {
     isRunning,
     isStopping,
     isBusy,
+    computerName,
+    byoQueued,
+    onDismissByoQueued,
     onSelectHostedAgent,
     onSelectByoAgent,
     onSelectModel,
@@ -496,17 +490,14 @@ export function AdeComposer(props: AdeComposerProps) {
     selectedModel,
     reasoningEffort,
   } = normalizeComposerProps(props);
+  const { t } = useAdeI18n();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [setupTarget, setSetupTarget] = useState<PersonalAgentDiscoveryItem | null>(null);
-  const { hostedAgents, byoAgents, byoLoading, refreshProviders } = useComposerProviders(
-    projectId,
-    sessionMenuOpen,
-  );
+  const hostedAgents = useHostedAgents(projectId, sessionMenuOpen);
   const closeSessionMenu = useCallback(() => setSessionMenuOpen(false), []);
   useDismissOnOutsideOrEsc(sessionMenuOpen, menuRef, closeSessionMenu);
 
@@ -524,12 +515,13 @@ export function AdeComposer(props: AdeComposerProps) {
       const { accepted, rejectedReason } = await processImageFiles(
         Array.from(fileList),
         attachments.length,
+        t,
       );
       setNotice(rejectedReason);
       onNoticeChange?.(rejectedReason);
       if (accepted.length > 0) onAddAttachments(accepted);
     },
-    [attachments.length, onAddAttachments, onNoticeChange],
+    [attachments.length, onAddAttachments, onNoticeChange, t],
   );
 
   const insertWorkspaceMention = useCallback(
@@ -576,12 +568,13 @@ export function AdeComposer(props: AdeComposerProps) {
 
   return (
     <div className="ade-composer-outer" data-tucked={tucked ? 'true' : 'false'}>
-      {setupTarget && projectId && (
-        <AdeByoSetupCard
+      {providerKind === 'byo' && selectedPersonalAgentId && projectId && (
+        <ByoStatusStrip
           projectId={projectId}
-          agent={setupTarget}
-          onCompleted={() => void refreshProviders()}
-          onClose={() => setSetupTarget(null)}
+          cli={selectedPersonalAgentId}
+          computerName={computerName ?? null}
+          queued={byoQueued ?? false}
+          onDismissQueued={onDismissByoQueued}
         />
       )}
 
@@ -610,7 +603,7 @@ export function AdeComposer(props: AdeComposerProps) {
           data-has-attachments={hasShelfItems ? 'true' : 'false'}
           value={draft}
           disabled={disabled}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t('askPlaceholder')}
           onChange={e => onDraftChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={e => {
@@ -629,9 +622,8 @@ export function AdeComposer(props: AdeComposerProps) {
           visibility={visibility}
           dark={dark}
           sessionMenuOpen={sessionMenuOpen}
+          projectId={projectId}
           hostedAgents={hostedAgents}
-          byoAgents={byoAgents}
-          byoLoading={byoLoading}
           providerKind={providerKind}
           selectedAgentId={selectedAgentId}
           selectedPersonalAgentId={selectedPersonalAgentId}
@@ -645,15 +637,8 @@ export function AdeComposer(props: AdeComposerProps) {
           onVisibilityChange={onVisibilityChange}
           onToggleMenu={() => setSessionMenuOpen(o => !o)}
           onCloseMenu={closeSessionMenu}
-          onRefreshByo={() => void refreshProviders()}
-          onSelectHosted={agentId => {
-            setSetupTarget(null);
-            onSelectHostedAgent?.(agentId);
-          }}
-          onSelectByo={agent => {
-            setSetupTarget(!agent.installed || !agent.authenticated ? agent : null);
-            onSelectByoAgent?.(agent.id);
-          }}
+          onSelectHosted={agentId => onSelectHostedAgent?.(agentId)}
+          onSelectByo={cli => onSelectByoAgent?.(cli)}
           onSelectModel={m => onSelectModel?.(m)}
           onSelectReasoningEffort={eff => onSelectReasoningEffort?.(eff)}
           onSubmit={onSubmit}

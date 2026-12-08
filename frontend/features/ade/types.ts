@@ -1,6 +1,7 @@
 import type { LiveryFamily, LiveryStarMember } from './livery/liveryEngine';
 import type { AgentRun, AgentSession, CloudImageAttachment, SessionVisibility } from '@/features/agent/runtime/types';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
+import type { CliAgentId } from './byo/api';
 
 export type ComputerShape =
   | 'macbook'
@@ -178,9 +179,10 @@ export interface TranscriptSessionState {
   draftVisibility: SessionVisibility;
   attachments: StagedImageAttachment[];
   model?: string | null;
-  reasoningEffort?: 'none' | 'low' | 'medium' | 'high' | 'max' | null;
+  /** Hosted: `none|low|medium|high|max`; BYO: whatever the CLI model lists. */
+  reasoningEffort?: string | null;
   providerKind?: 'hosted' | 'byo';
-  personalAgentId?: string | null;
+  personalAgentId?: CliAgentId | null;
 }
 
 export interface AdeCreatingMachine {

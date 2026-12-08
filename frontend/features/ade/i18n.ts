@@ -1,64 +1,70 @@
 'use client';
 
-import { useCallback } from 'react';
-import { useWorkspacePreferences, type AdeLanguage } from '@/lib/workspacePreferences';
+/**
+ * ADE View strings in English and Simplified Chinese. Wording follows the
+ * desktop catalogs (`puppy-one-rust/assets/native-locales/{en,zh-Hans}.json`)
+ * wherever the desktop has the same sentence, so both apps read alike.
+ *
+ * `t(key, params)` fills `{name}` placeholders. Computer names go through
+ * {@link cjkSpaced} first: Chinese templates write `{computer}` without
+ * spaces and Latin names get one on each side (`在 Trash can 上`).
+ */
+import { useCallback, useSyncExternalStore } from 'react';
+import {
+  resolveAdeLanguage,
+  useWorkspacePreferences,
+  type AdeLanguage,
+  type ResolvedAdeLanguage,
+} from '@/lib/workspacePreferences';
+import { ADE_EN, ADE_ZH, type AdeMessageKey } from './i18nCatalog';
 
-const EN = {
-  newChat: 'New chat',
-  search: 'Search',
-  newCloudMachine: 'New cloud machine',
-  whatDoYouWant: 'What do you want to do today?',
-  askPlaceholder: 'Ask PuppyOne…',
-  files: 'Files',
-  screen: 'Screen',
-  browser: 'Browser',
-  history: 'History',
-  access: 'Access',
-  settings: 'Settings',
-  signOut: 'Sign out',
-  takeControl: 'Take control',
-  releaseControl: 'Release control',
-  screenshot: 'Screenshot',
-  activateScreen: 'Activate Screen',
-  emptyFolder: 'This folder is empty',
-  save: 'Save',
-  cancel: 'Cancel',
-  delete: 'Delete',
-  retry: 'Retry',
-} as const;
+export type { AdeMessageKey } from './i18nCatalog';
+export { resolveAdeLanguage, type ResolvedAdeLanguage } from '@/lib/workspacePreferences';
 
-export type AdeMessageKey = keyof typeof EN;
-
-const ZH: Record<AdeMessageKey, string> = {
-  newChat: '新建对话',
-  search: '搜索',
-  newCloudMachine: '新建云电脑',
-  whatDoYouWant: '今天想做点什么？',
-  askPlaceholder: '向 PuppyOne 提问…',
-  files: '文件',
-  screen: '屏幕',
-  browser: '浏览器',
-  history: '历史',
-  access: '访问权限',
-  settings: '设置',
-  signOut: '退出登录',
-  takeControl: '接管控制',
-  releaseControl: '释放控制',
-  screenshot: '截图',
-  activateScreen: '启用屏幕',
-  emptyFolder: '此文件夹为空',
-  save: '保存',
-  cancel: '取消',
-  delete: '删除',
-  retry: '重试',
-};
-
-export function translateAde(lang: AdeLanguage, key: AdeMessageKey): string {
-  return lang === 'zh' ? ZH[key] : EN[key];
+function browserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  return navigator.languages?.length ? navigator.languages : [navigator.language];
 }
+
+const WIDE = /[　-ヿ㐀-䶿一-鿿가-힯豈-﫿＀-￯]/;
+
+/** Desktop `localization::cjk_spaced`. */
+export function cjkSpaced(name: string, lang: ResolvedAdeLanguage): string {
+  const trimmed = name.trim();
+  if (lang !== 'zh' || !trimmed) return trimmed;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  return `${WIDE.test(first) ? '' : ' '}${trimmed}${WIDE.test(last) ? '' : ' '}`;
+}
+
+export type AdeParams = Record<string, string | number>;
+
+export function translateAde(lang: ResolvedAdeLanguage, key: AdeMessageKey, params?: AdeParams): string {
+  const template = (lang === 'zh' ? ADE_ZH[key] : undefined) ?? ADE_EN[key];
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+    const value = params[name];
+    if (value === undefined) return match;
+    return name === 'computer' ? cjkSpaced(String(value), lang) : String(value);
+  });
+}
+
+const subscribeLanguages = (listener: () => void) => {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener('languagechange', listener);
+  return () => window.removeEventListener('languagechange', listener);
+};
+const languagesKey = () => browserLanguages().join(',');
 
 export function useAdeI18n() {
   const { adeLanguage } = useWorkspacePreferences();
-  const t = useCallback((key: AdeMessageKey) => translateAde(adeLanguage, key), [adeLanguage]);
-  return { lang: adeLanguage, t };
+  const languages = useSyncExternalStore(subscribeLanguages, languagesKey, () => '');
+  const lang = resolveAdeLanguage(adeLanguage, languages ? languages.split(',') : []);
+  const t = useCallback((key: AdeMessageKey, params?: AdeParams) => translateAde(lang, key, params), [lang]);
+  return { lang, t };
+}
+
+/** The current language outside React (stores, toasts). */
+export function currentAdeLanguage(preference: AdeLanguage): ResolvedAdeLanguage {
+  return resolveAdeLanguage(preference);
 }

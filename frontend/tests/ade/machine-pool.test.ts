@@ -24,6 +24,8 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
   it('reads sessions and history on Plane 1 Control Plane with zero sandbox wake', async () => {
     api.raw
       .mockResolvedValueOnce({ code: 0, data: [{ id: 'agent-1' }] })
+      // Personal BYO sessions (/agent-compute/sessions) are read alongside.
+      .mockResolvedValueOnce({ sessions: [] })
       .mockResolvedValueOnce([{ ...session, visibility: 'project', owner_user_id: 'u1', owner_name: 'Alice' }]);
 
     const sessions = await pool.syncMachineSessions('project-1');
@@ -102,9 +104,9 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     expect(res).toEqual([]);
     expect(pool.getSnapshot().sessionsLoaded['project-err']).toBe(true);
 
-    // Calling again without force returns immediately with zero API calls
+    // Agents + Personal BYO sessions; calling again without force makes no API calls
     await pool.syncMachineSessions('project-err');
-    expect(api.raw).toHaveBeenCalledTimes(1);
+    expect(api.raw).toHaveBeenCalledTimes(2);
 
     // Concurrent peekWorkbench calls coalesce into one GET /workbench
     api.raw.mockResolvedValueOnce({
@@ -122,7 +124,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
       },
     });
     await Promise.all([pool.peekWorkbench('project-err'), pool.peekWorkbench('project-err')]);
-    expect(api.raw).toHaveBeenCalledTimes(2);
+    expect(api.raw).toHaveBeenCalledTimes(3);
     expect(pool.getSnapshot().sandbox['project-err']?.features[0]?.id).toBe('screen_stream');
   });
 });

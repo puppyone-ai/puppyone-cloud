@@ -9,6 +9,10 @@ import { PlaceTray } from './PlaceTray';
 import { AdeComposer } from './AdeComposer';
 import { AdeTranscript } from './AdeTranscript';
 import type { AdeCard, AdeSessionRef } from '../types';
+import { useAdeI18n } from '../i18n';
+import { parseCliAgentId, type CliAgentId } from '../byo/api';
+import { useByoProject } from '../byo/byoStore';
+import { cliReadiness } from '../byo/readiness';
 
 const MIN_SPLIT_RIGHT_WIDTH = 561;
 const MIN_SPLIT_DOWN_HEIGHT = 521;
@@ -340,6 +344,9 @@ function buildPaneComposerProps(opts: {
   isBusy: boolean;
   effectiveAgentId: string | null;
   lastRunId: string | null;
+  computerName: string | null;
+  byoQueued: boolean;
+  onDismissByoQueued: () => void;
   onSelectAgentOverride: (agentId: string | null) => void;
   onSubmit: () => void;
 }) {
@@ -353,6 +360,9 @@ function buildPaneComposerProps(opts: {
     isBusy,
     effectiveAgentId,
     lastRunId,
+    computerName,
+    byoQueued,
+    onDismissByoQueued,
     onSelectAgentOverride,
     onSubmit,
   } = opts;
@@ -366,20 +376,21 @@ function buildPaneComposerProps(opts: {
     isBusy,
     selectedAgentId: effectiveAgentId,
     providerKind: transcript.providerKind ?? ('hosted' as const),
-    selectedPersonalAgentId:
-      (transcript.personalAgentId as 'claude' | 'codex' | 'opencode' | 'pi' | null) ?? null,
+    selectedPersonalAgentId: parseCliAgentId(transcript.personalAgentId),
     selectedModel: transcript.model ?? null,
-    reasoningEffort: transcript.reasoningEffort ?? ('medium' as const),
+    reasoningEffort: transcript.reasoningEffort ?? null,
+    computerName,
+    byoQueued,
+    onDismissByoQueued,
     onSelectHostedAgent: (agentId: string | null) => {
       onSelectAgentOverride(agentId);
       pool.setSessionProvider(session.id, 'hosted', null);
     },
-    onSelectByoAgent: (agentId: 'claude' | 'codex' | 'opencode' | 'pi') => {
-      pool.setSessionProvider(session.id, 'byo', agentId);
+    onSelectByoAgent: (cli: CliAgentId) => {
+      pool.setSessionProvider(session.id, 'byo', cli);
     },
     onSelectModel: (model: string | null) => pool.setSessionModel(session.id, model),
-    onSelectReasoningEffort: (effort: 'none' | 'low' | 'medium' | 'high' | 'max') =>
-      pool.setSessionReasoningEffort(session.id, effort),
+    onSelectReasoningEffort: (effort: string) => pool.setSessionReasoningEffort(session.id, effort),
     onDraftChange: (val: string) => pool.setDraft(session.id, session.projectId, val),
     onVisibilityChange: (vis: typeof transcript.draftVisibility) =>
       pool.setDraftVisibility(session.id, vis),
@@ -390,6 +401,36 @@ function buildPaneComposerProps(opts: {
     onStop: () => {
       if (lastRunId) void pool.stopRun(session.id, session.projectId, lastRunId);
     },
+  };
+}
+
+const machineName = (machine: { name: string } | null | undefined) => machine?.name ?? null;
+
+/**
+ * Whether the picked cloud CLI can take a message now; a message sent before
+ * that waits (desktop "Your message sends when it's ready").
+ */
+function useByoSendQueue(
+  projectId: string,
+  transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
+  send: () => void,
+) {
+  const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
+  const project = useByoProject(cli ? projectId : null, Boolean(cli));
+  const ready = !cli || cliReadiness(project, cli).kind === 'ready';
+  const [queued, setQueued] = useState(false);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => setQueued(false), [cli, projectId]);
+  useEffect(() => {
+    if (!queued || !ready) return;
+    setQueued(false);
+    sendRef.current();
+  }, [queued, ready]);
+  return {
+    byoQueued: queued && Boolean(cli),
+    dismissByoQueued: () => setQueued(false),
+    submit: () => (ready ? send() : setQueued(true)),
   };
 }
 
@@ -433,6 +474,12 @@ export function AdePane({
     });
   };
 
+  const {
+    byoQueued,
+    dismissByoQueued,
+    submit: submitOrQueue,
+  } = useByoSendQueue(session.projectId, transcript, () => sendPrompt(transcript.draft, effectiveAgentId));
+
   const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
     const next = computePaneDropState(e, paneCount);
     if (!next) return;
@@ -473,8 +520,12 @@ export function AdePane({
     isBusy,
     effectiveAgentId,
     lastRunId: lastRun?.id ?? null,
+    computerName: machineName(machine),
+    byoQueued,
+    onDismissByoQueued: dismissByoQueued,
     onSelectAgentOverride: setSelectedAgentOverride,
-    onSubmit: () => sendPrompt(transcript.draft, effectiveAgentId),
+    // A message for a cloud CLI that isn't ready waits and goes out by itself.
+    onSubmit: submitOrQueue,
   });
 
   return (

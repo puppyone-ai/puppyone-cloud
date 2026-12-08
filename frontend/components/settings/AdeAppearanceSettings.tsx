@@ -5,6 +5,7 @@ import {
   setAdeLanguage,
   setAdeLoadingStyle,
   setAdeSubTheme,
+  resolveAdeLanguage,
   setAdeUiScale,
   useWorkspacePreferences,
   type AdeLanguage,
@@ -28,6 +29,7 @@ const UI_SCALES: readonly { id: AdeUiScale; label: string }[] = [
 ];
 
 const LANGUAGES: readonly { id: AdeLanguage; label: string }[] = [
+  { id: 'system', label: 'System · 跟随系统' },
   { id: 'en', label: 'English' },
   { id: 'zh', label: '简体中文' },
 ];
@@ -42,7 +44,7 @@ export function AdeAppearanceSettings() {
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.documentElement.lang = prefs.adeLanguage === 'zh' ? 'zh-CN' : 'en';
+      document.documentElement.lang = resolveAdeLanguage(prefs.adeLanguage) === 'zh' ? 'zh-CN' : 'en';
     }
   }, [prefs.adeLanguage]);
 

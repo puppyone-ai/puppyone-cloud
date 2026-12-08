@@ -173,7 +173,7 @@ describe('ADE UI Components Parity', () => {
         onStop={onStop}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Stop agent' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(onStop).toHaveBeenCalledOnce();
 
     rerender(

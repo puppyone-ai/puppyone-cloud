@@ -13,8 +13,29 @@ export type AdeSidebarLayoutMode =
   | 'two_line';
 export type AdeSubTheme = 'neutral' | 'warm' | 'graphite' | 'github' | 'newspaper';
 export type AdeUiScale = 'small' | 'medium' | 'large';
-export type AdeLanguage = 'en' | 'zh';
+/** `system` follows the browser's languages, like the desktop's default. */
+export type AdeLanguage = 'system' | 'en' | 'zh';
 export type AdeLoadingStyle = 'rounded' | 'dither';
+export type ResolvedAdeLanguage = 'en' | 'zh';
+
+function browserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  return navigator.languages?.length ? navigator.languages : [navigator.language];
+}
+
+/** `system` resolves from the browser's languages (desktop `system_locale`). */
+export function resolveAdeLanguage(
+  preference: AdeLanguage,
+  languages: readonly string[] = browserLanguages(),
+): ResolvedAdeLanguage {
+  if (preference === 'en' || preference === 'zh') return preference;
+  for (const raw of languages) {
+    const lower = raw.toLowerCase();
+    if (lower.startsWith('zh')) return 'zh';
+    if (lower.startsWith('en')) return 'en';
+  }
+  return 'en';
+}
 
 export interface WorkspacePreferences {
   workspaceView: WorkspaceViewMode;
@@ -42,7 +63,7 @@ const VALID_SUB_THEMES = new Set<AdeSubTheme>([
   'newspaper',
 ]);
 const VALID_UI_SCALES = new Set<AdeUiScale>(['small', 'medium', 'large']);
-const VALID_LANGUAGES = new Set<AdeLanguage>(['en', 'zh']);
+const VALID_LANGUAGES = new Set<AdeLanguage>(['system', 'en', 'zh']);
 
 const STORAGE_KEY = 'puppyone_workspace_preferences_v1';
 
@@ -62,7 +83,7 @@ export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   adeFilesView: 'icons',
   adeSubTheme: 'neutral',
   adeUiScale: 'medium',
-  adeLanguage: 'en',
+  adeLanguage: 'system',
   adeLoadingStyle: 'rounded',
 };
 

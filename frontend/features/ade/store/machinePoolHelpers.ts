@@ -21,6 +21,39 @@ export interface AdeModelPrefs {
   reasoningEffort: 'none' | 'low' | 'medium' | 'high' | 'max';
 }
 
+const BYO_PREFS_KEY = 'puppyone_ade_byo_prefs_v1';
+
+/** Last model + effort picked per CLI (desktop keeps them per installation). */
+export interface ByoCliPrefs {
+  model: string | null;
+  effort: string | null;
+}
+
+export function loadByoPrefs(cli: string): ByoCliPrefs {
+  if (typeof window === 'undefined') return { model: null, effort: null };
+  try {
+    const all = JSON.parse(window.localStorage.getItem(BYO_PREFS_KEY) ?? '{}') as Record<string, ByoCliPrefs>;
+    const entry = all[cli];
+    return {
+      model: typeof entry?.model === 'string' ? entry.model : null,
+      effort: typeof entry?.effort === 'string' ? entry.effort : null,
+    };
+  } catch {
+    return { model: null, effort: null };
+  }
+}
+
+export function saveByoPrefs(cli: string, prefs: ByoCliPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const all = JSON.parse(window.localStorage.getItem(BYO_PREFS_KEY) ?? '{}') as Record<string, ByoCliPrefs>;
+    all[cli] = prefs;
+    window.localStorage.setItem(BYO_PREFS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 export function loadModelPrefs(): AdeModelPrefs {
   if (typeof window === 'undefined') return { model: null, reasoningEffort: 'medium' };
   try {
@@ -113,35 +146,6 @@ export function savePersistedDraft(localSessionId: string, draft: string): void 
   } catch {
     // Ignore quota errors.
   }
-}
-
-export function buildSyntheticByoRun(params: {
-  runId: string;
-  sessionId: string;
-  projectId: string;
-  agentId: string;
-  prompt: string;
-  state: AgentRun['state'];
-  text: string;
-  error?: string | null;
-  sequence: number;
-}): AgentRun {
-  const now = new Date().toISOString();
-  return {
-    id: params.runId,
-    session_id: params.sessionId,
-    project_id: params.projectId,
-    agent_id: params.agentId,
-    request_id: params.runId,
-    prompt: params.prompt,
-    state: params.state,
-    stop_requested: false,
-    sequence: params.sequence,
-    publication: null,
-    created_at: now,
-    updated_at: now,
-    snapshot: { text: params.text, ...(params.error ? { code: params.error } : {}) },
-  };
 }
 
 const STALE_WORKBENCH_CODES = new Set([
