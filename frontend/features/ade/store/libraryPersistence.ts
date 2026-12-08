@@ -23,6 +23,8 @@ export interface PersistedLibrary {
   sidebarCollapsed: boolean;
   drawerOpen: boolean;
   drawerWidth: number;
+  /** The computer that was active, restored on the next visit. */
+  lastProjectId?: string | null;
 }
 
 export interface AdeLibraryState {
@@ -32,6 +34,8 @@ export interface AdeLibraryState {
   foldedMachines: Record<string, boolean>;
   dismissedCloud: string[];
   arrivedMachineId: string | null;
+  /** The computer active on the last visit; chosen again once the catalog has it. */
+  restoredProjectId: string | null;
   active: ActiveContext;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
@@ -69,6 +73,7 @@ export function createEmptyLibraryState(): AdeLibraryState {
     foldedMachines: {},
     dismissedCloud: [],
     arrivedMachineId: null,
+    restoredProjectId: null,
     active: { generation: 1, projectId: null, cardId: null, focusedSessionId: null },
     sidebarWidth: 320,
     sidebarCollapsed: false,
@@ -126,6 +131,7 @@ export function hydrateLibraryState(storageKey: string): AdeLibraryState {
     foldedMachines:
       saved.foldedMachines && typeof saved.foldedMachines === 'object' ? saved.foldedMachines : {},
     dismissedCloud: dismissed,
+    restoredProjectId: typeof saved.lastProjectId === 'string' ? saved.lastProjectId : null,
     sidebarWidth:
       typeof saved.sidebarWidth === 'number'
         ? Math.min(520, Math.max(220, saved.sidebarWidth))
@@ -152,6 +158,7 @@ export function persistLibraryState(storageKey: string, next: AdeLibraryState): 
     sidebarCollapsed: next.sidebarCollapsed,
     drawerOpen: next.drawer.open,
     drawerWidth: next.drawer.width,
+    lastProjectId: next.active.projectId ?? next.restoredProjectId,
   };
   try {
     window.localStorage.setItem(storageKey, JSON.stringify(payload));

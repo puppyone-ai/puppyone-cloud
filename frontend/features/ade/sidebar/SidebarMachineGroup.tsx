@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ChevronRight, MoreVertical, Plus } from 'lucide-react';
+import { ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import type { AdeSidebarCardMark, AdeSidebarLayoutMode } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
@@ -16,6 +16,7 @@ import {
   guideCapFor,
   hasPaneDragType,
   machineNameColor,
+  machineNameSoftColor,
   parsePaneDragPayload,
   type CardDropPosition,
   type ContextMenuState,
@@ -101,14 +102,30 @@ export function CreatingMachineRow({
   );
 }
 
+export type MachineHeadingVariant = 'tree' | 'section';
+
+/**
+ * A computer's heading (Rust `agent_sidebar/list.rs::machine_heading`).
+ *
+ * With its logo, the fold control lives in the logo's slot: hovering the row
+ * swaps the computer for a chevron button, and only the chevron's glyph turns
+ * (90° open, 220ms) — never the button. Without a logo (Sections / Two-line
+ * with "Computer logo: Hide") the chevron sits after the name instead.
+ * `tree` is the Default layout's heading; `section` the calmer 30px heading of
+ * Sections and Two-line (soft name ink, medium weight).
+ */
 export function SidebarMachineHeading({
   machine,
   sticky = false,
+  variant = 'tree',
+  showMark = true,
   onToggleFold,
   onOpenMenu,
 }: {
   machine: CloudMachineCatalogItem;
   sticky?: boolean;
+  variant?: MachineHeadingVariant;
+  showMark?: boolean;
   onToggleFold: (projectId: string) => void;
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
@@ -119,11 +136,37 @@ export function SidebarMachineHeading({
   const folded = library.isMachineFolded(machine.id);
   const summary = getMachineSummary(machine.id);
   const compute = pool.getComputeState(machine.id);
+  const connecting = compute.status === 'connecting';
   const arrived = libraryState.arrivedMachineId === machine.id;
+  const nameColor =
+    variant === 'section'
+      ? machineNameSoftColor(identity.color, dark)
+      : machineNameColor(identity.color, dark);
+  const inspect = () => {
+    library.createBlankCard(machine.id, null);
+    library.openDrawerSurface('files');
+  };
+  const toggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onToggleFold(machine.id);
+  };
+  const chevronLabel = folded ? t('sb.expandChats') : t('sb.collapseChats');
+  const glyph = (
+    <ChevronRight
+      size={12}
+      strokeWidth={1.8}
+      className="ade-machine-chevron-glyph"
+      data-open={folded ? 'false' : 'true'}
+      aria-hidden="true"
+    />
+  );
 
   return (
     <div
       className={sticky ? 'ade-machine-header ade-machine-header-sticky' : 'ade-machine-header'}
+      data-variant={variant}
+      data-has-mark={showMark ? 'true' : 'false'}
+      data-folded={folded ? 'true' : 'false'}
       data-ade-machine-header={sticky ? undefined : machine.id}
       data-arrived={arrived ? 'true' : 'false'}
       onDragOver={e => {
@@ -144,58 +187,80 @@ export function SidebarMachineHeading({
         role="button"
         tabIndex={0}
         className="ade-machine-header-main"
-        onClick={() => {
-          library.createBlankCard(machine.id, null);
-          library.openDrawerSurface('files');
-        }}
+        onClick={inspect}
         onKeyDown={e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            library.createBlankCard(machine.id, null);
-            library.openDrawerSurface('files');
+            inspect();
           }
         }}
       >
-        <span className="ade-machine-mark-box">
-          <ComputerMark
-            shape={identity.shape}
-            color={identity.color}
-            size={16}
-            dark={dark}
-            busy={summary.running > 0 || compute.status === 'connecting'}
-          />
-        </span>
-        <span className="ade-machine-name" style={{ color: machineNameColor(identity.color, dark) }}>
-          {displayName}
-        </span>
-        {compute.status === 'connecting' && (
-          <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
+        {showMark && (
+          <span className="ade-machine-mark-slot">
+            <span className="ade-machine-mark-face">
+              <ComputerMark
+                shape={identity.shape}
+                color={identity.color}
+                size={16}
+                dark={dark}
+                busy={summary.running > 0}
+              />
+            </span>
+            <button
+              type="button"
+              className="ade-machine-chevron-btn"
+              aria-label={chevronLabel}
+              aria-expanded={!folded}
+              onClick={toggle}
+            >
+              {glyph}
+            </button>
+          </span>
         )}
-        {folded && summary.count > 0 && <span className="ade-machine-count">{summary.count}</span>}
-        <button
-          type="button"
-          className="ade-machine-chevron"
-          data-folded={folded ? 'true' : 'false'}
-          aria-label={folded ? t('sb.expandChats') : t('sb.collapseChats')}
-          onClick={e => {
-            e.stopPropagation();
-            onToggleFold(machine.id);
-          }}
-        >
-          <ChevronRight size={11} strokeWidth={2} />
-        </button>
+        <span className="ade-machine-title">
+          <span className="ade-machine-name" style={{ color: nameColor }}>
+            {displayName}
+          </span>
+          {folded && summary.count > 0 && <span className="ade-machine-count">{summary.count}</span>}
+          {!showMark && (
+            <button
+              type="button"
+              className="ade-machine-chevron-inline"
+              aria-label={chevronLabel}
+              aria-expanded={!folded}
+              onClick={toggle}
+            >
+              {glyph}
+            </button>
+          )}
+        </span>
       </div>
 
-      {folded && (
-        <FoldedStatusChips counts={summary} dark={dark} className="ade-machine-status-chips" />
+      {connecting ? (
+        <span className="ade-machine-status-chips">
+          <AdeSpinner size={12} ariaLabel={t('place.connecting')} />
+        </span>
+      ) : (
+        folded && <FoldedStatusChips counts={summary} dark={dark} className="ade-machine-status-chips" />
       )}
 
       <div className="ade-machine-hover-actions">
         <button
           type="button"
           className="ade-row-icon-btn"
+          aria-label={t('sb.more')}
+          onClick={e => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onOpenMenu({ kind: 'machine', projectId: machine.id, x: rect.right, y: rect.bottom + 4 });
+          }}
+        >
+          <MoreHorizontal size={13} strokeWidth={1.9} />
+        </button>
+        <button
+          type="button"
+          className="ade-row-icon-btn"
           aria-label={t('sb.newChatHere')}
-          title={t('newChat')}
           onClick={e => {
             e.stopPropagation();
             library.createBlankCard(machine.id, null);
@@ -252,12 +317,13 @@ function buildMachineTreeSections({
   return { spaceSections, showChatsHeading, isEmptyMachine };
 }
 
-function SidebarSpaceHeaderRow({
+export function SidebarSpaceHeaderRow({
   machine,
   space,
   spaceCards,
   isExpanded,
   machineCap,
+  placement = 'tree',
   menuOpen,
   renamingId,
   renameDraft,
@@ -272,6 +338,8 @@ function SidebarSpaceHeaderRow({
   spaceCards: readonly AdeCard[];
   isExpanded: boolean;
   machineCap: GuideCap;
+  /** `section`: no guide; `machine-aligned` lines its name up with the computer logo. */
+  placement?: 'tree' | 'section' | 'section-aligned';
   menuOpen: boolean;
   renamingId: string | null;
   renameDraft: string;
@@ -288,6 +356,7 @@ function SidebarSpaceHeaderRow({
   return (
     <div
       className="ade-space-row"
+      data-placement={placement}
       data-menu-open={menuOpen ? 'true' : 'false'}
       onDragOver={e => e.preventDefault()}
       onDrop={e => {
@@ -307,7 +376,9 @@ function SidebarSpaceHeaderRow({
         onOpenMenu({ kind: 'space', spaceId: space.id, x: e.clientX, y: e.clientY });
       }}
     >
-      <span className="ade-guide-machine" data-cap={machineCap} aria-hidden="true" />
+      {placement === 'tree' && (
+        <span className="ade-guide-machine" data-cap={machineCap} aria-hidden="true" />
+      )}
       <div className="ade-space-inner-row">
         <button
           type="button"
@@ -375,7 +446,7 @@ function SidebarSpaceHeaderRow({
               onOpenMenu({ kind: 'space', spaceId: space.id, x: rect.right, y: rect.bottom + 4 });
             }}
           >
-            <MoreVertical size={12} strokeWidth={1.9} />
+            <MoreHorizontal size={13} strokeWidth={1.9} />
           </button>
         </div>
       </div>
@@ -471,8 +542,7 @@ export function SidebarMachineGroup({
       card={card}
       machine={machine}
       inSpace={inSpace}
-      machineCap={machineCap}
-      spaceCap={spaceCap}
+      placement={{ kind: 'tree', machineCap, spaceCap }}
       selected={libraryState.active.cardId === card.id}
       menuOpen={openMenu?.kind === 'card' && openMenu.cardId === card.id}
       dark={dark}

@@ -171,7 +171,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     const sidebar = screen.getByLabelText('Agent sidebar');
     fireEvent.click(within(sidebar).getByRole('button', { name: 'New chat here' }));
     expect(sidebar.querySelectorAll('.ade-card-row')).toHaveLength(0);
-    expect(within(sidebar).getByText('No chats yet')).toBeTruthy();
+    expect(within(sidebar).getByText('Empty')).toBeTruthy();
 
     // Agent config was fetched exactly ONCE (zero retry loop!)
     const agentConfigCalls = mocks.apiRaw.mock.calls.filter(c =>

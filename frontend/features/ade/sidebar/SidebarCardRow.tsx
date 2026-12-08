@@ -1,13 +1,15 @@
 'use client';
 
 import React from 'react';
-import { LockKeyhole, MoreVertical } from 'lucide-react';
+import { LockKeyhole, MoreHorizontal, Users } from 'lucide-react';
 import type { AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
-import { CardMark } from './CardMark';
+import { CardMark, ProviderGlyph } from './CardMark';
 import { StatusMark } from './StatusMark';
 import {
   cardDisplayTitle,
+  cardProviders,
+  compactTime,
   resolveCardStatus,
   type CardDropPosition,
   type ContextMenuState,
@@ -16,12 +18,27 @@ import {
 import type { AdeCard, CloudMachineCatalogItem, SidebarStatusPriority } from '../types';
 import { useAdeI18n } from '../i18n';
 
+/**
+ * Where a row sits: `tree` (Default layout, with indent guides) or `section`
+ * (grid, rail, sections, two-line: no guides).
+ */
+export type CardRowPlacement =
+  | { kind: 'tree'; machineCap: GuideCap; spaceCap?: GuideCap }
+  | { kind: 'section'; alignToMachine: boolean };
+
+/** Rust `CardRowStyle`: one line, or the two-line row of the Two-line layout. */
+export type CardRowStyle = 'standard' | 'twoLine';
+
 export interface SidebarCardRowProps {
   card: AdeCard;
   machine: CloudMachineCatalogItem;
   inSpace: boolean;
-  machineCap: GuideCap;
-  spaceCap?: GuideCap;
+  placement: CardRowPlacement;
+  rowStyle?: CardRowStyle;
+  /** Two-line rows without computer logos (or in the rail): 10px status lane. */
+  compactTwoLine?: boolean;
+  /** The rail's list starts its rows at the content edge. */
+  inRail?: boolean;
   selected: boolean;
   menuOpen: boolean;
   dark: boolean;
@@ -56,9 +73,11 @@ function deriveCardPresentation(
   const isTeammateOwned = Boolean(userId && ownerUserId && ownerUserId !== userId);
   const isOwnPrivateTeam =
     machine.isTeamSpace && !isBlank && !isTeammateOwned && primarySession?.visibility !== 'project';
+  const isSharedTeam = machine.isTeamSpace && !isBlank && primarySession?.visibility === 'project';
   return {
     title: cardDisplayTitle(card),
     isBlank,
+    isSharedTeam,
     isTeammateOwned,
     isOwnPrivateTeam,
     ownerUserId,
@@ -157,8 +176,10 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
     card,
     machine,
     inSpace,
-    machineCap,
-    spaceCap,
+    placement,
+    rowStyle = 'standard',
+    compactTwoLine = false,
+    inRail = false,
     selected,
     menuOpen,
     dark,
@@ -183,9 +204,37 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
   const status = resolveCardStatus(card, getSessionStatus);
   const meta = deriveCardPresentation(card, machine, userId);
 
+  const twoLine = rowStyle === 'twoLine';
+  const titleSlot = (
+    <CardRowTitleSlot
+      isRenaming={isRenaming}
+      renameDraft={renameDraft}
+      title={meta.title}
+      isOwnPrivateTeam={meta.isOwnPrivateTeam}
+      onChange={onRenameDraftChange}
+      onCommit={onCommitRename}
+      onCancel={onCancelRename}
+    />
+  );
+  const moreButton = !meta.isBlank && (
+    <button
+      type="button"
+      className="ade-row-more-btn"
+      aria-label={t('sb.moreActions')}
+      onClick={e => {
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        onOpenMenu({ kind: 'card', cardId: card.id, x: rect.right, y: rect.bottom + 4 });
+      }}
+    >
+      <MoreHorizontal size={13} strokeWidth={1.9} />
+    </button>
+  );
+
   return (
     <div
       className="ade-sidebar-tree-row"
+      data-placement={placement.kind}
       data-in-space={inSpace ? 'true' : 'false'}
       data-drop-position={dropPosition ?? undefined}
       draggable={!isRenaming}
@@ -203,14 +252,19 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <span className="ade-guide-machine" data-cap={machineCap} aria-hidden="true" />
-      {inSpace && spaceCap && (
-        <span className="ade-guide-space" data-cap={spaceCap} aria-hidden="true" />
+      {placement.kind === 'tree' && (
+        <>
+          <span className="ade-guide-machine" data-cap={placement.machineCap} aria-hidden="true" />
+          {inSpace && placement.spaceCap && (
+            <span className="ade-guide-space" data-cap={placement.spaceCap} aria-hidden="true" />
+          )}
+        </>
       )}
       <div
         role="button"
         tabIndex={0}
         className="ade-card-row"
+        {...rowLayoutAttrs(placement, twoLine, compactTwoLine, inRail)}
         data-selected={selected ? 'true' : 'false'}
         data-menu-open={menuOpen ? 'true' : 'false'}
         data-unread={card.unread ? 'true' : 'false'}
@@ -227,41 +281,168 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
           onOpenMenu({ kind: 'card', cardId: card.id, x: e.clientX, y: e.clientY });
         }}
       >
-        <CardMark card={card} styleMode={cardMarkStyle} dark={dark} selected={selected} />
-
-        <CardRowTitleSlot
-          isRenaming={isRenaming}
-          renameDraft={renameDraft}
-          title={meta.title}
-          isOwnPrivateTeam={meta.isOwnPrivateTeam}
-          onChange={onRenameDraftChange}
-          onCommit={onCommitRename}
-          onCancel={onCancelRename}
-        />
-
-        <CardRowTrailingBadges
-          isTeammateOwned={meta.isTeammateOwned}
-          ownerUserId={meta.ownerUserId}
-          ownerName={meta.ownerName}
+        <CardRowBody
+          card={card}
+          twoLine={twoLine}
+          compactTwoLine={compactTwoLine}
           status={status}
+          meta={meta}
           dark={dark}
+          selected={selected}
+          cardMarkStyle={cardMarkStyle}
+          titleSlot={titleSlot}
         />
-
-        {!meta.isBlank && (
-          <button
-            type="button"
-            className="ade-row-more-btn"
-            aria-label={t('sb.moreActions')}
-            onClick={e => {
-              e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              onOpenMenu({ kind: 'card', cardId: card.id, x: rect.right, y: rect.bottom + 4 });
-            }}
-          >
-            <MoreVertical size={12} strokeWidth={1.9} />
-          </button>
-        )}
+        {moreButton}
       </div>
     </div>
+  );
+}
+
+function rowLayoutAttrs(
+  placement: CardRowPlacement,
+  twoLine: boolean,
+  compactTwoLine: boolean,
+  inRail: boolean,
+): Record<string, string | undefined> {
+  return {
+    'data-style': twoLine ? 'two-line' : 'standard',
+    'data-align': placement.kind === 'section' && placement.alignToMachine ? 'machine' : undefined,
+    'data-compact': twoLine && compactTwoLine ? 'true' : undefined,
+    'data-rail': inRail ? 'true' : undefined,
+  };
+}
+
+function CardRowBody({
+  card,
+  twoLine,
+  compactTwoLine,
+  status,
+  meta,
+  dark,
+  selected,
+  cardMarkStyle,
+  titleSlot,
+}: {
+  card: AdeCard;
+  twoLine: boolean;
+  compactTwoLine: boolean;
+  status: SidebarStatusPriority | null;
+  meta: ReturnType<typeof deriveCardPresentation>;
+  dark: boolean;
+  selected: boolean;
+  cardMarkStyle: AdeSidebarCardMark;
+  titleSlot: React.ReactNode;
+}) {
+  if (twoLine) {
+    return (
+      <TwoLineBody
+        card={card}
+        status={status}
+        compact={compactTwoLine}
+        dark={dark}
+        titleSlot={titleSlot}
+        isSharedTeam={meta.isSharedTeam}
+        owner={
+          meta.isTeammateOwned ? (
+            <CardRowTrailingBadges
+              isTeammateOwned
+              ownerUserId={meta.ownerUserId}
+              ownerName={meta.ownerName}
+              status={null}
+              dark={dark}
+            />
+          ) : null
+        }
+      />
+    );
+  }
+  return (
+    <>
+      <CardMark card={card} styleMode={cardMarkStyle} dark={dark} selected={selected} />
+      {titleSlot}
+      <CardRowTrailingBadges
+        isTeammateOwned={meta.isTeammateOwned}
+        ownerUserId={meta.ownerUserId}
+        ownerName={meta.ownerName}
+        status={status}
+        dark={dark}
+      />
+    </>
+  );
+}
+
+const STATUS_WORDS = {
+  running: 'sb.statusRunning',
+  waiting: 'sb.statusWaiting',
+  failed: 'sb.statusFailed',
+} as const;
+
+/**
+ * Rust `card_row.rs::render_two_line_card_row`: line 1 is the status lane and
+ * the title; line 2 the time, each chat's provider logo, and the status words
+ * (only "Needs approval" and "Failed" carry colour).
+ */
+function TwoLineBody({
+  card,
+  status,
+  compact,
+  dark,
+  titleSlot,
+  isSharedTeam,
+  owner,
+}: {
+  card: AdeCard;
+  status: SidebarStatusPriority | null;
+  compact: boolean;
+  dark: boolean;
+  titleSlot: React.ReactNode;
+  isSharedTeam: boolean;
+  owner: React.ReactNode;
+}) {
+  const { t, lang } = useAdeI18n();
+  const time = compactTime(card.updatedAt, lang, t);
+  const providers = cardProviders(card);
+  const words = status && status !== 'unread' ? STATUS_WORDS[status] : null;
+  const parts: React.ReactNode[] = [];
+  if (time) parts.push(<span key="time" className="ade-two-meta-time">{time}</span>);
+  if (providers.length > 0) {
+    parts.push(
+      <span key="logos" className="ade-two-meta-logos">
+        {providers.map((provider, index) => (
+          <ProviderGlyph key={`${provider}-${index}`} provider={provider} dark={dark} size={12} />
+        ))}
+      </span>,
+    );
+  }
+  const tail: React.ReactNode[] = [];
+  if (words) {
+    tail.push(
+      <span key="status" className="ade-two-meta-status" data-kind={status ?? undefined}>
+        {t(words)}
+      </span>,
+    );
+  }
+  if (isSharedTeam) tail.push(<Users key="team" size={11} strokeWidth={1.7} aria-hidden="true" />);
+  return (
+    <>
+      <span className="ade-two-lead" data-compact={compact ? 'true' : undefined}>
+        {status && <StatusMark kind={status} size={compact ? 10 : 16} dark={dark} />}
+      </span>
+      <span className="ade-two-copy">
+        <span className="ade-two-title">
+          {titleSlot}
+          {owner}
+        </span>
+        <span className="ade-two-meta">
+          {parts}
+          {tail.map((node, index) => (
+            <React.Fragment key={index}>
+              {(parts.length > 0 || index > 0) && <span className="ade-two-meta-sep">·</span>}
+              {node}
+            </React.Fragment>
+          ))}
+        </span>
+      </span>
+    </>
   );
 }

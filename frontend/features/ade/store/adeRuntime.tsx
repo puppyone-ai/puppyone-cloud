@@ -12,6 +12,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import { useTheme } from 'next-themes';
+import { resolveTargetMachineId } from './machineSelection';
 import { useAuth } from '@/contexts/SupabaseAuthProvider';
 import { useOrganization } from '@/contexts/OrganizationContext';
 import { useCloudAppearanceSync } from './appearanceSync';
@@ -128,22 +129,13 @@ function buildMachineCatalog(
         updatedAt: project.updated_at,
         canDelete: projectAllows(project, 'project.delete'),
         canManage: projectAllows(project, 'project.settings.manage'),
+        canWrite: projectAllows(project, 'content.write'),
         isTeamSpace: isOrgTeamSpace(owningOrg),
         sessions: [],
         sessionsLoaded: Boolean(sessionsLoaded[project.id]),
         sessionsLoading: Boolean(sessionsLoading[project.id]),
       };
     });
-}
-
-function resolveTargetMachineId(
-  machines: readonly CloudMachineCatalogItem[],
-  initialProjectId?: string | null,
-  currentActiveId?: string | null,
-): string | null {
-  if (initialProjectId && machines.some(m => m.id === initialProjectId)) return initialProjectId;
-  if (currentActiveId && machines.some(m => m.id === currentActiveId)) return currentActiveId;
-  return machines[0]?.id ?? null;
 }
 
 function deriveSessionStatus(tr: TranscriptSessionState | undefined): SidebarStatusPriority | null {
@@ -254,6 +246,8 @@ function useMultiOrgProjects(args: {
   } = useProjects(hasSession ? currentOrgId : null);
   const [extraProjects, setExtraProjects] = useState<ProjectInfo[]>([]);
   const [extraTick, setExtraTick] = useState(0);
+  /** The other-organization set whose projects have arrived (or failed). */
+  const [extraSettledKey, setExtraSettledKey] = useState<string | null>(null);
 
   const otherOrgIds = useMemo(
     () => orgs.map(o => o.id).filter(id => id !== currentOrgId),
@@ -265,6 +259,7 @@ function useMultiOrgProjects(args: {
     const ids = otherOrgKey ? otherOrgKey.split(',').filter(Boolean) : [];
     if (!hasSession || ids.length === 0) {
       setExtraProjects([]);
+      setExtraSettledKey(otherOrgKey);
       return;
     }
     let cancelled = false;
@@ -275,6 +270,7 @@ function useMultiOrgProjects(args: {
         if (r.status === 'fulfilled' && Array.isArray(r.value)) merged.push(...r.value);
       }
       setExtraProjects(merged);
+      setExtraSettledKey(otherOrgKey);
     });
     return () => {
       cancelled = true;
@@ -298,6 +294,8 @@ function useMultiOrgProjects(args: {
   return {
     projects: allProjects,
     isLoading: currentLoading,
+    /** Every organization's computers have arrived, not only the current one's. */
+    complete: !currentLoading && (!hasSession || extraSettledKey === otherOrgKey),
     error: currentError,
     refreshAll,
   };
@@ -394,6 +392,7 @@ export function AdeRuntimeProvider({
   const {
     projects,
     isLoading: projectsLoading,
+    complete: projectsComplete,
     error: projectsError,
     refreshAll: refreshProjectList,
   } = useMultiOrgProjects({
@@ -453,11 +452,27 @@ export function AdeRuntimeProvider({
     [currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
   );
 
+  const catalogSettled = projectsComplete && !orgsLoading;
   useEffect(() => {
     if (!isAuthReady || !session || machines.length === 0) return;
-    const targetId = resolveTargetMachineId(machines, initialProjectId, libraryState.active.projectId);
+    const targetId = resolveTargetMachineId(machines, {
+      initialProjectId,
+      currentActiveId: libraryState.active.projectId,
+      restoredProjectId: libraryState.restoredProjectId,
+      catalogSettled,
+    });
     if (targetId) library.ensureActiveProject(targetId, initialSessionId);
-  }, [initialProjectId, initialSessionId, isAuthReady, library, libraryState.active.projectId, machines, session]);
+  }, [
+    catalogSettled,
+    initialProjectId,
+    initialSessionId,
+    isAuthReady,
+    library,
+    libraryState.active.projectId,
+    libraryState.restoredProjectId,
+    machines,
+    session,
+  ]);
 
   const activeProjectId = libraryState.active.projectId;
   const authToken = session?.access_token ?? null;

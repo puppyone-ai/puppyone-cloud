@@ -1,5 +1,6 @@
 import { numberToHex } from '../computer/computerShapes';
 import type { AdeCard, AdeSpace, SidebarStatusPriority } from '../types';
+import type { AdeMessageKey, AdeParams } from '../i18n';
 
 export type ContextMenuState =
   | { kind: 'machine'; projectId: string; x: number; y: number }
@@ -46,6 +47,57 @@ export function machineNameColor(color: number, dark: boolean): string {
   const rawHex = numberToHex(color);
   if (!dark) return rawHex;
   return `color-mix(in srgb, ${rawHex} 62%, var(--po-text) 38%)`;
+}
+
+/**
+ * Rust `theme::sidebar_machine_name_soft`: the calmer name ink of the refined
+ * layouts (grid, rail, sections, two-line) — 42% hue in dark mode.
+ */
+export function machineNameSoftColor(color: number, dark: boolean): string {
+  const rawHex = numberToHex(color);
+  if (!dark) return rawHex;
+  return `color-mix(in srgb, ${rawHex} 42%, var(--po-text) 58%)`;
+}
+
+/** The provider of each of a card's chats, in pane order (one logo per chat). */
+export function cardProviders(card: AdeCard): CardProvider[] {
+  return card.sessions.map(session => providerOf(session.agentId));
+}
+
+export type CardProvider = 'hosted' | 'codex' | 'claude' | 'copilot';
+
+/** A chat's provider: one of the member's CLIs, or PuppyOne's hosted Agent. */
+export function providerOf(agentId: string | null): CardProvider {
+  return agentId === 'codex' || agentId === 'claude' || agentId === 'copilot' ? agentId : 'hosted';
+}
+
+/**
+ * Rust `agent_sidebar/model.rs::format_compact_time`: "Now", "5m ago", "3h ago",
+ * "Yesterday", "3d ago", then a short date.
+ */
+export function compactTime(
+  updatedAtMs: number,
+  lang: 'en' | 'zh',
+  t: (key: AdeMessageKey, params?: AdeParams) => string,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!updatedAtMs || updatedAtMs <= 0) return null;
+  const secs = Math.max(0, Math.floor((nowMs - updatedAtMs) / 1000));
+  const round = (unit: number) => Math.max(1, Math.floor((secs + unit / 2) / unit));
+  if (secs < 60) return t('sb.timeNow');
+  if (secs < 3_600) return t('sb.timeMinutes', { n: round(60) });
+  if (secs < 86_400) return t('sb.timeHours', { n: round(3_600) });
+  if (secs < 604_800) {
+    const days = round(86_400);
+    return days === 1 ? t('sb.timeYesterday') : t('sb.timeDays', { n: days });
+  }
+  const date = new Date(updatedAtMs);
+  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
+  return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  }).format(date);
 }
 
 /** Stable across split focus changes: explicit title > first non-empty session title > "New chat". */

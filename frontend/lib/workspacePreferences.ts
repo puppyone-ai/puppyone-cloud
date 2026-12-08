@@ -41,6 +41,14 @@ export interface WorkspacePreferences {
   workspaceView: WorkspaceViewMode;
   leftSidebarCardMark: AdeSidebarCardMark;
   leftSidebarLayout: AdeSidebarLayoutMode;
+  /** Sections / Two-line: computer headings without their logo. */
+  leftSidebarHideComputerLogo: boolean;
+  /** Sections / Two-line: three chats per computer, then "N more". */
+  leftSidebarSectionPreviewCap: boolean;
+  /** Computer rail: two-line chat rows. */
+  leftSidebarRailTwoLine: boolean;
+  /** Computer grid: two-line chat rows. */
+  leftSidebarGridTwoLine: boolean;
   adeFilesView: AdeFilesViewMode;
   adeSubTheme: AdeSubTheme;
   adeUiScale: AdeUiScale;
@@ -80,6 +88,10 @@ export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   workspaceView: resolveDefaultWorkspaceView(),
   leftSidebarCardMark: 'minimap',
   leftSidebarLayout: 'default',
+  leftSidebarHideComputerLogo: false,
+  leftSidebarSectionPreviewCap: true,
+  leftSidebarRailTwoLine: false,
+  leftSidebarGridTwoLine: false,
   adeFilesView: 'icons',
   adeSubTheme: 'neutral',
   adeUiScale: 'medium',
@@ -91,6 +103,9 @@ const listeners = new Set<() => void>();
 let cachedSnapshot: WorkspacePreferences = DEFAULT_WORKSPACE_PREFERENCES;
 let initialized = false;
 let storageBound = false;
+
+const flag = (value: unknown, fallback: boolean): boolean =>
+  typeof value === 'boolean' ? value : fallback;
 
 function parsePreferences(raw: string | null): WorkspacePreferences {
   if (!raw) return DEFAULT_WORKSPACE_PREFERENCES;
@@ -109,6 +124,22 @@ function parsePreferences(raw: string | null): WorkspacePreferences {
         parsed.leftSidebarLayout && VALID_SIDEBAR_LAYOUTS.has(parsed.leftSidebarLayout)
           ? parsed.leftSidebarLayout
           : DEFAULT_WORKSPACE_PREFERENCES.leftSidebarLayout,
+      leftSidebarHideComputerLogo: flag(
+        parsed.leftSidebarHideComputerLogo,
+        DEFAULT_WORKSPACE_PREFERENCES.leftSidebarHideComputerLogo,
+      ),
+      leftSidebarSectionPreviewCap: flag(
+        parsed.leftSidebarSectionPreviewCap,
+        DEFAULT_WORKSPACE_PREFERENCES.leftSidebarSectionPreviewCap,
+      ),
+      leftSidebarRailTwoLine: flag(
+        parsed.leftSidebarRailTwoLine,
+        DEFAULT_WORKSPACE_PREFERENCES.leftSidebarRailTwoLine,
+      ),
+      leftSidebarGridTwoLine: flag(
+        parsed.leftSidebarGridTwoLine,
+        DEFAULT_WORKSPACE_PREFERENCES.leftSidebarGridTwoLine,
+      ),
       adeFilesView:
         parsed.adeFilesView === 'icons' ||
         parsed.adeFilesView === 'list' ||
@@ -142,6 +173,10 @@ function samePreferences(a: WorkspacePreferences, b: WorkspacePreferences): bool
     a.workspaceView === b.workspaceView &&
     a.leftSidebarCardMark === b.leftSidebarCardMark &&
     a.leftSidebarLayout === b.leftSidebarLayout &&
+    a.leftSidebarHideComputerLogo === b.leftSidebarHideComputerLogo &&
+    a.leftSidebarSectionPreviewCap === b.leftSidebarSectionPreviewCap &&
+    a.leftSidebarRailTwoLine === b.leftSidebarRailTwoLine &&
+    a.leftSidebarGridTwoLine === b.leftSidebarGridTwoLine &&
     a.adeFilesView === b.adeFilesView &&
     a.adeSubTheme === b.adeSubTheme &&
     a.adeUiScale === b.adeUiScale &&
@@ -217,6 +252,16 @@ export function setAdeFilesViewMode(view: AdeFilesViewMode): void {
 
 export function setLeftSidebarLayout(layout: AdeSidebarLayoutMode): void {
   updateWorkspacePreferences({ leftSidebarLayout: layout });
+}
+
+export type SidebarLayoutOption =
+  | 'leftSidebarHideComputerLogo'
+  | 'leftSidebarSectionPreviewCap'
+  | 'leftSidebarRailTwoLine'
+  | 'leftSidebarGridTwoLine';
+
+export function setSidebarLayoutOption(option: SidebarLayoutOption, value: boolean): void {
+  updateWorkspacePreferences({ [option]: value });
 }
 
 export function setAdeSubTheme(subTheme: AdeSubTheme): void {

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeftClose, Plus, Search, SquarePen, X } from 'lucide-react';
+import { PanelLeft, Plus, Search, SquarePen, X } from 'lucide-react';
 import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
@@ -15,7 +15,7 @@ import {
 import {
   SidebarComputerGridLayout,
   SidebarComputerRailLayout,
-  SidebarTwoLineLayout,
+  SidebarSectionsLayout,
 } from './SidebarLayouts';
 import {
   SidebarAccountFooter,
@@ -251,10 +251,15 @@ function SidebarOverlays({
   );
 }
 
+type SharedLayoutProps = React.ComponentProps<typeof SidebarSectionsLayout>;
+
+/**
+ * Default, Sections and Two-line: the list under the "New chat" row. With no
+ * computer yet (or while they load) every layout shows its notices here.
+ */
 function SidebarScrollBody({
   scrollRef,
   leftSidebarLayout,
-  leftSidebarCardMark,
   pinnedHeader,
   pinnedMachine,
   normalizedQuery,
@@ -266,27 +271,11 @@ function SidebarScrollBody({
 }: {
   scrollRef: React.RefObject<HTMLDivElement>;
   leftSidebarLayout: ReturnType<typeof useWorkspacePreferences>['leftSidebarLayout'];
-  leftSidebarCardMark: ReturnType<typeof useWorkspacePreferences>['leftSidebarCardMark'];
   pinnedHeader: { machineId: string; pushY: number } | null;
   pinnedMachine: CloudMachineCatalogItem | null;
   normalizedQuery: string;
   hasAnySearchMatch: boolean;
-  sharedLayoutProps: {
-    normalizedQuery: string;
-    cardMarkStyle: ReturnType<typeof useWorkspacePreferences>['leftSidebarCardMark'];
-    openMenu: ContextMenuState;
-    renamingId: string | null;
-    renameDraft: string;
-    dragCardId: string | null;
-    dropTarget: { cardId: string; position: CardDropPosition } | null;
-    onToggleFold: (projectId: string) => void;
-    onSetRenamingId: (id: string | null) => void;
-    onSetRenameDraft: (draft: string) => void;
-    onSetDragCardId: (id: string | null) => void;
-    onSetDropTarget: (target: { cardId: string; position: CardDropPosition } | null) => void;
-    onCardDrop: (targetCard: AdeCard, event: React.DragEvent) => void;
-    onOpenMenu: (menu: ContextMenuState) => void;
-  };
+  sharedLayoutProps: Omit<SharedLayoutProps, 'twoLine'>;
   onScroll: () => void;
   onToggleFold: (projectId: string) => void;
   onOpenMenu: (menu: ContextMenuState) => void;
@@ -302,17 +291,13 @@ function SidebarScrollBody({
     creatingMachine,
     resumeCreatingMachine,
   } = useAdeRuntime();
-  const showNewMachineRow =
-    machines.length > 0 &&
-    !normalizedQuery &&
-    leftSidebarLayout !== 'computer_rail' &&
-    leftSidebarLayout !== 'computer_grid';
-  const showDefaultGroups =
-    leftSidebarLayout === 'default' || leftSidebarLayout === 'machine_sections';
+  const sections = leftSidebarLayout === 'machine_sections' || leftSidebarLayout === 'two_line';
+  const tree = !sections;
+  const showNewMachineRow = tree && machines.length > 0 && !normalizedQuery;
 
   return (
     <div className="ade-sidebar-scroll-host">
-      {leftSidebarLayout === 'default' && pinnedMachine && pinnedHeader && (
+      {tree && pinnedMachine && pinnedHeader && (
         <div className="ade-sticky-overlay">
           <div style={{ transform: `translateY(${pinnedHeader.pushY}px)` }}>
             <SidebarMachineHeading
@@ -325,7 +310,12 @@ function SidebarScrollBody({
         </div>
       )}
 
-      <div ref={scrollRef} className="ade-sidebar-scroll" onScroll={onScroll}>
+      <div
+        ref={scrollRef}
+        className="ade-sidebar-scroll"
+        data-sections={sections ? 'true' : undefined}
+        onScroll={onScroll}
+      >
         <SidebarEmptyNotices
           machinesCount={machines.length}
           machinesLoading={machinesLoading}
@@ -344,29 +334,20 @@ function SidebarScrollBody({
           />
         )}
 
-        {leftSidebarLayout === 'computer_rail' && machines.length > 0 && (
-          <SidebarComputerRailLayout {...sharedLayoutProps} />
-        )}
-
-        {leftSidebarLayout === 'computer_grid' && machines.length > 0 && (
-          <SidebarComputerGridLayout {...sharedLayoutProps} />
-        )}
-
-        {leftSidebarLayout === 'two_line' && machines.length > 0 && (
-          <SidebarTwoLineLayout
-            normalizedQuery={normalizedQuery}
-            cardMarkStyle={leftSidebarCardMark}
-            onOpenMenu={onOpenMenu}
+        {sections && machines.length > 0 && (
+          <SidebarSectionsLayout
+            {...sharedLayoutProps}
+            twoLine={leftSidebarLayout === 'two_line'}
           />
         )}
 
-        {showDefaultGroups &&
+        {tree &&
           machines.map((machine, mIdx) => (
             <SidebarMachineGroup
               key={machine.id}
               machine={machine}
               isFirst={mIdx === 0}
-              layoutMode={leftSidebarLayout}
+              layoutMode="default"
               {...sharedLayoutProps}
             />
           ))}
@@ -382,6 +363,69 @@ function SidebarScrollBody({
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** "⌥N" on a Mac, "Alt+N" elsewhere (the browser keeps ⌘T for itself). */
+function newChatShortcut(): string {
+  if (typeof navigator === 'undefined') return 'Alt+N';
+  return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌥N' : 'Alt+N';
+}
+
+/**
+ * The sidebar's own 40px top bar — the browser's stand-in for the desktop's
+ * title bar: the hide control where the main pane's show control appears,
+ * and search on the right (the rail keeps search in its computer header).
+ */
+function SidebarTopBar({
+  showSearch,
+  onSearch,
+  onCollapse,
+}: {
+  showSearch: boolean;
+  onSearch: () => void;
+  onCollapse: () => void;
+}) {
+  const { t } = useAdeI18n();
+  return (
+    <div className="ade-sidebar-top">
+      <button
+        type="button"
+        className="ade-chrome-toggle-btn"
+        aria-label={t('sb.hide')}
+        title={t('sb.hideShortcut')}
+        onClick={onCollapse}
+      >
+        <PanelLeft size={15} strokeWidth={1.7} />
+      </button>
+      {showSearch && (
+        <button
+          type="button"
+          className="ade-chrome-toggle-btn ade-sidebar-top-search"
+          aria-label={t('sb.searchChats')}
+          title={t('sb.searchShortcut')}
+          onClick={onSearch}
+        >
+          <Search size={15} strokeWidth={1.7} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Rust `render_new_chat_row`: the Default, Sections and Two-line layouts only. */
+function NewChatRow({ onNewChat }: { onNewChat: () => void }) {
+  const { t } = useAdeI18n();
+  return (
+    <div className="ade-new-chat-wrap">
+      <button type="button" className="ade-new-chat-btn" onClick={onNewChat}>
+        <span className="ade-machine-mark-box">
+          <SquarePen size={16} strokeWidth={1.8} />
+        </span>
+        <span className="ade-new-chat-label">{t('newChat')}</span>
+        <span className="ade-new-chat-kbd">{newChatShortcut()}</span>
+      </button>
     </div>
   );
 }
@@ -567,65 +611,76 @@ export function AgentSidebar() {
     onOpenMenu: setMenu,
   };
 
+  const openSearch = () => {
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
+  const searchRow = (
+    <SidebarSearchRow
+      open={searchOpen}
+      query={searchQuery}
+      inputRef={searchInputRef}
+      firstMatchCardId={matchingCardsAll[0]?.id ?? null}
+      onQueryChange={setSearchQuery}
+      onSelectFirst={cardId => library.selectCard(cardId)}
+      onClose={() => {
+        setSearchOpen(false);
+        setSearchQuery('');
+      }}
+    />
+  );
+  // Grid and rail need a computer to show; until there is one they read as Default.
+  let chosenLayout: 'computer_grid' | 'computer_rail' | null = null;
+  if (machines.length > 0 && (leftSidebarLayout === 'computer_grid' || leftSidebarLayout === 'computer_rail')) {
+    chosenLayout = leftSidebarLayout;
+  }
+
   return (
     <aside className="ade-sidebar" data-layout={leftSidebarLayout} aria-label={t('sb.label')}>
-      <div className="ade-sidebar-top">
-        <button type="button" className="ade-new-chat-btn" onClick={handleNewChat}>
-          <span className="ade-machine-mark-box">
-            <SquarePen size={16} strokeWidth={1.8} />
-          </span>
-          <span className="ade-new-chat-label">{t('newChat')}</span>
-          <span className="ade-new-chat-kbd">Alt+N</span>
-        </button>
-        <button
-          type="button"
-          className="ade-row-icon-btn ade-search-trigger-btn"
-          aria-label={t('sb.searchChats')}
-          title={t('sb.searchShortcut')}
-          onClick={() => {
-            setSearchOpen(prev => !prev);
-            window.setTimeout(() => searchInputRef.current?.focus(), 0);
-          }}
-        >
-          <Search size={14} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          className="ade-row-icon-btn ade-sidebar-collapse-btn"
-          aria-label={t('sb.hide')}
-          title={t('sb.hideShortcut')}
-          onClick={() => library.setSidebarCollapsed(true)}
-        >
-          <PanelLeftClose size={14} strokeWidth={1.8} />
-        </button>
-      </div>
-
-      <SidebarSearchRow
-        open={searchOpen}
-        query={searchQuery}
-        inputRef={searchInputRef}
-        firstMatchCardId={matchingCardsAll[0]?.id ?? null}
-        onQueryChange={setSearchQuery}
-        onSelectFirst={cardId => library.selectCard(cardId)}
-        onClose={() => {
-          setSearchOpen(false);
-          setSearchQuery('');
-        }}
+      <SidebarTopBar
+        showSearch={leftSidebarLayout !== 'computer_rail' || machines.length === 0}
+        onSearch={openSearch}
+        onCollapse={() => library.setSidebarCollapsed(true)}
       />
 
-      <SidebarScrollBody
-        scrollRef={scrollRef}
-        leftSidebarLayout={leftSidebarLayout}
-        leftSidebarCardMark={leftSidebarCardMark}
-        pinnedHeader={pinnedHeader}
-        pinnedMachine={pinnedMachine}
-        normalizedQuery={normalizedQuery}
-        hasAnySearchMatch={hasAnySearchMatch}
-        sharedLayoutProps={sharedLayoutProps}
-        onScroll={handleScroll}
-        onToggleFold={handleToggleMachine}
-        onOpenMenu={setMenu}
-      />
+      {chosenLayout === 'computer_grid' && (
+        <SidebarComputerGridLayout
+          {...sharedLayoutProps}
+          search={searchRow}
+          onSearch={openSearch}
+          scrollRef={scrollRef}
+          onScroll={handleScroll}
+        />
+      )}
+
+      {chosenLayout === 'computer_rail' && (
+        <SidebarComputerRailLayout
+          {...sharedLayoutProps}
+          search={searchRow}
+          onSearch={openSearch}
+          scrollRef={scrollRef}
+          onScroll={handleScroll}
+        />
+      )}
+
+      {chosenLayout === null && (
+        <>
+          {machines.length > 0 && <NewChatRow onNewChat={handleNewChat} />}
+          {searchRow}
+          <SidebarScrollBody
+            scrollRef={scrollRef}
+            leftSidebarLayout={leftSidebarLayout}
+            pinnedHeader={pinnedHeader}
+            pinnedMachine={pinnedMachine}
+            normalizedQuery={normalizedQuery}
+            hasAnySearchMatch={hasAnySearchMatch}
+            sharedLayoutProps={sharedLayoutProps}
+            onScroll={handleScroll}
+            onToggleFold={handleToggleMachine}
+            onOpenMenu={setMenu}
+          />
+        </>
+      )}
 
       <SidebarAccountFooter
         accountMenuOpen={accountMenuOpen}

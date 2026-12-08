@@ -1,10 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ArrowLeft,
   Check,
-  ChevronRight,
   ChevronsUpDown,
   FolderInput,
   FolderOpen,
@@ -23,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
+import { AdeSubmenu } from '../menu/AdeSubmenu';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { cardDisplayTitle, isCardBusy, type ContextMenuState } from './sidebarHelpers';
 import { AddToChatMenuItem } from '../chatApps/AddToChatMenuItem';
@@ -228,7 +228,6 @@ function SidebarCardContextMenu({
     s => s.projectId === card.projectId && s.id !== card.spaceId,
   );
   const busy = isCardBusy(card, getSessionStatus);
-  const [moveOpen, setMoveOpen] = useState(false);
 
   return (
     <div
@@ -254,71 +253,51 @@ function SidebarCardContextMenu({
         <span className="ade-menu-item-label">{t('sb.rename')}</span>
       </button>
 
-      <div
-        className="ade-submenu-anchor"
-        onMouseEnter={() => setMoveOpen(true)}
-        onMouseLeave={() => setMoveOpen(false)}
-      >
+      <AdeSubmenu icon={<FolderInput size={14} strokeWidth={1.7} />} label={t('sb.moveTo')}>
+        {otherSpaces.map(sp => (
+          <button
+            key={sp.id}
+            type="button"
+            role="menuitem"
+            className="ade-menu-item"
+            onClick={() => {
+              library.moveCardToSpace(card.id, sp.id);
+              onClose();
+            }}
+          >
+            <FolderInput size={13} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{sp.name}</span>
+          </button>
+        ))}
+        {card.spaceId && (
+          <button
+            type="button"
+            role="menuitem"
+            className="ade-menu-item"
+            onClick={() => {
+              library.moveCardToSpace(card.id, null);
+              onClose();
+            }}
+          >
+            <ArrowLeft size={13} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('sb.moveOut')}</span>
+          </button>
+        )}
+        {(otherSpaces.length > 0 || card.spaceId) && <div className="ade-menu-divider" />}
         <button
           type="button"
           role="menuitem"
-          aria-expanded={moveOpen}
           className="ade-menu-item"
-          onClick={() => setMoveOpen(o => !o)}
+          onClick={() => {
+            const sp = library.createSpace(card.projectId, t('sb.newSpace'), card.id);
+            onStartRename(sp.id, sp.name);
+            onClose();
+          }}
         >
-          <FolderInput size={14} strokeWidth={1.7} />
-          <span className="ade-menu-item-label">{t('sb.moveTo')}</span>
-          <ChevronRight size={13} strokeWidth={1.8} style={{ color: 'var(--po-text-subtle)' }} />
+          <Layers size={13} strokeWidth={1.7} />
+          <span className="ade-menu-item-label">{t('sb.newSpaceMore')}</span>
         </button>
-
-        {moveOpen && (
-          <div className="ade-popover-menu ade-submenu-popover" role="menu">
-            {otherSpaces.map(sp => (
-              <button
-                key={sp.id}
-                type="button"
-                role="menuitem"
-                className="ade-menu-item"
-                onClick={() => {
-                  library.moveCardToSpace(card.id, sp.id);
-                  onClose();
-                }}
-              >
-                <FolderInput size={13} strokeWidth={1.7} />
-                <span className="ade-menu-item-label">{sp.name}</span>
-              </button>
-            ))}
-            {card.spaceId && (
-              <button
-                type="button"
-                role="menuitem"
-                className="ade-menu-item"
-                onClick={() => {
-                  library.moveCardToSpace(card.id, null);
-                  onClose();
-                }}
-              >
-                <ArrowLeft size={13} strokeWidth={1.7} />
-                <span className="ade-menu-item-label">{t('sb.moveOut')}</span>
-              </button>
-            )}
-            {(otherSpaces.length > 0 || card.spaceId) && <div className="ade-menu-divider" />}
-            <button
-              type="button"
-              role="menuitem"
-              className="ade-menu-item"
-              onClick={() => {
-                const sp = library.createSpace(card.projectId, t('sb.newSpace'), card.id);
-                onStartRename(sp.id, sp.name);
-                onClose();
-              }}
-            >
-              <Layers size={13} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">{t('sb.newSpaceMore')}</span>
-            </button>
-          </div>
-        )}
-      </div>
+      </AdeSubmenu>
 
       {canToggleVis && primary?.remoteSessionId && (
         <button
@@ -646,7 +625,9 @@ export function SidebarDeleteMachineModal({
       >
         <h3 className="ade-confirm-title">{t('sb.deleteTitle')}</h3>
         <p className="ade-confirm-desc">
-          {t('sb.deleteDesc', { name: getIdentity(target.id).name || target.name })}
+          {t('sb.deleteDesc', {
+            name: getIdentity(target.id).name || target.name,
+          })}
         </p>
         <div className="ade-confirm-actions">
           <button

@@ -5,10 +5,12 @@ import { Bot, Folder } from 'lucide-react';
 import {
   setLeftSidebarCardMark,
   setLeftSidebarLayout,
+  setSidebarLayoutOption,
   setWorkspaceViewMode,
   useWorkspacePreferences,
   type AdeSidebarCardMark,
   type AdeSidebarLayoutMode,
+  type SidebarLayoutOption,
   type WorkspaceViewMode,
 } from '@/lib/workspacePreferences';
 
@@ -215,10 +217,10 @@ export function ExperimentalViewSettings() {
 
   const layoutOptions: { id: AdeSidebarLayoutMode; label: string; hint: string }[] = [
     { id: 'default', label: 'Tree', hint: 'Machines with nested spaces & chats' },
-    { id: 'computer_rail', label: 'Computer rail', hint: 'Icon rail on the left + active chats' },
-    { id: 'computer_grid', label: 'Computer grid', hint: 'Two-column computer switcher grid' },
-    { id: 'machine_sections', label: 'Sections', hint: 'Clean sectioned machine headers' },
-    { id: 'two_line', label: 'Two-line', hint: 'Title with machine & space subtitle' },
+    { id: 'computer_rail', label: 'Computer rail', hint: 'Computer logos in a column, the chosen one’s chats beside it' },
+    { id: 'computer_grid', label: 'Computer grid', hint: 'Computer logos on top, the chosen one’s chats below' },
+    { id: 'machine_sections', label: 'Sections', hint: 'One section per computer, three chats each' },
+    { id: 'two_line', label: 'Two-line', hint: 'Sections with time, Agent and status under each title' },
   ];
 
   return (
@@ -401,6 +403,118 @@ export function ExperimentalViewSettings() {
             );
           })}
         </div>
+
+        {layoutSubOptions(prefs.leftSidebarLayout).map(row => (
+          <SubOptionRow
+            key={row.option}
+            title={row.title}
+            choices={row.choices}
+            value={prefs[row.option]}
+            onChange={value => setSidebarLayoutOption(row.option, value)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface SubOption {
+  option: SidebarLayoutOption;
+  title: string;
+  choices: readonly [{ value: boolean; label: string }, { value: boolean; label: string }];
+}
+
+const ROW_STYLE_CHOICES = [
+  { value: false, label: 'Single-line' },
+  { value: true, label: 'Two-line' },
+] as const;
+
+/** The desktop's per-layout rows (`ade_sidebar` in workspace_view_settings_view.rs). */
+function layoutSubOptions(layout: AdeSidebarLayoutMode): SubOption[] {
+  switch (layout) {
+    case 'machine_sections':
+    case 'two_line':
+      return [
+        {
+          option: 'leftSidebarHideComputerLogo',
+          title: 'Computer logo',
+          choices: [
+            { value: false, label: 'Show' },
+            { value: true, label: 'Hide' },
+          ],
+        },
+        {
+          option: 'leftSidebarSectionPreviewCap',
+          title: 'Chats per computer',
+          choices: [
+            { value: true, label: 'Top 3' },
+            { value: false, label: 'All' },
+          ],
+        },
+      ];
+    case 'computer_rail':
+      return [{ option: 'leftSidebarRailTwoLine', title: 'Single-computer rows', choices: ROW_STYLE_CHOICES }];
+    case 'computer_grid':
+      return [{ option: 'leftSidebarGridTwoLine', title: 'Single-computer rows', choices: ROW_STYLE_CHOICES }];
+    default:
+      return [];
+  }
+}
+
+function SubOptionRow({
+  title,
+  choices,
+  value,
+  onChange,
+}: {
+  title: string;
+  choices: SubOption['choices'];
+  value: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        paddingTop: 10,
+        borderTop: '1px solid var(--po-border-subtle)',
+      }}
+    >
+      <div style={{ fontSize: 13, color: 'var(--po-text)' }}>{title}</div>
+      <div
+        role="group"
+        aria-label={title}
+        style={{ padding: 2, borderRadius: 7, background: 'var(--po-control)', display: 'inline-flex', gap: 2 }}
+      >
+        {choices.map(choice => {
+          const active = value === choice.value;
+          return (
+            <button
+              key={choice.label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(choice.value)}
+              style={{
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 5,
+                border: 'none',
+                background: active ? 'var(--po-selected)' : 'transparent',
+                color: active ? 'var(--po-text)' : 'var(--po-text-muted)',
+                fontFamily: 'var(--po-font-sans)',
+                fontSize: 13,
+                lineHeight: '17px',
+                fontWeight: active ? 500 : 400,
+                cursor: 'default',
+              }}
+            >
+              {choice.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

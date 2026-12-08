@@ -3,6 +3,7 @@
 import React from 'react';
 import type { AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import type { AdeCard, PaneNode } from '../types';
+import { providerOf, type CardProvider } from './sidebarHelpers';
 
 export interface CardMarkProps {
   card: AdeCard;
@@ -11,13 +12,27 @@ export interface CardMarkProps {
   selected: boolean;
 }
 
-function renderBuiltInAgentIcon(dark: boolean, size: number) {
-  const src = dark
-    ? '/icons/agents/built-in-agent-dark.svg'
-    : '/icons/agents/built-in-agent.svg';
+/** Desktop `AgentMark` assets: [light, dark]. */
+const PROVIDER_MARKS: Record<CardProvider, readonly [string, string]> = {
+  hosted: ['/icons/agents/built-in-agent.svg', '/icons/agents/built-in-agent-dark.svg'],
+  codex: ['/icons/agents/codex-light.png', '/icons/agents/codex-dark.png'],
+  claude: ['/icons/agents/claude-code.svg', '/icons/agents/claude-code.svg'],
+  copilot: ['/icons/agents/github-copilot.svg', '/icons/agents/github-copilot-dark.svg'],
+};
+
+/** One chat's provider logo (`card_mark::inline_agent_glyph`). */
+export function ProviderGlyph({
+  provider,
+  dark,
+  size,
+}: {
+  provider: CardProvider;
+  dark: boolean;
+  size: number;
+}) {
   return (
     <img
-      src={src}
+      src={PROVIDER_MARKS[provider][dark ? 1 : 0]}
       alt=""
       aria-hidden="true"
       draggable={false}
@@ -77,10 +92,13 @@ function renderEqualLayoutNode(
 
 /** Exact port of Rust `agent_sidebar/card_mark.rs` (16px brand mark, Scheme D Minimap & Scheme A Badge). */
 export function CardMark({ card, styleMode, dark, selected }: CardMarkProps) {
+  const focused = card.sessions.find(s => s.id === card.focusedSessionId) ?? card.sessions[0];
+  const provider = providerOf(focused?.agentId ?? null);
   if (card.sessions.length <= 1) {
+    // Every row names its provider: the chat's own Agent logo leads.
     return (
       <span className="ade-card-mark-slot">
-        {renderBuiltInAgentIcon(dark, 16)}
+        <ProviderGlyph provider={provider} dark={dark} size={16} />
       </span>
     );
   }
@@ -100,7 +118,7 @@ export function CardMark({ card, styleMode, dark, selected }: CardMarkProps) {
             justifyContent: 'center',
           }}
         >
-          {renderBuiltInAgentIcon(dark, 15)}
+          <ProviderGlyph provider={provider} dark={dark} size={15} />
         </span>
         <span
           className="ade-card-badge-cutout"

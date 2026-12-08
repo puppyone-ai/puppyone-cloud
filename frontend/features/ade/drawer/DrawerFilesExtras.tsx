@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ChevronRight,
   Copy,
   Download,
   FilePlus2,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { AdeFileTileIcon } from './AdeFileTileIcon';
+import { AdeSubmenu } from '../menu/AdeSubmenu';
 import { useAdeI18n } from '../i18n';
 
 export interface CrumbItem {
@@ -295,7 +295,6 @@ export function FileBrowserContextMenu({
   onRefresh: () => void;
 }) {
   const { t } = useAdeI18n();
-  const [createSubOpen, setCreateSubOpen] = useState(false);
 
   if (!menu) return null;
 
@@ -397,39 +396,24 @@ export function FileBrowserContextMenu({
             <FolderPlus size={14} strokeWidth={1.7} />
             <span className="ade-menu-item-label">{t('dr.newFolder')}</span>
           </button>
-          <div
-            className="ade-submenu-anchor"
-            onMouseEnter={() => setCreateSubOpen(true)}
-            onMouseLeave={() => setCreateSubOpen(false)}
-          >
-            <button
-              type="button"
-              className="ade-menu-item"
-              onClick={() => setCreateSubOpen(o => !o)}
-            >
-              <FilePlus2 size={14} strokeWidth={1.7} />
-              <span className="ade-menu-item-label">{t('dr.newFile')}</span>
-              <ChevronRight size={13} strokeWidth={1.8} style={{ color: 'var(--po-text-subtle)' }} />
-            </button>
-            {createSubOpen && (
-              <div className="ade-popover-menu ade-submenu-popover" role="menu">
-                {FILE_CREATE_TEMPLATES.map(tpl => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    className="ade-menu-item"
-                    onClick={() => {
-                      onCreateTemplateFile(tpl.fileName, tpl.content);
-                      onClose();
-                    }}
-                  >
-                    <span className="ade-menu-item-label">{tpl.id === 'txt' ? t('dr.text') : tpl.label}</span>
-                    <span className="ade-menu-item-detail">{tpl.ext}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <AdeSubmenu icon={<FilePlus2 size={14} strokeWidth={1.7} />} label={t('dr.newFile')}>
+            {FILE_CREATE_TEMPLATES.map(tpl => (
+              <button
+                key={tpl.id}
+                type="button"
+                className="ade-menu-item"
+                onClick={() => {
+                  onCreateTemplateFile(tpl.fileName, tpl.content);
+                  onClose();
+                }}
+              >
+                <span className="ade-menu-item-label">
+                  {tpl.id === 'txt' ? t('dr.text') : tpl.label}
+                </span>
+                <span className="ade-menu-item-detail">{tpl.ext}</span>
+              </button>
+            ))}
+          </AdeSubmenu>
           <button
             type="button"
             className="ade-menu-item"
