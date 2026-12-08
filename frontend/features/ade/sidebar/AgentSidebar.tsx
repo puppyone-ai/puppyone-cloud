@@ -31,6 +31,7 @@ import {
   type ContextMenuState,
 } from './sidebarHelpers';
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
+import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDialog';
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -169,6 +170,9 @@ function SidebarOverlays({
   onConfirmShare,
   onCancelDelete,
   onConfirmDelete,
+  addToChat,
+  onAddToChat,
+  onCloseAddToChat,
 }: {
   menu: ContextMenuState;
   customize: { projectId: string; x: number; y: number } | null;
@@ -186,8 +190,12 @@ function SidebarOverlays({
   onConfirmShare: () => void;
   onCancelDelete: () => void;
   onConfirmDelete: () => Promise<void>;
+  addToChat: AddToChatTarget | null;
+  onAddToChat: (target: AddToChatTarget) => void;
+  onCloseAddToChat: () => void;
 }) {
-  const { library, dark, getIdentity } = useAdeRuntime();
+  const { library, dark, getIdentity, machines } = useAdeRuntime();
+  const chatMachine = addToChat ? machines.find(m => m.id === addToChat.projectId) : undefined;
   return (
     <>
       <SidebarContextMenu
@@ -197,6 +205,7 @@ function SidebarOverlays({
         onOpenCustomize={onOpenCustomize}
         onRequestDeleteMachine={onRequestDeleteMachine}
         onRequestShare={onRequestShare}
+        onAddToChat={onAddToChat}
       />
 
       {customize && customizeTarget && (
@@ -225,6 +234,14 @@ function SidebarOverlays({
           deleting={deleting}
           onCancel={onCancelDelete}
           onConfirm={onConfirmDelete}
+        />
+      )}
+
+      {addToChat && (
+        <AddToChatDialog
+          target={addToChat}
+          machineName={getIdentity(addToChat.projectId).name || chatMachine?.name || ''}
+          onClose={onCloseAddToChat}
         />
       )}
     </>
@@ -387,6 +404,7 @@ export function AgentSidebar() {
   const [renameDraft, setRenameDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<CloudMachineCatalogItem | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareConfirmTarget | null>(null);
+  const [addToChat, setAddToChat] = useState<AddToChatTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
@@ -637,6 +655,9 @@ export function AgentSidebar() {
           );
           setShareTarget(null);
         }}
+        addToChat={addToChat}
+        onAddToChat={setAddToChat}
+        onCloseAddToChat={() => setAddToChat(null)}
         onCancelDelete={() => setDeleteTarget(null)}
         onConfirmDelete={async () => {
           if (!deleteTarget) return;

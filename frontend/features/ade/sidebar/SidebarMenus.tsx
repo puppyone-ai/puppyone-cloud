@@ -24,6 +24,8 @@ import {
 import { useAdeRuntime } from '../store/adeRuntime';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { cardDisplayTitle, isCardBusy, type ContextMenuState } from './sidebarHelpers';
+import { AddToChatMenuItem } from '../chatApps/AddToChatMenuItem';
+import type { AddToChatTarget } from '../chatApps/AddToChatDialog';
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
 
 export interface ShareConfirmTarget {
@@ -376,6 +378,7 @@ export function SidebarContextMenu({
   onOpenCustomize,
   onRequestDeleteMachine,
   onRequestShare,
+  onAddToChat,
 }: {
   menu: ContextMenuState;
   onClose: () => void;
@@ -383,6 +386,7 @@ export function SidebarContextMenu({
   onOpenCustomize: (projectId: string, x: number, y: number) => void;
   onRequestDeleteMachine: (machine: CloudMachineCatalogItem) => void;
   onRequestShare: (target: ShareConfirmTarget) => void;
+  onAddToChat: (target: AddToChatTarget) => void;
 }) {
   const { library, libraryState, machines, setNewMachineOpen, getSessionStatus } = useAdeRuntime();
 
@@ -396,7 +400,7 @@ export function SidebarContextMenu({
         className="ade-popover-menu ade-floating-menu"
         style={{
           left: Math.min(menu.x, window.innerWidth - 220),
-          top: Math.min(menu.y, window.innerHeight - 320),
+          top: Math.min(menu.y, window.innerHeight - 352),
         }}
         onClick={e => e.stopPropagation()}
       >
@@ -436,6 +440,13 @@ export function SidebarContextMenu({
           <Settings size={14} strokeWidth={1.7} />
           <span className="ade-menu-item-label">Computer settings</span>
         </button>
+        <AddToChatMenuItem
+          projectId={machine.id}
+          onPick={platform => {
+            onAddToChat({ projectId: machine.id, platform });
+            onClose();
+          }}
+        />
         <div className="ade-menu-divider" />
         <button
           type="button"

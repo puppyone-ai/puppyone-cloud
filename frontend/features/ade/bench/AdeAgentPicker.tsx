@@ -18,6 +18,7 @@ import { byoStore, useByoProject } from '../byo/byoStore';
 import { byoErrorText } from '../byo/errors';
 import { cliReadiness, type ByoProjectState, type CliReadiness } from '../byo/readiness';
 import { HOSTED_MODELS, HOSTED_REASONING_EFFORTS, type ProjectAgentConfig } from './hostedAgents';
+import { preopenedPage } from '../browserTab';
 
 type Translate = ReturnType<typeof useAdeI18n>['t'];
 
@@ -441,22 +442,6 @@ export function ComposerSessionMenu({
  * Opens a blank tab inside the click (so the browser doesn't block it) and
  * points it at the sign-in page once the cloud computer hands one back.
  */
-function preopenedPage() {
-  const win = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
-  if (win) win.opener = null;
-  let used = false;
-  return {
-    open(url: string) {
-      used = true;
-      if (win && !win.closed) win.location.href = url;
-      else window.open(url, '_blank', 'noopener,noreferrer');
-    },
-    closeIfUnused() {
-      if (!used && win && !win.closed) win.close();
-    },
-  };
-}
-
 export function startCliSignIn(projectId: string, cli: CliAgentId) {
   const page = preopenedPage();
   void byoStore.signIn(projectId, cli, url => page.open(url)).finally(() => page.closeIfUnused());

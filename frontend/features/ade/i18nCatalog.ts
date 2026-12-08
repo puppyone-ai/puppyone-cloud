@@ -2,7 +2,10 @@
  * ADE View string catalog. English is the source; Chinese mirrors the
  * desktop's `zh-Hans.json` where the desktop has the same sentence.
  */
+import { CHAT_APPS_EN, CHAT_APPS_ZH } from './strings/chatApps';
+
 export const ADE_EN = {
+  ...CHAT_APPS_EN,
   // Shell
   newChat: 'New chat',
   search: 'Search',
@@ -110,6 +113,7 @@ export const ADE_EN = {
 export type AdeMessageKey = keyof typeof ADE_EN;
 
 export const ADE_ZH: Partial<Record<AdeMessageKey, string>> = {
+  ...CHAT_APPS_ZH,
   newChat: '新建对话',
   search: '搜索',
   newCloudMachine: '新建云电脑',
