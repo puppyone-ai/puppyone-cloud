@@ -951,7 +951,7 @@ export function prepareSpawnInvocation(resolvedBinary, args) {
   }
   try {
     const content = readFileSync(resolvedBinary, 'utf8');
-    const match = content.match(/%~?dp0%?\\([^"\r\n]+\.(?:m?js|cjs))/i);
+    const match = content.match(/%~?dp0%?\\?([^"\r\n]+\.(?:m?js|cjs))/i);
     if (match) {
       const target = path.resolve(path.dirname(resolvedBinary), match[1]);
       if (existsSync(target)) {

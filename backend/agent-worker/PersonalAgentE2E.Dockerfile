@@ -14,6 +14,7 @@ COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-
 COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
 COPY execd/ /opt/puppyone-agent/execd/
+COPY platform/ /opt/puppyone-agent/platform/
 COPY layers/ /opt/puppyone-agent/layers/
 COPY sprites-init.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/

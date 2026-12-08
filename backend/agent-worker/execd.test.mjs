@@ -69,7 +69,7 @@ async function writeFakeNodeCli(binDir, name, jsBody) {
     const scriptPath = path.join(binDir, `${name}.mjs`);
     const cmdPath = path.join(binDir, `${name}.cmd`);
     await writeFile(scriptPath, jsBody, 'utf8');
-    await writeFile(cmdPath, `@echo off\r\n"${process.execPath}" "%dp0%\\${name}.mjs" %*\r\n`, 'utf8');
+    await writeFile(cmdPath, `@echo off\r\n"${process.execPath}" "%~dp0${name}.mjs" %*\r\n`, 'utf8');
     return cmdPath;
   }
   const target = path.join(binDir, name);
@@ -96,7 +96,7 @@ test('execd streams interactive stdin/stdout/stderr, supports disconnect + offse
   const { homeDir, repoRoot, binDir, socketPath } = await setupSandboxEnv();
 
   // Fake interactive JSON-RPC CLI (simulates `codex app-server --listen stdio://`)
-  await writeFakeNodeCli(
+  const fakeCli = await writeFakeNodeCli(
     binDir,
     'codex',
     `process.stdin.setEncoding('utf8');

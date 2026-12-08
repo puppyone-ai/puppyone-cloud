@@ -240,6 +240,8 @@ export function createExecDaemon({
 } = {}) {
   /** @type {Map<string, any>} */
   const procs = new Map();
+  /** @type {Set<net.Socket>} */
+  const clients = new Set();
   let server = null;
   let gcTimer = null;
 
@@ -590,6 +592,7 @@ export function createExecDaemon({
   }
 
   function attachClientSocket(socket) {
+    clients.add(socket);
     let buffer = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk) => {
@@ -619,6 +622,7 @@ export function createExecDaemon({
       }
     });
     const detach = () => {
+      clients.delete(socket);
       for (const entry of procs.values()) {
         entry.subscribers.delete(socket);
       }
@@ -649,6 +653,10 @@ export function createExecDaemon({
         }
       }
       procs.clear();
+      for (const sock of clients) {
+        try { sock.destroy(); } catch {}
+      }
+      clients.clear();
       if (server) {
         await new Promise((resolve) => server.close(() => resolve()));
         server = null;
