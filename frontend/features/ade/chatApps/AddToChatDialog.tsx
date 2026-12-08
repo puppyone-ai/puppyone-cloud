@@ -16,6 +16,7 @@ import { ChatAddFlow, type ChatAddState } from './addFlow';
 import { CopyLine, ErrorLine, Hint, LapsedRow, PlatformMark, Step, WaitingRow, usePlatformName } from './chatParts';
 import { SlackSteps } from './SlackSteps';
 import './chatApps.css';
+import { isComposingKey } from '../keys';
 
 export interface AddToChatTarget {
   projectId: string;
@@ -49,7 +50,7 @@ export function AddToChatDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !isComposingKey(e)) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

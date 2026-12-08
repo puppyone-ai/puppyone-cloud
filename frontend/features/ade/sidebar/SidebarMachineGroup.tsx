@@ -26,6 +26,7 @@ import {
 import type { AdeCard, AdeCreatingMachine, AdeSpace, CloudMachineCatalogItem } from '../types';
 import { useAdeI18n } from '../i18n';
 import { menuTriggerProps } from '../menu/AdeMenu';
+import { isComposingKey } from '../keys';
 
 function FoldedStatusChips({
   counts,
@@ -400,6 +401,7 @@ export function SidebarSpaceHeaderRow({
                 onSetRenamingId(null);
               }}
               onKeyDown={e => {
+                if (isComposingKey(e)) return;
                 if (e.key === 'Enter') {
                   library.renameSpace(space.id, renameDraft);
                   onSetRenamingId(null);

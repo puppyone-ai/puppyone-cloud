@@ -18,6 +18,7 @@ import {
 import type { AdeCard, CloudMachineCatalogItem, SidebarStatusPriority } from '../types';
 import { useAdeI18n } from '../i18n';
 import { menuTriggerProps } from '../menu/AdeMenu';
+import { isComposingKey } from '../keys';
 
 /**
  * Where a row sits: `tree` (Default layout, with indent guides) or `section`
@@ -115,6 +116,7 @@ function CardRowTitleSlot({
         onChange={e => onChange(e.target.value)}
         onBlur={onCommit}
         onKeyDown={e => {
+          if (isComposingKey(e)) return;
           if (e.key === 'Enter') onCommit();
           else if (e.key === 'Escape') onCancel();
         }}

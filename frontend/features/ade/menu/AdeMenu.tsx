@@ -26,12 +26,14 @@ import React, {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { isComposingKey } from '../keys';
 
 const VIEWPORT_MARGIN = 12;
 const MENU_TRIGGER_ATTRIBUTE = 'data-ade-menu-trigger';
 /** Spread on a ⋯ button: its click toggles the menu instead of the press dismissing it. */
 export const menuTriggerProps = { [MENU_TRIGGER_ATTRIBUTE]: 'true' } as const;
-const ITEM_SELECTOR = '.ade-menu-item:not(:disabled)';
+/** Any kind of menu row (plain, radio, checkbox) that can act. */
+const ITEM_SELECTOR = '[role^="menuitem"]:not(:disabled)';
 
 function menuItems(menu: HTMLElement | null): HTMLElement[] {
   if (!menu) return [];
@@ -64,6 +66,7 @@ export function useAdeMenuDismiss({
   open,
   onDismiss,
   autoFocus = true,
+  initialFocus,
   dismissOnScroll = false,
 }: {
   /** The menu, or the wrapper holding both a dropdown and its launcher. */
@@ -71,6 +74,12 @@ export function useAdeMenuDismiss({
   open: boolean;
   onDismiss: () => void;
   autoFocus?: boolean;
+  /**
+   * For a popover that is a form: the field to focus instead of a first item.
+   * Focus it here rather than with `autoFocus`, which would move focus before
+   * the launcher is read.
+   */
+  initialFocus?: RefObject<HTMLElement | null>;
   /** For menus placed against the page: a scroll outside makes the place stale. */
   dismissOnScroll?: boolean;
 }) {
@@ -83,14 +92,21 @@ export function useAdeMenuDismiss({
   // the first item takes focus.
   const launcherRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      launcherRef.current = null;
+      return;
+    }
     const root = rootRef.current;
     const menu = root?.matches('[role="menu"]') ? root : root?.querySelector<HTMLElement>('[role="menu"]');
+    // A dropdown's root also holds its launcher, so look inside the menu; a
+    // popover without one (a form that focuses its own field) is all surface.
+    const surface = menu ?? root;
     const active = document.activeElement;
-    // A re-run (Strict Mode mounts twice) finds focus already inside the menu.
-    if (active instanceof HTMLElement && !menu?.contains(active)) launcherRef.current = active;
-    if (autoFocus) menuItems(menu ?? null)[0]?.focus({ preventScroll: true });
-  }, [autoFocus, open, rootRef]);
+    // A re-run (Strict Mode mounts twice) finds focus already inside the surface.
+    if (active instanceof HTMLElement && !surface?.contains(active)) launcherRef.current = active;
+    if (initialFocus) initialFocus.current?.focus({ preventScroll: true });
+    else if (autoFocus) menuItems(menu ?? null)[0]?.focus({ preventScroll: true });
+  }, [autoFocus, initialFocus, open, rootRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -104,7 +120,7 @@ export function useAdeMenuDismiss({
       dismissRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || isComposingKey(event) || event.defaultPrevented) return;
       dismissRef.current();
       const launcher = launcherRef.current;
       if (launcher?.isConnected) launcher.focus({ preventScroll: true });

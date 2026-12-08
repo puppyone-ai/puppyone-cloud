@@ -1018,8 +1018,10 @@
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-.ade-menu-item:hover:not(:disabled) {
+.ade-menu-item:hover:not(:disabled),
+.ade-menu-item:focus-visible:not(:disabled) {
   background: var(--po-hover);
+  outline: none;
 }
 
 .ade-menu-item:disabled {
@@ -1505,8 +1507,10 @@
   text-align: left;
 }
 
-.ade-place-menu-row:hover {
+.ade-place-menu-row:hover,
+.ade-place-menu-row:focus-visible {
   background: color-mix(in srgb, var(--po-hover) 78%, transparent);
+  outline: none;
 }
 
 .ade-place-menu-row[data-selected='true'] {

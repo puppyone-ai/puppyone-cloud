@@ -9,6 +9,8 @@ import { useAdeI18n, adeT } from '../i18n';
 import type { CliAgentId } from '../byo/api';
 import { listProjectAgentConfigs, type ProjectAgentConfig } from './hostedAgents';
 import { ByoStatusStrip, ComposerSessionMenu } from './AdeAgentPicker';
+import { isComposingKey } from '../keys';
+import { useAdeMenuDismiss } from '../menu/AdeMenu';
 
 const ALLOWED_IMAGE_MIMES = new Set<ImageAttachmentMime>([
   'image/png',
@@ -286,30 +288,8 @@ function useHostedAgents(projectId: string | undefined, open: boolean) {
   return hostedAgents;
 }
 
-function useDismissOnOutsideOrEsc(
-  open: boolean,
-  ref: React.RefObject<HTMLDivElement>,
-  onDismiss: () => void,
-) {
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) onDismiss();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onDismiss();
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [onDismiss, open, ref]);
-}
-
 function shouldSubmitTextarea(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean {
-  return e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing;
+  return e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey) && !isComposingKey(e);
 }
 
 function ComposerToolbarRow({
@@ -505,7 +485,7 @@ export function AdeComposer(props: AdeComposerProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const hostedAgents = useHostedAgents(projectId, sessionMenuOpen);
   const closeSessionMenu = useCallback(() => setSessionMenuOpen(false), []);
-  useDismissOnOutsideOrEsc(sessionMenuOpen, menuRef, closeSessionMenu);
+  useAdeMenuDismiss({ rootRef: menuRef, open: sessionMenuOpen, onDismiss: closeSessionMenu, autoFocus: false });
 
   const mentions = useMemo(() => extractFileMentions(draft), [draft]);
 

@@ -27,6 +27,7 @@ import { memberAvatarColor, memberAvatarInitial, resolveSpaceLivery } from '../l
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeCreatingMachine, ComputerShape } from '../types';
 import { useAdeI18n, adeT } from '../i18n';
+import { isComposingKey } from '../keys';
 
 type OwnerChoice = 'personal' | 'team';
 
@@ -189,7 +190,7 @@ function MachineTeamCollaborators({
           value={inviteEmail}
           onChange={e => onInviteEmailChange(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !isComposingKey(e)) {
               e.preventDefault();
               onAddInvite();
             }
@@ -727,7 +728,7 @@ export function NewCloudMachineModal() {
   useEffect(() => {
     if (!newMachineOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') handleClose();
+      if (event.key === 'Escape' && !isComposingKey(event)) handleClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

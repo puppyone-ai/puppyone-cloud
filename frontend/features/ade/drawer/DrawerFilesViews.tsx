@@ -15,6 +15,7 @@ import {
 } from './DrawerFilesExtras';
 import { sortFileNodes } from './drawerFilesOps';
 import { useAdeI18n, adeT } from '../i18n';
+import { isComposingKey } from '../keys';
 
 function formatByteSize(bytes?: number | null): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '';
@@ -283,7 +284,7 @@ export function FilesSubbar({
             value={searchQuery}
             onChange={e => onSearchQueryChange(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Escape') onCloseSearch();
+              if (e.key === 'Escape' && !isComposingKey(e)) onCloseSearch();
             }}
           />
           <button type="button" className="ade-esc-chip" onClick={onCloseSearch}>
@@ -334,6 +335,7 @@ export function DrawerInlineInputBar({
         value={value}
         onChange={e => onChange(e.target.value)}
         onKeyDown={e => {
+          if (isComposingKey(e)) return;
           if (e.key === 'Enter') onSubmit();
           else if (e.key === 'Escape') onCancel();
         }}

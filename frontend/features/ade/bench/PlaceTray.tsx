@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Check, ChevronDown, Plus, Sparkles } from 'lucide-react';
 import { ComputerMark } from '../computer/ComputerMark';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
@@ -11,6 +11,7 @@ import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { WorkbenchMemberPresence } from '../types';
 import { useAdeI18n } from '../i18n';
+import { useAdeMenuDismiss, walkAdeMenu } from '../menu/AdeMenu';
 
 export interface PlaceTrayProps {
   projectId: string;
@@ -37,7 +38,7 @@ function PlacePickerMenu({
     resumeCreatingMachine,
   } = useAdeRuntime();
   return (
-    <div className="ade-place-menu" role="menu" aria-label={t('place.where')}>
+    <div className="ade-place-menu" role="menu" aria-label={t('place.where')} onKeyDown={walkAdeMenu}>
       {machines.map(m => {
         const mId = getIdentity(m.id);
         const mState = pool.getComputeState(m.id);
@@ -231,25 +232,10 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const [presenceOpen, setPresenceOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!menuOpen && !presenceOpen) return;
-    const closeAll = () => {
-      setMenuOpen(false);
-      setPresenceOpen(false);
-    };
-    const onPointerDown = (event: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) closeAll();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeAll();
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen, presenceOpen]);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const closePresence = useCallback(() => setPresenceOpen(false), []);
+  useAdeMenuDismiss({ rootRef: wrapRef, open: menuOpen, onDismiss: closeMenu });
+  useAdeMenuDismiss({ rootRef: wrapRef, open: presenceOpen, onDismiss: closePresence, autoFocus: false });
 
   const machine = machines.find(m => m.id === projectId) ?? machines[0] ?? null;
   const effectiveId = machine?.id ?? projectId;
@@ -328,7 +314,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
         <PlacePickerMenu
           effectiveId={effectiveId}
           onSelectProject={onSelectProject}
-          onClose={() => setMenuOpen(false)}
+          onClose={closeMenu}
         />
       )}
 

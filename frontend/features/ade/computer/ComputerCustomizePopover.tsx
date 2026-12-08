@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   COMPUTER_COLORS,
@@ -21,6 +21,8 @@ import { LIVERY_LABELS } from '../livery/liveryHelpers';
 import { LiveryBanner } from '../livery/LiveryBanner';
 import type { ComputerIdentity } from '../types';
 import { useAdeI18n } from '../i18n';
+import { isComposingKey } from '../keys';
+import { useAdeMenuDismiss } from '../menu/AdeMenu';
 
 export interface ComputerCustomizePopoverProps {
   projectId: string;
@@ -46,22 +48,8 @@ export function ComputerCustomizePopover({
   const ref = useRef<HTMLDivElement>(null);
   const [nameDraft, setNameDraft] = useState(identity.name ?? defaultName);
 
-  useEffect(() => {
-    const onPointerDown = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) {
-        onClose();
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [onClose]);
+  const nameRef = useRef<HTMLInputElement>(null);
+  useAdeMenuDismiss({ rootRef: ref, open: true, onDismiss: onClose, initialFocus: nameRef });
 
   const commitName = (raw: string) => {
     const trimmed = raw.trim();
@@ -97,8 +85,8 @@ export function ComputerCustomizePopover({
         <ComputerMark shape={identity.shape} color={identity.color} size={42} dark={dark} />
         <input
           type="text"
+          ref={nameRef}
           className="ade-customize-name-input"
-          autoFocus
           maxLength={60}
           value={nameDraft}
           placeholder={defaultName}
@@ -109,7 +97,7 @@ export function ComputerCustomizePopover({
           }}
           onBlur={e => commitName(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !isComposingKey(e)) {
               commitName(nameDraft);
               onClose();
             }

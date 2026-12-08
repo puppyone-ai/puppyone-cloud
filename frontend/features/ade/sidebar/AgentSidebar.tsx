@@ -34,6 +34,7 @@ import {
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
 import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDialog';
 import { useAdeI18n } from '../i18n';
+import { isComposingKey } from '../keys';
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -86,6 +87,7 @@ function SidebarSearchRow({
         className="ade-sidebar-search-input"
         onChange={e => onQueryChange(e.target.value)}
         onKeyDown={e => {
+          if (isComposingKey(e)) return;
           if (e.key === 'Escape') {
             onClose();
           } else if (e.key === 'Enter' && firstMatchCardId) {
@@ -491,7 +493,7 @@ export function AgentSidebar() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') dismissTopLayer();
+      if (event.key === 'Escape' && !isComposingKey(event)) dismissTopLayer();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

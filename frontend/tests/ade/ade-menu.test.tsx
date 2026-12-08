@@ -9,6 +9,7 @@ import {
   useAdeMenuDismiss,
 } from '@/features/ade/menu/AdeMenu';
 import { toggleMenu } from '@/features/ade/sidebar/sidebarHelpers';
+import { isComposingKey } from '@/features/ade/keys';
 
 function Item({ label, disabled }: { label: string; disabled?: boolean }) {
   return (
@@ -44,6 +45,33 @@ function Dropdown({ onDismiss }: { onDismiss?: () => void }) {
         )}
       </div>
       <button type="button">outside</button>
+    </div>
+  );
+}
+
+function Popover({ onDismiss }: { onDismiss: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useAdeMenuDismiss({
+    rootRef: ref,
+    open,
+    initialFocus: field,
+    onDismiss: () => {
+      onDismiss();
+      setOpen(false);
+    },
+  });
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        customize
+      </button>
+      {open && (
+        <div ref={ref} role="dialog">
+          <input aria-label="name" ref={field} />
+        </div>
+      )}
     </div>
   );
 }
@@ -123,5 +151,56 @@ describe('AdeMenu', () => {
     expect(toggleMenu(open, { kind: 'card', cardId: 'c1', x: 5, y: 5 })).toBeNull();
     expect(toggleMenu(open, { kind: 'card', cardId: 'c2', x: 5, y: 5 })).toEqual({ kind: 'card', cardId: 'c2', x: 5, y: 5 });
     expect(toggleMenu(null, open)).toBe(open);
+  });
+
+  it('an Escape that cancels an input-method candidate leaves the menu open', () => {
+    const onDismiss = vi.fn();
+    render(<Dropdown onDismiss={onDismiss} />);
+    fireEvent.click(screen.getByText('launcher'));
+    fireEvent.keyDown(document, { key: 'Escape', isComposing: true });
+    // Safari ends a composition with keyCode 229 and isComposing already false.
+    fireEvent.keyDown(document, { key: 'Escape', keyCode: 229 });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu')).toBeTruthy();
+  });
+
+  it('a popover that focuses its own field still hands focus back to its launcher', () => {
+    const onDismiss = vi.fn();
+    render(
+      <React.StrictMode>
+        <Popover onDismiss={onDismiss} />
+      </React.StrictMode>,
+    );
+    const launcher = screen.getByText('customize');
+    launcher.focus();
+    fireEvent.click(launcher);
+    expect(document.activeElement).toBe(screen.getByLabelText('name'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(launcher);
+  });
+
+  it('the arrows reach every kind of menu row, whatever its class', () => {
+    render(
+      <AdeMenu label="View">
+        <button type="button" role="menuitemradio" aria-checked="true">
+          Grid
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false">
+          List
+        </button>
+      </AdeMenu>,
+    );
+    screen.getByText('Grid').focus();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByText('List'));
+  });
+});
+
+describe('isComposingKey', () => {
+  it('is true while an input method composes, including the key Safari ends it with', () => {
+    expect(isComposingKey(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))).toBe(true);
+    expect(isComposingKey(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229 }))).toBe(true);
+    expect(isComposingKey(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(false);
   });
 });
