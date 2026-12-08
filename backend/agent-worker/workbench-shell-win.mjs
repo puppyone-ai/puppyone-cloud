@@ -13,8 +13,8 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { killProcessGroup } from './platform/index.mjs';
 
-function emit(kind, fields) {
-  process.stdout.write(JSON.stringify({ type: kind, ...fields }) + '\n');
+function emit(kind, fields, cb) {
+  process.stdout.write(JSON.stringify({ type: kind, ...fields }) + '\n', cb);
 }
 
 function resolvePowerShell() {
@@ -26,7 +26,7 @@ function main(config) {
   const ps = resolvePowerShell();
   const args = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass'];
   if (config.command) {
-    args.push('-NonInteractive', '-Command', config.command);
+    args.push('-NonInteractive', '-InputFormat', 'None', '-Command', config.command);
   } else {
     args.push('-NoExit', '-Command', '-');
   }
@@ -76,14 +76,15 @@ function main(config) {
   });
   child.stdin.on('error', () => {});
 
-  child.on('error', () => {
-    emit('shell_exit', { status: 1 });
-    process.exit(0);
-  });
+  const finish = (status) => {
+    rl.close();
+    emit('shell_exit', { status }, () => process.exit(0));
+  };
+
+  child.on('error', () => finish(1));
   child.on('close', (code) => {
     const status = typeof code === 'number' && code >= 0 ? code : 1;
-    emit('shell_exit', { status });
-    process.exit(0);
+    finish(status);
   });
 }
 

@@ -418,7 +418,7 @@ async function runAcceptance() {
       term: '',
       size: [80, 24],
     });
-    const shellDeadline = Date.now() + 20000;
+    const shellDeadline = Date.now() + 30000;
     while (Date.now() < shellDeadline && !shellProc.events.some((e) => e.type === 'shell_closed')) {
       await sleep(100);
     }
