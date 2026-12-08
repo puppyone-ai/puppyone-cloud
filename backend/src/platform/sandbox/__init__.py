@@ -54,6 +54,14 @@ from .catalog import (
     validate_settings,
 )
 from .errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost, WorkspaceUnavailable
+from .placement import (
+    BindingMetadata,
+    ComputerRequest,
+    PlacementDecision,
+    read_binding_metadata,
+    select_computer,
+    sort_offerings,
+)
 from .port import (
     HOST_EXPORT_COLLABORATION_MODE,
     HOST_EXPORT_TRANSPORT_NONE,
@@ -128,7 +136,9 @@ __all__ = [
     "SETTING_KEYS",
     "SINGLE_HOST_COLLAB_ERROR_CODE",
     "STREAM_COMMANDS",
+    "BindingMetadata",
     "ComputerCatalog",
+    "ComputerRequest",
     "ExecutionSession",
     "ExecutionSessionStore",
     "HostExportHooks",
@@ -137,6 +147,7 @@ __all__ = [
     "Offering",
     "OfferingBilling",
     "OfferingImage",
+    "PlacementDecision",
     "PlacementRule",
     "ProvisioningHooks",
     "RuntimeCapabilities",
@@ -181,6 +192,7 @@ __all__ = [
     "provider_capabilities_for_name",
     "provider_class",
     "provisioning",
+    "read_binding_metadata",
     "reclamation_passes",
     "require_binding",
     "resolve_features",
@@ -193,7 +205,9 @@ __all__ = [
     "row_capabilities",
     "run_execution_reaper_once",
     "runtime_provider",
+    "select_computer",
     "settings_profile",
+    "sort_offerings",
     "sprites_api_mode",
     "supports_in_place_upgrade",
     "supports_npm_bootstrap",

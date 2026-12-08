@@ -7,6 +7,11 @@ from typing import Any
 
 from src.config import settings
 
+from .placement import (
+    resolve_default_provider,
+    resolve_project_provider,
+    resolve_workspace_providers,
+)
 from .port import (
     HOST_EXPORT_COLLABORATION_MODE,
     REGISTERED_PROVIDERS,
@@ -78,29 +83,12 @@ def uses_sprites_v1_single_host(host_row: dict[str, Any] | None) -> bool:
 
 
 def default_provider() -> str:
-    selected = settings.CLOUD_AGENT_SANDBOX_PROVIDER
-    if selected == "auto":
-        selected = settings.SANDBOX_TYPE
-    if selected == "auto":
-        selected = "e2b" if settings.E2B_API_KEY else "docker"
-    if selected not in PROVIDERS:
-        raise ValueError(f"Unsupported Agent sandbox provider: {selected}")
-    return selected
+    return resolve_default_provider()
 
 
 def workspace_providers(default: str | None = None) -> tuple[str, ...]:
     """Default for new workspaces plus explicitly retained providers for old bindings."""
-    selected = default if default is not None else default_provider()
-    existing = [
-        name.strip()
-        for name in settings.CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS.split(",")
-        if name.strip()
-    ]
-    if any(name not in PROVIDERS for name in existing):
-        raise ValueError("Unsupported existing workspace provider")
-    if settings.APP_ENV in {"staging", "production"} and "docker" in {selected, *existing}:
-        raise ValueError("Hosted workspaces cannot use Docker")
-    return tuple(dict.fromkeys([selected, *existing]))
+    return resolve_workspace_providers(default)
 
 
 def project_provider(host_row: dict | None = None, default: str | None = None) -> str:
@@ -111,15 +99,7 @@ def project_provider(host_row: dict | None = None, default: str | None = None) -
     persisted provider so legacy Fly Projects remain cleanly on ``fly`` with
     zero cross-provider mounts or unintended Fly mutations.
     """
-    if isinstance(host_row, dict):
-        host_binding = host_row.get("binding") or {}
-        host_resource = host_row.get("resource") or {}
-        bound = host_binding.get("provider") or host_resource.get("provider")
-        if bound:
-            if bound not in PROVIDERS:
-                raise ValueError(f"Unsupported Agent sandbox provider: {bound}")
-            return str(bound)
-    return default if default is not None else default_provider()
+    return resolve_project_provider(host_row, default)
 
 
 def provider_class(name: str | None = None) -> type[Any]:

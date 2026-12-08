@@ -16,10 +16,10 @@
 - [x] 3.4 Add catalog validation tests and exhaustive image-resolution parity tests across all profiles × providers × Sprites versions; commit Stage B.
 
 ## 4. Stage C — Placement Layer & Additive Binding Metadata
-- [ ] 4.1 Create `backend/src/platform/sandbox/placement/` (`ComputerRequest`, `PlacementDecision`, `PlacementPolicy`, fixed `prefer` strategies, `select_computer`, `build_binding`, `read_binding_metadata`).
-- [ ] 4.2 Route `registry.py` (`default_provider`, `workspace_providers`, `project_provider`) and `lifecycle.py` (`new_binding`, `apply_profile`) through the placement layer preserving exact existing selection semantics.
-- [ ] 4.3 Write `platform`, `os_version`, `arch`, `offering`, `catalog_version` into new bindings and upgraded bindings; read legacy bindings as `linux`/`legacy` without DB writes.
-- [ ] 4.4 Add placement parity tests, new-binding field tests, and legacy-binding read tests; commit Stage C.
+- [x] 4.1 Create `backend/src/platform/sandbox/placement/` (`ComputerRequest`, `PlacementDecision`, `PlacementPolicy`, fixed `prefer` strategies, `select_computer`, `build_binding`, `read_binding_metadata`).
+- [x] 4.2 Route `registry.py` (`default_provider`, `workspace_providers`, `project_provider`) and `lifecycle.py` (`new_binding`, `apply_profile`) through the placement layer preserving exact existing selection semantics.
+- [x] 4.3 Write `platform`, `os_version`, `arch`, `offering`, `catalog_version` into new bindings and upgraded bindings; read legacy bindings as `linux`/`legacy` without DB writes.
+- [x] 4.4 Add placement parity tests, new-binding field tests, and legacy-binding read tests; commit Stage C.
 
 ## 5. Stage D — Transport Layer Interface
 - [ ] 5.1 Create `backend/src/platform/sandbox/transport/` defining `ComputerTransport` for control channels and byte streams, implementing `ProviderExecTransport` over existing `RuntimeProvider` methods, and documenting future reverse-tunnel transport only.

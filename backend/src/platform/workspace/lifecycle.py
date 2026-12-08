@@ -16,11 +16,9 @@ from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
-    BASE_PROFILE,
     HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
-    PERSONAL_AGENT_PROFILE,
-    PROFILES,
+    ComputerRequest,
     WorkspaceDiskLost,
     binding_profile,
     ensure_host_export_grant_for,
@@ -29,13 +27,9 @@ from src.platform.sandbox import (
     host_export_transport_wire,
     is_host_export_row,
     profile_artifact,
-    profile_provider,
-    project_provider,
-    provider_binding_extras,
-    provider_capabilities_for_name,
     provisioning,
     revoke_host_export_grant_for,
-    settings_profile,
+    select_computer,
     supports_in_place_upgrade,
     workspace_providers,
     workspace_stage,
@@ -163,45 +157,27 @@ def failure(exc):
 
 
 def new_binding(provider, row=None, *, host_row=None, providers=None):
-    """A new computer pins provider, sandbox Profile and that Profile's image.
+    """A new computer pins provider, Profile, catalog offering, and image metadata.
 
-    Personal Agent VMs always pin ``personal_agent`` (unified execution +
-    lazy-start Cloud Computer Screen). Project Host VMs (``is_default``) pin
-    ``base`` on multi-host providers (pure headless storage / Live Files /
-    host-export / Git backup), or ``desktop`` on single-host desktop providers
-    where the Project Host also serves Agent Chat, BYO CLIs, and on-demand Screen.
-
-    Non-Host workbenches inherit their Project Host's persisted provider when
-    ``host_row`` is supplied so existing Projects stay cleanly on their bound provider.
+    Delegates provider, profile, and offering selection to the sandbox placement
+    layer. Non-Host workbenches inherit their Project Host's persisted provider
+    when ``host_row`` is supplied so existing Projects stay cleanly on their
+    bound provider.
     """
-    preferred = project_provider(host_row, default=provider.name)
-    preferred_caps = provider_capabilities_for_name(preferred, host_row=host_row)
-    single_host_desktop = (
-        preferred_caps.topology == "single_host" and "screen" in preferred_caps.streams
-    )
-    if (row or {}).get("workbench_kind") == PERSONAL_AGENT_PROFILE:
-        selected = PROFILES[PERSONAL_AGENT_PROFILE]
-    elif (row or {}).get("is_default") and not (row or {}).get("agent_registration_id"):
-        selected = PROFILES["desktop"] if single_host_desktop else PROFILES[BASE_PROFILE]
-    else:
-        selected = settings_profile((row or {}).get("sandbox_settings"))
-    # A Profile the preferred provider does not ship goes to a configured
-    # provider that does; preflight then validates that one.
-    name = (
-        preferred
-        if host_row is not None and preferred != provider.name
-        else profile_provider(selected, preferred, workspace_providers(provider.name))
+    decision = select_computer(
+        ComputerRequest(
+            project_id=(row or {}).get("project_id") if isinstance(row, dict) else None,
+            user_id=(row or {}).get("user_id") if isinstance(row, dict) else None,
+            host_row=host_row,
+            row=row,
+        ),
+        default_provider_name=provider.name,
     )
     artifact_provider = provider
-    if name != provider.name and callable(providers):
-        artifact_provider = providers(name)
-    binding = {
-        "provider": name,
-        "profile": selected.id,
-        "artifact": profile_artifact(selected, artifact_provider, name),
-        **provider_binding_extras(name, host_row=host_row),
-    }
-    return binding
+    if decision.provider != provider.name and callable(providers):
+        artifact_provider = providers(decision.provider)
+    artifact = profile_artifact(decision.profile, artifact_provider, decision.provider)
+    return decision.binding(artifact)
 
 
 def pending_snapshot(rows):
