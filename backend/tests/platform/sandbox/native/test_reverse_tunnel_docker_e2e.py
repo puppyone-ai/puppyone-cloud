@@ -451,7 +451,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             if ev.get("type") == "shell_data":
                 shell_out += base64.b64decode(ev["data"]).decode("utf-8", errors="replace")
             elif ev.get("type") == "shell_exit":
-                exit_code = ev.get("code")
+                exit_code = ev.get("status")
                 break
         assert exit_code == 0, f"Unexpected shell exit code {exit_code}; output={shell_out!r}"
         assert "reverse-tunnel-shell-ok" in shell_out
