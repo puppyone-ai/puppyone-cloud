@@ -153,11 +153,6 @@ def _load_layers_cached(layers_dir_str: str) -> dict[str, ProvisioningLayer]:
             continue
         raw = json.loads(meta_path.read_text(encoding="utf-8"))
         layer = _validate_layer_dict(child.name, raw)
-        for name in layer_script_files(layer.platforms):
-            if not (child / name).is_file():
-                raise ValueError(
-                    f"Layer {layer.id!r} declares platforms {list(layer.platforms)} but lacks {name}"
-                )
         layers[layer.id] = layer
     if not layers:
         raise ValueError(f"No provisioning layers found in {root}")
@@ -412,6 +407,13 @@ def verify_versions_lock(layers_dir: Path | None = None) -> None:
             f"versions.lock.json keys {sorted(locked)} differ from layers {sorted(layers)}"
         )
     for layer_id, layer in layers.items():
+        # Scripts are checked here, not in load_layers: the API image ships only
+        # layer.json and versions.lock.json (see backend/.dockerignore).
+        for name in layer_script_files(layer.platforms):
+            if not (root / layer_id / name).is_file():
+                raise ValueError(
+                    f"Layer {layer_id!r} declares platforms {list(layer.platforms)} but lacks {name}"
+                )
         entry = locked.get(layer_id)
         if not isinstance(entry, dict):
             raise ValueError(f"Invalid lock entry for layer {layer_id!r}")
