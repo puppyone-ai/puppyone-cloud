@@ -6,7 +6,8 @@ real AgentService and a fake Slack (artifact ade-slack-connect v1, "best"):
 - a thread continues without a mention, but only a thread it works in;
 - the owner approves a step right in Slack; nobody else can;
 - it speaks the chat's language;
-- removed from the channel, it stops there.
+- removed from the channel, it stops there;
+- picked again after that ("Add again"), it answers there once more.
 """
 
 import asyncio
@@ -266,7 +267,12 @@ def test_picking_a_channel_puts_the_agent_in_at_once(world):
     assert len(w["slack"].sent) == sent and w["slack"].joined == [w["channel"]]
     listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
     bound = {c["name"]: c["bound"] for c in listed["channels"]}
-    assert bound["kyoto-trip"] == {"here": True, "state": "active", "conversation_id": chat["id"]}
+    assert bound["kyoto-trip"] == {
+        "here": True,
+        "state": "active",
+        "removed": False,
+        "conversation_id": chat["id"],
+    }
     assert asyncio.run(
         w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"], "#KYO")
     )["channels"][0]["name"] == "kyoto-trip"
@@ -443,6 +449,57 @@ def test_language_and_who_can_ask_change_later_and_removal_stops_it(world, db):
         f"SELECT stopped_reason FROM chat_app_conversations WHERE id='{chat['id']}'"
     ) == "removed_there"
 
+
+
+def test_removed_from_the_channel_then_picked_again_answers_again(world, db):
+    """Desktop's "Add again" opens the picker; picking the same channel must
+    bring the same chat back, not leave it saying it has paused."""
+    w = world
+    chat = w["bind"]()
+    g = w["gateway"]()
+    w["drain"](g)
+    store(
+        w["repository"],
+        [
+            Inbound(
+                platform="slack",
+                message_key=f"{w['team']}:Ev{uuid4().hex}",
+                via="membership",
+                kind="left",
+                external_chat_id=w["channel"],
+                account_id=w["team"],
+            )
+        ],
+    )
+    w["drain"](g)
+    w["slack"].channels[w["channel"]]["member"] = False  # Slack took it out
+    listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
+    bound = {c["name"]: c["bound"] for c in listed["channels"]}["kyoto-trip"]
+    assert bound["here"] is True and bound["removed"] is True  # Desktop offers it again
+
+    again = w["bind"](locale="zh", who_can_ask="owner")
+    assert again["id"] == chat["id"] and again["state"] == "active"
+    assert again["stopped_reason"] is None
+    assert again["locale"] == "zh" and again["who_can_ask"] == "owner"
+    assert w["slack"].joined == [w["channel"], w["channel"]]  # it joined the channel again
+    w["drain"](g)
+    hello = w["slack"].sent[-1][1]
+    assert hello.text.startswith("大家好，我是 PuppyOne") and hello.final
+
+    # It answers again: the owner's question starts a Run, no "paused" notice.
+    sent = len(w["slack"].sent)
+    w["say"]("1700000009.000100", "what is in Context?", user="U-ALEX")
+    w["drain"](g)
+    assert len(w["runs_of_project"]()) == 1
+    assert all("暂停" not in m.text for _, m in w["slack"].sent[sent:])
+    listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
+    assert {c["name"]: c["bound"] for c in listed["channels"]}["kyoto-trip"]["removed"] is False
+
+    # Picked once more while it is fine: still nothing changes, nothing said.
+    sent = len(w["slack"].sent)
+    assert w["bind"](locale="zh", who_can_ask="owner")["id"] == chat["id"]
+    w["drain"](g)
+    assert len(w["slack"].sent) == sent
 
 def test_slack_asker_name_is_resolved_and_failure_never_drops_message(world, db):
     from src.platform.chat_apps.ports import PlatformError
