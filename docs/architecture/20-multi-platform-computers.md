@@ -1,7 +1,8 @@
 # 20 — Multi-Platform, Multi-Provider Cloud Computer Foundation (Stages A–D)
 
 > Status:
-> - **Implemented on branch (Stages A–D)**: capability-driven business layer, declarative JSON computer catalog, placement layer with additive binding metadata, and transport layer interface (`ProviderExecTransport`).
+> - **Implemented (Stages A–D)**: capability-driven business layer, declarative JSON computer catalog, placement layer with additive binding metadata, and transport layer interface (`ProviderExecTransport`).
+> - **Implemented (plug-in slots, §2.6)**: guest platform slot with Linux available and Windows/macOS reserved, capability-selected transport, per-platform layer scripts, and the provider contract test.
 > - **Runtime behavior**: unchanged for all existing Linux workloads (Sprites 1, Sprites 2, Fly, Docker, E2B) and all pre-existing persisted computer bindings.
 > - **Target architecture reference**: `puppy-docs` (`origin/main`, commit `5e53c75`) — `puppyone/architecture-new/cloud/cloud-computer/platforms-and-providers.md`.
 
@@ -75,6 +76,16 @@ Provisioning layers (`backend/agent-worker/layers/*/layer.json`) now declare `"p
 - `ProviderExecTransport` wraps existing `RuntimeProvider` exec/SSH/WebSocket channel methods with unchanged runtime behavior.
 - `ControlChannel`, `WorkbenchChannel`, `PiWorker`, `WorkbenchTask`, `WorkspaceShell`, `workspace/screen/` (`vnc_bridge.py`, `webrtc_signaling.py`), and `agent_compute/exec_bridge.py` all communicate through `ComputerTransport`.
 - Reverse-tunnel transport over `platform/hosts/` is documented as a Stage E interface slot only and intentionally not implemented here.
+
+### 2.6 Provider Plug-in Slots: Guest Platform, Transport Choice, Contract Test
+
+Goal: a new provider for an existing OS family (including a future Windows one) is one adapter folder, one `offerings/<name>.json`, one `REGISTERED_PROVIDERS` line and one `placement.json` entry. Work shared by every provider of an OS family lives once, outside providers:
+
+- **Guest platform slot** — `sandbox/platforms/` (`port.py` `GuestPlatform`, `linux.py`, `windows.py`, `macos.py`). It owns the in-machine layout: runtime directory, interpreter, repository root and per-platform layer script names. `WorkbenchChannel`, `WorkspaceShell`, `PiWorker`, `WorkbenchTask` and the stream relays build their argv with `guest_platform_for(binding).agent_command(...)`; Linux argv is byte-identical to before. Windows and macOS are `status="reserved"`.
+- **Transport choice** — adapters declare `RuntimeCapabilities.transport` (`provider_exec` default, `reverse_tunnel` reserved). `computer_transport()` picks by that capability and raises `TransportUnavailable` for kinds outside `IMPLEMENTED_TRANSPORTS`; it never falls back silently.
+- **Per-platform layer scripts** — a layer ships the scripts of every platform it declares (`install.sh`/`check.sh` on Linux and macOS, `install.ps1`/`check.ps1` on Windows). Hashes cover only declared platforms' scripts, so Linux-only layers keep their locked hashes. `provisioning/layers.py` and `agent-worker/layers/lock.mjs` share the table, and a test compares them.
+- **Guards** — catalog rule 9 refuses an enabled offering on a reserved platform; `tests/platform/sandbox/unit/test_provider_contract.py` runs against every registered adapter (protocol methods, capability-gated methods, hooks, platforms, transport, placement); an architecture test keeps in-machine runtime paths inside `sandbox/platforms/` and `sandbox/providers/`.
+- Checklist for adding a provider: `backend/src/platform/sandbox/providers/README.md`.
 
 ---
 

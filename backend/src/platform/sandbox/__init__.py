@@ -62,6 +62,14 @@ from .placement import (
     select_computer,
     sort_offerings,
 )
+from .platforms import (
+    GUEST_PLATFORMS,
+    GuestPlatform,
+    PlatformUnavailable,
+    guest_platform,
+    guest_platform_for,
+    platform_family,
+)
 from .port import (
     HOST_EXPORT_COLLABORATION_MODE,
     HOST_EXPORT_TRANSPORT_NONE,
@@ -79,6 +87,7 @@ from .port import (
     RuntimeProvider,
     RuntimeStream,
     RuntimeTransition,
+    TransportKind,
     ensure_desktop_installed_for,
     ensure_host_export_grant_for,
     ensure_npm_installed_for,
@@ -123,6 +132,7 @@ from .timing import workspace_event, workspace_stage
 from .transport import (
     ComputerTransport,
     ProviderExecTransport,
+    TransportUnavailable,
     computer_transport,
     host_transport,
 )
@@ -130,6 +140,7 @@ from .transport import (
 __all__ = [
     "BASE_PROFILE",
     "FEATURES",
+    "GUEST_PLATFORMS",
     "HOST_EXPORT_COLLABORATION_MODE",
     "HOST_EXPORT_TRANSPORT_NONE",
     "HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK",
@@ -148,6 +159,7 @@ __all__ = [
     "ComputerTransport",
     "ExecutionSession",
     "ExecutionSessionStore",
+    "GuestPlatform",
     "HostExportHooks",
     "InPlaceUpgradeHooks",
     "OSVersion",
@@ -156,6 +168,7 @@ __all__ = [
     "OfferingImage",
     "PlacementDecision",
     "PlacementRule",
+    "PlatformUnavailable",
     "ProviderExecTransport",
     "ProvisioningHooks",
     "RuntimeCapabilities",
@@ -165,6 +178,8 @@ __all__ = [
     "RuntimeTransition",
     "SandboxFeature",
     "SandboxProfile",
+    "TransportKind",
+    "TransportUnavailable",
     "WorkerDisconnected",
     "WorkerLost",
     "WorkspaceDiskLost",
@@ -183,6 +198,8 @@ __all__ = [
     "ensure_host_export_grant_for",
     "ensure_npm_installed_for",
     "get_catalog",
+    "guest_platform",
+    "guest_platform_for",
     "host_export_endpoint_for",
     "host_export_transport_kind",
     "host_export_transport_wire",
@@ -194,6 +211,7 @@ __all__ = [
     "is_sprites_v1_deployment",
     "load_catalog",
     "offering_has_profile_image",
+    "platform_family",
     "profile_artifact",
     "profile_provider",
     "project_provider",

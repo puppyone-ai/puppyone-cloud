@@ -3,7 +3,7 @@
 from typing import Any, Protocol
 
 from src.infra.execution.runner import run_blocking
-from src.platform.sandbox import row_capabilities
+from src.platform.sandbox import platform_family, row_capabilities
 from src.platform.workspace.execution.workbench_task import WorkbenchTask
 from src.platform.workspace.execution.worker_port import WorkerLost
 
@@ -110,6 +110,7 @@ class SharedTasks:
             artifact=resource.get(
                 "template", resource.get("image_id", row["binding"].get("artifact"))
             ),
+            platform=platform_family(row["binding"]),
         )
         worker.restore_point = None
         await worker.connect(resource, sandbox=connection)

@@ -28,6 +28,7 @@ from ..catalog import (
     profile_provider,
     settings_profile,
 )
+from ..platforms import LEGACY_PLATFORM
 from ..port import REGISTERED_PROVIDERS, RuntimeCapabilities
 
 
@@ -111,7 +112,7 @@ def read_binding_metadata(binding: Mapping[str, Any] | None) -> BindingMetadata:
         artifact=str(data["artifact"]) if data.get("artifact") else None,
         platform=raw_platform.strip()
         if isinstance(raw_platform, str) and raw_platform.strip()
-        else "linux",
+        else LEGACY_PLATFORM,
         os_version=raw_os_version.strip()
         if isinstance(raw_os_version, str) and raw_os_version.strip()
         else "legacy",

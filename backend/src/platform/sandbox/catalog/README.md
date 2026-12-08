@@ -20,8 +20,10 @@ This directory is the single declarative source of truth for Cloud Computer spec
 | Update price, regions, or provider order | `offerings/<provider>.json`, `placement.json` | All code |
 | Retire an OS version | Set `status: "retired"` in `os_versions.json` and `status: "disabled"` on its offerings | Existing running/paused computers |
 | Add software to a computer | `backend/agent-worker/layers/<layer>/` (bump version + run `node layers/lock.mjs`) | Business & catalog code |
-| Add a new provider | `sandbox/providers/<name>/` + register in `REGISTERED_PROVIDERS` + `offerings/<name>.json` + `placement.json` | Business, workspace, agent, access layers |
-| Add a new OS family (`windows` / `macos`) | Provisioning layers declaring `platforms: ["<family>"]` + guest runtime + provider adapter + `os_versions.json` + `offerings/` + `placement.json` | Business, workspace, agent, access layers |
+| Add a new provider | `sandbox/providers/<name>/` + register in `REGISTERED_PROVIDERS` + `offerings/<name>.json` + `placement.json`; checklist in `sandbox/providers/README.md`; must pass `test_provider_contract.py` | Business, workspace, agent, access layers |
+| Add a Windows / macOS provider | Same as a new provider, once `platforms/<family>.py` is `available` and the adapter's `capabilities.transport` is implemented | Business, workspace, agent, access layers, other providers |
+| Make an OS family usable (`windows` / `macos`) | Guest runtime for that family + `platforms/<family>.py` set to `available` + provisioning layers declaring `platforms: ["<family>"]` with that platform's scripts (`install.ps1`/`check.ps1` on Windows) + `os_versions.json` | Business, workspace, agent, access layers |
+| Add a transport (e.g. `reverse_tunnel`) | `transport/<kind>.py` + `IMPLEMENTED_TRANSPORTS` + `computer_transport()` | Providers that keep `provider_exec`; business code |
 
 ## Validation Rules Enforced by `loader.py`
 
@@ -33,3 +35,4 @@ This directory is the single declarative source of truth for Cloud Computer spec
 6. Every active OS family has at least one provisioning layer declaring that family in `agent-worker/layers/*/layer.json`.
 7. `placement.json` only names registered providers and fixed `prefer` rule identifiers (no expressions).
 8. Offerings must not declare a `capabilities` object (adapter `capabilities` / `capabilities_for` is the sole source of truth).
+9. An `enabled` offering must sit on an OS family whose guest platform (`sandbox/platforms/<family>.py`) is `available`. Windows and macOS are `reserved` today, so nothing can be sold on them yet.

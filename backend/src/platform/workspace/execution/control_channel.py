@@ -16,6 +16,7 @@ from src.platform.sandbox import (
     SEND_TIMEOUT,
     ComputerTransport,
     computer_transport,
+    guest_platform,
     runtime_provider,
 )
 
@@ -35,8 +36,11 @@ class ControlChannel:
         image=None,
         artifact=None,
         adapter=None,
+        platform=None,
     ):
         self.execution_id, self.project_id = execution_id, project_id
+        # In-machine layout of the computer's OS family; legacy bindings are Linux.
+        self.guest_platform = guest_platform(platform)
         self.runtime = adapter or runtime_provider(provider)
         self._transport: ComputerTransport | None = None
         self._transport_runtime = None

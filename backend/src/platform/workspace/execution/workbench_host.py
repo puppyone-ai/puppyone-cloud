@@ -15,6 +15,7 @@ from src.config import settings
 from src.platform.sandbox import (
     binding_profile,
     enabled_features,
+    platform_family,
     workbench_mount_env,
     workspace_event,
     workspace_stage,
@@ -67,6 +68,7 @@ class WorkbenchChannel(ControlChannel):
             provider=binding["provider"],
             image=resource.get("image_id", binding["artifact"]),
             artifact=resource.get("template", resource.get("image_id", binding["artifact"])),
+            platform=platform_family(binding),
         )
         if purpose not in {"lifecycle", "files"}:
             raise ValueError("Invalid workspace channel purpose")
@@ -96,13 +98,12 @@ class WorkbenchChannel(ControlChannel):
 
     def control_command(self):
         if self.purpose == "files":
-            return ["node", "/opt/puppyone-agent/workbench-file-client.mjs"]
-        return [
-            "node",
-            f"/opt/puppyone-agent/workbench-{self.purpose}.mjs",
+            return self.guest_platform.agent_command("workbench-file-client")
+        return self.guest_platform.agent_command(
+            f"workbench-{self.purpose}",
             self.workbench_id,
             self.generation,
-        ]
+        )
 
     def attached_control_command(self):
         return self.control_command()
