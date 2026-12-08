@@ -35,7 +35,7 @@
 - [x] P1.22 缺网络不再说成"还在准备"（`ensure-client` 退出码 1）；"找不到包"不再算缺网络
 - [x] P1.23 `run.mjs plan --write --status` + `reconcile.sync`：每次 Agent 运行只做一次远程执行；删掉 Python 里没用到的提示文字副本
 - [x] P1.24 真机发现：建机时装进 `/home/node` 的使用说明会被持久家目录的绑定挂载盖住。`sprites-init.mjs` 第一次挂载前把这些文件复制进持久目录（只做一次，不覆盖）
-- [x] P1.25 `tests/agent/workbench_acceptance/accept_sprites1_layers.py`：临时 Sprite 上的端到端验收，产出 `sprites1-layers-receipt.json`
+- [x] P1.25 `tests/agent/workbench_acceptance/accept_sprites1_layers.py`：临时 Sprite 上的端到端验收，产出 `sprites1-layers-receipt.json`（2026-12-08 通过：建机、待装 75、保活、打断后接着装完、真实截图、模拟冷启动后 3.2 秒拉起、免费 org 77、测试电脑已删）
 
 ### 托管验收（需用户批准部署 staging 后执行）
 - [ ] P1.18 部署 staging 后按 `handoff.md §7` 跑托管验收并产出 receipt JSON 至 `backend/tests/agent/workbench_acceptance/`
