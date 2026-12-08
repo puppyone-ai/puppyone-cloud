@@ -9,6 +9,7 @@ from src.config import settings
 
 from .port import (
     HOST_EXPORT_COLLABORATION_MODE,
+    REGISTERED_PROVIDERS,
     RuntimeCapabilities,
     RuntimeProvider,
     host_export_transport_kind,
@@ -17,12 +18,7 @@ from .port import (
 DEFAULT_SPRITES_V1_BUNDLE = Path("/opt/runtime/worker.tar.gz")
 DEFAULT_SPRITES_V1_SHA256 = Path("/opt/runtime/worker.sha256")
 
-PROVIDERS = {
-    "docker": (".providers.docker", "DockerRuntimeProvider"),
-    "e2b": (".providers.e2b", "E2BRuntimeProvider"),
-    "fly": (".providers.fly", "FlyRuntimeProvider"),
-    "sprites": (".providers.sprites", "SpritesRuntimeProvider"),
-}
+PROVIDERS = dict(REGISTERED_PROVIDERS)
 
 
 def sprites_api_mode() -> str:

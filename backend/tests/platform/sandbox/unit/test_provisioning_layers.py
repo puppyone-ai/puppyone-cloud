@@ -39,6 +39,7 @@ def _write_layer(
 def test_real_layers_load_order_and_versions_lock_pass():
     layers = load_layers()
     assert set(layers) == {"system-base", "computer-use", "desktop"}
+    assert all(layer.platforms == ("linux",) for layer in layers.values())
     assert order(["desktop"], layers=layers) == ["system-base", "computer-use", "desktop"]
     assert order(["computer-use"], layers=layers) == ["system-base", "computer-use"]
     assert required_network_domains(["computer-use"], layers=layers) == (
@@ -48,6 +49,43 @@ def test_real_layers_load_order_and_versions_lock_pass():
     )
     assert "dl.google.com" in required_network_domains(["desktop"], layers=layers)
     verify_versions_lock(DEFAULT_LAYERS_DIR)
+
+
+def test_layer_platforms_defaults_to_linux_and_rejects_invalid(tmp_path):
+    default_dir = tmp_path / "default"
+    _write_layer(
+        default_dir,
+        "a",
+        {
+            "id": "a",
+            "version": 1,
+            "needs": [],
+            "feature": None,
+            "when": "create",
+            "network": [],
+            "timeout_seconds": 10,
+        },
+    )
+    loaded = load_layers(default_dir)
+    assert loaded["a"].platforms == ("linux",)
+
+    bad_dir = tmp_path / "bad_platforms"
+    _write_layer(
+        bad_dir,
+        "a",
+        {
+            "id": "a",
+            "version": 1,
+            "needs": [],
+            "feature": None,
+            "when": "create",
+            "network": [],
+            "timeout_seconds": 10,
+            "platforms": ["plan9"],
+        },
+    )
+    with pytest.raises(ValueError, match="platforms must be a non-empty list"):
+        load_layers(bad_dir)
 
 
 def test_versions_lock_fails_when_layer_script_changes_without_version_bump(tmp_path):

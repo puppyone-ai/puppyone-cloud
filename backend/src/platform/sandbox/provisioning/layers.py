@@ -20,6 +20,8 @@ from .. import catalog
 
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 VALID_WHEN = frozenset({"create", "background", "on_demand"})
+VALID_PLATFORMS = frozenset({"linux", "windows", "macos"})
+DEFAULT_LAYER_PLATFORMS = ("linux",)
 HASHED_LAYER_FILES = ("layer.json", "install.sh", "check.sh")
 
 
@@ -32,6 +34,7 @@ class ProvisioningLayer:
     when: str
     network: tuple[str, ...]
     timeout_seconds: int
+    platforms: tuple[str, ...] = DEFAULT_LAYER_PLATFORMS
 
 
 def _validate_positive_int(value: Any, label: str) -> int:
@@ -75,6 +78,23 @@ def _validate_layer_dict(folder_name: str, raw: Any) -> ProvisioningLayer:
         f"Layer {layer_id!r} timeout_seconds",
     )
 
+    platforms_raw = raw.get("platforms")
+    if platforms_raw is None:
+        platforms: tuple[str, ...] = DEFAULT_LAYER_PLATFORMS
+    else:
+        if (
+            not isinstance(platforms_raw, list)
+            or not platforms_raw
+            or any(
+                not isinstance(item, str) or item.strip() not in VALID_PLATFORMS
+                for item in platforms_raw
+            )
+        ):
+            raise ValueError(
+                f"Layer {layer_id!r} platforms must be a non-empty list of {sorted(VALID_PLATFORMS)}"
+            )
+        platforms = tuple(dict.fromkeys(item.strip() for item in platforms_raw))
+
     return ProvisioningLayer(
         id=layer_id,
         version=version,
@@ -83,6 +103,7 @@ def _validate_layer_dict(folder_name: str, raw: Any) -> ProvisioningLayer:
         when=when,
         network=tuple(d.strip() for d in network_raw),
         timeout_seconds=timeout_seconds,
+        platforms=platforms,
     )
 
 
@@ -119,6 +140,21 @@ def load_layers(layers_dir: Path | None = None) -> dict[str, ProvisioningLayer]:
     """Load and validate all ``layer.json`` manifests from ``layers_dir``."""
     target = (layers_dir or DEFAULT_LAYERS_DIR).resolve()
     return dict(_load_layers_cached(str(target)))
+
+
+def layers_for_platform(
+    platform: str,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> dict[str, ProvisioningLayer]:
+    """Return provisioning layers applicable to ``platform``."""
+    registry = layers if layers is not None else load_layers()
+    return {layer_id: layer for layer_id, layer in registry.items() if platform in layer.platforms}
+
+
+def supported_layer_platforms(layers_dir: Path | None = None) -> frozenset[str]:
+    """Return all OS families covered by at least one validated provisioning layer."""
+    registry = load_layers(layers_dir)
+    return frozenset(platform for layer in registry.values() for platform in layer.platforms)
 
 
 def order(

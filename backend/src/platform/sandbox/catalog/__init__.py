@@ -1,15 +1,10 @@
-"""Sandbox Profiles and Features: what a workspace machine provides, not where it runs.
+"""Sandbox Profiles, Features, and declarative Cloud Computer Catalog.
 
-A Feature is an optional capability beyond the baseline runtime protocol. A
-Profile is one machine shape: image per provider, compute, extra persisted
-paths and the Features it ships. New workspaces pin a Profile in their binding;
-bindings without one are ``base``.
+This package preserves every public symbol previously exported by ``sandbox/catalog.py``
+while backing Profiles, OS versions, provider offerings, and placement rules with the
+validated JSON files in ``sandbox/catalog/``.
 
-Each workspace carries user settings: ``desktop`` chooses the Profile of the
-next computer (an existing binding never changes), and runtime toggles such as
-``screen_stream`` withdraw an installed Feature without rebuilding the machine.
-
-This module is data plus pure functions. It never imports Workspace, Access,
+This package is data plus pure functions. It never imports Workspace, Access,
 Agent or entitlement code; callers pass policy in. The image-side declaration
 is ``agent-worker/sandbox-profiles.json`` and a test keeps both in agreement.
 """
@@ -17,110 +12,45 @@ is ``agent-worker/sandbox-profiles.json`` and a test keeps both in agreement.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
 
 from src.config import settings
 
-BASE_PROFILE = "base"
-PERSONAL_AGENT_PROFILE = "personal_agent"
+from .loader import (
+    ALL_FAMILIES,
+    BASE_PROFILE,
+    CATALOG_DIR,
+    DEFAULT_FEATURES,
+    PERSONAL_AGENT_PROFILE,
+    UNIFIED_GUEST,
+    VALID_ARCHES,
+    VALID_BILLING_UNITS,
+    VALID_FAMILIES,
+    VALID_IMAGE_KINDS,
+    VALID_OFFERING_STATUSES,
+    VALID_OS_STATUSES,
+    VALID_PREFER_RULES,
+    ComputerCatalog,
+    MachineGuest,
+    Offering,
+    OfferingBilling,
+    OfferingImage,
+    OSVersion,
+    PlacementRule,
+    SandboxFeature,
+    SandboxProfile,
+    _active_sprites_api_mode,
+    get_catalog,
+    load_catalog,
+    offering_has_profile_image,
+    resolve_offering_image,
+    resolve_profile_artifact,
+)
 
+# Validated eagerly at import time so malformed catalog JSON fails fast at startup.
+_DEFAULT_CATALOG = get_catalog()
 
-@dataclass(frozen=True)
-class SandboxFeature:
-    id: str
-    # Capability name the running image must declare in runtime-manifest.json.
-    runtime_capability: str
-    # Client entry kind (for example "screen"); None for capabilities without UI.
-    surface: str | None = None
-    # Wire format of a streamed surface; the client picks its viewer by it.
-    transport: str | None = None
-    # Features that must be available for this one to be.
-    requires: tuple[str, ...] = ()
-    # Organization entitlement feature key; None means not plan-gated.
-    entitlement: str | None = None
-    # Whether the workspace owner may switch it off without rebuilding the machine.
-    user_toggle: bool = False
-
-
-@dataclass(frozen=True)
-class MachineGuest:
-    cpus: int
-    memory_mb: int
-
-    def as_dict(self) -> dict:
-        return {"cpus": self.cpus, "memory_mb": self.memory_mb}
-
-
-@dataclass(frozen=True)
-class SandboxProfile:
-    id: str
-    features: tuple[str, ...]
-    guest: MachineGuest
-    # Paths besides /workspace kept on the persistent disk.
-    persist_paths: tuple[str, ...] = ()
-    # Provider name -> settings attribute holding the pinned image. Empty for
-    # ``base``, which uses each provider's default artifact.
-    images: Mapping[str, str] = field(default_factory=dict)
-
-
-UNIFIED_GUEST = MachineGuest(cpus=2, memory_mb=2048)
-
-FEATURES: Mapping[str, SandboxFeature] = {
-    feature.id: feature
-    for feature in (
-        SandboxFeature("desktop", "desktop", entitlement="desktop"),
-        SandboxFeature(
-            "screen_stream",
-            "screen_stream",
-            surface="screen",
-            transport="vnc",
-            requires=("desktop",),
-            user_toggle=True,
-        ),
-        SandboxFeature("browser", "browser", requires=("desktop",)),
-    )
-}
-
-PROFILES: Mapping[str, SandboxProfile] = {
-    profile.id: profile
-    for profile in (
-        # Project Host VM: pure thin storage / Live Files / NFSv4.1 export / Git
-        # backup host. Never starts desktop/GUI processes and never runs any
-        # Agent harness (neither Cloud Pi nor BYO CLIs).
-        SandboxProfile(
-            BASE_PROFILE,
-            (),
-            UNIFIED_GUEST,
-            persist_paths=(),
-        ),
-        # Backward-compatible alias for existing bindings created under the
-        # legacy "desktop" profile name. On Sprites 2, the unified OCI image
-        # ships full desktop/screen/browser capabilities natively.
-        SandboxProfile(
-            "desktop",
-            ("desktop", "screen_stream", "browser"),
-            UNIFIED_GUEST,
-            persist_paths=("/home/node",),
-            images={
-                "fly": "CLOUD_AGENT_FLY_DESKTOP_IMAGE",
-                "docker": "CLOUD_AGENT_DESKTOP_IMAGE",
-                "sprites": "CLOUD_AGENT_SPRITES_IMAGE",
-            },
-        ),
-        # Per-user isolated Personal Agent VM (Tier 2 fly_host_export):
-        # unified execution VM hosting ALL interactive Agent Harnesses
-        # (Cloud Pi + BYO CLIs) AND this user's own lazy-start Cloud Computer
-        # Screen (Xvnc + XFCE4 + Chromium CDP + cua-driver pure CLI). Shares the
-        # unified image, persists /home/node on its own NVMe volume, and mounts
-        # /workspace/repo from the Project Host VM over Fly 6pn NFSv4.1.
-        SandboxProfile(
-            PERSONAL_AGENT_PROFILE,
-            ("desktop", "screen_stream", "browser"),
-            UNIFIED_GUEST,
-            persist_paths=("/home/node",),
-        ),
-    )
-}
+FEATURES: Mapping[str, SandboxFeature] = dict(DEFAULT_FEATURES)
+PROFILES: Mapping[str, SandboxProfile] = _DEFAULT_CATALOG.profiles
 
 # Workspace settings: the install choice plus each Feature's user toggle.
 SETTING_KEYS = frozenset({"desktop", *(f.id for f in FEATURES.values() if f.user_toggle)})
@@ -159,16 +89,16 @@ def settings_profile(value: Mapping | None) -> SandboxProfile:
     return default_profile()
 
 
-def _provider_has_profile_image(selected: SandboxProfile, provider_name: str) -> bool:
-    setting = selected.images.get(provider_name)
-    if setting and getattr(settings, setting, ""):
-        return True
-    if provider_name == "sprites" and selected.id == "desktop":
-        from .registry import sprites_api_mode, sprites_v1_bundle_configured
+def _active_offering_for_provider(provider_name: str) -> Offering | None:
+    api_version = _active_sprites_api_mode() if provider_name == "sprites" else None
+    return get_catalog().offering_for(provider_name, api_version=api_version)
 
-        if sprites_api_mode() == "v1":
-            return sprites_v1_bundle_configured()
-    return False
+
+def _provider_has_profile_image(selected: SandboxProfile, provider_name: str) -> bool:
+    offering = _active_offering_for_provider(provider_name)
+    if offering is None:
+        return False
+    return offering_has_profile_image(offering, selected.id)
 
 
 def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
@@ -181,11 +111,7 @@ def profile_provider(selected: SandboxProfile, default: str, configured) -> str:
     if _provider_has_profile_image(selected, default):
         return default
     return next(
-        (
-            name
-            for name in configured
-            if name in selected.images and _provider_has_profile_image(selected, name)
-        ),
+        (name for name in configured if _provider_has_profile_image(selected, name)),
         default,
     )
 
@@ -195,16 +121,13 @@ def profile_artifact(selected: SandboxProfile, provider, name: str | None = None
     if selected.id in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
         return provider.artifact(settings.CLOUD_AGENT_IMAGE)
     provider_name = name or provider.name
-    if provider_name == "sprites" and selected.id == "desktop":
-        from .registry import sprites_api_mode
-
-        if sprites_api_mode() == "v1":
-            artifact = provider.artifact(settings.CLOUD_AGENT_IMAGE)
-            if artifact:
-                return artifact
-            raise ValueError(f"Sandbox profile {selected.id} has no {provider_name} image")
-    setting = selected.images.get(provider_name)
-    artifact = getattr(settings, setting, "") if setting else ""
+    offering = _active_offering_for_provider(provider_name)
+    if offering is None:
+        raise ValueError(f"Sandbox profile {selected.id} has no {provider_name} image")
+    if offering.image.kind == "bundle" and selected.id not in offering.image.profile_refs:
+        artifact = provider.artifact(settings.CLOUD_AGENT_IMAGE)
+    else:
+        artifact = resolve_offering_image(offering, profile_id=selected.id)
     if not artifact:
         raise ValueError(f"Sandbox profile {selected.id} has no {provider_name} image")
     return artifact
@@ -285,3 +208,47 @@ def enabled_features(selected: SandboxProfile, entitled=None) -> tuple[str, ...]
         for item in resolve_features(selected, None, entitled)
         if item["enabled"] and item["installed"]
     )
+
+
+__all__ = [
+    "ALL_FAMILIES",
+    "BASE_PROFILE",
+    "CATALOG_DIR",
+    "FEATURES",
+    "PERSONAL_AGENT_PROFILE",
+    "PROFILES",
+    "SETTING_KEYS",
+    "UNIFIED_GUEST",
+    "VALID_ARCHES",
+    "VALID_BILLING_UNITS",
+    "VALID_FAMILIES",
+    "VALID_IMAGE_KINDS",
+    "VALID_OFFERING_STATUSES",
+    "VALID_OS_STATUSES",
+    "VALID_PREFER_RULES",
+    "ComputerCatalog",
+    "MachineGuest",
+    "OSVersion",
+    "Offering",
+    "OfferingBilling",
+    "OfferingImage",
+    "PlacementRule",
+    "SandboxFeature",
+    "SandboxProfile",
+    "binding_profile",
+    "default_profile",
+    "disabled_features",
+    "enabled_features",
+    "get_catalog",
+    "load_catalog",
+    "offering_has_profile_image",
+    "preview_features",
+    "profile",
+    "profile_artifact",
+    "profile_provider",
+    "resolve_features",
+    "resolve_offering_image",
+    "resolve_profile_artifact",
+    "settings_profile",
+    "validate_settings",
+]

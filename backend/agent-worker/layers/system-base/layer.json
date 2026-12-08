@@ -9,5 +9,8 @@
     "security.ubuntu.com",
     "*.ubuntu.com"
   ],
-  "timeout_seconds": 300
+  "timeout_seconds": 300,
+  "platforms": [
+    "linux"
+  ]
 }

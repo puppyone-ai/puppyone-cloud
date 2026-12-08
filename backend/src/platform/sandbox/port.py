@@ -19,6 +19,14 @@ SEND_TIMEOUT = 15
 # Cloud Agent/Workspace account; "legacy_scope" owns retired Scope Sandbox machines.
 RESOURCE_POOLS = frozenset({"runtime", "legacy_scope"})
 
+# Registered compute provider adapters (single source of truth shared by catalog & registry).
+REGISTERED_PROVIDERS: Mapping[str, tuple[str, str]] = {
+    "docker": (".providers.docker", "DockerRuntimeProvider"),
+    "e2b": (".providers.e2b", "E2BRuntimeProvider"),
+    "fly": (".providers.fly", "FlyRuntimeProvider"),
+    "sprites": (".providers.sprites", "SpritesRuntimeProvider"),
+}
+
 # Persisted database & wire constants owned exclusively inside sandbox/.
 # Existing rows store collaboration_mode = 'fly_host_export' and mount receipts
 # carry provider wire transport names; business modules never spell these literals.

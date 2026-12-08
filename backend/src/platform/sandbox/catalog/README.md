@@ -1,0 +1,33 @@
+# Cloud Computer Catalog (`sandbox/catalog/`)
+
+This directory is the single declarative source of truth for Cloud Computer specifications:
+
+- `profiles.json` — Workload profiles (`base`, `desktop`, `personal_agent`): features, CPU/RAM shape, persisted paths, and allowed OS families. Never hardcodes provider image env vars.
+- `os_versions.json` — Supported OS versions (`ubuntu-26.04`, `debian-12`, …): OS family, architectures, lifecycle status (`available` / `deprecated` / `retired`), runtime & computer-use support, and known issues.
+- `offerings/<provider>.json` — Provider catalog rows (`<provider>/<os_version>/<arch>`): image source (`oci` / `template` / `snapshot` / `bundle`), regions, billing metadata, capabilities, and enabled status.
+- `placement.json` — Per-OS-family provider ordering and fixed tie-breaking policy (`listed_order`, `nearest_region_then_cheapest`, `cheapest`).
+
+`loader.py` loads all JSON files into frozen typed dataclasses, validates cross-file referential integrity at startup and in unit tests, and computes a deterministic `catalog_version` SHA-256 digest recorded in new computer bindings.
+
+## What to Change to Add X
+
+| Change | Edit Here | Untouched |
+| --- | --- | --- |
+| Add a new OS version | `os_versions.json` + matching row(s) in `offerings/<provider>.json` + build image | All business code |
+| Add a new CPU architecture | Add to `os_versions.json` `arch` + offering row in `offerings/<provider>.json` + runtime/image build | All other code |
+| Enable an OS version on an existing provider | Add row to `offerings/<provider>.json` | All code |
+| Update price, regions, or provider order | `offerings/<provider>.json`, `placement.json` | All code |
+| Retire an OS version | Set `status: "retired"` in `os_versions.json` and `status: "disabled"` on its offerings | Existing running/paused computers |
+| Add software to a computer | `backend/agent-worker/layers/<layer>/` (bump version + run `node layers/lock.mjs`) | Business & catalog code |
+| Add a new provider | `sandbox/providers/<name>/` + register in `REGISTERED_PROVIDERS` + `offerings/<name>.json` + `placement.json` | Business, workspace, agent, access layers |
+| Add a new OS family (`windows` / `macos`) | Provisioning layers declaring `platforms: ["<family>"]` + guest runtime + provider adapter + `os_versions.json` + `offerings/` + `placement.json` | Business, workspace, agent, access layers |
+
+## Validation Rules Enforced by `loader.py`
+
+1. Every offering's provider is registered and its `os_version` exists in `os_versions.json`.
+2. Every offering's `arch` is listed in that OS version's `arch`.
+3. Offering IDs (`<provider>/<os_version>/<arch>`) are unique.
+4. No `retired` OS version may have an `enabled` offering.
+5. Every `available` OS version has at least one `enabled` offering (unless explicitly marked `not_offered: true`).
+6. Every active OS family has at least one provisioning layer declaring that family in `agent-worker/layers/*/layer.json`.
+7. `placement.json` only names registered providers and fixed `prefer` rule identifiers (no expressions).

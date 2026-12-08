@@ -1,0 +1,34 @@
+[
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "image": {
+      "kind": "template",
+      "ref": "setting:CLOUD_AGENT_E2B_TEMPLATE",
+      "profile_refs": {
+        "desktop": null
+      }
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "capabilities": {
+      "topology": "host_and_agents",
+      "host_export_transport": "none",
+      "pause_keeps_memory": true,
+      "auto_sleep": false,
+      "keep_awake": "none",
+      "custom_images": true,
+      "provisioning_hooks": false,
+      "in_place_upgrade": false
+    },
+    "status": "enabled"
+  }
+]

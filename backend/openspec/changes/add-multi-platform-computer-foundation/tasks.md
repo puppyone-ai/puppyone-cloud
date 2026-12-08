@@ -10,10 +10,10 @@
 - [x] 2.5 Add adapter capability tests and verify architecture + existing test suites pass; commit Stage A.
 
 ## 3. Stage B — Declarative Computer Catalog
-- [ ] 3.1 Create `backend/src/platform/sandbox/catalog/` with `profiles.json`, `os_versions.json`, `offerings/{sprites,fly,docker,e2b}.json`, `placement.json`, typed `loader.py` with full referential validation, and `README.md`.
-- [ ] 3.2 Resolve transitional `setting:*` image refs identically to existing `profile_artifact` / `configured_artifact`; make `sandbox/catalog` preserve all existing public exports and `sandbox-profiles.json` parity.
-- [ ] 3.3 Add `platforms` (`["linux"]`, default `["linux"]`) to `agent-worker/layers/*/layer.json`, validate in `provisioning/layers.py`, and update `versions.lock.json` (`node layers/lock.mjs --check`).
-- [ ] 3.4 Add catalog validation tests and exhaustive image-resolution parity tests across all profiles × providers × Sprites versions; commit Stage B.
+- [x] 3.1 Create `backend/src/platform/sandbox/catalog/` with `profiles.json`, `os_versions.json`, `offerings/{sprites,fly,docker,e2b}.json`, `placement.json`, typed `loader.py` with full referential validation, and `README.md`.
+- [x] 3.2 Resolve transitional `setting:*` image refs identically to existing `profile_artifact` / `configured_artifact`; make `sandbox/catalog` preserve all existing public exports and `sandbox-profiles.json` parity.
+- [x] 3.3 Add `platforms` (`["linux"]`, default `["linux"]`) to `agent-worker/layers/*/layer.json`, validate in `provisioning/layers.py`, and update `versions.lock.json` (`node layers/lock.mjs --check`).
+- [x] 3.4 Add catalog validation tests and exhaustive image-resolution parity tests across all profiles × providers × Sprites versions; commit Stage B.
 
 ## 4. Stage C — Placement Layer & Additive Binding Metadata
 - [ ] 4.1 Create `backend/src/platform/sandbox/placement/` (`ComputerRequest`, `PlacementDecision`, `PlacementPolicy`, fixed `prefer` strategies, `select_computer`, `build_binding`, `read_binding_metadata`).

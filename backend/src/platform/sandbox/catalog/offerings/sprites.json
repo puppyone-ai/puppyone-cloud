@@ -1,0 +1,66 @@
+[
+  {
+    "os_version": "ubuntu-26.04",
+    "arch": "x86_64",
+    "api_version": "v1",
+    "image": {
+      "kind": "bundle",
+      "ref": "bundle:sprites_v1"
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "capabilities": {
+      "topology": "single_host",
+      "host_export_transport": "none",
+      "pause_keeps_memory": false,
+      "auto_sleep": true,
+      "keep_awake": "in_machine",
+      "custom_images": false,
+      "provisioning_hooks": true,
+      "in_place_upgrade": false
+    },
+    "status": "enabled"
+  },
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "api_version": "v2",
+    "image": {
+      "kind": "oci",
+      "ref": "setting:CLOUD_AGENT_SPRITES_IMAGE",
+      "fallback_sha256_setting": "CLOUD_AGENT_SPRITES_SHA256",
+      "profile_refs": {
+        "desktop": "setting:CLOUD_AGENT_SPRITES_IMAGE"
+      }
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "capabilities": {
+      "topology": "host_and_agents",
+      "host_export_transport": "provider_service",
+      "pause_keeps_memory": false,
+      "auto_sleep": true,
+      "keep_awake": "api",
+      "custom_images": true,
+      "provisioning_hooks": false,
+      "in_place_upgrade": false
+    },
+    "status": "enabled"
+  }
+]
