@@ -29,22 +29,6 @@ export const COMPUTER_SHAPES: readonly ComputerShape[] = [
   'alto',
 ] as const;
 
-/** Auto-assignment order for Cloud Computers matching Rust `CLOUD_ORDER`. */
-export const CLOUD_SHAPE_ORDER: readonly ComputerShape[] = [
-  'imacg3',
-  'nextcube',
-  'imacg4',
-  'mac1984',
-  'apple2',
-  'spectrum',
-  'cray1',
-  'thinkpad',
-  'alto',
-  'lisa',
-  'macpro13',
-  'macbook',
-] as const;
-
 /** 11 retro models offered in New Cloud Machine picker (`CLOUD_PICKER_ORDER`). */
 export const CLOUD_PICKER_SHAPES: readonly ComputerShape[] = [
   'imacg3',
@@ -143,30 +127,6 @@ export function computerBannerSurfaceCss(color: number, dark: boolean): {
 /** Exact port of Rust `livery_is_dark` for direct-on-livery legibility. */
 export function isLiveryFamilyDark(family: LiveryFamily, seed: number): boolean {
   return liveryIsDark(family, seed);
-}
-
-export function defaultCloudComputerIdentity(
-  projectId: string,
-  index: number,
-  claimedIdentities: readonly ComputerIdentity[] = [],
-): ComputerIdentity {
-  const claimedPairs = new Set(claimedIdentities.map(id => `${id.shape}:${id.color}`));
-  let shape = CLOUD_SHAPE_ORDER[index % CLOUD_SHAPE_ORDER.length] ?? 'imacg3';
-  let color = CLOUD_COLOR_ORDER[index % CLOUD_COLOR_ORDER.length] ?? 0x5d7d9c;
-  if (claimedPairs.has(`${shape}:${color}`)) {
-    const claimedShapes = new Set(claimedIdentities.map(id => id.shape));
-    const unclaimedShape = CLOUD_SHAPE_ORDER.find(s => !claimedShapes.has(s));
-    const claimedColors = new Set(claimedIdentities.map(id => id.color));
-    const unclaimedColor = CLOUD_COLOR_ORDER.find(c => !claimedColors.has(c));
-    if (unclaimedShape) shape = unclaimedShape;
-    if (unclaimedColor !== undefined) color = unclaimedColor;
-  }
-  const livery = resolveSpaceLivery({ id: projectId });
-  return {
-    shape,
-    color,
-    banner: { kind: 'livery', family: livery.family, seed: livery.seed },
-  };
 }
 
 /** Picks a fresh unclaimed retro shape + color for New Cloud Machine modal (Rust `25ce1ac01`). */

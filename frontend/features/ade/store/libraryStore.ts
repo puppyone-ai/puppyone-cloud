@@ -5,7 +5,7 @@ import {
   setAdeFilesViewMode,
   type AdeFilesViewMode,
 } from '@/lib/workspacePreferences';
-import { defaultCloudComputerIdentity } from '../computer/computerShapes';
+import { cloudDeterministicIdentity } from '../computer/cloudAppearance';
 import type {
   ActiveContext,
   AdeCard,
@@ -63,6 +63,7 @@ export { isCardListed, type AdeLibraryState } from './libraryPersistence';
 export class AdeLibraryStore {
   private listeners = new Set<() => void>();
   private removedSessionListeners = new Set<(sessionIds: string[]) => void>();
+  private identityEditListeners = new Set<(projectId: string, identity: ComputerIdentity) => void>();
   private state: AdeLibraryState;
   private storageKey: string;
 
@@ -106,16 +107,26 @@ export class AdeLibraryStore {
     };
   }
 
-  resolveIdentity(projectId: string, machineIndex: number): ComputerIdentity {
-    if (this.state.identities[projectId]) return this.state.identities[projectId];
-    return defaultCloudComputerIdentity(
-      projectId,
-      machineIndex,
-      Object.values(this.state.identities),
-    );
+  /** Stored look, else the desktop's deterministic one (same on every device). */
+  resolveIdentity(projectId: string): ComputerIdentity {
+    return this.state.identities[projectId] ?? cloudDeterministicIdentity(projectId);
   }
 
+  /** The person changed the machine's look here; listeners save it to the cloud. */
   setIdentity(projectId: string, identity: ComputerIdentity) {
+    this.storeIdentity(projectId, identity);
+    for (const listener of this.identityEditListeners) listener(projectId, identity);
+  }
+
+  onIdentityEdited(listener: (projectId: string, identity: ComputerIdentity) => void): () => void {
+    this.identityEditListeners.add(listener);
+    return () => {
+      this.identityEditListeners.delete(listener);
+    };
+  }
+
+  /** Stores a look that came from the cloud (or with a new machine) without echoing it back. */
+  storeIdentity(projectId: string, identity: ComputerIdentity) {
     this.commit({
       ...this.state,
       identities: { ...this.state.identities, [projectId]: identity },

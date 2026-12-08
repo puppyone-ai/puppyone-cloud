@@ -14,6 +14,7 @@ import React, {
 import { useTheme } from 'next-themes';
 import { useAuth } from '@/contexts/SupabaseAuthProvider';
 import { useOrganization } from '@/contexts/OrganizationContext';
+import { useCloudAppearanceSync } from './appearanceSync';
 import { refreshProjects, useProjects } from '@/lib/hooks/useData';
 import {
   deleteProject,
@@ -403,6 +404,7 @@ export function AdeRuntimeProvider({
   // Scope stores by userId only so switching orgs/machines never wipes open streams/splits.
   const scopeKey = userId ?? 'anon';
   const { library, pool } = useScopedAdeStores(scopeKey, userId);
+  useCloudAppearanceSync(library, projects);
 
   const libraryState = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
   const poolState = useSyncExternalStore(pool.subscribe, pool.getSnapshot, pool.getSnapshot);
@@ -512,8 +514,9 @@ export function AdeRuntimeProvider({
     [libraryState.active.cardId, libraryState.cards],
   );
   const getIdentity = useCallback(
-    (projectId: string) => library.resolveIdentity(projectId, Math.max(0, machines.findIndex(m => m.id === projectId))),
-    [library, machines],
+    (projectId: string) => library.resolveIdentity(projectId),
+    // Re-resolve when looks change (cloud looks arrive in the library too).
+    [library, libraryState.identities],
   );
   const getSessionStatus = useCallback(
     (localSessionId: string) => deriveSessionStatus(poolState.transcripts[localSessionId]),

@@ -129,6 +129,17 @@ export class WebAgentClient {
     return rows.filter(row => row.mode === 'cloud_pi' && row.agent_id === targetAgent);
   }
 
+  /**
+   * The Project's hosted sessions without pinning an Agent (cloud #1575) —
+   * the desktop's fresh-device fallback when no Agent id is known yet.
+   */
+  async projectSessions(signal?: AbortSignal): Promise<AgentSession[]> {
+    const query = new URLSearchParams({ project_id: this.projectId, limit: '200' });
+    const raw = await apiRawRequest<AgentSession[]>(`/api/v1/agents/sessions?${query}`, { signal });
+    const rows = unwrapMaybeEnvelope<AgentSession[]>(raw);
+    return Array.isArray(rows) ? rows.filter(row => row.mode === 'cloud_pi') : [];
+  }
+
   async allProjectSessions(signal?: AbortSignal): Promise<AgentSession[]> {
     const agentIds = this.agentId ? [this.agentId] : await this.projectAgents(signal);
     if (agentIds.length === 0) return [];

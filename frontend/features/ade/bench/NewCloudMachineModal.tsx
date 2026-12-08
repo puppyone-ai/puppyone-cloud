@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Mail, Pencil, User, Users, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
 import { addProjectMember, createProject, updateProject } from '@/lib/projectsApi';
+import { formatHexColor } from '../computer/cloudAppearance';
 import {
   getMembers,
   inviteMember,
@@ -457,10 +458,12 @@ async function executeCloudMachineCreate(params: {
       description: '',
       orgId: targetOrg.id,
       idempotencyKey,
+      // Saved with the machine so the desktop draws it the same.
+      appearance: { version: 1, shape, color: formatHexColor(color) },
     });
     onIdempotencyConsumed();
     const livery = resolveSpaceLivery({ id: created.id });
-    library.setIdentity(created.id, {
+    library.storeIdentity(created.id, {
       name: trimmedName,
       shape,
       color,

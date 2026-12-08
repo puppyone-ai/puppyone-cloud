@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AdeArtifactCard } from '@/features/ade/bench/AdeArtifactCard';
+import { cloudDeterministicIdentity } from '@/features/ade/computer/cloudAppearance';
 import { AdeMermaidCard } from '@/features/ade/bench/AdeMermaidCard';
 import {
   extractPlanItems,
@@ -13,7 +14,6 @@ import {
   stripLineAnchor,
 } from '@/features/ade/bench/AdeTranscriptParts';
 import {
-  defaultCloudComputerIdentity,
   pickFreshCloudModel,
 } from '@/features/ade/computer/computerShapes';
 import { AdeFileTileIcon } from '@/features/ade/drawer/AdeFileTileIcon';
@@ -226,7 +226,7 @@ describe('Web ADE Parity Regressions', () => {
     expect(uniqueSiblingName('Untitled.md', ['Untitled.md', 'untitled 2.md'])).toBe('Untitled 3.md');
     expect(uniqueSiblingName('New folder', ['New folder'])).toBe('New folder 2');
 
-    const first = defaultCloudComputerIdentity('p1', 0, []);
+    const first = cloudDeterministicIdentity('p1');
     const second = pickFreshCloudModel([first]);
     expect(`${second.shape}:${second.color}`).not.toBe(`${first.shape}:${first.color}`);
 

@@ -302,7 +302,9 @@ export class AdeMachinePool {
       ]);
       const defaultAgentId = agentIds[0] ?? null;
       const settled = await Promise.all(
-        agentIds.map(id => client.sessions(undefined, id).catch(() => [] as AgentSession[])),
+        agentIds.length > 0
+          ? agentIds.map(id => client.sessions(undefined, id).catch(() => [] as AgentSession[]))
+          : [client.projectSessions().catch(() => [] as AgentSession[])],
       );
       const deduped = new Map<string, AgentSession>();
       for (const list of settled) {
