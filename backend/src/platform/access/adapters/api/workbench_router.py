@@ -29,7 +29,10 @@ from src.platform.sandbox import (
     resolve_features,
     settings_profile,
 )
-from src.platform.workspace.collaboration import get_agent_collaboration_router
+from src.platform.workspace.collaboration import (
+    get_agent_collaboration_router,
+    is_host_export_mode,
+)
 from src.platform.workspace.errors import WorkspaceError, opening_failure
 from src.platform.workspace.screen import (
     SIGNAL_SUBPROTOCOL,
@@ -81,7 +84,7 @@ def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = Non
     choices = dict(row.get("sandbox_settings") or {})
     override = collab_mode if collab_mode is not None else row.get("agent_collab_mode")
     effective_mode = get_agent_collaboration_router().resolve(project_override=override).mode
-    choices["isolated_agent_sandboxes"] = effective_mode == "fly_host_export"
+    choices["isolated_agent_sandboxes"] = is_host_export_mode(effective_mode)
     binding = row.get("binding") if row.get("state") != "retired" else None
     try:
         upcoming = (

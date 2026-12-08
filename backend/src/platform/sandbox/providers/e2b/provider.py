@@ -3,7 +3,9 @@
 import asyncio
 import shlex
 import time
+from collections.abc import Mapping
 from contextlib import suppress
+from typing import Any
 
 from src.config import settings
 from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost
@@ -18,7 +20,29 @@ from src.platform.sandbox.port import (
 
 class E2BRuntimeProvider:
     name = "e2b"
-    capabilities = RuntimeCapabilities(recovery_backend="provider-snapshot")
+    capabilities = RuntimeCapabilities(
+        recovery_backend="provider-snapshot",
+        platforms=frozenset({"linux"}),
+        topology="host_and_agents",
+        host_export_transport="none",
+        billing_unit="second",
+        pause_keeps_memory=True,
+        auto_sleep=False,
+        keep_awake="none",
+        custom_images=True,
+        provisioning_hooks=False,
+        in_place_upgrade=False,
+    )
+
+    @classmethod
+    def capabilities_for(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+    ) -> RuntimeCapabilities:
+        _ = binding, resource
+        return cls.capabilities
 
     def __init__(self):
         # A legacy session's snapshot and timeout update are incompatible E2B

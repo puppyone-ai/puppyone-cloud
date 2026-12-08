@@ -1,0 +1,24 @@
+[
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "image": {
+      "kind": "template",
+      "ref": "setting:CLOUD_AGENT_E2B_TEMPLATE",
+      "profile_refs": {
+        "desktop": null
+      }
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]

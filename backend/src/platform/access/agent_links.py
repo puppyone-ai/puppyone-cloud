@@ -17,7 +17,11 @@ from fastapi import HTTPException
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
-from src.platform.workspace.collaboration import get_agent_collaboration_router
+from src.platform.workspace.collaboration import (
+    get_agent_collaboration_router,
+    is_host_export_mode,
+    is_host_export_row,
+)
 from src.platform.workspace.errors import WorkspaceError
 
 from .credential_repository import (
@@ -212,7 +216,7 @@ class AgentLinkRepository(AccessRepository):
         )
         saves = {}
         for row in rows or []:
-            if row.get("collaboration_mode") == "fly_host_export" and not row.get("is_default"):
+            if is_host_export_mode(row.get("collaboration_mode")) and not row.get("is_default"):
                 continue
             saves[row["target_ref"]] = {
                 "status": row["save_status"],
@@ -347,7 +351,7 @@ class AgentLinkService:
 
                 self._workspaces = build_workbench_service()
             actor = row.get("actor_user_id") or row["user_id"]
-            if row.get("collaboration_mode") == "fly_host_export" and row.get("host_workbench_id"):
+            if is_host_export_row(row):
                 host_row = await run_blocking(
                     self._workspaces.repository.get, row["host_workbench_id"]
                 )

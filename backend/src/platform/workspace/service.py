@@ -10,8 +10,11 @@ from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.sandbox import (
+    HOST_EXPORT_COLLABORATION_MODE,
+    SINGLE_HOST_COLLAB_ERROR_CODE,
+    ensure_npm_installed_for,
+    row_capabilities,
     runtime_provider,
-    uses_sprites_v1_single_host,
     validate_settings,
     workspace_stage,
 )
@@ -128,7 +131,7 @@ class WorkbenchAdmission:
                     isinstance(host_row, dict)
                     and host_row.get("project_id") == context.project_id
                     and host_row.get("owner_deleted_at") is None
-                    and uses_sprites_v1_single_host(host_row)
+                    and row_capabilities(host_row).topology == "single_host"
                 ):
                     return host_row
             row = self.repository.personal_agent(context.user_id, context.project_id)
@@ -141,7 +144,7 @@ class WorkbenchAdmission:
             ):
                 raise WorkspaceError(404, {"code": "workbench_not_found"})
             if _is_shared_default(row):
-                if uses_sprites_v1_single_host(row):
+                if row_capabilities(row).topology == "single_host":
                     return row
                 row = self.repository.personal_agent(context.user_id, context.project_id)
             else:
@@ -237,7 +240,7 @@ class WorkbenchService(WorkbenchAdmission):
         """Zero-allocation lookup of the caller's Personal Agent VM (or Sprites 1.0 single-host) for sandbox/screen status."""
         snapshot = self.snapshots.get(user, project)
         host_row = snapshot.get("workbench") if isinstance(snapshot, dict) else None
-        if host_row is not None and uses_sprites_v1_single_host(host_row):
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
             if host_row.get("state") != "retired" and host_row.get("binding"):
                 return host_row
             return {
@@ -266,8 +269,8 @@ class WorkbenchService(WorkbenchAdmission):
         is true, an unprovisioned Personal Agent VM is opened and an existing one
         is upgraded in place while preserving its persistent ``/home/node`` disk.
         ``isolated_agent_sandboxes`` updates the project's external-Agent
-        collaboration mode between ``fly_host_export`` (Tier 2) and
-        ``shared_machine`` (Tier 1) and requires project management authority.
+        collaboration mode between Tier 2 host-export and ``shared_machine``
+        (Tier 1) and requires project management authority.
         """
         if not isinstance(value, dict):
             try:
@@ -299,7 +302,7 @@ class WorkbenchService(WorkbenchAdmission):
                     },
                 )
         host_row = context.get("workbench") if isinstance(context, dict) else None
-        single_host_v1 = uses_sprites_v1_single_host(host_row)
+        single_host = row_capabilities(host_row).topology == "single_host"
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -308,15 +311,15 @@ class WorkbenchService(WorkbenchAdmission):
                 user,
                 ProjectAction.PROJECT_MANAGE,
             )
-            if isolated and single_host_v1:
+            if isolated and single_host:
                 raise WorkspaceError(
                     409,
                     {
-                        "code": "agent_collaboration_mode_requires_sprites_v2",
-                        "message": "Isolated per-Agent sandboxes require Sprites 2",
+                        "code": SINGLE_HOST_COLLAB_ERROR_CODE,
+                        "message": "Isolated per-Agent sandboxes require multi-host topology",
                     },
                 )
-            target_mode = "fly_host_export" if isolated else "shared_machine"
+            target_mode = HOST_EXPORT_COLLABORATION_MODE if isolated else "shared_machine"
             get_agent_collaboration_router().require_ready(target_mode)
             setter = getattr(self.repository, "set_project_collab_mode", None)
             if not callable(setter):
@@ -329,7 +332,7 @@ class WorkbenchService(WorkbenchAdmission):
             collab_mode = await self.project_collab_mode(project)
 
         if workbench_choices or apply_now:
-            if single_host_v1 and isinstance(host_row, dict):
+            if single_host and isinstance(host_row, dict):
                 row = host_row
             else:
                 row = await run_blocking(self.repository.personal_agent, user, project)
@@ -348,7 +351,7 @@ class WorkbenchService(WorkbenchAdmission):
                 if row.get("state") == "retired" or row.get("resource") is None:
                     row = (
                         await self.request_open(user, project, row)
-                        if single_host_v1
+                        if single_host
                         else await self.open_personal_agent(user, project)
                     )
                 else:
@@ -618,7 +621,7 @@ class WorkbenchService(WorkbenchAdmission):
         """Zero-allocation status read for the caller's Personal Agent VM (or Sprites 1.0 single-host)."""
         ctx, _ = self.context(user, project, ProjectAction.AGENT_RUN)
         host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
-        if host_row is not None and uses_sprites_v1_single_host(host_row):
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
             return host_row
         row = self.repository.personal_agent_get(user, project)
         if row is not None and row.get("user_id") != user:
@@ -634,7 +637,7 @@ class WorkbenchService(WorkbenchAdmission):
         """
         ctx, _ = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
         host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
-        if host_row is not None and uses_sprites_v1_single_host(host_row):
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
             if host_row.get("state") != "running":
                 host_row = await self.request_open(user, project, host_row)
             return host_row
@@ -694,7 +697,7 @@ class WorkbenchService(WorkbenchAdmission):
         )
         revision = ctx_dict.get("revision")
         host_row = ctx_dict.get("workbench")
-        if isinstance(host_row, dict) and uses_sprites_v1_single_host(host_row):
+        if isinstance(host_row, dict) and row_capabilities(host_row).topology == "single_host":
             row = host_row
             if row.get("state") == "retired" or row.get("binding") is None:
                 raise WorkspaceError(409, {"code": "personal_agent_not_provisioned", "stage": "admit"})
@@ -819,11 +822,12 @@ class WorkbenchService(WorkbenchAdmission):
                         },
                     )
                 if action == "agent-install":
-                    ensure_npm = getattr(
-                        getattr(channel, "runtime", None), "ensure_npm_installed", None
+                    await ensure_npm_installed_for(
+                        getattr(channel, "runtime", None),
+                        channel,
+                        binding=row.get("binding"),
+                        resource=row.get("resource"),
                     )
-                    if callable(ensure_npm):
-                        await ensure_npm(channel)
                 control_started = time.monotonic()
                 try:
                     return await channel.control(action, payload or {}, timeout=timeout_seconds)

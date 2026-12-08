@@ -335,7 +335,9 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
     def providers(name):
         return {"sprites": v1_prov, "fly": fly_prov}[name]
 
-    # New Project Host on Sprites v1 pins desktop profile + api_version=v1.
+    # New Project Host on Sprites v1 pins desktop profile + api_version=v1 + catalog metadata.
+    from src.platform.sandbox import get_catalog
+
     v1_host_binding = new_binding(
         v1_prov,
         {"is_default": True, "workbench_kind": "project_host"},
@@ -345,6 +347,11 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
         "provider": "sprites",
         "profile": "desktop",
         "artifact": v1_artifact,
+        "platform": "linux",
+        "os_version": "ubuntu-26.04",
+        "arch": "x86_64",
+        "offering": "sprites/ubuntu-26.04/x86_64",
+        "catalog_version": get_catalog().catalog_version,
         "api_version": "v1",
     }
     v1_host_row = {

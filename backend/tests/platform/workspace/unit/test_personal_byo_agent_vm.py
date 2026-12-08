@@ -53,9 +53,20 @@ def test_personal_agent_profile_persists_home_and_uses_base_image(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", "base-image")
     provider = SimpleNamespace(name="fly", artifact=Mock(return_value="base-image"))
 
+    from src.platform.sandbox import get_catalog
+
     row = _personal_row()
     binding = new_binding(provider, row)
-    assert binding == {"provider": "fly", "profile": "personal_agent", "artifact": "base-image"}
+    assert binding == {
+        "provider": "fly",
+        "profile": "personal_agent",
+        "artifact": "base-image",
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "fly/debian-12/x86_64",
+        "catalog_version": get_catalog().catalog_version,
+    }
     assert PROFILES["personal_agent"].persist_paths == ("/home/node",)
     assert profile_artifact(PROFILES["personal_agent"], provider) == "base-image"
     assert meter_source(row) == "personal_agent"

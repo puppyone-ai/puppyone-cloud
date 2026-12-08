@@ -56,7 +56,7 @@ class WorkspaceShell(ControlChannel):
     async def connect(self, connection=None):
         connection = connection or await self.runtime.running_connection(self)
         await self.runtime.connect_task(self, self.resource, connection)
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
         async with asyncio.timeout(15):
             receipt = await self.control("capabilities")
         if receipt != {
@@ -94,7 +94,7 @@ class WorkspaceShell(ControlChannel):
         self.reconnecting = True
         try:
             await self._disconnect_output()
-            await self.runtime.close_channel(self)
+            await self.transport.close_channel(self)
         finally:
             for future in self.controls.values():
                 if not future.done():

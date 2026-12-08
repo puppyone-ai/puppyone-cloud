@@ -12,7 +12,12 @@ from uuid import uuid4
 
 from src.config import settings
 from src.infra.supabase.instrumentation import database_stage
-from src.platform.sandbox import SEND_TIMEOUT, runtime_provider
+from src.platform.sandbox import (
+    SEND_TIMEOUT,
+    ComputerTransport,
+    computer_transport,
+    runtime_provider,
+)
 
 from .worker_port import WorkerDisconnected
 
@@ -33,6 +38,8 @@ class ControlChannel:
     ):
         self.execution_id, self.project_id = execution_id, project_id
         self.runtime = adapter or runtime_provider(provider)
+        self._transport: ComputerTransport | None = None
+        self._transport_runtime = None
         self.provider = self.runtime.name
         self.image = image or settings.CLOUD_AGENT_IMAGE
         self.artifact = artifact or self.runtime.artifact(self.image)
@@ -64,13 +71,25 @@ class ControlChannel:
         self.output_sequence = 0
         self.runtime.initialize(self)
 
+    @property
+    def transport(self) -> ComputerTransport:
+        if self._transport is None or self._transport_runtime is not self.runtime:
+            self._transport_runtime = self.runtime
+            self._transport = computer_transport(self.runtime)
+        return self._transport
+
+    @transport.setter
+    def transport(self, value: ComputerTransport) -> None:
+        self._transport = value
+        self._transport_runtime = self.runtime
+
     async def _disconnect_output(self):
         """Close the SDK subscription, not just the task awaiting its result.
 
         In E2B a cancelled wait does not close the underlying RPC generator.
         The previous subscription must release that stream before reconnecting.
         """
-        await self.runtime.disconnect(self)
+        await self.transport.disconnect(self)
         if self.reader:
             self.reader.cancel()
             with suppress(asyncio.CancelledError, Exception):
@@ -140,7 +159,7 @@ class ControlChannel:
             logging.getLogger(__name__).exception("agent_git_exchange_failed")
             if isinstance(exc, WorkerDisconnected):
                 await self._disconnected()
-                await self.runtime.disconnect(self)
+                await self.transport.disconnect(self)
             else:
                 with suppress(Exception):
                     await self.send(
@@ -185,7 +204,7 @@ class ControlChannel:
         timeout = min(120, SEND_TIMEOUT + megabytes) if megabytes > 1 else SEND_TIMEOUT
         try:
             async with asyncio.timeout(timeout), self.send_lock:
-                await self.runtime.send(self, data, timeout=timeout)
+                await self.transport.send(self, data, timeout=timeout)
         except TimeoutError as exc:
             raise WorkerDisconnected("Sandbox input delivery timed out") from exc
 

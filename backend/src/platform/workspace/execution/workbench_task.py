@@ -102,7 +102,7 @@ class WorkbenchTask(PiWorker):
                     await self._open_control()
                 await self.control("park")
                 self.parked = True
-            await self.runtime.close_channel(self)
+            await self.transport.close_channel(self)
         finally:
             try:
                 await self._disconnect_output()

@@ -111,7 +111,7 @@ class PiWorker(ControlChannel):
         return [*self.control_command(), "--docker-recovery"]
 
     async def _open_control(self):
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
 
     async def prepare(self, config):
         await self._open_control()
