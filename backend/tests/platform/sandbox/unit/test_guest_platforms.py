@@ -246,8 +246,27 @@ def _write_layer(root: Path, layer_id: str, platforms: list[str], files: dict[st
 
 def test_layer_declaring_windows_must_ship_powershell_scripts(tmp_path):
     _write_layer(tmp_path, "base", ["linux", "windows"], {"install.sh": "#", "check.sh": "#"})
+    lock = {"base": {"version": 1, "sha256": "0" * 64}}
+    (tmp_path / "versions.lock.json").write_text(json.dumps(lock), encoding="utf-8")
     with pytest.raises(ValueError, match=r"lacks install\.ps1"):
-        provisioning_layers.load_layers(tmp_path)
+        provisioning_layers.verify_versions_lock(tmp_path)
+
+
+def test_layers_and_catalog_load_from_the_api_image_file_set(tmp_path):
+    # backend/.dockerignore ships only layer.json and versions.lock.json to the API
+    # image; the release job imports load_layers there. Scripts must stay optional.
+    image_layers = tmp_path / "layers"
+    image_layers.mkdir()
+    shutil.copy(LAYERS_DIR / "versions.lock.json", image_layers / "versions.lock.json")
+    for meta in LAYERS_DIR.glob("*/layer.json"):
+        (image_layers / meta.parent.name).mkdir()
+        shutil.copy(meta, image_layers / meta.parent.name / "layer.json")
+    assert not list(image_layers.glob("*/*.sh"))
+
+    loaded = provisioning_layers.load_layers(image_layers)
+    assert set(loaded) >= {"system-base", "computer-use", "desktop"}
+    assert set(loaded) == set(provisioning_layers.load_layers(LAYERS_DIR))
+    load_catalog(layers_dir=image_layers)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for lock.mjs parity")
