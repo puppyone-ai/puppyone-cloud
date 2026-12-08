@@ -463,7 +463,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         # 5. Screen signaling (`screen_signal`) & exec (`agent_exec`) streams over ReverseTunnelTransport
         signal_stream = await lifecycle.transport.open_stream(lifecycle, "screen_signal")
         try:
-            raw_sig = await asyncio.wait_for(signal_stream.reader.read(4096), 10.0)
+            raw_sig = await asyncio.wait_for(signal_stream.read(4096), 10.0)
             sig_frame = json.loads(raw_sig.decode("utf-8").strip().splitlines()[0])
             assert sig_frame["type"] == "error"
             assert sig_frame["code"] == "streamer_unavailable"
@@ -472,11 +472,10 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
         exec_stream = await lifecycle.transport.open_stream(lifecycle, "agent_exec")
         try:
-            exec_stream.writer.write(
+            await exec_stream.write(
                 b'{"type":"fs.stat_non_empty","req_id":"rt-1","relative_paths":[]}\n'
             )
-            await exec_stream.writer.drain()
-            raw_exec = await asyncio.wait_for(exec_stream.reader.read(4096), 10.0)
+            raw_exec = await asyncio.wait_for(exec_stream.read(4096), 10.0)
             exec_frame = json.loads(raw_exec.decode("utf-8").strip().splitlines()[0])
             assert exec_frame["type"] == "fs.stat_result"
             assert exec_frame["req_id"] == "rt-1"
