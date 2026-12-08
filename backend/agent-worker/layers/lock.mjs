@@ -14,11 +14,38 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const DEFAULT_LAYERS_DIR = dirname(fileURLToPath(import.meta.url));
 export const LOCK_FILENAME = 'versions.lock.json';
-const HASHED_FILES = ['layer.json', 'install.sh', 'check.sh'];
+// Install/check scripts per guest platform, in canonical platform order. Must stay
+// identical to GUEST_PLATFORMS[*].layer_scripts in
+// backend/src/platform/sandbox/platforms/ (tests compare the two).
+export const PLATFORM_SCRIPTS = {
+  linux: ['install.sh', 'check.sh'],
+  windows: ['install.ps1', 'check.ps1'],
+  macos: ['install.sh', 'check.sh'],
+};
+const DEFAULT_PLATFORMS = ['linux'];
 
-export async function hashLayerDir(layerDir) {
+export function platformScriptFiles(platforms = DEFAULT_PLATFORMS) {
+  const declared = new Set(platforms);
+  const files = [];
+  for (const [family, scripts] of Object.entries(PLATFORM_SCRIPTS)) {
+    if (!declared.has(family)) continue;
+    for (const name of scripts) if (!files.includes(name)) files.push(name);
+  }
+  return files;
+}
+
+export function hashedFiles(platforms = DEFAULT_PLATFORMS) {
+  return ['layer.json', ...platformScriptFiles(platforms)];
+}
+
+export async function hashLayerDir(layerDir, platforms) {
+  let declared = platforms;
+  if (!declared) {
+    const meta = JSON.parse(await readFile(join(layerDir, 'layer.json'), 'utf8'));
+    declared = Array.isArray(meta.platforms) && meta.platforms.length ? meta.platforms : DEFAULT_PLATFORMS;
+  }
   const hash = createHash('sha256');
-  for (const name of HASHED_FILES) {
+  for (const name of hashedFiles(declared)) {
     const content = await readFile(join(layerDir, name));
     hash.update(name);
     hash.update('\0');
@@ -50,7 +77,10 @@ export async function computeLayerLock(layersDir = DEFAULT_LAYERS_DIR) {
     }
     lock[meta.id] = {
       version: meta.version,
-      sha256: await hashLayerDir(layerDir),
+      sha256: await hashLayerDir(
+        layerDir,
+        Array.isArray(meta.platforms) && meta.platforms.length ? meta.platforms : DEFAULT_PLATFORMS,
+      ),
     };
   }
   return lock;

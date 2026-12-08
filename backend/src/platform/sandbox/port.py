@@ -13,6 +13,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from .platforms import LINUX
+
 SEND_TIMEOUT = 15
 
 # Provider accounts that may own a resource known only by its id. "runtime" is the
@@ -34,6 +36,13 @@ HOST_EXPORT_COLLABORATION_MODE = "fly_host_export"
 SINGLE_HOST_COLLAB_ERROR_CODE = "agent_collaboration_mode_requires_sprites_v2"
 
 HostExportTransportKind = Literal["none", "private_network", "provider_service"]
+
+# How control frames and byte streams reach a running computer (see ``sandbox/transport``).
+# ``provider_exec`` rides the provider's own exec/SSH/WebSocket channel; ``reverse_tunnel``
+# is a reserved slot where the computer dials out to the backend (not implemented yet).
+TransportKind = Literal["provider_exec", "reverse_tunnel"]
+TRANSPORT_PROVIDER_EXEC: TransportKind = "provider_exec"
+TRANSPORT_REVERSE_TUNNEL: TransportKind = "reverse_tunnel"
 HOST_EXPORT_TRANSPORT_NONE: HostExportTransportKind = "none"
 HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK: HostExportTransportKind = "private_network"
 HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE: HostExportTransportKind = "provider_service"
@@ -100,6 +109,7 @@ class RuntimeCapabilities:
     custom_images: bool = True
     provisioning_hooks: bool = False
     in_place_upgrade: bool = False
+    transport: TransportKind = TRANSPORT_PROVIDER_EXEC
 
 
 def resource_identity(resource: dict) -> str:
@@ -159,12 +169,10 @@ class RuntimeStream:
             await self._closer()
 
 
-# In-machine relay per streamable service; the image ships these scripts.
-STREAM_COMMANDS = {
-    "screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"],
-    "screen_signal": ["node", "/opt/puppyone-agent/desktop-signal-relay.mjs"],
-    "agent_exec": ["node", "/opt/puppyone-agent/exec-relay.mjs"],
-}
+# In-machine relay per streamable service on the Linux guest platform (the layout
+# every current provider image ships). Other OS families use
+# ``guest_platform(family).stream_command(service)``.
+STREAM_COMMANDS = LINUX.stream_commands
 
 
 @dataclass(frozen=True)

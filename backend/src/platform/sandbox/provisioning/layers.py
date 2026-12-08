@@ -17,12 +17,36 @@ from pathlib import Path
 from typing import Any
 
 from .. import catalog
+from ..platforms import GUEST_PLATFORMS, LEGACY_PLATFORM
 
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 VALID_WHEN = frozenset({"create", "background", "on_demand"})
-VALID_PLATFORMS = frozenset({"linux", "windows", "macos"})
-DEFAULT_LAYER_PLATFORMS = ("linux",)
-HASHED_LAYER_FILES = ("layer.json", "install.sh", "check.sh")
+VALID_PLATFORMS = frozenset(GUEST_PLATFORMS)
+DEFAULT_LAYER_PLATFORMS = (LEGACY_PLATFORM,)
+# Hashed files of a Linux-only layer; other layers add their platforms' scripts.
+HASHED_LAYER_FILES = ("layer.json", *GUEST_PLATFORMS[LEGACY_PLATFORM].layer_scripts.files)
+
+
+def layer_script_files(platforms: Iterable[str]) -> tuple[str, ...]:
+    """Script files a layer must ship for ``platforms``, in canonical platform order.
+
+    Each guest platform names its own install/check scripts (``install.sh`` on
+    Linux and macOS, ``install.ps1`` on Windows); shared names are listed once.
+    Must stay identical to ``platformScriptFiles`` in ``agent-worker/layers/lock.mjs``.
+    """
+    declared = set(platforms)
+    files: list[str] = []
+    for family, platform in GUEST_PLATFORMS.items():
+        if family in declared:
+            for name in platform.layer_scripts.files:
+                if name not in files:
+                    files.append(name)
+    return tuple(files)
+
+
+def layer_hashed_files(platforms: Iterable[str]) -> tuple[str, ...]:
+    """Files whose bytes make up a layer's lock hash (``layer.json`` first)."""
+    return ("layer.json", *layer_script_files(platforms))
 
 
 @dataclass(frozen=True)
@@ -129,6 +153,11 @@ def _load_layers_cached(layers_dir_str: str) -> dict[str, ProvisioningLayer]:
             continue
         raw = json.loads(meta_path.read_text(encoding="utf-8"))
         layer = _validate_layer_dict(child.name, raw)
+        for name in layer_script_files(layer.platforms):
+            if not (child / name).is_file():
+                raise ValueError(
+                    f"Layer {layer.id!r} declares platforms {list(layer.platforms)} but lacks {name}"
+                )
         layers[layer.id] = layer
     if not layers:
         raise ValueError(f"No provisioning layers found in {root}")
@@ -351,10 +380,18 @@ def required_network_domains(
     return tuple(domains)
 
 
-def hash_layer_dir(layer_dir: Path) -> str:
-    """Compute the canonical SHA-256 content hash matching ``layers/lock.mjs``."""
+def hash_layer_dir(layer_dir: Path, platforms: Iterable[str] | None = None) -> str:
+    """Compute the canonical SHA-256 content hash matching ``layers/lock.mjs``.
+
+    ``platforms`` defaults to the layer's own ``layer.json`` declaration, so a
+    Linux-only layer hashes exactly ``layer.json``, ``install.sh``, ``check.sh``.
+    """
+    if platforms is None:
+        raw = json.loads((layer_dir / "layer.json").read_text(encoding="utf-8"))
+        declared = raw.get("platforms") if isinstance(raw, dict) else None
+        platforms = declared if isinstance(declared, list) and declared else DEFAULT_LAYER_PLATFORMS
     digest = hashlib.sha256()
-    for name in HASHED_LAYER_FILES:
+    for name in layer_hashed_files(platforms):
         digest.update(name.encode("utf-8"))
         digest.update(b"\0")
         digest.update((layer_dir / name).read_bytes())
@@ -378,7 +415,7 @@ def verify_versions_lock(layers_dir: Path | None = None) -> None:
         entry = locked.get(layer_id)
         if not isinstance(entry, dict):
             raise ValueError(f"Invalid lock entry for layer {layer_id!r}")
-        actual_sha = hash_layer_dir(root / layer_id)
+        actual_sha = hash_layer_dir(root / layer_id, layer.platforms)
         if entry.get("sha256") != actual_sha:
             raise ValueError(
                 f"Layer {layer_id!r} files changed without bumping version & running `node layers/lock.mjs`"

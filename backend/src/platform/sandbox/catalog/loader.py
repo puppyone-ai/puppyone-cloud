@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 from src.config import settings
 
+from ..platforms import GUEST_PLATFORMS
 from ..port import REGISTERED_PROVIDERS
 
 CATALOG_DIR = Path(__file__).resolve().parent
@@ -629,6 +630,22 @@ def load_catalog(
             raise ValueError(
                 f"Available OS version {version.id!r} has no enabled offering "
                 "(add an enabled offering or set not_offered: true)"
+            )
+
+    # Cross-reference rule: a computer can only be offered on an OS family whose guest
+    # runtime exists. Reserved guest platforms (platforms/<family>.py) keep every
+    # offering on that family disabled until the platform is marked available.
+    for offering in offerings.values():
+        if offering.status != "enabled":
+            continue
+        family = os_versions[offering.os_version].family
+        guest = GUEST_PLATFORMS.get(family)
+        if guest is None or not guest.available:
+            reason = guest.reserved_reason if guest is not None else "no guest platform"
+            raise ValueError(
+                f"Offering {offering.id!r} is enabled on OS family {family!r}, whose guest "
+                f"platform is not available ({reason}); disable it or finish "
+                f"platforms/{family}.py first"
             )
 
     # Cross-reference rule: every active OS family has provisioning layer scripts.

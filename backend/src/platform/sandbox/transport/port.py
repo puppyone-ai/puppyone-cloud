@@ -7,7 +7,9 @@ Active implementation:
 - ``ProviderExecTransport`` (``provider_exec``): wraps the existing provider-managed
   exec/SSH/WebSocket transport on ``RuntimeProvider``.
 
-Planned future implementation (Stage E, specification only — NOT implemented here):
+Reserved slot (Stage E, NOT implemented): a provider whose adapter declares
+``capabilities.transport == "reverse_tunnel"`` is refused with ``TransportUnavailable``
+until ``transport/reverse_tunnel.py`` exists and is listed in ``IMPLEMENTED_TRANSPORTS``.
 - Reverse-tunnel transport (``reverse_tunnel``) over the existing Device Gateway
   (``src.platform.hosts``): the Cloud Computer connects outbound with a per-computer
   short-lived credential, closes when idle, and carries the exact same newline-delimited
@@ -19,7 +21,14 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from ..port import RuntimeStream
+from ..port import TRANSPORT_PROVIDER_EXEC, RuntimeStream, TransportKind
+
+# Transport kinds with a working implementation in this package.
+IMPLEMENTED_TRANSPORTS: frozenset[TransportKind] = frozenset({TRANSPORT_PROVIDER_EXEC})
+
+
+class TransportUnavailable(RuntimeError):
+    """Raised when a provider declares a transport kind that is only reserved."""
 
 
 @runtime_checkable

@@ -87,3 +87,28 @@ def test_business_modules_do_not_probe_provider_hooks_with_getattr():
         "Business modules must use typed capabilities/protocols instead of getattr(): "
         + ", ".join(f"{rel}:{lineno} ({attr})" for rel, lineno, attr in violations)
     )
+
+
+GUEST_RUNTIME_PATH = re.compile(r"/opt/puppyone-agent|C:\\\\ProgramData\\\\PuppyOne")
+GUEST_PATH_OWNERS = (SANDBOX_DIR / "platforms", SANDBOX_DIR / "providers")
+
+
+def test_in_machine_runtime_paths_live_only_in_platforms_and_providers():
+    """Where the runtime sits inside a computer is owned by ``sandbox/platforms/``.
+
+    Providers may still name it for their own boot steps; everything else asks
+    ``guest_platform_for(binding).agent_command(...)`` so a Windows or macOS
+    computer gets its own layout without touching business code.
+    """
+    violations: list[tuple[str, int]] = []
+    for path in sorted(SRC.rglob("*.py")):
+        if any(owner == path.parent or owner in path.parents for owner in GUEST_PATH_OWNERS):
+            continue
+        rel = str(path.relative_to(SRC))
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if GUEST_RUNTIME_PATH.search(line):
+                violations.append((rel, lineno))
+    assert not violations, (
+        "In-machine runtime paths outside sandbox/platforms or sandbox/providers: "
+        + ", ".join(f"{rel}:{lineno}" for rel, lineno in violations)
+    )

@@ -97,3 +97,35 @@ async def test_control_channel_and_host_transport_route_through_computer_transpo
     assert host_transport(ch) is custom
     await ch.send({"type": "custom"})
     custom.provider.send.assert_awaited_once()
+
+
+def test_transport_kinds_and_reserved_reverse_tunnel():
+    from typing import get_args
+
+    from src.platform.sandbox import RuntimeCapabilities, TransportUnavailable
+    from src.platform.sandbox.port import TransportKind
+    from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS, transport_kind
+
+    assert set(get_args(TransportKind)) == {"provider_exec", "reverse_tunnel"}
+    assert frozenset({"provider_exec"}) == IMPLEMENTED_TRANSPORTS
+    assert RuntimeCapabilities(recovery_backend=None).transport == "provider_exec"
+
+    # Undeclared fakes and declared provider_exec adapters keep the exec channel.
+    assert transport_kind(_fake_provider()) == "provider_exec"
+    declared = _fake_provider()
+    declared.capabilities = RuntimeCapabilities(recovery_backend=None)
+    assert isinstance(computer_transport(declared), ProviderExecTransport)
+
+    # A reserved transport fails fast instead of silently using the exec channel.
+    tunnel = _fake_provider()
+    tunnel.name = "future-windows-cloud"
+    tunnel.capabilities = RuntimeCapabilities(recovery_backend=None, transport="reverse_tunnel")
+    with pytest.raises(TransportUnavailable, match="reverse_tunnel"):
+        computer_transport(tunnel)
+
+
+def test_every_registered_provider_resolves_to_an_implemented_transport():
+    from src.platform.sandbox import PROVIDERS, provider_class
+
+    for name in PROVIDERS:
+        assert isinstance(computer_transport(provider_class(name)()), ProviderExecTransport)
