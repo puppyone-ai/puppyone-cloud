@@ -725,3 +725,132 @@ def test_a_wecom_bot_that_failed_elsewhere_can_be_connected_here(db):
     # The old holder's lease is gone with its fence.
     with pytest.raises(CommandError, match="chat_app_stale_fence"):
         db.gateway("heartbeat", worker="g", id=held["id"], fence=held["fence"])
+
+
+def test_slack_install_failures_are_recorded_and_close_the_link(db):
+    first_project, first_user, first_org = project(db)
+    second_project, second_user, _ = project(db)
+
+    # First team connects workspace T-TAKEN.
+    db.human(
+        "start_link",
+        first_user,
+        project_id=first_project,
+        platform="slack",
+        purpose="slack_install",
+        code_hash=code(960),
+    )
+    existing = db.gateway(
+        "install_slack",
+        code_hash=code(960),
+        external_id="T-TAKEN",
+        display_name="Acme",
+        secret="first-team-secret",
+        installer_external_id="U-first",
+    )
+
+    # 1. Taken: install_slack commits failure='taken' instead of rolling back,
+    # leaves the first team's connection intact, and link_status reports failed.
+    taken_link = db.human(
+        "start_link",
+        second_user,
+        project_id=second_project,
+        platform="slack",
+        purpose="slack_install",
+        code_hash=code(961),
+    )
+    taken_result = db.gateway(
+        "install_slack",
+        code_hash=code(961),
+        external_id="T-TAKEN",
+        display_name="Acme",
+        secret="second-team-secret",
+        installer_external_id="U-second",
+    )
+    assert taken_result == {"failed": "taken", "team": "Acme"}
+    status = db.human(
+        "link_status", second_user, project_id=second_project, link_id=taken_link["id"]
+    )
+    assert status["state"] == "failed"
+    assert status["failure"] == "taken"
+    assert status["failure_team"] == "Acme"
+    conn = db.gateway("connection", platform="slack", external_id="T-TAKEN", with_secret=True)
+    assert conn["id"] == existing["id"]
+    assert conn["org_id"] == first_org
+    assert conn["secret"] == "first-team-secret"
+
+    # Reusing the same failed link for a fresh workspace is refused as expired;
+    # the link stays failed and no connection is created.
+    with pytest.raises(CommandError, match="chat_app_link_expired"):
+        db.gateway(
+            "install_slack",
+            code_hash=code(961),
+            external_id="T-FRESH-REJECTED",
+            display_name="Fresh",
+            secret="unused",
+            installer_external_id="U-second",
+        )
+    assert db.gateway("connection", platform="slack", external_id="T-FRESH-REJECTED") is None
+    still_failed = db.human(
+        "link_status", second_user, project_id=second_project, link_id=taken_link["id"]
+    )
+    assert still_failed["state"] == "failed" and still_failed["failure"] == "taken"
+
+    # 2. Cancelled, slack_error, and expired recorded via slack_install_failed.
+    for offset, reason in ((962, "cancelled"), (963, "slack_error"), (964, "expired")):
+        link = db.human(
+            "start_link",
+            second_user,
+            project_id=second_project,
+            platform="slack",
+            purpose="slack_install",
+            code_hash=code(offset),
+        )
+        recorded = db.gateway("slack_install_failed", code_hash=code(offset), failure=reason)
+        assert recorded["recorded"] is True and recorded["failure"] == reason
+        # Repeat calls are idempotent and never overwrite the recorded reason.
+        again = db.gateway("slack_install_failed", code_hash=code(offset), failure="taken")
+        assert again["recorded"] is False and again["failure"] == reason
+        checked = db.human(
+            "link_status", second_user, project_id=second_project, link_id=link["id"]
+        )
+        assert checked["state"] == "failed" and checked["failure"] == reason
+
+    # Starting a new link never flips an earlier failed link from failed to done,
+    # and the new link succeeds cleanly.
+    retry_link = db.human(
+        "start_link",
+        second_user,
+        project_id=second_project,
+        platform="slack",
+        purpose="slack_install",
+        code_hash=code(965),
+    )
+    assert (
+        db.human("link_status", second_user, project_id=second_project, link_id=taken_link["id"])[
+            "state"
+        ]
+        == "failed"
+    )
+    ok = db.gateway(
+        "install_slack",
+        code_hash=code(965),
+        external_id="T-FRESH-OK",
+        display_name="Second Team Slack",
+        secret="second-ok-secret",
+        installer_external_id="U-second",
+    )
+    assert ok["display_name"] == "Second Team Slack"
+    done_status = db.human(
+        "link_status", second_user, project_id=second_project, link_id=retry_link["id"]
+    )
+    assert done_status["state"] == "done" and done_status["failure"] is None
+    # A late failure callback on an already-done link is ignored.
+    late = db.gateway("slack_install_failed", code_hash=code(965), failure="cancelled")
+    assert late["recorded"] is False
+    assert (
+        db.human("link_status", second_user, project_id=second_project, link_id=retry_link["id"])[
+            "state"
+        ]
+        == "done"
+    )

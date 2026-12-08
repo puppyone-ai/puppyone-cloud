@@ -288,3 +288,128 @@ def test_slack_install_result_page_speaks_the_browsers_language(monkeypatch, sec
     ]
     refused = client.get(path, headers={"Accept-Language": "en-US"})
     assert refused.status_code == 400 and "Slack wasn&#x27;t added" in refused.text
+
+
+def test_slack_oauth_callback_explains_each_failure_in_zh_and_en(monkeypatch, secrets):
+    from src.platform.chat_apps.ports import PlatformError
+
+    path = "/api/v1/chat-apps/slack/oauth/callback"
+
+    class StubSlack(FakePlatform):
+        def __init__(self, *, fail_exchange=False):
+            super().__init__(name="slack")
+            self.fail_exchange = fail_exchange
+            self.exchanged = []
+
+        async def exchange(self, code):
+            self.exchanged.append(code)
+            if self.fail_exchange:
+                raise PlatformError("slack oauth failed: invalid_code_raw_secret")
+            return {
+                "team_id": "T1",
+                "team_name": "Acme",
+                "bot_token": "xoxb-test-placeholder",
+                "installer_user_id": "U1",
+                "scopes": ["app_mentions:read"],
+            }
+
+    # 1. Workspace already taken by another PuppyOne team
+    for lang, title, line, note in (
+        (
+            "zh-CN,zh;q=0.9",
+            "Acme 已经连着别的团队",
+            "一个 Slack 工作区只能连一个 PuppyOne 团队。",
+            "PuppyOne 那边已经知道了。你可以关闭这个标签页。",
+        ),
+        (
+            "en-US,en;q=0.9",
+            "Acme is already connected to another team",
+            "One Slack workspace can connect to only one PuppyOne team.",
+            "PuppyOne already knows. You can close this tab.",
+        ),
+    ):
+        client, repo = intake(monkeypatch, {"slack": StubSlack()})
+        repo.gateway.side_effect = lambda action, worker, **payload: (
+            {"failed": "taken", "team": "Acme"} if action == "install_slack" else {}
+        )
+        res = client.get(f"{path}?code=c1&state=s1", headers={"Accept-Language": lang})
+        assert res.status_code == 400
+        assert title in res.text and line in res.text and note in res.text
+
+    # 2. User clicked Cancel in Slack (error=access_denied, state, no code)
+    for lang, title, line, note in (
+        (
+            "zh-CN",
+            "你取消了",
+            "PuppyOne 没有加进 Slack，也没有拿到任何权限。",
+            "PuppyOne 那边已经知道了。你可以关闭这个标签页。",
+        ),
+        (
+            "en-US",
+            "You cancelled",
+            "PuppyOne wasn&#x27;t added to Slack and didn&#x27;t receive any permissions.",
+            "PuppyOne already knows. You can close this tab.",
+        ),
+    ):
+        slack = StubSlack()
+        client, repo = intake(monkeypatch, {"slack": slack})
+        res = client.get(
+            f"{path}?error=access_denied&state=s-cancel", headers={"Accept-Language": lang}
+        )
+        assert res.status_code == 400
+        assert title in res.text and line in res.text and note in res.text
+        assert "access_denied" not in res.text
+        assert slack.exchanged == []
+        fail_call = next(
+            c for c in repo.gateway.call_args_list if c.args[0] == "slack_install_failed"
+        )
+        assert fail_call.kwargs == {
+            "code_hash": codes.code_hash("s-cancel"),
+            "failure": "cancelled",
+        }
+
+    # 3. Link expired or already used (install_slack raises chat_app_link_expired)
+    for lang, title, line, note in (
+        (
+            "zh",
+            "这个链接过期了",
+            "回到 PuppyOne，重新打开一次。",
+            "PuppyOne 那边已经知道了。你可以关闭这个标签页。",
+        ),
+        (
+            "en",
+            "This link expired",
+            "Go back to PuppyOne and open it again.",
+            "PuppyOne already knows. You can close this tab.",
+        ),
+    ):
+        client, repo = intake(monkeypatch, {"slack": StubSlack()})
+
+        def raise_expired(action, worker, **payload):
+            if action == "install_slack":
+                raise HTTPException(409, detail={"code": "chat_app_link_expired"})
+            return {}
+
+        repo.gateway.side_effect = raise_expired
+        res = client.get(f"{path}?code=c2&state=s-exp", headers={"Accept-Language": lang})
+        assert res.status_code == 400
+        assert title in res.text and line in res.text and note in res.text
+        assert all(c.args[0] != "slack_install_failed" for c in repo.gateway.call_args_list)
+
+    # 4. Slack error during token exchange (raw Slack error never leaked)
+    for lang, title, line, note in (
+        ("zh-CN", "Slack 没有响应", "过一会儿再试。", "你可以关闭这个标签页。"),
+        ("en-US", "Slack didn&#x27;t respond", "Try again in a moment.", "You can close this tab."),
+    ):
+        client, repo = intake(monkeypatch, {"slack": StubSlack(fail_exchange=True)})
+        res = client.get(f"{path}?code=c3&state=s-err", headers={"Accept-Language": lang})
+        assert res.status_code == 400
+        assert title in res.text and line in res.text and note in res.text
+        assert "invalid_code_raw_secret" not in res.text
+        fail_call = next(
+            c for c in repo.gateway.call_args_list if c.args[0] == "slack_install_failed"
+        )
+        assert fail_call.kwargs == {
+            "code_hash": codes.code_hash("s-err"),
+            "failure": "slack_error",
+        }
