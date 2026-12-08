@@ -1,0 +1,587 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
+import { runActive } from '@/features/agent/runtime/types';
+import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
+import { useAdeRuntime } from '../store/adeRuntime';
+import { PlaceTray } from './PlaceTray';
+import { AdeComposer } from './AdeComposer';
+import { AdeTranscript } from './AdeTranscript';
+import type { AdeCard, AdeSessionRef } from '../types';
+
+const MIN_SPLIT_RIGHT_WIDTH = 561;
+const MIN_SPLIT_DOWN_HEIGHT = 521;
+
+export interface AdePaneProps {
+  card: AdeCard;
+  session: AdeSessionRef;
+  paneCount: number;
+  focused: boolean;
+  leadingChrome?: React.ReactNode;
+  trailingChrome?: React.ReactNode;
+}
+
+function detectDropEdge(rect: DOMRect, clientX: number, clientY: number): DropEdge {
+  const rx = (clientX - rect.left) / Math.max(1, rect.width);
+  const ry = (clientY - rect.top) / Math.max(1, rect.height);
+  const distLeft = rx;
+  const distRight = 1 - rx;
+  const distTop = ry;
+  const distBottom = 1 - ry;
+  const min = Math.min(distLeft, distRight, distTop, distBottom);
+  if (min === distLeft) return 'left';
+  if (min === distRight) return 'right';
+  if (min === distTop) return 'top';
+  return 'bottom';
+}
+
+function PaneHeaderBar({
+  cardId,
+  sessionId,
+  paneTitle,
+  isBlank,
+  paneCount,
+  canSplitRight,
+  canSplitDown,
+  dark,
+  leadingChrome,
+  trailingChrome,
+  onRequestClose,
+}: {
+  cardId: string;
+  sessionId: string;
+  paneTitle: string;
+  isBlank: boolean;
+  paneCount: number;
+  canSplitRight: boolean;
+  canSplitDown: boolean;
+  dark: boolean;
+  leadingChrome?: React.ReactNode;
+  trailingChrome?: React.ReactNode;
+  onRequestClose: () => void;
+}) {
+  const { library } = useAdeRuntime();
+  const brandSrc = dark
+    ? '/icons/agents/built-in-agent-dark.svg'
+    : '/icons/agents/built-in-agent.svg';
+
+  return (
+    <header
+      className="ade-pane-header"
+      data-has-leading={leadingChrome ? 'true' : 'false'}
+      data-has-trailing={trailingChrome ? 'true' : 'false'}
+      data-multi-pane={paneCount > 1 ? 'true' : 'false'}
+    >
+      {leadingChrome}
+
+      {!isBlank && (
+        <div className="ade-pane-identity">
+          <div
+            className="ade-pane-grip"
+            draggable
+            title="Drag to rearrange or move pane"
+            onDragStart={e => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData(
+                'application/x-puppyone-ade-pane',
+                JSON.stringify({ cardId, sessionId }),
+              );
+            }}
+          >
+            <img
+              src={brandSrc}
+              alt=""
+              width={17}
+              height={17}
+              draggable={false}
+              className="ade-pane-mark-rest ade-agent-brand-icon"
+              style={{ width: 17, height: 17 }}
+            />
+            <GripVertical size={14} strokeWidth={1.8} className="ade-pane-mark-hover" />
+          </div>
+          <span className="ade-pane-title">{paneTitle}</span>
+        </div>
+      )}
+
+      <div className="ade-pane-header-spacer" />
+
+      <div className="ade-pane-actions" data-has-trailing={trailingChrome ? 'true' : 'false'}>
+        {!isBlank && (
+          <>
+            <button
+              type="button"
+              className="ade-pane-action-btn"
+              title="Split right"
+              aria-label="Split right"
+              disabled={!canSplitRight}
+              onClick={() => library.splitSession(cardId, sessionId, 'horizontal')}
+            >
+              <Columns2 size={14} strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              className="ade-pane-action-btn"
+              title="Split down"
+              aria-label="Split down"
+              disabled={!canSplitDown}
+              onClick={() => library.splitSession(cardId, sessionId, 'vertical')}
+            >
+              <Rows2 size={14} strokeWidth={1.75} />
+            </button>
+          </>
+        )}
+        {(paneCount > 1 || !isBlank) && (
+          <button
+            type="button"
+            className="ade-pane-action-btn"
+            aria-label="Close pane"
+            onClick={onRequestClose}
+          >
+            <X size={14} strokeWidth={1.8} />
+          </button>
+        )}
+      </div>
+
+      {trailingChrome}
+    </header>
+  );
+}
+
+function usePaneDimensions(paneRef: React.RefObject<HTMLElement>) {
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 900, h: 720 });
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        const w = Math.round(r.width);
+        const h = Math.round(r.height);
+        setSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [paneRef]);
+  return size;
+}
+
+function PaneLauncherStage({
+  projectId,
+  isTeamSpace,
+  visibility,
+  error,
+  notice,
+  composerProps,
+  onSelectProject,
+  onNoticeChange,
+}: {
+  projectId: string;
+  isTeamSpace: boolean;
+  visibility: React.ComponentProps<typeof AdeComposer>['visibility'];
+  error: string | null;
+  notice: string | null;
+  composerProps: Omit<
+    React.ComponentProps<typeof AdeComposer>,
+    'isEmptyTeamDraft' | 'visibility' | 'tucked' | 'hideInlineNotice' | 'onNoticeChange'
+  >;
+  onSelectProject: (nextId: string) => void;
+  onNoticeChange: (next: string | null) => void;
+}) {
+  return (
+    <div className="ade-launcher-stage">
+      <div className="ade-launcher-spacer" />
+      <div className="ade-launcher-column">
+        <h1 className="ade-launcher-heading">What do you want to do today?</h1>
+        <PlaceTray projectId={projectId} onSelectProject={onSelectProject} />
+        <AdeComposer
+          {...composerProps}
+          isEmptyTeamDraft={isTeamSpace}
+          visibility={visibility}
+          tucked
+          hideInlineNotice
+          onNoticeChange={onNoticeChange}
+        />
+      </div>
+      {/* Lower flex-1 spacer holds notices/errors so optical center NEVER shifts (Rust view.rs:784-810) */}
+      <div className="ade-launcher-spacer ade-launcher-spacer-bottom">
+        <div className="ade-launcher-below">
+          {notice && <div className="ade-composer-notice">{notice}</div>}
+          {error && (
+            <div className="ade-launcher-error">
+              <CircleAlert size={13} strokeWidth={1.85} style={{ color: 'var(--po-danger)', flexShrink: 0 }} />
+              <span>{error}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function derivePaneSessionFlags(
+  session: AdeSessionRef,
+  transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
+  userId: string | null,
+) {
+  const isBlank = session.remoteSessionId === null && transcript.runs.length === 0;
+  const lastRun = transcript.runs.at(-1);
+  const isRunning = runActive(lastRun);
+  const isBusy = transcript.submitting || transcript.waking;
+  const isStopping = Boolean(lastRun?.stop_requested || transcript.resolving === 'stop');
+  const effectiveOwnerId = lastRun?.session_owner_user_id ?? session.ownerUserId;
+  const isTeammateOwned = !isBlank && Boolean(effectiveOwnerId) && effectiveOwnerId !== userId;
+  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned };
+}
+
+function computePaneDropState(
+  e: React.DragEvent<HTMLElement>,
+  paneCount: number,
+): { edge: DropEdge; refused: boolean } | null {
+  const types = Array.from(e.dataTransfer.types);
+  const isPaneDrag = types.includes('application/x-puppyone-ade-pane');
+  const isCardDrag = types.includes('application/x-puppyone-ade-card');
+  if (!isPaneDrag && !isCardDrag) return null;
+  const rect = e.currentTarget.getBoundingClientRect();
+  const edge = detectDropEdge(rect, e.clientX, e.clientY);
+  const fitsSize =
+    edge === 'left' || edge === 'right'
+      ? rect.width >= MIN_SPLIT_RIGHT_WIDTH
+      : rect.height >= MIN_SPLIT_DOWN_HEIGHT;
+  return { edge, refused: !(fitsSize && (isPaneDrag || paneCount < MAX_CARD_PANES)) };
+}
+
+function applyPaneOrCardDrop(params: {
+  event: React.DragEvent<HTMLElement>;
+  cardId: string;
+  sessionId: string;
+  library: ReturnType<typeof useAdeRuntime>['library'];
+}) {
+  const { event, cardId, sessionId, library } = params;
+  const paneRaw = event.dataTransfer.getData('application/x-puppyone-ade-pane');
+  const cardRaw = event.dataTransfer.getData('application/x-puppyone-ade-card');
+  if (!paneRaw && !cardRaw) return;
+  event.preventDefault();
+  const edge = detectDropEdge(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY);
+  try {
+    if (paneRaw) {
+      const payload = JSON.parse(paneRaw) as { cardId: string; sessionId: string };
+      if (payload.cardId === cardId && payload.sessionId !== sessionId) {
+        library.movePane(cardId, payload.sessionId, sessionId, edge);
+      }
+      return;
+    }
+    if (cardRaw) {
+      const payload = JSON.parse(cardRaw) as { cardId: string };
+      if (payload.cardId && payload.cardId !== cardId) {
+        library.combineCards(cardId, payload.cardId, sessionId, edge);
+      }
+    }
+  } catch {
+    // Ignore malformed drop payloads.
+  }
+}
+
+function PaneCloseConfirmBar({
+  onKeepOpen,
+  onConfirmClose,
+}: {
+  onKeepOpen: () => void;
+  onConfirmClose: () => void;
+}) {
+  return (
+    <div className="ade-pane-close-confirm" role="alertdialog" aria-label="Confirm close running pane">
+      <span>This agent run is still active. Close this pane?</span>
+      <div className="ade-pane-close-confirm-actions">
+        <button type="button" className="ade-btn ade-btn-secondary" onClick={onKeepOpen}>
+          Keep open
+        </button>
+        <button type="button" className="ade-btn ade-btn-danger" onClick={onConfirmClose}>
+          Close pane
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function useLoadRemoteSessionOnce(
+  pool: ReturnType<typeof useAdeRuntime>['pool'],
+  session: AdeSessionRef,
+) {
+  const loadedRemoteKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!session.remoteSessionId) {
+      loadedRemoteKeyRef.current = null;
+      return;
+    }
+    const key = `${session.id}:${session.remoteSessionId}`;
+    if (loadedRemoteKeyRef.current === key) return;
+    loadedRemoteKeyRef.current = key;
+    void pool.loadSession(session.id, session.projectId, session.remoteSessionId);
+  }, [pool, session.id, session.projectId, session.remoteSessionId]);
+}
+
+function findRetryPrompt(transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>): string {
+  const failedRun = [...transcript.runs].reverse().find(r => r.state === 'failed' || r.state === 'conflict');
+  return failedRun?.prompt || transcript.draft;
+}
+
+function buildPaneComposerProps(opts: {
+  session: AdeSessionRef;
+  transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>;
+  pool: ReturnType<typeof useAdeRuntime>['pool'];
+  dark: boolean;
+  isRunning: boolean;
+  isStopping: boolean;
+  isBusy: boolean;
+  effectiveAgentId: string | null;
+  lastRunId: string | null;
+  onSelectAgentOverride: (agentId: string | null) => void;
+  onSubmit: () => void;
+}) {
+  const {
+    session,
+    transcript,
+    pool,
+    dark,
+    isRunning,
+    isStopping,
+    isBusy,
+    effectiveAgentId,
+    lastRunId,
+    onSelectAgentOverride,
+    onSubmit,
+  } = opts;
+  return {
+    projectId: session.projectId,
+    draft: transcript.draft,
+    attachments: transcript.attachments,
+    dark,
+    isRunning,
+    isStopping,
+    isBusy,
+    selectedAgentId: effectiveAgentId,
+    providerKind: transcript.providerKind ?? ('hosted' as const),
+    selectedPersonalAgentId:
+      (transcript.personalAgentId as 'claude' | 'codex' | 'opencode' | 'pi' | null) ?? null,
+    selectedModel: transcript.model ?? null,
+    reasoningEffort: transcript.reasoningEffort ?? ('medium' as const),
+    onSelectHostedAgent: (agentId: string | null) => {
+      onSelectAgentOverride(agentId);
+      pool.setSessionProvider(session.id, 'hosted', null);
+    },
+    onSelectByoAgent: (agentId: 'claude' | 'codex' | 'opencode' | 'pi') => {
+      pool.setSessionProvider(session.id, 'byo', agentId);
+    },
+    onSelectModel: (model: string | null) => pool.setSessionModel(session.id, model),
+    onSelectReasoningEffort: (effort: 'none' | 'low' | 'medium' | 'high' | 'max') =>
+      pool.setSessionReasoningEffort(session.id, effort),
+    onDraftChange: (val: string) => pool.setDraft(session.id, session.projectId, val),
+    onVisibilityChange: (vis: typeof transcript.draftVisibility) =>
+      pool.setDraftVisibility(session.id, vis),
+    onAddAttachments: (files: Parameters<typeof pool.addAttachments>[1]) =>
+      pool.addAttachments(session.id, files),
+    onRemoveAttachment: (id: string) => pool.removeAttachment(session.id, id),
+    onSubmit,
+    onStop: () => {
+      if (lastRunId) void pool.stopRun(session.id, session.projectId, lastRunId);
+    },
+  };
+}
+
+/** Exact port of Rust `features/agent_bench/pane.rs` + `app/agent_bench/view.rs`. */
+export function AdePane({
+  card,
+  session,
+  paneCount,
+  focused,
+  leadingChrome,
+  trailingChrome,
+}: AdePaneProps) {
+  const { library, pool, dark, machines, userId, userName } = useAdeRuntime();
+  const paneRef = useRef<HTMLElement>(null);
+  const paneSize = usePaneDimensions(paneRef);
+  const [dropState, setDropState] = useState<{ edge: DropEdge; refused: boolean } | null>(null);
+  const [launcherNotice, setLauncherNotice] = useState<string | null>(null);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+  const [selectedAgentOverride, setSelectedAgentOverride] = useState<string | null>(null);
+  const transcript = pool.getTranscript(session.id);
+  const machine = machines.find(m => m.id === session.projectId) ?? machines[0] ?? null;
+  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned } =
+    derivePaneSessionFlags(session, transcript, userId);
+
+  useLoadRemoteSessionOnce(pool, session);
+
+  const canSplitCount = paneCount < MAX_CARD_PANES;
+  const canSplitRight = canSplitCount && paneSize.w >= MIN_SPLIT_RIGHT_WIDTH;
+  const canSplitDown = canSplitCount && paneSize.h >= MIN_SPLIT_DOWN_HEIGHT;
+  const effectiveAgentId = selectedAgentOverride ?? session.agentId;
+
+  const sendPrompt = (prompt: string, agentId: string | null) => {
+    void pool.sendMessage({
+      cardId: card.id,
+      localSessionId: session.id,
+      projectId: session.projectId,
+      remoteSessionId: session.remoteSessionId,
+      agentId,
+      prompt,
+      isTeamProject: Boolean(machine?.isTeamSpace),
+    });
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    const next = computePaneDropState(e, paneCount);
+    if (!next) return;
+    e.preventDefault();
+    setDropState(next);
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLElement>) => {
+    const wasRefused = dropState?.refused ?? false;
+    setDropState(null);
+    if (!wasRefused) applyPaneOrCardDrop({ event, cardId: card.id, sessionId: session.id, library });
+  };
+
+  const handleRequestClose = () => {
+    if (isRunning) setConfirmCloseOpen(true);
+    else library.closeSessionPane(card.id, session.id);
+  };
+
+  const handleFork = () => {
+    const created = library.createBlankCard(session.projectId, card.spaceId);
+    const label = `Continuing from ${session.ownerName || 'teammate'}'s task "${session.title || 'this chat'}": `;
+    pool.setDraft(created.focusedSessionId, session.projectId, label);
+  };
+
+  const handleRetry = () => {
+    const retryPrompt = findRetryPrompt(transcript);
+    pool.clearError(session.id);
+    if (retryPrompt.trim()) sendPrompt(retryPrompt, session.agentId);
+  };
+
+  const composerCommon = buildPaneComposerProps({
+    session,
+    transcript,
+    pool,
+    dark,
+    isRunning,
+    isStopping,
+    isBusy,
+    effectiveAgentId,
+    lastRunId: lastRun?.id ?? null,
+    onSelectAgentOverride: setSelectedAgentOverride,
+    onSubmit: () => sendPrompt(transcript.draft, effectiveAgentId),
+  });
+
+  return (
+    <section
+      ref={paneRef}
+      className="ade-pane"
+      data-focused={focused ? 'true' : 'false'}
+      data-blank={isBlank ? 'true' : 'false'}
+      onMouseDown={() => library.focusSessionPane(card.id, session.id)}
+      onDragOver={handleDragOver}
+      onDragLeave={() => setDropState(null)}
+      onDrop={handleDrop}
+    >
+      <PaneHeaderBar
+        cardId={card.id}
+        sessionId={session.id}
+        paneTitle={session.title || 'New chat'}
+        isBlank={isBlank}
+        paneCount={paneCount}
+        canSplitRight={canSplitRight}
+        canSplitDown={canSplitDown}
+        dark={dark}
+        leadingChrome={leadingChrome}
+        trailingChrome={trailingChrome}
+        onRequestClose={handleRequestClose}
+      />
+
+      {confirmCloseOpen && (
+        <PaneCloseConfirmBar
+          onKeepOpen={() => setConfirmCloseOpen(false)}
+          onConfirmClose={() => {
+            setConfirmCloseOpen(false);
+            library.closeSessionPane(card.id, session.id);
+          }}
+        />
+      )}
+
+      {isBlank ? (
+        <PaneLauncherStage
+          projectId={session.projectId}
+          isTeamSpace={Boolean(machine?.isTeamSpace)}
+          visibility={transcript.draftVisibility}
+          error={transcript.error}
+          notice={launcherNotice}
+          composerProps={composerCommon}
+          onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
+          onNoticeChange={setLauncherNotice}
+        />
+      ) : (
+        <div className="ade-conversation-stage">
+          <AdeTranscript
+            projectId={session.projectId}
+            transcript={transcript}
+            currentUserId={userId}
+            isTeamSpace={Boolean(machine?.isTeamSpace)}
+            ownerUserId={session.ownerUserId}
+            ownerName={session.ownerName}
+            visibility={session.visibility}
+            onLoadEarlier={() => {
+              if (session.remoteSessionId) {
+                void pool.loadEarlierRuns(session.id, session.projectId, session.remoteSessionId);
+              }
+            }}
+            onApprove={(runId, callId, allow) =>
+              void pool.approveTool(session.id, session.projectId, runId, callId, allow)
+            }
+            onTakeover={() => {
+              if (session.remoteSessionId) {
+                void pool.takeoverSession(session.id, session.projectId, session.remoteSessionId, userId, userName);
+              }
+            }}
+            onFork={handleFork}
+            onOpenFile={relPath => {
+              const name = relPath.split('/').pop() || relPath;
+              library.openPreview({ projectId: session.projectId, path: relPath, name });
+            }}
+            onOpenUrl={url => library.openBrowserUrl(url)}
+            onOpenHtmlArtifact={(html, title) =>
+              library.openPreview({
+                projectId: session.projectId,
+                path: `${title}.html`,
+                name: title,
+                inlineHtml: html,
+              })
+            }
+            onDismissError={() => pool.clearError(session.id)}
+            onRetry={handleRetry}
+            footerComposer={
+              !isTeammateOwned ? (
+                <AdeComposer
+                  {...composerCommon}
+                  isEmptyTeamDraft={Boolean(machine?.isTeamSpace && transcript.runs.length === 0)}
+                  visibility={session.visibility}
+                />
+              ) : null
+            }
+          />
+        </div>
+      )}
+
+      {dropState && (
+        <div
+          className="ade-drop-overlay"
+          data-edge={dropState.edge}
+          data-refused={dropState.refused ? 'true' : 'false'}
+        />
+      )}
+    </section>
+  );
+}

@@ -230,11 +230,13 @@ export const disconnectGmail   = () => oauth.gmail.disconnect();
 export const googleDriveCallback  = (code: string, state?: string) =>
   oauth.google_drive.callback(code, state ? { state } : undefined);
 export const getGoogleDriveStatus = () => oauth.google_drive.getStatus();
+export const disconnectGoogleDrive = () => oauth.google_drive.disconnect();
 
 // --- Google Calendar ---
 export const googleCalendarCallback  = (code: string, state?: string) =>
   oauth.google_calendar.callback(code, state ? { state } : undefined);
 export const getGoogleCalendarStatus = () => oauth.google_calendar.getStatus();
+export const disconnectGoogleCalendar = () => oauth.google_calendar.disconnect();
 
 // --- Google Sheets ---
 export const googleSheetsCallback    = (code: string, state?: string) =>

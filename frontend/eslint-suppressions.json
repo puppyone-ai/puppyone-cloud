@@ -4,11 +4,6 @@
       "count": 1
     }
   },
-  "frontend/app/(main)/projects/[projectId]/_components/ProjectAccessPanel.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "frontend/app/(main)/projects/[projectId]/access/page.tsx": {
     "no-nested-ternary": {
       "count": 1
@@ -242,7 +237,7 @@
       "count": 1
     },
     "no-nested-ternary": {
-      "count": 8
+      "count": 6
     }
   },
   "frontend/components/agent/views/AgentDetailView.tsx": {
