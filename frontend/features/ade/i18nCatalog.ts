@@ -3,7 +3,6 @@
  * desktop's `zh-Hans.json` where the desktop has the same sentence.
  */
 import { CHAT_APPS_EN, CHAT_APPS_ZH } from './strings/chatApps';
-import { HOSTS_EN, HOSTS_ZH } from './strings/hosts';
 import { SIDEBAR_EN, SIDEBAR_ZH } from './strings/sidebar';
 import { BENCH_EN, BENCH_ZH } from './strings/bench';
 import { DRAWER_EN, DRAWER_ZH } from './strings/drawer';
@@ -11,7 +10,6 @@ import { COMPUTER_EN, COMPUTER_ZH } from './strings/computer';
 
 export const ADE_EN = {
   ...CHAT_APPS_EN,
-  ...HOSTS_EN,
   ...SIDEBAR_EN,
   ...BENCH_EN,
   ...DRAWER_EN,
@@ -124,7 +122,6 @@ export type AdeMessageKey = keyof typeof ADE_EN;
 
 export const ADE_ZH: Partial<Record<AdeMessageKey, string>> = {
   ...CHAT_APPS_ZH,
-  ...HOSTS_ZH,
   ...SIDEBAR_ZH,
   ...BENCH_ZH,
   ...DRAWER_ZH,

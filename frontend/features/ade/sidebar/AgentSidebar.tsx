@@ -32,7 +32,6 @@ import {
 } from './sidebarHelpers';
 import type { AdeCard, CloudMachineCatalogItem } from '../types';
 import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDialog';
-import { OwnComputersSection } from '../hosts/OwnComputersSection';
 import { useAdeI18n } from '../i18n';
 
 function computePinnedMachineHeader(
@@ -382,8 +381,6 @@ function SidebarScrollBody({
             <span>{t('newCloudMachine')}</span>
           </button>
         )}
-
-        <OwnComputersSection query={normalizedQuery} />
       </div>
     </div>
   );
