@@ -1021,7 +1021,7 @@ export function compileTaskHelperBinary(outputPath) {
       `/out:${outputPath}`,
       source,
     ],
-    { stdio: 'pipe', windowsHide: true },
+    { stdio: 'pipe', encoding: 'utf8', windowsHide: true },
   );
   return outputPath;
 }

@@ -911,7 +911,7 @@ namespace PuppyOne.TaskHelper
                 ManualResetEventSlim outDone = new ManualResetEventSlim(false);
                 ManualResetEventSlim errDone = new ManualResetEventSlim(false);
 
-                Thread inThread = new Thread(delegate
+                Thread inThread = new Thread(new ThreadStart(delegate
                 {
                     try
                     {
@@ -930,9 +930,9 @@ namespace PuppyOne.TaskHelper
                         try { childIn.Dispose(); } catch { }
                         try { stdinServer.Dispose(); } catch { }
                     }
-                }) { IsBackground = true };
+                })) { IsBackground = true };
 
-                Thread outThread = new Thread(delegate
+                Thread outThread = new Thread(new ThreadStart(delegate
                 {
                     try
                     {
@@ -952,9 +952,9 @@ namespace PuppyOne.TaskHelper
                         try { stdoutServer.Dispose(); } catch { }
                         outDone.Set();
                     }
-                }) { IsBackground = true };
+                })) { IsBackground = true };
 
-                Thread errThread = new Thread(delegate
+                Thread errThread = new Thread(new ThreadStart(delegate
                 {
                     try
                     {
@@ -974,7 +974,7 @@ namespace PuppyOne.TaskHelper
                         try { stderrServer.Dispose(); } catch { }
                         errDone.Set();
                     }
-                }) { IsBackground = true };
+                })) { IsBackground = true };
 
                 inThread.Start();
                 outThread.Start();
