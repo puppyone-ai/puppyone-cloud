@@ -12,6 +12,16 @@ import {
   ensureCapability,
 } from './ensure-client.mjs';
 import { createLayersHelper } from './helper.mjs';
+import { isWindows } from '../platform/index.mjs';
+
+let pipeSeq = 0;
+function testEndpoint(base, name) {
+  if (isWindows) {
+    pipeSeq += 1;
+    return `\\\\.\\pipe\\puppyone-helper-test-${process.pid}-${pipeSeq}-${name}`;
+  }
+  return join(base, `${name}.sock`);
+}
 
 function sendRaw(socketPath, payload) {
   return new Promise((resolve, reject) => {
@@ -37,7 +47,7 @@ function sendRaw(socketPath, payload) {
 test('helper only allows desktop capability, handles status/pending/refused, and coalesces concurrent ensures', async () => {
   const base = await mkdtemp(join(tmpdir(), 'puppyone-helper-'));
   const stateDir = join(base, 'state');
-  const sockPath = join(base, 'helper.sock');
+  const sockPath = testEndpoint(base, 'helper');
   await mkdir(stateDir, { recursive: true });
 
   let installRuns = 0;
@@ -128,7 +138,7 @@ test('helper only allows desktop capability, handles status/pending/refused, and
 test('helper enforces 5-minute failure cooldown and retries cleanly after cooldown expires', async () => {
   const base = await mkdtemp(join(tmpdir(), 'puppyone-helper-cooldown-'));
   const stateDir = join(base, 'state');
-  const sockPath = join(base, 'helper.sock');
+  const sockPath = testEndpoint(base, 'helper');
   await mkdir(stateDir, { recursive: true });
   await writeFile(
     join(stateDir, 'plan.json'),
@@ -191,7 +201,7 @@ test('helper enforces 5-minute failure cooldown and retries cleanly after cooldo
 test('ensure-client reports a needs_network failure as a failure, not as still preparing', async () => {
   const base = await mkdtemp(join(tmpdir(), 'puppyone-helper-timeout-'));
   const stateDir = join(base, 'state');
-  const sockPath = join(base, 'helper.sock');
+  const sockPath = testEndpoint(base, 'helper');
   await mkdir(stateDir, { recursive: true });
   await writeFile(
     join(stateDir, 'plan.json'),

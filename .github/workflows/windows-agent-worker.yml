@@ -57,7 +57,9 @@ jobs:
             'agent-worker/workspace-merge.test.mjs',
             'agent-worker/workbench-publication.test.mjs',
             'agent-worker/execd.test.mjs',
-            'agent-worker/sprites-mount.test.mjs'
+            'agent-worker/sprites-mount.test.mjs',
+            'agent-worker/layers/state.test.mjs',
+            'agent-worker/layers/helper.test.mjs'
           )
           foreach ($t in $tests) {
             Write-Host "=== Running $t ==="
@@ -76,4 +78,52 @@ jobs:
         with:
           name: windows-f1-receipt-${{ matrix.os }}
           path: windows-f1-receipt-${{ matrix.os }}.json
+          retention-days: 14
+
+  windows-f2:
+    name: Windows Guest Layers & Stream (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.22.3"
+      - name: Ensure Rust stable and NASM are available for puppyone-stream
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            $nasmDir = 'C:\Program Files\NASM'
+            if (Test-Path $nasmDir) {
+              "$nasmDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          nasm -v
+      - name: Build and unit-test puppyone-stream.exe (DXGI/GDI + OpenH264 + SendInput)
+        working-directory: backend/agent-worker/screen/stream
+        shell: pwsh
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+      - name: Run F2 Windows layers, cua-driver, and puppyone-stream acceptance
+        working-directory: backend
+        shell: pwsh
+        env:
+          PUPPYONE_OS_LABEL: ${{ matrix.os }}
+          PUPPYONE_F2_ARTIFACT_DIR: ${{ github.workspace }}/windows-f2-artifacts-${{ matrix.os }}
+          PUPPYONE_STREAM_BIN_SRC: ${{ github.workspace }}/backend/agent-worker/screen/stream/target/release/puppyone-stream.exe
+        run: |
+          node.exe agent-worker/tests/windows-f2.acceptance.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-f2-artifacts-${{ matrix.os }}
+          path: windows-f2-artifacts-${{ matrix.os }}/**
           retention-days: 14

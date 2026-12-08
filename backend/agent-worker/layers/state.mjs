@@ -9,11 +9,23 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { currentBootIdSync, isWindows, layersStateDir } from '../platform/index.mjs';
 
-export const DEFAULT_STATE_DIR = '/opt/puppyone/layers';
+export const DEFAULT_STATE_DIR = layersStateDir;
+export const DESKTOP_LAYER_ID = isWindows ? 'windows-desktop' : 'desktop';
 export const DEFAULT_DESKTOP_ETA_SECONDS = 265;
 export const FAILED_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
 export const HELPER_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function desktopLayerIdForPlan(plan, fallback = DESKTOP_LAYER_ID) {
+  const layers = plan?.layers;
+  if (layers && typeof layers === 'object') {
+    if (Object.hasOwn(layers, fallback)) return fallback;
+    if (Object.hasOwn(layers, 'windows-desktop')) return 'windows-desktop';
+    if (Object.hasOwn(layers, 'desktop')) return 'desktop';
+  }
+  return fallback;
+}
 
 const SECRET_LINE_RE =
   /(?:token|secret|password|passwd|authorization\s*:|bearer\s+\S+|api[_-]?key|private\s+key|\bsk-[a-z0-9_-]{10,}|\bgh[ops]_[a-z0-9]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.)/i;
@@ -68,9 +80,19 @@ export function readReceiptSync(layerId, stateDir = DEFAULT_STATE_DIR) {
 const BOOT_ID_FILE = '/proc/sys/kernel/random/boot_id';
 
 /** Current kernel boot id, or null where the platform has none (tests on macOS). */
-export function currentBootId(bootIdFile = BOOT_ID_FILE) {
+export function currentBootId(bootIdFile = null) {
+  if (bootIdFile) {
+    try {
+      return readFileSync(bootIdFile, 'utf8').trim() || null;
+    } catch {
+      return null;
+    }
+  }
+  if (isWindows) {
+    return currentBootIdSync();
+  }
   try {
-    return readFileSync(bootIdFile, 'utf8').trim() || null;
+    return readFileSync(BOOT_ID_FILE, 'utf8').trim() || null;
   } catch {
     return null;
   }
@@ -113,6 +135,7 @@ export function parseTimestampMs(iso) {
 export function computeComputerUseState({
   plan,
   desktopReceipt,
+  desktopLayerId = null,
   nowMs = Date.now(),
   defaultEtaSeconds = DEFAULT_DESKTOP_ETA_SECONDS,
   retryAfterMs = FAILED_RETRY_COOLDOWN_MS,
@@ -121,7 +144,8 @@ export function computeComputerUseState({
   if (!plan || !plan.layers || typeof plan.layers !== 'object') {
     return null;
   }
-  const desktopPlan = plan.layers.desktop;
+  const layerId = desktopLayerId || desktopLayerIdForPlan(plan);
+  const desktopPlan = plan.layers[layerId];
   if (!desktopPlan || typeof desktopPlan !== 'object') {
     return { state: 'not_enabled', eta_seconds: null, reason: 'not_installed' };
   }
@@ -175,6 +199,7 @@ export function computeComputerUseState({
  */
 export function readComputerUseState({
   stateDir = process.env.PUPPYONE_LAYERS_STATE_DIR || DEFAULT_STATE_DIR,
+  desktopLayerId = null,
   nowMs = Date.now(),
   defaultEtaSeconds = DEFAULT_DESKTOP_ETA_SECONDS,
   retryAfterMs = FAILED_RETRY_COOLDOWN_MS,
@@ -182,10 +207,12 @@ export function readComputerUseState({
 } = {}) {
   const plan = readPlanSync(stateDir);
   if (!plan) return null;
-  const desktopReceipt = readReceiptSync('desktop', stateDir);
+  const layerId = desktopLayerId || desktopLayerIdForPlan(plan);
+  const desktopReceipt = readReceiptSync(layerId, stateDir);
   return computeComputerUseState({
     plan,
     desktopReceipt,
+    desktopLayerId: layerId,
     nowMs,
     defaultEtaSeconds,
     retryAfterMs,

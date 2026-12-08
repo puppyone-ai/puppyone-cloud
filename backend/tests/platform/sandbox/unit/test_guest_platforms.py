@@ -310,12 +310,12 @@ def _catalog_copy(tmp_path: Path) -> Path:
 def test_catalog_refuses_enabled_offering_on_a_reserved_platform(tmp_path):
     root = _catalog_copy(tmp_path)
     versions = json.loads((root / "os_versions.json").read_text(encoding="utf-8"))
-    versions["windows-server-2022"] = {
-        "family": "windows",
-        "display_name": "Windows Server 2022",
-        "arch": ["x86_64"],
+    versions["macos-15"] = {
+        "family": "macos",
+        "display_name": "macOS 15",
+        "arch": ["arm64"],
         "status": "available",
-        "supported_until": "2031-10-14",
+        "supported_until": "2028-09-01",
         "agent_runtime": True,
         "computer_use": True,
         "known_issues": [],
@@ -324,17 +324,17 @@ def test_catalog_refuses_enabled_offering_on_a_reserved_platform(tmp_path):
     offerings_path = root / "offerings" / "docker.json"
     offerings = json.loads(offerings_path.read_text(encoding="utf-8"))
     template = dict(offerings[0])
-    template.update({"os_version": "windows-server-2022", "arch": "x86_64", "status": "enabled"})
+    template.update({"os_version": "macos-15", "arch": "arm64", "status": "enabled"})
     offerings.append(template)
     offerings_path.write_text(json.dumps(offerings), encoding="utf-8")
 
     with pytest.raises(ValueError, match="guest platform is not available"):
         load_catalog(root, layers_dir=LAYERS_DIR)
 
-    # Disabled and explicitly not offered, the reserved family may be described.
+    # Disabled and explicitly not offered, the reserved family without layers is still rejected.
     offerings[-1]["status"] = "disabled"
     offerings_path.write_text(json.dumps(offerings), encoding="utf-8")
-    versions["windows-server-2022"]["not_offered"] = True
+    versions["macos-15"]["not_offered"] = True
     (root / "os_versions.json").write_text(json.dumps(versions), encoding="utf-8")
     with pytest.raises(ValueError, match="lack provisioning layers"):
         load_catalog(root, layers_dir=LAYERS_DIR)

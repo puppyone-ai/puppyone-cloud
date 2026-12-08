@@ -10,5 +10,17 @@
   "system-base": {
     "version": 1,
     "sha256": "2f63b6f4c59893fd5a689dd007b8b93558eb35b25d6a88b05c6c1b8c1056750e"
+  },
+  "windows-computer-use": {
+    "version": 1,
+    "sha256": "9bf0a1b7afd093188019c34bbdd8bab7e8db2e84876ef9cca870375d3f22355e"
+  },
+  "windows-desktop": {
+    "version": 1,
+    "sha256": "5fb1b06bdcc9fb17d7027fa7a68eaa61c8c9bff3bfb66ab08468f6566b433b92"
+  },
+  "windows-system-base": {
+    "version": 1,
+    "sha256": "f65d8934e79ff50c19edb2eda4ea54e3c9f81d2d6bcc80d9bc59a3e90c4a7ac8"
   }
 }

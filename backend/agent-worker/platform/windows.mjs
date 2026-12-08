@@ -352,7 +352,7 @@ export function helperRequest(payload, { timeoutMs = 30000, pipePath = taskHelpe
  * Job Object via PuppyOneTaskHelper, returning a ChildProcess-compatible handle
  * (`stdin`, `stdout`, `stderr`, `pid`, `exitCode`, `kill()`, `on('exit'|'close'|'error')`).
  */
-export function spawnViaHelper({ taskKey, username, executable, args = [], cwd = repoRoot, env = {} }) {
+export function spawnViaHelper({ taskKey, username, executable, args = [], cwd = repoRoot, env = {}, desktopSession = false }) {
   const emitter = new EventEmitter();
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -500,6 +500,7 @@ export function spawnViaHelper({ taskKey, username, executable, args = [], cwd =
           args,
           cwd,
           env,
+          ...(desktopSession ? { desktopSession: true } : {}),
         }) + '\n',
       );
     })

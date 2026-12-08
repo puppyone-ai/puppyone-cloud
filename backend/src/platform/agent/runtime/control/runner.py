@@ -40,6 +40,7 @@ from src.platform.sandbox import (
     WorkspaceUnavailable,
     binding_profile,
     is_desktop_installed_for,
+    platform_family,
     provisioning,
     supports_provisioning_layers,
 )
@@ -685,17 +686,21 @@ class RunSupervisor:
         if self.worker is not None and provisioning.is_layered_resource(worker_resource):
             runtime = getattr(self.worker, "runtime", None)
             row = getattr(self.shared_tasks, "row", None) or {}
+            binding = row.get("binding") if isinstance(row, dict) else None
+            family = getattr(
+                getattr(self.worker, "guest_platform", None), "family", None
+            ) or platform_family(binding, worker_resource)
             profile = (
-                binding_profile(row.get("binding"))
-                if isinstance(row, dict) and row.get("binding")
+                binding_profile(binding)
+                if isinstance(row, dict) and binding
                 else PROFILES["desktop"]
             )
             plan_payload = provisioning.plan(
                 profile,
                 entitled=lambda key: desktop_enabled if key == "desktop" else True,
+                platform=family,
             )
             receipts: dict = {}
-            binding = row.get("binding") if isinstance(row, dict) else None
             if supports_provisioning_layers(
                 runtime,
                 binding=binding,
@@ -708,12 +713,12 @@ class RunSupervisor:
                         "runner_layered_provisioning_probe_failed",
                         extra={"run_id": self.run.get("id")},
                     )
-            computer_use = provisioning.computer_use_state(plan_payload, receipts)
+            computer_use = provisioning.computer_use_state(plan_payload, receipts, platform=family)
             desktop_enabled = provisioning.desktop_enabled_compat(computer_use)
             if (
                 computer_use["state"] == "preparing"
                 and computer_use.get("reason") != "installing"
-                and (bg_ids := provisioning.background_layer_ids(plan_payload))
+                and (bg_ids := provisioning.background_layer_ids(plan_payload, platform=family))
                 and isinstance(row, dict)
                 and row.get("binding")
                 and row.get("resource")

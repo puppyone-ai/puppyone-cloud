@@ -15,7 +15,15 @@ from contextlib import suppress
 from typing import Any
 
 from ..errors import WorkerDisconnected
-from .layers import ProvisioningLayer, load_layers, order, required_network_domains
+from ..platforms import platform_family
+from .layers import (
+    ProvisioningLayer,
+    background_layer_ids,
+    feature_layer_ids,
+    load_layers,
+    order,
+    required_network_domains,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +170,7 @@ def schedule_background(
     row: Mapping[str, Any],
     channel_factory: Callable[[Any], Any],
     plan_payload: Mapping[str, Any],
-    ids: Sequence[str] = ("desktop",),
+    ids: Sequence[str] | None = None,
     *,
     task_key: str | None = None,
     respect_plan: bool = True,
@@ -170,10 +178,23 @@ def schedule_background(
     """Schedule one deduplicated background ``ensure`` task per computer.
 
     Never writes to the database; cleans itself up from ``BACKGROUND_TASKS`` when done.
+    When ``ids`` is omitted, resolves the platform's background desktop layer(s) by
+    ``(platform, feature="desktop")`` instead of hardcoding a Linux layer ID.
     """
     key = _task_key(row, task_key)
     if not key:
         return None
+
+    if ids is None:
+        family = platform_family(
+            row.get("binding") if isinstance(row, Mapping) else None,
+            row.get("resource") if isinstance(row, Mapping) else None,
+        )
+        resolved_ids: tuple[str, ...] = tuple(
+            background_layer_ids(plan_payload, platform=family)
+        ) or feature_layer_ids(family, "desktop", when="background")
+    else:
+        resolved_ids = tuple(ids)
 
     existing = BACKGROUND_TASKS.get(key)
     if existing is not None and not existing.done():
@@ -187,7 +208,7 @@ def schedule_background(
             return await ensure(
                 host,
                 host.runtime,
-                ids,
+                resolved_ids,
                 plan=plan_payload,
                 respect_plan=respect_plan,
                 check_first=True,
@@ -210,7 +231,7 @@ def schedule_background(
                     extra={
                         "workbench_id": row.get("id") if isinstance(row, Mapping) else None,
                         "task_key": key,
-                        "ids": list(ids),
+                        "ids": list(resolved_ids),
                         "error": str(exc)[:300],
                     },
                 )

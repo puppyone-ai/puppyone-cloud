@@ -83,6 +83,22 @@ namespace PuppyOne.TaskHelper
         public const uint WINSTA_ALL_ACCESS = 0x37F;
         public const uint GENERIC_ALL = 0x10000000;
         public const uint DESKTOP_ALL = 0x01FF;
+        public const uint READ_CONTROL = 0x00020000;
+        public const uint WRITE_DAC = 0x00040000;
+
+        public const uint TOKEN_ALL_ACCESS = 0x000F01FF;
+        public const int TokenSessionId = 12;
+        public const int SecurityImpersonation = 2;
+        public const int TokenPrimary = 1;
+        public const int WTSActive = 0;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct WTS_SESSION_INFO
+        {
+            public uint SessionId;
+            public string pWinStationName;
+            public int State;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct SECURITY_ATTRIBUTES
@@ -393,6 +409,65 @@ namespace PuppyOne.TaskHelper
 
         [DllImport("advapi32.dll", SetLastError = true)]
         public static extern int GetLengthSid(IntPtr pSid);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint WTSGetActiveConsoleSessionId();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
+
+        [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSEnumerateSessionsW(
+            IntPtr hServer,
+            int Reserved,
+            int Version,
+            out IntPtr ppSessionInfo,
+            out int pCount);
+
+        [DllImport("wtsapi32.dll")]
+        public static extern void WTSFreeMemory(IntPtr pMemory);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken,
+            uint dwDesiredAccess,
+            IntPtr lpTokenAttributes,
+            int ImpersonationLevel,
+            int TokenType,
+            out IntPtr phNewToken);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetTokenInformation(
+            IntPtr TokenHandle,
+            int TokenInformationClass,
+            ref uint TokenInformation,
+            uint TokenInformationLength);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr OpenWindowStationW(string lpszWinSta, [MarshalAs(UnmanagedType.Bool)] bool fInherit, uint dwDesiredAccess);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetProcessWindowStation(IntPtr hWinSta);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseWindowStation(IntPtr hWinSta);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr OpenDesktopW(string lpszDesktop, uint dwFlags, [MarshalAs(UnmanagedType.Bool)] bool fInherit, uint dwDesiredAccess);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseDesktop(IntPtr hDesktop);
     }
 
     internal sealed class TaskRecord
@@ -415,6 +490,8 @@ namespace PuppyOne.TaskHelper
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly string _bootId;
         private readonly List<Thread> _acceptThreads = new List<Thread>();
+        private readonly object _desktopGrantLock = new object();
+        private uint _grantedInteractiveSession = 0;
 
         public HelperEngine(string pipeName)
         {
@@ -849,6 +926,15 @@ namespace PuppyOne.TaskHelper
                 StringBuilder cmdLine = new StringBuilder(BuildCommandLine(executable, rawArgs));
                 envBlock = BuildEnvironmentBlock(envObj);
 
+                IntPtr hDupToken = IntPtr.Zero;
+                bool wantDesktopSession = GetBool(req, "desktopSession") ||
+                    (envObj != null && GetStr(envObj, "PUPPYONE_DESKTOP") == "1");
+                uint targetInteractiveSession = 0;
+                if (wantDesktopSession)
+                {
+                    targetInteractiveSession = FindActiveInteractiveSession();
+                }
+
                 Native.STARTUPINFO si = new Native.STARTUPINFO
                 {
                     cb = Marshal.SizeOf(typeof(Native.STARTUPINFO)),
@@ -864,8 +950,33 @@ namespace PuppyOne.TaskHelper
 
                 if (Native.LogonUserW(username, ".", password, Native.LOGON32_LOGON_BATCH, Native.LOGON32_PROVIDER_DEFAULT, out hToken))
                 {
+                    IntPtr launchToken = hToken;
+                    if (wantDesktopSession && targetInteractiveSession > 0)
+                    {
+                        uint mySession = 0;
+                        Native.ProcessIdToSessionId((uint)Process.GetCurrentProcess().Id, out mySession);
+                        if (mySession != targetInteractiveSession)
+                        {
+                            EnsureInteractiveDesktopDacl(targetInteractiveSession);
+                            if (Native.DuplicateTokenEx(hToken, Native.TOKEN_ALL_ACCESS, IntPtr.Zero, Native.SecurityImpersonation, Native.TokenPrimary, out hDupToken))
+                            {
+                                uint sess = targetInteractiveSession;
+                                if (Native.SetTokenInformation(hDupToken, Native.TokenSessionId, ref sess, 4))
+                                {
+                                    launchToken = hDupToken;
+                                    si.lpDesktop = @"winsta0\default";
+                                }
+                            }
+                        }
+                        else
+                        {
+                            TryGrantInteractiveWinSta0(TaskGroupName);
+                            si.lpDesktop = @"winsta0\default";
+                        }
+                    }
+
                     created = Native.CreateProcessAsUserW(
-                        hToken,
+                        launchToken,
                         null,
                         cmdLine,
                         IntPtr.Zero,
@@ -877,6 +988,7 @@ namespace PuppyOne.TaskHelper
                         ref si,
                         out pi);
                     if (!created) lastErr = Marshal.GetLastWin32Error();
+                    SafeClose(ref hDupToken);
                 }
                 else
                 {
@@ -1445,6 +1557,135 @@ namespace PuppyOne.TaskHelper
             catch { }
         }
 
+        public static void TryGrantInteractiveWinSta0(string groupName)
+        {
+            IntPtr origWinSta = Native.GetProcessWindowStation();
+            IntPtr hWinSta = IntPtr.Zero;
+            IntPtr hDesktop = IntPtr.Zero;
+            bool switched = false;
+            try
+            {
+                NTAccount nt = new NTAccount(groupName);
+                SecurityIdentifier sid = (SecurityIdentifier)nt.Translate(typeof(SecurityIdentifier));
+                hWinSta = Native.OpenWindowStationW("WinSta0", false, Native.WINSTA_ALL_ACCESS | Native.READ_CONTROL | Native.WRITE_DAC);
+                if (hWinSta != IntPtr.Zero)
+                {
+                    GrantKernelObjectDacl(hWinSta, sid, (int)(Native.WINSTA_ALL_ACCESS | Native.GENERIC_ALL));
+                    if (Native.SetProcessWindowStation(hWinSta))
+                    {
+                        switched = true;
+                        hDesktop = Native.OpenDesktopW("Default", 0, false, Native.DESKTOP_ALL | Native.READ_CONTROL | Native.WRITE_DAC);
+                        if (hDesktop != IntPtr.Zero)
+                        {
+                            GrantKernelObjectDacl(hDesktop, sid, (int)(Native.DESKTOP_ALL | Native.GENERIC_ALL));
+                        }
+                    }
+                }
+                else
+                {
+                    TryGrantWindowStationAccess(groupName);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hDesktop != IntPtr.Zero) Native.CloseDesktop(hDesktop);
+                if (switched && origWinSta != IntPtr.Zero) Native.SetProcessWindowStation(origWinSta);
+                if (hWinSta != IntPtr.Zero) Native.CloseWindowStation(hWinSta);
+            }
+        }
+
+        private static uint FindActiveInteractiveSession()
+        {
+            try
+            {
+                IntPtr pInfo;
+                int count;
+                if (Native.WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out pInfo, out count) && pInfo != IntPtr.Zero)
+                {
+                    try
+                    {
+                        int elemSize = Marshal.SizeOf(typeof(Native.WTS_SESSION_INFO));
+                        uint activeConsole = Native.WTSGetActiveConsoleSessionId();
+                        uint fallbackActive = 0;
+                        for (int i = 0; i < count; i++)
+                        {
+                            IntPtr cur = new IntPtr(pInfo.ToInt64() + (long)i * elemSize);
+                            Native.WTS_SESSION_INFO info = (Native.WTS_SESSION_INFO)Marshal.PtrToStructure(cur, typeof(Native.WTS_SESSION_INFO));
+                            if (info.SessionId > 0 && info.State == Native.WTSActive)
+                            {
+                                if (info.SessionId == activeConsole) return info.SessionId;
+                                if (fallbackActive == 0) fallbackActive = info.SessionId;
+                            }
+                        }
+                        if (fallbackActive > 0) return fallbackActive;
+                    }
+                    finally
+                    {
+                        Native.WTSFreeMemory(pInfo);
+                    }
+                }
+            }
+            catch { }
+            uint consoleId = Native.WTSGetActiveConsoleSessionId();
+            if (consoleId != 0xFFFFFFFF && consoleId > 0) return consoleId;
+            return 0;
+        }
+
+        private void EnsureInteractiveDesktopDacl(uint targetSession)
+        {
+            if (targetSession == 0) return;
+            lock (_desktopGrantLock)
+            {
+                if (_grantedInteractiveSession == targetSession) return;
+                IntPtr selfToken = IntPtr.Zero;
+                IntPtr dupToken = IntPtr.Zero;
+                Native.PROCESS_INFORMATION pi = new Native.PROCESS_INFORMATION();
+                try
+                {
+                    string selfExe = Process.GetCurrentProcess().MainModule.FileName;
+                    if (!Native.OpenProcessToken(Process.GetCurrentProcess().Handle, Native.TOKEN_ALL_ACCESS, out selfToken))
+                        return;
+                    if (!Native.DuplicateTokenEx(selfToken, Native.TOKEN_ALL_ACCESS, IntPtr.Zero, Native.SecurityImpersonation, Native.TokenPrimary, out dupToken))
+                        return;
+                    uint sess = targetSession;
+                    if (!Native.SetTokenInformation(dupToken, Native.TokenSessionId, ref sess, 4))
+                        return;
+
+                    Native.STARTUPINFO si = new Native.STARTUPINFO
+                    {
+                        cb = Marshal.SizeOf(typeof(Native.STARTUPINFO)),
+                        lpDesktop = @"winsta0\default"
+                    };
+                    StringBuilder cmd = new StringBuilder(BuildCommandLine(selfExe, new string[] { "--grant-winsta-only" }));
+                    if (Native.CreateProcessAsUserW(
+                        dupToken,
+                        null,
+                        cmd,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        false,
+                        Native.CREATE_NO_WINDOW,
+                        IntPtr.Zero,
+                        null,
+                        ref si,
+                        out pi))
+                    {
+                        Native.WaitForSingleObject(pi.hProcess, 5000);
+                        _grantedInteractiveSession = targetSession;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    SafeClose(ref pi.hThread);
+                    SafeClose(ref pi.hProcess);
+                    SafeClose(ref dupToken);
+                    SafeClose(ref selfToken);
+                }
+            }
+        }
+
         private static void GrantKernelObjectDacl(IntPtr handle, SecurityIdentifier sid, int accessMask)
         {
             if (handle == IntPtr.Zero) return;
@@ -1708,11 +1949,19 @@ namespace PuppyOne.TaskHelper
         public static int Main(string[] args)
         {
             bool consoleMode = false;
+            bool grantWinStaOnly = false;
             string pipeName = "puppyone-task-helper";
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--console") consoleMode = true;
+                else if (args[i] == "--grant-winsta-only") grantWinStaOnly = true;
                 else if (args[i] == "--pipe" && i + 1 < args.Length) pipeName = args[++i];
+            }
+
+            if (grantWinStaOnly)
+            {
+                HelperEngine.TryGrantInteractiveWinSta0(HelperEngine.TaskGroupName);
+                return 0;
             }
 
             if (consoleMode || Environment.UserInteractive)
