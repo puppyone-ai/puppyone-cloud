@@ -74,6 +74,8 @@ export interface CollapsiblePaneFrameProps extends Omit<HTMLAttributes<HTMLDivEl
   frameRef?: React.Ref<HTMLDivElement>;
   /** Optional resize gutter placed directly inside the frame beside the clipped viewport. */
   resizeHandle?: ReactNode;
+  /** Keeps the gutter mounted while its drag previews a collapse (it holds the pointer capture). */
+  keepResizeHandle?: boolean;
   children: ReactNode;
 }
 
@@ -125,6 +127,7 @@ export function CollapsiblePaneFrame({
   resizing = false,
   frameRef,
   resizeHandle,
+  keepResizeHandle = false,
   className,
   style,
   children,
@@ -187,7 +190,7 @@ export function CollapsiblePaneFrame({
   else if (snapshot.transitioning) phase = snapshot.targetOpen ? 'expanding' : 'collapsing';
   else phase = snapshot.settledOpen ? 'expanded' : 'collapsed';
 
-  const contentMounted = open || snapshot.transitioning || resizing;
+  const contentMounted = open || snapshot.transitioning || resizing || keepResizeHandle;
   const currentFrameWidth = open ? width : 0;
 
   const mergedStyle: CSSProperties = {
@@ -226,7 +229,7 @@ export function CollapsiblePaneFrame({
           </div>
         )}
       </div>
-      {open && resizeHandle}
+      {(open || keepResizeHandle) && resizeHandle}
     </div>
   );
 }

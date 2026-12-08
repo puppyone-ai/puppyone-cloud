@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
 import UserMenuPanel from '@/components/UserMenuPanel';
 import { ActivityStack } from '@/components/ActivityStack';
@@ -8,6 +8,7 @@ import { useHasTaskProvider } from '@/contexts/TaskProvider';
 import { setWorkspaceViewMode, useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { AdeRuntimeProvider, useAdeRuntime } from './store/adeRuntime';
 import { CollapsiblePaneFrame } from './motion/motionPrimitives';
+import { useAdePanes } from './motion/useAdePanes';
 import { AgentSidebar } from './sidebar/AgentSidebar';
 import { AgentBench } from './bench/AgentBench';
 import { ContextDrawer } from './drawer/ContextDrawer';
@@ -136,9 +137,11 @@ function AdeShellInner() {
   } = useAdeRuntime();
   const prefs = useWorkspacePreferences();
   const hasTaskProvider = useHasTaskProvider();
-  const [draggingEdge, setDraggingEdge] = useState<'left' | 'right' | null>(null);
-  const leftWrapRef = useRef<HTMLDivElement>(null);
-  const rightWrapRef = useRef<HTMLDivElement>(null);
+  const panes = useAdePanes(library, libraryState, Boolean(activeMachine));
+  // The panes re-render every pointer frame of a drag; their contents read the runtime themselves.
+  const sidebarContent = useMemo(() => <AgentSidebar />, []);
+  const bench = useMemo(() => <AgentBench />, []);
+  const drawerContent = useMemo(() => <ContextDrawer />, []);
 
   useAdeGlobalShortcuts();
 
@@ -152,77 +155,6 @@ function AdeShellInner() {
       delete root.dataset.adeScale;
     };
   }, [prefs.adeSubTheme, prefs.adeUiScale]);
-
-  /** Silky 60fps direct DOM resize with Escape cancel — persists to store ONLY on mouseup. */
-  const startResize = useCallback(
-    (side: 'left' | 'right', event: React.MouseEvent) => {
-      event.preventDefault();
-      setDraggingEdge(side);
-      const startX = event.clientX;
-      const startWidth =
-        side === 'left' ? libraryState.sidebarWidth : libraryState.drawer.width;
-      const maxDrawerWidth = Math.max(
-        320,
-        window.innerWidth - (libraryState.sidebarCollapsed ? 0 : libraryState.sidebarWidth) - 320,
-      );
-      let latestWidth = startWidth;
-      let shouldCollapse = false;
-      let rafId = 0;
-
-      const applyVisual = (width: number) => {
-        if (side === 'left' && leftWrapRef.current) {
-          const pxVal = `${Math.min(520, Math.max(220, Math.round(width)))}px`;
-          leftWrapRef.current.style.setProperty('--ade-pane-frame-width', pxVal);
-          leftWrapRef.current.style.setProperty('--ade-pane-content-width', pxVal);
-        } else if (side === 'right' && rightWrapRef.current) {
-          const pxVal = `${Math.min(maxDrawerWidth, Math.max(320, Math.round(width)))}px`;
-          rightWrapRef.current.style.setProperty('--ade-pane-frame-width', pxVal);
-          rightWrapRef.current.style.setProperty('--ade-pane-content-width', pxVal);
-        }
-      };
-
-      const finish = (commit: boolean) => {
-        if (rafId) window.cancelAnimationFrame(rafId);
-        setDraggingEdge(null);
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        window.removeEventListener('keydown', onKeyDown);
-        if (!commit) {
-          applyVisual(startWidth);
-          return;
-        }
-        if (side === 'left') {
-          if (shouldCollapse) library.setSidebarCollapsed(true);
-          else library.setSidebarWidth(latestWidth);
-        } else if (shouldCollapse) {
-          library.setDrawerOpen(false);
-        } else {
-          library.setDrawerWidth(Math.min(maxDrawerWidth, latestWidth));
-        }
-      };
-
-      const onMove = (moveEvent: MouseEvent) => {
-        const delta = moveEvent.clientX - startX;
-        latestWidth = side === 'left' ? startWidth + delta : startWidth - delta;
-        shouldCollapse = side === 'left' ? latestWidth < 110 : latestWidth < 160;
-        if (!rafId) {
-          rafId = window.requestAnimationFrame(() => {
-            rafId = 0;
-            applyVisual(latestWidth);
-          });
-        }
-      };
-      const onUp = () => finish(true);
-      const onKeyDown = (keyEvent: KeyboardEvent) => {
-        if (keyEvent.key === 'Escape') finish(false);
-      };
-
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-      window.addEventListener('keydown', onKeyDown);
-    },
-    [library, libraryState.drawer.width, libraryState.sidebarCollapsed, libraryState.sidebarWidth],
-  );
 
   const handleGutterKeyDown = (side: 'left' | 'right', event: React.KeyboardEvent) => {
     const step = event.shiftKey ? 40 : 16;
@@ -240,14 +172,14 @@ function AdeShellInner() {
     <div
       className="ade-shell"
       data-workspace-view="ade"
-      data-resizing={draggingEdge ? 'true' : 'false'}
+      data-resizing={panes.sidebar.dragging || panes.drawer.dragging ? 'true' : 'false'}
     >
       <CollapsiblePaneFrame
         side="left"
-        open={!libraryState.sidebarCollapsed}
-        width={libraryState.sidebarWidth}
-        resizing={draggingEdge === 'left'}
-        frameRef={leftWrapRef}
+        open={panes.sidebar.open}
+        width={panes.sidebar.width}
+        resizing={panes.sidebar.tracking}
+        keepResizeHandle={panes.sidebar.dragging}
         className="ade-pane-wrap"
         resizeHandle={
           <div
@@ -257,23 +189,23 @@ function AdeShellInner() {
             aria-label={t('shell.resizeLeft')}
             aria-valuenow={libraryState.sidebarWidth}
             className="ade-resize-gutter ade-resize-gutter-right"
-            data-dragging={draggingEdge === 'left' ? 'true' : 'false'}
-            onMouseDown={e => startResize('left', e)}
+            data-dragging={panes.sidebar.dragging ? 'true' : 'false'}
+            onPointerDown={panes.sidebar.onPointerDown}
             onKeyDown={e => handleGutterKeyDown('left', e)}
           />
         }
       >
-        <AgentSidebar />
+        {sidebarContent}
       </CollapsiblePaneFrame>
 
-      <AgentBench />
+      {bench}
 
       <CollapsiblePaneFrame
         side="right"
-        open={libraryState.drawer.open && Boolean(activeMachine)}
-        width={libraryState.drawer.width}
-        resizing={draggingEdge === 'right'}
-        frameRef={rightWrapRef}
+        open={panes.drawer.open}
+        width={panes.drawer.width}
+        resizing={panes.drawer.tracking}
+        keepResizeHandle={panes.drawer.dragging}
         className="ade-pane-wrap"
         resizeHandle={
           <div
@@ -283,13 +215,13 @@ function AdeShellInner() {
             aria-label={t('shell.resizeRight')}
             aria-valuenow={libraryState.drawer.width}
             className="ade-resize-gutter ade-resize-gutter-left"
-            data-dragging={draggingEdge === 'right' ? 'true' : 'false'}
-            onMouseDown={e => startResize('right', e)}
+            data-dragging={panes.drawer.dragging ? 'true' : 'false'}
+            onPointerDown={panes.drawer.onPointerDown}
             onKeyDown={e => handleGutterKeyDown('right', e)}
           />
         }
       >
-        <ContextDrawer />
+        {drawerContent}
       </CollapsiblePaneFrame>
 
       <NewCloudMachineModal />
