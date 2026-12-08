@@ -10,7 +10,9 @@ import base64
 import re
 import shlex
 import shutil
+from collections.abc import Mapping
 from contextlib import suppress
+from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
@@ -24,6 +26,7 @@ from src.platform.sandbox.errors import (
     WorkspaceUnavailable,
 )
 from src.platform.sandbox.port import (
+    HOST_EXPORT_COLLABORATION_MODE,
     STREAM_COMMANDS,
     RuntimeCapabilities,
     RuntimeConnection,
@@ -79,7 +82,62 @@ class FlyRuntimeProvider:
         preserves_processes=False,
         connection_preparation=True,
         streams=frozenset(STREAM_COMMANDS),
+        platforms=frozenset({"linux"}),
+        topology="host_and_agents",
+        host_export_transport="private_network",
+        billing_unit="second",
+        pause_keeps_memory=False,
+        auto_sleep=False,
+        keep_awake="none",
+        custom_images=True,
+        provisioning_hooks=False,
+        in_place_upgrade=True,
     )
+
+    @classmethod
+    def capabilities_for(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+    ) -> RuntimeCapabilities:
+        _ = binding, resource
+        return cls.capabilities
+
+    @classmethod
+    def host_export_endpoint_for_resource(
+        cls,
+        host_resource: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        host_machine = str(host_resource.get("resource_id") or "")
+        host_app = str(host_resource.get("app") or settings.CLOUD_AGENT_FLY_APP or "")
+        target = f"{host_machine}.vm.{host_app}.internal" if host_machine and host_app else ""
+        return {
+            "transport": "fly_6pn",
+            "host_target": target,
+            "app": host_app,
+        }
+
+    def host_export_endpoint(self, host_resource: dict[str, Any]) -> dict[str, Any]:
+        return self.host_export_endpoint_for_resource(host_resource)
+
+    @classmethod
+    def workbench_mount_env(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+        host_workbench_id: str | None = None,
+        protocol: str | None = None,
+    ) -> dict[str, str]:
+        _ = binding, resource
+        if host_workbench_id:
+            return {
+                "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
+                "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol
+                or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            }
+        return {}
 
     def __init__(self, *, client=None):
         self.client = client

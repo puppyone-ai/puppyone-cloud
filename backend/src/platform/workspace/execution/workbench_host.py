@@ -12,7 +12,13 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from src.config import settings
-from src.platform.sandbox import binding_profile, enabled_features, workspace_event, workspace_stage
+from src.platform.sandbox import (
+    binding_profile,
+    enabled_features,
+    workbench_mount_env,
+    workspace_event,
+    workspace_stage,
+)
 
 from .control_channel import ControlChannel
 from .runtime_contract import validate_runtime
@@ -23,26 +29,12 @@ class WorkbenchChannel(ControlChannel):
     def __init__(self, row, *, purpose="lifecycle", store=None):
         resource = row["resource"] or {}
         binding = row["binding"]
-        is_sprites_v1 = binding.get("provider") == "sprites" and (
-            binding.get("api_version") == "v1"
-            or resource.get("api_version") == "v1"
-            or str(binding.get("artifact") or "").startswith("sha256:")
-        )
         # Read by the provider while initializing; a persisted binding then wins.
         host_workbench = row.get("host_workbench_id")
         if host_workbench:
             self.host_workbench_id = str(UUID(host_workbench))
             self.dedicated_workspace = None
             self.shared_network_workspace = self.host_workbench_id
-            self.workspace_mount_env = {
-                "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
-                "PUPPYONE_HOST_EXPORT_PROTOCOL": settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
-                **(
-                    {"PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal"}
-                    if binding.get("provider") == "sprites" and not is_sprites_v1
-                    else {}
-                ),
-            }
         else:
             self.host_workbench_id = None
             self.dedicated_workspace = (
@@ -51,11 +43,12 @@ class WorkbenchChannel(ControlChannel):
                 else None
             )
             self.shared_network_workspace = None
-            self.workspace_mount_env = (
-                {"PUPPYONE_PERSIST_HOME": "1", "PUPPYONE_SPRITES_API_VERSION": "v1"}
-                if is_sprites_v1
-                else {}
-            )
+        self.workspace_mount_env = workbench_mount_env(
+            binding,
+            resource,
+            host_workbench_id=self.host_workbench_id,
+            protocol=settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+        )
         self.internet_access = row.get("internet_access") is True
         self.workbench_kind = row.get("workbench_kind") or (
             "external_agent" if row.get("agent_registration_id") else "project_host"

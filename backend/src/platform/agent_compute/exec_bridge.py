@@ -27,7 +27,7 @@ from contextlib import suppress
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
-from src.platform.sandbox import uses_sprites_v1_single_host
+from src.platform.sandbox import row_capabilities
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
@@ -200,7 +200,7 @@ class PersonalAgentExecBridge:
         )
         context = context_result[0] if isinstance(context_result, tuple) and context_result else {}
         host_row = context.get("workbench") if isinstance(context, dict) else None
-        if isinstance(host_row, dict) and uses_sprites_v1_single_host(host_row):
+        if isinstance(host_row, dict) and row_capabilities(host_row).topology == "single_host":
             row = host_row
             if row.get("state") == "retired" or row.get("binding") is None:
                 raise WorkspaceError(

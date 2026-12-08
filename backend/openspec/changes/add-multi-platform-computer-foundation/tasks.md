@@ -3,11 +3,11 @@
 - [x] 1.2 Create OpenSpec change `add-multi-platform-computer-foundation` (`proposal.md`, `design.md`, `tasks.md`, `specs/agent-chat/spec.md`) and pass `openspec validate add-multi-platform-computer-foundation --strict`.
 
 ## 2. Stage A — Capabilities Replace Provider Names
-- [ ] 2.1 Extend `RuntimeCapabilities` (`port.py`), add resource-aware `capabilities_for`, `ProvisioningHooks` protocol, host-export hooks, and centralized DB/wire constants in `sandbox/`.
-- [ ] 2.2 Declare accurate capabilities across all four adapters (`sprites` v1 & v2, `fly`, `docker`, `e2b`) and add `host_export_endpoint` on `fly`.
-- [ ] 2.3 Replace every inventoried provider-name branch and `getattr` hook call in business modules (`access/`, `agent/`, `agent_compute/`, `workspace/`) with capability queries.
-- [ ] 2.4 Add architecture test forbidding provider names and provider-specific mode literals in `backend/src/platform/` (outside `sandbox/`) and add import-linter rule forbidding `src.platform.sandbox.providers` imports from business modules.
-- [ ] 2.5 Add adapter capability tests and verify architecture + existing test suites pass; commit Stage A.
+- [x] 2.1 Extend `RuntimeCapabilities` (`port.py`), add resource-aware `capabilities_for`, `ProvisioningHooks` protocol, host-export hooks, and centralized DB/wire constants in `sandbox/`.
+- [x] 2.2 Declare accurate capabilities across all four adapters (`sprites` v1 & v2, `fly`, `docker`, `e2b`) and add `host_export_endpoint` on `fly`.
+- [x] 2.3 Replace every inventoried provider-name branch and `getattr` hook call in business modules (`access/`, `agent/`, `agent_compute/`, `workspace/`) with capability queries.
+- [x] 2.4 Add architecture test forbidding provider names and provider-specific mode literals in `backend/src/platform/` (outside `sandbox/`) and add import-linter rule forbidding `src.platform.sandbox.providers` imports from business modules.
+- [x] 2.5 Add adapter capability tests and verify architecture + existing test suites pass; commit Stage A.
 
 ## 3. Stage B — Declarative Computer Catalog
 - [ ] 3.1 Create `backend/src/platform/sandbox/catalog/` with `profiles.json`, `os_versions.json`, `offerings/{sprites,fly,docker,e2b}.json`, `placement.json`, typed `loader.py` with full referential validation, and `README.md`.

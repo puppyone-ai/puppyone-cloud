@@ -39,8 +39,9 @@ from src.platform.sandbox import (
     PROFILES,
     WorkspaceUnavailable,
     binding_profile,
-    is_sprites_v1_binding,
+    is_desktop_installed_for,
     provisioning,
+    supports_provisioning_layers,
 )
 from src.platform.workspace.desktop_access import check_desktop_entitled
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
@@ -694,7 +695,12 @@ class RunSupervisor:
                 entitled=lambda key: desktop_enabled if key == "desktop" else True,
             )
             receipts: dict = {}
-            if runtime is not None and callable(getattr(runtime, "run_layers", None)):
+            binding = row.get("binding") if isinstance(row, dict) else None
+            if supports_provisioning_layers(
+                runtime,
+                binding=binding,
+                resource=worker_resource,
+            ):
                 try:
                     receipts = await provisioning.sync(self.worker, runtime, plan_payload)
                 except Exception:
@@ -716,15 +722,20 @@ class RunSupervisor:
             return desktop_enabled, computer_use
         if desktop_enabled and self.worker is not None:
             runtime = getattr(self.worker, "runtime", None)
-            installed_check = getattr(runtime, "is_desktop_installed", None)
-            if callable(installed_check) and is_sprites_v1_binding(
-                (getattr(self.shared_tasks, "row", None) or {}).get("binding"),
-                worker_resource,
-            ):
-                try:
-                    desktop_enabled = bool(await installed_check(self.worker))
-                except Exception:
-                    desktop_enabled = False
+            row = getattr(self.shared_tasks, "row", None) or {}
+            binding = row.get("binding") if isinstance(row, dict) else None
+            try:
+                installed = await is_desktop_installed_for(
+                    runtime,
+                    self.worker,
+                    binding=binding,
+                    resource=worker_resource,
+                )
+            except Exception:
+                desktop_enabled = False
+            else:
+                if installed is not None:
+                    desktop_enabled = installed
         return desktop_enabled, None
 
     async def start_activity_meter(self):

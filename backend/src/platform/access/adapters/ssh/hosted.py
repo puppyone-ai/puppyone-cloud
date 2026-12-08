@@ -19,7 +19,11 @@ from src.platform.access.credential_repository import SshCredentialRepository
 from src.platform.access.credentials import normalize_ssh_public_key
 from src.platform.access.grants import GrantService
 from src.platform.access.sessions import AccessSessions
-from src.platform.workspace.collaboration import get_agent_collaboration_router
+from src.platform.workspace.collaboration import (
+    get_agent_collaboration_router,
+    is_host_export_mode,
+    is_host_export_row,
+)
 from src.platform.workspace.connections import RESUMABLE_STATES, WorkspaceConnections
 from src.platform.workspace.errors import WorkspaceError
 from src.shared_types.grants import AccessCapability, ProjectAction
@@ -274,11 +278,7 @@ class HostedSshAccess:
 
     async def _ensure_fly_host_ready(self, row, notify=None):
         """Ensure the Project default Host VM is running for a Tier 2 Agent VM."""
-        if (
-            not isinstance(row, dict)
-            or row.get("collaboration_mode") != "fly_host_export"
-            or not row.get("host_workbench_id")
-        ):
+        if not is_host_export_row(row):
             return None
         host_row = await run_blocking(self.workspace.repository.get, row["host_workbench_id"])
         if not host_row or host_row.get("owner_deleted_at"):
@@ -370,7 +370,7 @@ class HostedSshAccess:
                 wb = await run_blocking(repo.get, grant["workbench_id"])
         project_mode = wb.get("collaboration_mode") if isinstance(wb, dict) else None
         collab_mode = router.resolve(project_override=project_mode).mode
-        if isinstance(wb, dict) and collab_mode == "fly_host_export" and wb.get("host_workbench_id"):
+        if isinstance(wb, dict) and is_host_export_mode(collab_mode) and wb.get("host_workbench_id"):
             host_row = await self._ensure_fly_host_ready(wb, notify)
             mounted = (wb.get("resource") or {}).get("host_export") or {}
             if host_row and (
