@@ -24,6 +24,9 @@ class RunQueries(Protocol):
     def load_history_view(
         self, user: str, project: str, agent: str, limit: int = 50
     ) -> Row | None: ...
+    def load_project_history_view(
+        self, user: str, project: str, limit: int = 50
+    ) -> Row | None: ...
     def load_run_context(
         self,
         user: str,

@@ -6,6 +6,7 @@ Defines Pydantic models corresponding to the project table, used for type checki
 
 import secrets
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +24,7 @@ class ProjectBase(BaseModel):
     org_id: str | None = None
     visibility: str = "org"
     bound_git_branch: str = "main"
+    appearance: dict[str, Any] | None = None
     created_by: str | None = None
     # Per the share-link MVP: every project has a URL-safe token; whoever
     # has the token can join (default: viewer). Rotation invalidates
@@ -44,6 +46,7 @@ class ProjectUpdate(BaseModel):
     description: str | None = None
     visibility: str | None = None
     bound_git_branch: str | None = None
+    appearance: dict[str, Any] | None = None
     share_token: str | None = None
 
 

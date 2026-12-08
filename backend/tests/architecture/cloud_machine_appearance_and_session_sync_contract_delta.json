@@ -1,0 +1,31 @@
+{
+  "added_paths": {
+    "/api/v1/projects/{project_id}/agent-compute/sessions": "6d93bdc40e8aa7d283222a2d616523010cd593dab550dfe7b98630d3ea8d3bb0",
+    "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}": "edd77427e11c782c8e97c18c134d445aeb4ab4e43b3967786dddc8566fbfeb27"
+  },
+  "paths": {
+    "/api/v1/agents/sessions": {
+      "before": "688f9c6c9f3ca385f10085a88de8de198844ff42c04afa02c8998800d5086758",
+      "after": "33196a4e9e93a8de9e66ecb3fcf20906611c3c9afa0cc8bcfb110a92f8e4b146"
+    }
+  },
+  "added_schemas": {
+    "PersonalAgentSessionUpsert": "88e074ec271440482b2d000b6f151c1ce31b1e42ea617935c9690d2da8eea2b0",
+    "ProjectAppearance": "88c893f2b3fc7d7f22477904e4e8c0651ca7bf6b18c7e99b2bb5fb632c722527",
+    "ProjectAppearanceBanner": "f883bc052be2868082787ad5cbaf1aa7f28adf56aa67f86ef71f982f6b41dc03"
+  },
+  "schemas": {
+    "ProjectCreate": {
+      "before": "634f34cfab1cb659a6b9ff83f651efd3586ebf1e5f7a9c4f35e5df887599b64d",
+      "after": "c36c5fc90b0e810785e90a4e7125a159d2a6e2436f985bf728f1e621ef8f3847"
+    },
+    "ProjectOut": {
+      "before": "fb4f6ef08fd8960f7c4b634e7e3708347ef95e68bfc7c77a6771a49a8679902c",
+      "after": "28ea871e23dee1f6b1bc45da0404c7876d2497732adb50ed29a93ce9a34c0b81"
+    },
+    "ProjectUpdate": {
+      "before": "a48953246f69bf93e5e4ced50d421c6a8f553cc6a129e007972a091e319ce1eb",
+      "after": "387e82babc9c409b8d9cd1cb057456fe91b7f4da941e7d69dd0e9b4d1252781b"
+    }
+  }
+}
