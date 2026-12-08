@@ -561,6 +561,20 @@ namespace PuppyOne.TaskHelper
             }
         }
 
+        private static readonly object _logLock = new object();
+        private static void Log(string msg)
+        {
+            try
+            {
+                lock (_logLock)
+                {
+                    File.AppendAllText(@"C:\ProgramData\PuppyOne\helper.log",
+                        DateTime.UtcNow.ToString("O") + " " + msg + Environment.NewLine);
+                }
+            }
+            catch { }
+        }
+
         private void HandleClient(NamedPipeServerStream pipe)
         {
             using (pipe)
@@ -568,6 +582,7 @@ namespace PuppyOne.TaskHelper
             using (StreamWriter writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true))
             {
                 writer.AutoFlush = true;
+                string op = "";
                 try
                 {
                     string line = reader.ReadLine();
@@ -578,17 +593,20 @@ namespace PuppyOne.TaskHelper
                         WriteJson(writer, ErrorObj("Invalid JSON request"));
                         return;
                     }
-                    string op = GetStr(req, "op");
+                    op = GetStr(req, "op") ?? "";
+                    Log("REQ op=" + op);
                     if (op == "spawn")
                     {
                         HandleSpawn(req, writer);
                         return;
                     }
                     Dictionary<string, object> resp = Dispatch(op, req);
+                    Log("RESP op=" + op + " ok=" + (resp.ContainsKey("ok") ? resp["ok"] : "null"));
                     WriteJson(writer, resp);
                 }
                 catch (Exception ex)
                 {
+                    Log("ERR op=" + op + " " + ex.ToString());
                     try { WriteJson(writer, ErrorObj(ex.Message)); } catch { }
                 }
             }

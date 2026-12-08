@@ -586,6 +586,22 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
     };
 
     receipt.passed = true;
+  } catch (err) {
+    console.error('=== F1 ACCEPTANCE DIAGNOSTICS ===');
+    try {
+      console.error('sc query:', execFileSync('sc.exe', ['query', SERVICE_NAME], { encoding: 'utf8', windowsHide: true }));
+    } catch (e) { console.error('sc query err:', e.message); }
+    try {
+      const logContent = await readFile('C:\\ProgramData\\PuppyOne\\helper.log', 'utf8');
+      console.error('helper.log:\n' + logContent);
+    } catch (e) { console.error('helper.log err:', e.message); }
+    try {
+      const ev = execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        'Get-WinEvent -LogName Application -MaxEvents 10 | Format-List TimeCreated,ProviderName,Message | Out-String -Width 400'],
+        { encoding: 'utf8', windowsHide: true });
+      console.error('Application EventLog:\n' + ev);
+    } catch (e) { console.error('EventLog err:', e.message); }
+    throw err;
   } finally {
     if (filesServer) {
       try { filesServer.kill(); } catch {}
