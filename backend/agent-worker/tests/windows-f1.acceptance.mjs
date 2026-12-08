@@ -270,8 +270,8 @@ async function runAcceptance() {
       onFrame: (frame, proc) => {
         if (frame.type === 'git_http') {
           fixture.exchange(frame).then(
-            (res) => proc.stdin.write(JSON.stringify({ type: 'git_http_result', id: frame.id, ...res }) + '\n'),
-            (err) => proc.stdin.write(JSON.stringify({ type: 'git_http_result', id: frame.id, error: err.message }) + '\n'),
+            (res) => proc.stdin.write(JSON.stringify({ type: 'reply', id: frame.id, ...res }) + '\n'),
+            (err) => proc.stdin.write(JSON.stringify({ type: 'reply', id: frame.id, error: err.message }) + '\n'),
           );
         }
       },
@@ -280,7 +280,7 @@ async function runAcceptance() {
     assert.equal(lcCaps.workbench_lifecycle, 1);
     assert.equal(lcCaps.runtime.runtime_protocol, 1);
     const initRes = await lifecycle.control('initialize', {
-      project_id: 'win-f1-proj',
+      project_id: 'fixture',
       object_format: 'sha1',
       target_ref: 'refs/heads/main',
       base_oid: fixture.base,
@@ -364,8 +364,8 @@ async function runAcceptance() {
       onFrame: (frame, proc) => {
         if (frame.type === 'git_http') {
           fixture.exchange(frame).then(
-            (res) => proc.stdin.write(JSON.stringify({ type: 'git_http_result', id: frame.id, ...res }) + '\n'),
-            (err) => proc.stdin.write(JSON.stringify({ type: 'git_http_result', id: frame.id, error: err.message }) + '\n'),
+            (res) => proc.stdin.write(JSON.stringify({ type: 'reply', id: frame.id, ...res }) + '\n'),
+            (err) => proc.stdin.write(JSON.stringify({ type: 'reply', id: frame.id, error: err.message }) + '\n'),
           );
         }
       },
@@ -373,7 +373,7 @@ async function runAcceptance() {
     const gcCaps = await gitCtrl.control('capabilities');
     assert.equal(gcCaps.shared_workbench, 3);
     const prep = await gitCtrl.control('prepare', {
-      project_id: 'win-f1-proj',
+      project_id: 'fixture',
       object_format: 'sha1',
       target_ref: 'refs/heads/main',
       base_oid: fixture.base,
