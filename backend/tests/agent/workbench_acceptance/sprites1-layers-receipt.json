@@ -1,7 +1,7 @@
 {
-  "artifact": "sha256:0c6dfa8917b70eb3a499265f99871afe7c9b12aba10412166290874e91a94bb1",
-  "started_at": "2026-12-08T06:44:40Z",
-  "sprite": "pw-231dafd0c6e3469fb3ee877c8bfeace3",
+  "artifact": "sha256:660b9f396dd19c8b683f3f72f566dfb1636a8127134a73d0589d223023a32ee9",
+  "started_at": "2026-12-08T19:02:39Z",
+  "sprite": "pw-11b4cfaf74a44b4baecac904c386b764",
   "resource_layers_after_create": {
     "computer-use": {
       "version": 1,
@@ -16,7 +16,7 @@
       "state": "ready"
     },
     "agent-runtime": {
-      "version": "sha256:0c6dfa8917b70eb3a499265f99871afe7c9b12aba10412166290874e91a94bb1",
+      "version": "sha256:660b9f396dd19c8b683f3f72f566dfb1636a8127134a73d0589d223023a32ee9",
       "state": "ready"
     }
   },
@@ -28,15 +28,15 @@
     ]
   },
   "keep_awake_hold_seen": true,
-  "interrupted_after_s": 79.7,
-  "after_interrupt": "AUDIT\nThe following packages are in a mess due to serious problems during\ninstallation.  They must be reinstalled for them (and any packages\nthat depend on them) to function properly:\n xclip                command line interface to X selections\n\nRECEIPT\n{\n  \"id\": \"desktop\",\n  \"version\": 1,\n  \"state\": \"installing\",\n  \"started_at\": \"2026-12-08T06:46:23.715Z\",\n  \"finished_at\": null,\n  \"pid\": 4356,\n  \"child_pid\": 4373,\n  \"boot_id\": \"0b2e13b1-14a4-4505-8b99-635658c8da57\",\n  \"error\": null,\n  \"reason\": null,\n  \"log\": \"/var/log/puppyone/layers/desktop.log\"\n}",
+  "interrupted_after_s": 78.9,
+  "after_interrupt": "AUDIT\nThe following packages are in a mess due to serious problems during\ninstallation.  They must be reinstalled for them (and any packages\nthat depend on them) to function properly:\n libgtk-3-0t64:amd64  (no description available)\n\nRECEIPT\n{\n  \"id\": \"desktop\",\n  \"version\": 1,\n  \"state\": \"installing\",\n  \"started_at\": \"2026-12-08T19:03:42.292Z\",\n  \"finished_at\": null,\n  \"pid\": 4356,\n  \"child_pid\": 4373,\n  \"boot_id\": \"99a8299b-2bf6-45a0-907a-ffcb20583bd1\",\n  \"error\": null,\n  \"reason\": null,\n  \"log\": \"/var/log/puppyone/layers/desktop.log\"\n}",
   "call_after_interrupt": {
-    "rc": 0,
+    "rc": 75,
     "tail": [
-      "}"
+      "Desktop is still being prepared (about 163 s left). Run the same command again shortly."
     ]
   },
-  "screenshot_bytes": 370333,
+  "screenshot_bytes": 370032,
   "process_reset": "files service restart with /run cleared",
   "after_reset": "reset-ok",
   "free_org_call": {
@@ -47,10 +47,10 @@
   },
   "result": "passed",
   "timings": {
-    "allocate_s": 91.91,
-    "recover_install_s": 8.45,
-    "first_screenshot_s": 2.61,
-    "screenshot_after_reset_s": 3.15
+    "allocate_s": 55.0,
+    "recover_install_s": 32.96,
+    "first_screenshot_s": 1.97,
+    "screenshot_after_reset_s": 2.41
   },
   "sprite_deleted": true
 }
