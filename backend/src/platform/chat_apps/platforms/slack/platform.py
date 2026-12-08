@@ -57,6 +57,8 @@ SCOPES = (
 #: A workspace installed before these were asked for shows "Reconnect Slack".
 REQUIRED_SCOPES = frozenset(SCOPES.split(","))
 _MAX_CHANNEL_PAGES = 5
+_USER_NAME_TTL = 3600.0
+_USER_NAME_CACHE_MAX = 4096
 _STREAM_SECONDS = 9 * 60
 _STREAM_CHARS = 11_000
 _MAX_TEXT = 12_000
@@ -126,6 +128,8 @@ class SlackPlatform:
         self._buckets: dict[tuple[str, str], TokenBucket] = {}
         #: Workspaces whose Slack refused the step list.
         self._plain: set[str] = set()
+        #: Cached Slack display names keyed by (team_id, user_id) -> (name, fetched_at).
+        self._user_names: dict[tuple[str, str], tuple[str | None, float]] = {}
 
     # -- ChatPlatform ------------------------------------------------------
 
@@ -418,12 +422,15 @@ class SlackPlatform:
             for item in files
             if isinstance(item, dict)
         )
+        profile = event.get("user_profile")
+        asker_label = _extract_user_name({"profile": profile}) if isinstance(profile, dict) else None
         return {
             "platform": self.name,
             "via": "message",
             "account_id": payload.get("team_id"),
             "external_event_id": payload.get("event_id"),
             "asker_external_id": event.get("user"),
+            "asker_label": asker_label,
             "asker_trust": self._trust(payload, event),
             "has_attachments": bool(files),
             "attachments": attachments,
@@ -942,11 +949,48 @@ class SlackPlatform:
 
     # -- the workspace, for Desktop and for "members" -----------------------
 
+    def _cache_user_name(self, team: str, user: str, name: str | None) -> None:
+        now = self._clock()
+        if len(self._user_names) >= _USER_NAME_CACHE_MAX:
+            self._user_names = {
+                key: entry
+                for key, entry in self._user_names.items()
+                if now - entry[1] < _USER_NAME_TTL
+            }
+            if len(self._user_names) >= _USER_NAME_CACHE_MAX:
+                self._user_names.clear()
+        self._user_names[(team, user)] = (name, now)
+
+    async def user_name(self, target: Target, user: str) -> str | None:
+        """A person's display name (``users:read``), cached per workspace + user
+        for ~1 hour. Never raises so a failed lookup cannot drop the message."""
+        if not user:
+            return None
+        team = _team(target)
+        key = (team, user)
+        now = self._clock()
+        cached = self._user_names.get(key)
+        if cached is not None and now - cached[1] < _USER_NAME_TTL:
+            return cached[0]
+        try:
+            data = await self._call("users.info", target, {"user": user}, form=True)
+        except PlatformError as exc:
+            log.info(
+                "chat_app_slack_user_name_failed",
+                extra={"chat_app": {"error": str(exc)[:200]}},
+            )
+            return None
+        name = _extract_user_name(data.get("user") or {})
+        self._cache_user_name(team, user, name)
+        return name
+
     async def user_email(self, target: Target, user: str) -> str | None:
         """A person's confirmed email (``users:read.email``); None for bots,
         deactivated accounts and people without one."""
         data = await self._call("users.info", target, {"user": user}, form=True)
         person = data.get("user") or {}
+        if person:
+            self._cache_user_name(_team(target), user, _extract_user_name(person))
         if person.get("is_bot") or person.get("deleted"):
             return None
         email = (person.get("profile") or {}).get("email")
@@ -1039,6 +1083,23 @@ def _sha(text: str) -> str:
 
 def _team(target: Target) -> str:
     return target.account_id or "-"
+
+
+def _extract_user_name(person: dict[str, Any]) -> str | None:
+    if not isinstance(person, dict):
+        return None
+    profile = person.get("profile") or {}
+    if not isinstance(profile, dict):
+        profile = {}
+    for candidate in (
+        profile.get("display_name"),
+        person.get("real_name"),
+        profile.get("real_name"),
+        person.get("name"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
 
 
 def _answer(message: Message) -> str:
