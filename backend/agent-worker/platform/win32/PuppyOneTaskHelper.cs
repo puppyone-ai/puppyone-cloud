@@ -548,7 +548,11 @@ namespace PuppyOne.TaskHelper
                     server.EndWaitForConnection(ar);
                     NamedPipeServerStream client = server;
                     server = null;
-                    ThreadPool.QueueUserWorkItem(delegate { HandleClient(client); });
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try { HandleClient(client); }
+                        catch { }
+                    });
                 }
                 catch
                 {
@@ -561,54 +565,47 @@ namespace PuppyOne.TaskHelper
             }
         }
 
-        private static readonly object _logLock = new object();
-        private static void Log(string msg)
-        {
-            try
-            {
-                lock (_logLock)
-                {
-                    File.AppendAllText(@"C:\ProgramData\PuppyOne\helper.log",
-                        DateTime.UtcNow.ToString("O") + " " + msg + Environment.NewLine);
-                }
-            }
-            catch { }
-        }
-
         private void HandleClient(NamedPipeServerStream pipe)
         {
-            using (pipe)
-            using (StreamReader reader = new StreamReader(pipe, new UTF8Encoding(false), false, 65536, true))
-            using (StreamWriter writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true))
+            StreamReader reader = null;
+            StreamWriter writer = null;
+            try
             {
+                reader = new StreamReader(pipe, new UTF8Encoding(false), false, 65536, true);
+                writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true);
                 writer.AutoFlush = true;
-                string op = "";
-                try
+                string line = reader.ReadLine();
+                if (string.IsNullOrEmpty(line)) return;
+                Dictionary<string, object> req = _json.Deserialize<Dictionary<string, object>>(line);
+                if (req == null)
                 {
-                    string line = reader.ReadLine();
-                    if (string.IsNullOrEmpty(line)) return;
-                    Dictionary<string, object> req = _json.Deserialize<Dictionary<string, object>>(line);
-                    if (req == null)
-                    {
-                        WriteJson(writer, ErrorObj("Invalid JSON request"));
-                        return;
-                    }
-                    op = GetStr(req, "op") ?? "";
-                    Log("REQ op=" + op);
-                    if (op == "spawn")
-                    {
-                        HandleSpawn(req, writer);
-                        return;
-                    }
-                    Dictionary<string, object> resp = Dispatch(op, req);
-                    Log("RESP op=" + op + " ok=" + (resp.ContainsKey("ok") ? resp["ok"] : "null"));
-                    WriteJson(writer, resp);
+                    WriteJson(writer, ErrorObj("Invalid JSON request"));
+                    return;
                 }
-                catch (Exception ex)
+                string op = GetStr(req, "op");
+                if (op == "spawn")
                 {
-                    Log("ERR op=" + op + " " + ex.ToString());
+                    HandleSpawn(req, writer);
+                    return;
+                }
+                Dictionary<string, object> resp = Dispatch(op, req);
+                WriteJson(writer, resp);
+            }
+            catch (Exception ex)
+            {
+                if (writer != null)
+                {
                     try { WriteJson(writer, ErrorObj(ex.Message)); } catch { }
                 }
+            }
+            finally
+            {
+                // Dispose streams defensively: if the client closed the pipe right after reading
+                // our response, StreamWriter.Dispose() calls PipeStream.Flush() which throws
+                // IOException on a broken pipe; letting that escape a ThreadPool thread crashes the service.
+                if (writer != null) { try { writer.Dispose(); } catch { } }
+                if (reader != null) { try { reader.Dispose(); } catch { } }
+                if (pipe != null) { try { pipe.Dispose(); } catch { } }
             }
         }
 
@@ -818,6 +815,7 @@ namespace PuppyOne.TaskHelper
             NamedPipeServerStream stdinServer = null;
             NamedPipeServerStream stdoutServer = null;
             NamedPipeServerStream stderrServer = null;
+            bool ioThreadsStarted = false;
 
             try
             {
@@ -1001,6 +999,7 @@ namespace PuppyOne.TaskHelper
                 inThread.Start();
                 outThread.Start();
                 errThread.Start();
+                ioThreadsStarted = true;
 
                 Native.ResumeThread(pi.hThread);
                 SafeClose(ref pi.hThread);
@@ -1021,6 +1020,7 @@ namespace PuppyOne.TaskHelper
                 // Allow stdout/stderr drain briefly before notifying exit.
                 outDone.Wait(5000);
                 errDone.Wait(5000);
+                try { if (stdinServer != null) stdinServer.Dispose(); } catch { }
 
                 Dictionary<string, object> exited = OkObj();
                 exited["event"] = "exit";
@@ -1030,6 +1030,12 @@ namespace PuppyOne.TaskHelper
             }
             finally
             {
+                if (!ioThreadsStarted)
+                {
+                    try { if (stdinServer != null) stdinServer.Dispose(); } catch { }
+                    try { if (stdoutServer != null) stdoutServer.Dispose(); } catch { }
+                    try { if (stderrServer != null) stderrServer.Dispose(); } catch { }
+                }
                 SafeClose(ref childStdinRead);
                 SafeClose(ref childStdinWrite);
                 SafeClose(ref childStdoutRead);
