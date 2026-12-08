@@ -414,7 +414,7 @@ namespace PuppyOne.TaskHelper
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly string _bootId;
-        private Thread _acceptThread;
+        private readonly List<Thread> _acceptThreads = new List<Thread>();
 
         public HelperEngine(string pipeName)
         {
@@ -496,8 +496,12 @@ namespace PuppyOne.TaskHelper
         {
             EnsureLocalGroup(TaskGroupName, "PuppyOne isolated low-privilege task accounts");
             TryGrantWindowStationAccess(TaskGroupName);
-            _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "PipeAcceptLoop" };
-            _acceptThread.Start();
+            for (int i = 0; i < 6; i++)
+            {
+                Thread t = new Thread(AcceptLoop) { IsBackground = true, Name = "PipeAcceptLoop-" + i };
+                _acceptThreads.Add(t);
+                t.Start();
+            }
         }
 
         public void Stop()

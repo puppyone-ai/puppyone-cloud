@@ -263,6 +263,36 @@ export async function probeIpcEndpoint(endpoint, timeoutMs = 1000) {
 }
 
 /**
+ * Connect to a Windows Named Pipe with brief retry on transient `ENOENT` / `EBUSY`
+ * when the pipe server is rotating listener instances under burst load.
+ */
+function connectPipeWithRetry(pipePath, { maxAttempts = 25, delayMs = 40 } = {}) {
+  return new Promise((resolve, reject) => {
+    let attempt = 0;
+    const tryOnce = () => {
+      attempt++;
+      const sock = net.connect(pipePath);
+      const onConnect = () => {
+        sock.removeListener('error', onError);
+        resolve(sock);
+      };
+      const onError = (err) => {
+        sock.removeListener('connect', onConnect);
+        try { sock.destroy(); } catch {}
+        if ((err?.code === 'ENOENT' || err?.code === 'EBUSY') && attempt < maxAttempts) {
+          setTimeout(tryOnce, delayMs);
+          return;
+        }
+        reject(err);
+      };
+      sock.once('connect', onConnect);
+      sock.once('error', onError);
+    };
+    tryOnce();
+  });
+}
+
+/**
  * Send one JSON request to the elevated PuppyOneTaskHelper service over its
  * Admin+SYSTEM-only Named Pipe (`\\.\pipe\puppyone-task-helper`).
  */
@@ -270,11 +300,11 @@ export function helperRequest(payload, { timeoutMs = 30000, pipePath = taskHelpe
   return new Promise((resolve, reject) => {
     let settled = false;
     let buf = '';
-    const sock = net.connect(pipePath);
+    let sock = null;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try { sock.destroy(); } catch {}
+      try { sock?.destroy(); } catch {}
       reject(new Error(`PuppyOneTaskHelper timed out on op=${payload.op}`));
     }, timeoutMs);
 
@@ -282,29 +312,38 @@ export function helperRequest(payload, { timeoutMs = 30000, pipePath = taskHelpe
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { sock.destroy(); } catch {}
+      try { sock?.destroy(); } catch {}
       if (err) reject(err);
       else resolve(value);
     };
 
-    sock.once('error', (err) => finish(new Error(`PuppyOneTaskHelper unavailable (${pipePath}): ${err.message}`)));
-    sock.once('connect', () => {
-      sock.write(JSON.stringify(payload) + '\n');
-    });
-    sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl < 0) return;
-      const line = buf.slice(0, nl).trim();
-      try {
-        const parsed = JSON.parse(line);
-        if (!parsed.ok) finish(new Error(parsed.error || `PuppyOneTaskHelper ${payload.op} failed`));
-        else finish(null, parsed);
-      } catch (err) {
-        finish(err);
-      }
-    });
-    sock.once('end', () => finish(new Error(`PuppyOneTaskHelper closed early on op=${payload.op}`)));
+    connectPipeWithRetry(pipePath)
+      .then((connected) => {
+        if (settled) {
+          try { connected.destroy(); } catch {}
+          return;
+        }
+        sock = connected;
+        sock.once('error', (err) =>
+          finish(new Error(`PuppyOneTaskHelper unavailable (${pipePath}): ${err.message}`)),
+        );
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl < 0) return;
+          const line = buf.slice(0, nl).trim();
+          try {
+            const parsed = JSON.parse(line);
+            if (!parsed.ok) finish(new Error(parsed.error || `PuppyOneTaskHelper ${payload.op} failed`));
+            else finish(null, parsed);
+          } catch (err) {
+            finish(err);
+          }
+        });
+        sock.once('end', () => finish(new Error(`PuppyOneTaskHelper closed early on op=${payload.op}`)));
+        sock.write(JSON.stringify(payload) + '\n');
+      })
+      .catch((err) => finish(new Error(`PuppyOneTaskHelper unavailable (${pipePath}): ${err.message}`)));
   });
 }
 
@@ -374,88 +413,89 @@ export function spawnViaHelper({ taskKey, username, executable, args = [], cwd =
     return true;
   };
 
-  ctrlSock = net.connect(taskHelperPipe);
   let ctrlBuf = '';
 
-  ctrlSock.once('error', (err) => {
-    failEarly(new Error(`PuppyOneTaskHelper spawn failed: ${err.message}`));
-  });
+  connectPipeWithRetry(taskHelperPipe)
+    .then((connected) => {
+      ctrlSock = connected;
+      ctrlSock.once('error', (err) => {
+        failEarly(new Error(`PuppyOneTaskHelper spawn failed: ${err.message}`));
+      });
+      ctrlSock.on('data', (chunk) => {
+        ctrlBuf += chunk.toString('utf8');
+        while (true) {
+          const nl = ctrlBuf.indexOf('\n');
+          if (nl < 0) break;
+          const line = ctrlBuf.slice(0, nl).trim();
+          ctrlBuf = ctrlBuf.slice(nl + 1);
+          if (!line) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (!msg.ok) {
+            failEarly(new Error(msg.error || 'Helper spawn failed'));
+            try { ctrlSock.destroy(); } catch {}
+            return;
+          }
+          if (msg.event === 'spawned') {
+            emitter.pid = msg.pid;
+            inSock = net.connect(msg.stdinPipe);
+            outSock = net.connect(msg.stdoutPipe);
+            errSock = net.connect(msg.stderrPipe);
 
-  ctrlSock.once('connect', () => {
-    ctrlSock.write(
-      JSON.stringify({
-        op: 'spawn',
-        taskKey,
-        username,
-        executable,
-        args,
-        cwd,
-        env,
-      }) + '\n',
-    );
-  });
+            inSock.on('error', () => {});
+            stdin.pipe(inSock);
 
-  ctrlSock.on('data', (chunk) => {
-    ctrlBuf += chunk.toString('utf8');
-    while (true) {
-      const nl = ctrlBuf.indexOf('\n');
-      if (nl < 0) break;
-      const line = ctrlBuf.slice(0, nl).trim();
-      ctrlBuf = ctrlBuf.slice(nl + 1);
-      if (!line) continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!msg.ok) {
-        failEarly(new Error(msg.error || 'Helper spawn failed'));
-        try { ctrlSock.destroy(); } catch {}
-        return;
-      }
-      if (msg.event === 'spawned') {
-        emitter.pid = msg.pid;
-        inSock = net.connect(msg.stdinPipe);
-        outSock = net.connect(msg.stdoutPipe);
-        errSock = net.connect(msg.stderrPipe);
+            outSock.on('data', (d) => stdout.write(d));
+            outSock.once('end', endStdout);
+            outSock.once('error', endStdout);
+            outSock.once('close', endStdout);
 
-        inSock.on('error', () => {});
-        stdin.pipe(inSock);
-
-        outSock.on('data', (d) => stdout.write(d));
-        outSock.once('end', endStdout);
-        outSock.once('error', endStdout);
-        outSock.once('close', endStdout);
-
-        errSock.on('data', (d) => stderr.write(d));
-        errSock.once('end', endStderr);
-        errSock.once('error', endStderr);
-        errSock.once('close', endStderr);
-      } else if (msg.event === 'exit') {
+            errSock.on('data', (d) => stderr.write(d));
+            errSock.once('end', endStderr);
+            errSock.once('error', endStderr);
+            errSock.once('close', endStderr);
+          } else if (msg.event === 'exit') {
+            if (!exited) {
+              exited = true;
+              finalCode = typeof msg.exitCode === 'number' ? msg.exitCode : 0;
+              emitter.exitCode = finalCode;
+              emitter.emit('exit', finalCode, null);
+              maybeClose();
+            }
+            try { ctrlSock.destroy(); } catch {}
+          }
+        }
+      });
+      ctrlSock.once('close', () => {
         if (!exited) {
           exited = true;
-          finalCode = typeof msg.exitCode === 'number' ? msg.exitCode : 0;
-          emitter.exitCode = finalCode;
-          emitter.emit('exit', finalCode, null);
+          finalCode = 1;
+          emitter.exitCode = 1;
+          endStdout();
+          endStderr();
+          emitter.emit('exit', 1, null);
           maybeClose();
         }
-        try { ctrlSock.destroy(); } catch {}
-      }
-    }
-  });
-
-  ctrlSock.once('close', () => {
-    if (!exited) {
-      exited = true;
-      finalCode = 1;
-      emitter.exitCode = 1;
-      endStdout();
-      endStderr();
-      emitter.emit('exit', 1, null);
-      maybeClose();
-    }
-  });
+      });
+      ctrlSock.write(
+        JSON.stringify({
+          op: 'spawn',
+          taskKey,
+          username,
+          executable,
+          args,
+          cwd,
+          env,
+        }) + '\n',
+      );
+    })
+    .catch((err) => {
+      failEarly(new Error(`PuppyOneTaskHelper spawn failed: ${err.message}`));
+    });
 
   return emitter;
 }
