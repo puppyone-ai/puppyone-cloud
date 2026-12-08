@@ -100,9 +100,12 @@ jobs:
           cargo --version
           if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
             choco install nasm -y --no-progress
-            $nasmDir = 'C:\Program Files\NASM'
-            if (Test-Path $nasmDir) {
-              "$nasmDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            foreach ($nasmDir in @('C:\Program Files\NASM', 'C:\Program Files (x86)\NASM', 'C:\ProgramData\chocolatey\bin')) {
+              if (Test-Path (Join-Path $nasmDir 'nasm.exe')) {
+                $env:PATH = "$nasmDir;$env:PATH"
+                "$nasmDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                break
+              }
             }
           }
           nasm -v

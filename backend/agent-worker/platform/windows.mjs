@@ -662,7 +662,7 @@ function windowsBasePath() {
   return [...new Set(parts.filter(Boolean))].join(';');
 }
 
-function windowsEssentialEnv(home, username = '') {
+export function windowsEssentialEnv(home, username = '') {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const temp = path.win32.join(home, 'tmp');
   return {
