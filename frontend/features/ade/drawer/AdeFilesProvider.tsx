@@ -1,17 +1,14 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiStreamRequest } from '@/lib/apiClient';
-import {
-  createWorkspaceFiles,
-  publishedFiles,
-  workspaceEndpoint,
-  type FileClient,
-  type LiveWorkspace,
-} from '@/lib/workspaceFiles';
+import { publishedFiles, workspaceEndpoint, type FileClient } from '@/lib/workspaceFiles';
+import { createCloudFileClient } from '@/features/cloud-files/cloudFileClient';
+import { useCloudProjectFiles } from '@/features/cloud-files/useCloudProjectFiles';
+import type { CloudProjectFiles } from '@/features/cloud-files/cloudDataPort';
 import { WorkspaceFilesContext } from '@/lib/hooks/useWorkspaceFiles';
 import { useAdeRuntime } from '../store/adeRuntime';
-import { useAdeI18n, adeT } from '../i18n';
+import { adeT } from '../i18n';
 
 export type AdeFileSourceMode = 'published' | 'live' | 'published-fallback';
 
@@ -29,6 +26,14 @@ const AdeFilesStatusContext = createContext<AdeFilesStatus>({
 
 export function useAdeFilesStatus(): AdeFilesStatus {
   return useContext(AdeFilesStatusContext);
+}
+
+const AdeCloudFilesContext = createContext<{ projectId: string; files: CloudProjectFiles } | null>(null);
+
+/** The drawer computer's shared file service, when `projectId` is that computer. */
+export function useAdeCloudFiles(projectId: string): CloudProjectFiles | null {
+  const value = useContext(AdeCloudFilesContext);
+  return value?.projectId === projectId ? value.files : null;
 }
 
 async function readWorkspaceEventFrames(
@@ -60,103 +65,128 @@ async function readWorkspaceEventFrames(
 }
 
 /**
- * Wraps a live workbench FileClient so reads gracefully fall back to Git-backed
- * `publishedFiles` when the sandbox is transiently unreachable, while surfacing
- * an explicit status notice instead of silently diverting writes.
+ * The drawer's file client for one Cloud computer. Writes always go to the
+ * computer (waking it if it sleeps), through the same service the editor
+ * uses; the published copy is only read, while the computer sleeps or when a
+ * live read fails, and that fallback is reported instead of hidden.
  */
-export function createResilientFileClient(
-  workspace: LiveWorkspace,
-  isLiveDisabled: () => boolean,
+export function createDrawerFileClient(
+  live: FileClient,
+  readLive: () => boolean,
   markLiveFailed: (reason?: string) => void,
 ): FileClient {
-  const live = createWorkspaceFiles(workspace);
-
-  async function readWithFallback<T>(
-    liveOp: () => Promise<T>,
-    publishedOp: () => Promise<T>,
-  ): Promise<T> {
-    if (isLiveDisabled()) return publishedOp();
+  async function read<T>(liveOp: () => Promise<T>, publishedOp: () => Promise<T>): Promise<T> {
+    if (!readLive()) return publishedOp();
     try {
       return await liveOp();
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
-      const reason = error instanceof Error ? error.message : adeT('dr.liveDown');
-      markLiveFailed(reason);
+      markLiveFailed(error instanceof Error ? error.message : adeT('dr.liveDown'));
       return publishedOp();
-    }
-  }
-
-  async function writeStrict<T>(liveOp: () => Promise<T>, publishedOp: () => Promise<T>): Promise<T> {
-    if (isLiveDisabled()) {
-      return publishedOp();
-    }
-    try {
-      return await liveOp();
-    } catch (error) {
-      if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
-      const reason = error instanceof Error ? error.message : adeT('dr.liveDown');
-      markLiveFailed(reason);
-      throw new Error(adeT('dr.liveDownSave', { reason }));
     }
   }
 
   return {
     listDir: (project, path, options) =>
-      readWithFallback(
-        () => live.listDir(project, path, options),
-        () => publishedFiles.listDir(project, path, options),
-      ),
+      read(() => live.listDir(project, path, options), () => publishedFiles.listDir(project, path, options)),
     readFile: (project, path, signal) =>
-      readWithFallback(
-        () => live.readFile(project, path, signal),
-        () => publishedFiles.readFile(project, path, signal),
-      ),
+      read(() => live.readFile(project, path, signal), () => publishedFiles.readFile(project, path, signal)),
     stat: (project, path, signal) =>
-      readWithFallback(
-        () => live.stat(project, path, signal),
-        () => publishedFiles.stat(project, path, signal),
-      ),
+      read(() => live.stat(project, path, signal), () => publishedFiles.stat(project, path, signal)),
     fetchRawBlob: (project, path, options) =>
-      readWithFallback(
-        () => live.fetchRawBlob(project, path, options),
-        () => publishedFiles.fetchRawBlob(project, path, options),
-      ),
-    writeFile: (...args) =>
-      writeStrict(
-        () => live.writeFile(...args),
-        () => publishedFiles.writeFile(...args),
-      ),
-    writeBinaryFile: (project, path, bytes, mimeType) =>
-      writeStrict(
-        () => live.writeBinaryFile(project, path, bytes, mimeType),
-        () => publishedFiles.writeBinaryFile(project, path, bytes, mimeType),
-      ),
-    mkdir: (project, path) =>
-      writeStrict(
-        () => live.mkdir(project, path),
-        () => publishedFiles.mkdir(project, path),
-      ),
-    moveFile: (project, path, dest) =>
-      writeStrict(
-        () => live.moveFile(project, path, dest),
-        () => publishedFiles.moveFile(project, path, dest),
-      ),
-    removeFile: (project, path) =>
-      writeStrict(
-        () => live.removeFile(project, path),
-        () => publishedFiles.removeFile(project, path),
-      ),
-    bulkRemoveFiles: (project, paths) =>
-      writeStrict(
-        () => live.bulkRemoveFiles(project, paths),
-        () => publishedFiles.bulkRemoveFiles(project, paths),
-      ),
+      read(() => live.fetchRawBlob(project, path, options), () => publishedFiles.fetchRawBlob(project, path, options)),
     downloadNode: (project, path) =>
-      readWithFallback(
-        () => live.downloadNode(project, path),
-        () => publishedFiles.downloadNode(project, path),
-      ),
+      read(() => live.downloadNode(project, path), () => publishedFiles.downloadNode(project, path)),
+    writeFile: live.writeFile,
+    writeBinaryFile: live.writeBinaryFile,
+    mkdir: live.mkdir,
+    moveFile: live.moveFile,
+    removeFile: live.removeFile,
+    bulkRemoveFiles: live.bulkRemoveFiles,
   };
+}
+
+/**
+ * Follows `/workbench/events` for one generation, so the Files browser and the
+ * open file refresh when an Agent edits files. Reconnects with backoff.
+ */
+function useWorkspaceChangeEvents({
+  projectId,
+  generation,
+  onChange,
+  onUnavailable,
+}: {
+  projectId: string;
+  /** Empty while the computer is not live: nothing to follow. */
+  generation: string;
+  onChange: () => void;
+  onUnavailable: () => void;
+}) {
+  const handlers = useRef({ onChange, onUnavailable });
+  handlers.current = { onChange, onUnavailable };
+
+  useEffect(() => {
+    if (!generation) return;
+    const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const connect = async () => {
+      try {
+        const query = new URLSearchParams({ generation });
+        const response = await apiStreamRequest(`${workspaceEndpoint(projectId)}/events?${query}`, {
+          signal: controller.signal,
+        });
+        attempt = 0;
+        await readWorkspaceEventFrames(response, controller.signal, frame => {
+          if (frame.includes('event: change')) handlers.current.onChange();
+          if (frame.includes('event: unavailable')) {
+            handlers.current.onUnavailable();
+            return false;
+          }
+          return true;
+        });
+      } catch {
+        if (!controller.signal.aborted) handlers.current.onUnavailable();
+      }
+      if (!controller.signal.aborted) {
+        const delayMs = Math.min(30_000, 3_000 * 2 ** Math.min(attempt++, 3));
+        retryTimer = setTimeout(() => {
+          void connect();
+        }, delayMs);
+      }
+    };
+
+    void connect();
+    return () => {
+      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [generation, projectId]);
+}
+
+/**
+ * One computer's workspace as the pool knows it, and the shared file service
+ * for it. The file session wakes the computer on a write; the pool (and so
+ * every view of it) follows each workspace row the session sees.
+ */
+function useComputerFiles(projectId: string) {
+  const { userId, pool, poolState, machines } = useAdeRuntime();
+  const machine = machines.find(item => item.id === projectId) ?? null;
+  const workspace = poolState.workspaces[projectId] ?? null;
+  const isRunning = Boolean(userId && workspace?.project_id === projectId && workspace.state === 'running');
+  const generation = workspace?.generation ?? '';
+  const cloud = useCloudProjectFiles(userId, projectId, machine?.name ?? '', machine?.canWrite ?? false, generation || null);
+
+  useEffect(() => {
+    if (!cloud) return;
+    const sync = () => pool.observeWorkbench(projectId, cloud.workspaceState.getSnapshot());
+    sync();
+    return cloud.workspaceState.subscribe(sync);
+  }, [cloud, pool, projectId]);
+
+  const workspaceKey = isRunning && workspace ? `${userId}:${workspace.id}:${generation}` : 'published';
+  return { cloud, workspace, isRunning, generation, workspaceKey };
 }
 
 /**
@@ -172,14 +202,8 @@ export function AdeFilesProvider({
   projectId: string;
   children: ReactNode;
 }) {
-  const { t } = useAdeI18n();
-  const { userId, pool, poolState } = useAdeRuntime();
-  const workspace = poolState.workspaces[projectId] ?? null;
-  const isRunning = Boolean(
-    userId && workspace && workspace.project_id === projectId && workspace.state === 'running',
-  );
-  const generation = workspace?.generation ?? '';
-  const workspaceKey = isRunning && workspace ? `${userId}:${workspace.id}:${generation}` : 'published';
+  const { pool } = useAdeRuntime();
+  const { cloud, workspace, isRunning, generation, workspaceKey } = useComputerFiles(projectId);
 
   const [fallbackState, setFallbackState] = useState<{ key: string; reason: string } | null>(null);
   const [revision, setRevision] = useState(0);
@@ -187,62 +211,27 @@ export function AdeFilesProvider({
   const liveDisabled = isRunning && fallbackState?.key === workspaceKey;
   const fallbackReason = liveDisabled ? fallbackState?.reason ?? null : null;
 
-  // Live SSE file watcher: refreshes DrawerFilesBrowser & DrawerPreviewPane whenever the agent edits files.
-  useEffect(() => {
-    if (!isRunning || !generation || liveDisabled) return;
-    const controller = new AbortController();
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempt = 0;
-
-    const connect = async () => {
-      try {
-        const query = new URLSearchParams({ generation });
-        const response = await apiStreamRequest(`${workspaceEndpoint(projectId)}/events?${query}`, {
-          signal: controller.signal,
-        });
-        attempt = 0;
-        await readWorkspaceEventFrames(response, controller.signal, frame => {
-          if (frame.includes('event: change')) {
-            setRevision(r => r + 1);
-          }
-          if (frame.includes('event: unavailable')) {
-            void pool.peekWorkbench(projectId);
-            return false;
-          }
-          return true;
-        });
-      } catch {
-        if (!controller.signal.aborted) {
-          void pool.peekWorkbench(projectId);
-        }
-      }
-      if (!controller.signal.aborted) {
-        const delayMs = Math.min(30_000, 3_000 * 2 ** Math.min(attempt++, 3));
-        retryTimer = setTimeout(() => {
-          void connect();
-        }, delayMs);
-      }
-    };
-
-    void connect();
-    return () => {
-      controller.abort();
-      if (retryTimer) clearTimeout(retryTimer);
-    };
-  }, [generation, isRunning, liveDisabled, pool, projectId]);
+  useWorkspaceChangeEvents({
+    projectId,
+    generation: isRunning && !liveDisabled ? generation : '',
+    onChange: () => {
+      cloud?.invalidate();
+      setRevision(r => r + 1);
+    },
+    onUnavailable: () => void pool.peekWorkbench(projectId),
+  });
 
   const files = useMemo<FileClient>(() => {
-    if (!isRunning || !workspace || liveDisabled) {
-      return publishedFiles;
-    }
-    return createResilientFileClient(
-      workspace,
-      () => false,
+    if (!cloud) return publishedFiles;
+    const readLive = isRunning && !liveDisabled;
+    return createDrawerFileClient(
+      createCloudFileClient(cloud, projectId),
+      () => readLive,
       reason => {
         setFallbackState({ key: workspaceKey, reason: reason || adeT('dr.liveDown') });
       },
     );
-  }, [isRunning, liveDisabled, workspace, workspaceKey]);
+  }, [cloud, isRunning, liveDisabled, projectId, workspaceKey]);
 
   let mode: AdeFileSourceMode = 'published';
   if (isRunning) {
@@ -266,18 +255,21 @@ export function AdeFilesProvider({
       fallbackReason,
       retryLive: () => {
         setFallbackState(null);
+        cloud?.invalidate();
         void pool.peekWorkbench(projectId);
         setRevision(r => r + 1);
       },
     }),
-    [fallbackReason, mode, pool, projectId],
+    [cloud, fallbackReason, mode, pool, projectId],
   );
+
+  const cloudValue = useMemo(() => (cloud ? { projectId, files: cloud } : null), [cloud, projectId]);
 
   return (
     <AdeFilesStatusContext.Provider value={statusValue}>
-      <WorkspaceFilesContext.Provider value={contextValue}>
-        {children}
-      </WorkspaceFilesContext.Provider>
+      <AdeCloudFilesContext.Provider value={cloudValue}>
+        <WorkspaceFilesContext.Provider value={contextValue}>{children}</WorkspaceFilesContext.Provider>
+      </AdeCloudFilesContext.Provider>
     </AdeFilesStatusContext.Provider>
   );
 }

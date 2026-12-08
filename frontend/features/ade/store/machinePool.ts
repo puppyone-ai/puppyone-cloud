@@ -443,6 +443,19 @@ export class AdeMachinePool {
     return ws;
   }
 
+  /** A workspace row another owner saw (the project's file session), so compute state follows it. */
+  observeWorkbench(
+    projectId: string,
+    row: (LiveWorkspace & { operation?: { pending: boolean; phase: string | null } | null }) | null,
+  ) {
+    if (!row || row.project_id !== projectId) return;
+    const known = this.snapshot.workspaces[projectId];
+    if (known && known.id === row.id && known.generation === row.generation && known.state === row.state) return;
+    const { id, generation, project_id, state, target_ref } = row;
+    const operation = row.operation ? { pending: row.operation.pending, phase: row.operation.phase ?? undefined } : null;
+    this.recordWorkbenchPayload(projectId, { id, generation, project_id, state, target_ref, operation });
+  }
+
   getWorkspaceMeta(projectId: string): LiveWorkspace | null {
     return this.snapshot.workspaces[projectId] ?? null;
   }

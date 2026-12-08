@@ -1,32 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createResilientFileClient } from '@/features/ade/drawer/AdeFilesProvider';
+import type { FileClient } from '@/lib/workspaceFiles';
+import { createDrawerFileClient } from '@/features/ade/drawer/AdeFilesProvider';
 
 const mocks = vi.hoisted(() => ({
-  liveListDir: vi.fn(),
   publishedListDir: vi.fn(),
-  liveReadFile: vi.fn(),
   publishedReadFile: vi.fn(),
+  publishedWriteFile: vi.fn(),
 }));
 
 vi.mock('@/lib/workspaceFiles', () => ({
-  createWorkspaceFiles: () => ({
-    listDir: mocks.liveListDir,
-    readFile: mocks.liveReadFile,
-    stat: vi.fn(),
-    fetchRawBlob: vi.fn(),
-    writeFile: vi.fn(),
-    mkdir: vi.fn(),
-    moveFile: vi.fn(),
-    removeFile: vi.fn(),
-    bulkRemoveFiles: vi.fn(),
-    downloadNode: vi.fn(),
-  }),
+  workspaceEndpoint: (project: string) => `/api/v1/projects/${project}/workbench`,
   publishedFiles: {
     listDir: mocks.publishedListDir,
     readFile: mocks.publishedReadFile,
     stat: vi.fn(),
     fetchRawBlob: vi.fn(),
-    writeFile: vi.fn(),
+    writeFile: mocks.publishedWriteFile,
+    writeBinaryFile: vi.fn(),
     mkdir: vi.fn(),
     moveFile: vi.fn(),
     removeFile: vi.fn(),
@@ -35,66 +25,82 @@ vi.mock('@/lib/workspaceFiles', () => ({
   },
 }));
 
-describe('AdeFilesProvider resilient fallback', () => {
-  it('falls back to Git publishedFiles on live sandbox 500 and caches live-unavailable', async () => {
-    mocks.liveListDir.mockReset();
+type MockedClient = { [K in keyof FileClient]: ReturnType<typeof vi.fn> };
+
+function liveClient(): MockedClient {
+  return {
+    listDir: vi.fn(),
+    readFile: vi.fn(),
+    stat: vi.fn(),
+    fetchRawBlob: vi.fn(),
+    writeFile: vi.fn(),
+    writeBinaryFile: vi.fn(),
+    mkdir: vi.fn(),
+    moveFile: vi.fn(),
+    removeFile: vi.fn(),
+    bulkRemoveFiles: vi.fn(),
+    downloadNode: vi.fn(),
+  };
+}
+
+describe('drawer file client', () => {
+  it('reads the published copy after a live failure and reports it', async () => {
     mocks.publishedListDir.mockReset();
-    mocks.liveReadFile.mockReset();
     mocks.publishedReadFile.mockReset();
+    const live = liveClient();
+    let readLive = true;
+    const failures: string[] = [];
+    const client = createDrawerFileClient(live as unknown as FileClient, () => readLive, reason => {
+      failures.push(reason ?? '');
+      readLive = false;
+    });
 
-    let liveDisabled = false;
-    const client = createResilientFileClient(
-      { id: 'wb-1', generation: 'g1', target_ref: 'workspace', project_id: 'proj-1', state: 'running' },
-      () => liveDisabled,
-      () => {
-        liveDisabled = true;
-      },
-    );
-
-    mocks.liveListDir.mockRejectedValueOnce(
-      Object.assign(new Error('workbench_provider_authentication'), { status: 500 }),
-    );
+    live.listDir.mockRejectedValueOnce(Object.assign(new Error('workbench_provider_authentication'), { status: 500 }));
     mocks.publishedListDir.mockResolvedValue({
       nodes: [{ id: 'n1', name: 'README.md', path: 'README.md', type: 'markdown', size_bytes: 120 }],
       total: 1,
     });
-    mocks.publishedReadFile.mockResolvedValue({
-      path: 'README.md',
-      content: '# Hello',
-      is_binary: false,
-      size: 7,
-      mime_type: 'text/markdown',
-    });
+    mocks.publishedReadFile.mockResolvedValue({ path: 'README.md', content: '# Hello' });
 
     const first = await client.listDir('proj-1', '');
-    expect(first.nodes).toHaveLength(1);
     expect(first.nodes[0]?.name).toBe('README.md');
-    expect(liveDisabled).toBe(true);
-    expect(mocks.liveListDir).toHaveBeenCalledTimes(1);
-    expect(mocks.publishedListDir).toHaveBeenCalledTimes(1);
+    expect(failures).toEqual(['workbench_provider_authentication']);
 
-    // Subsequent calls bypass failed live endpoint immediately
     const content = await client.readFile('proj-1', 'README.md');
     expect(content.content).toBe('# Hello');
-    expect(mocks.liveReadFile).not.toHaveBeenCalled();
-    expect(mocks.publishedReadFile).toHaveBeenCalledTimes(1);
+    expect(live.readFile).not.toHaveBeenCalled();
   });
 
-  it('rethrows AbortError without permanently disabling live workspace reads', async () => {
-    mocks.liveListDir.mockReset();
-    let liveDisabled = false;
-    const client = createResilientFileClient(
-      { id: 'wb-2', generation: 'g2', target_ref: 'workspace', project_id: 'proj-1', state: 'running' },
-      () => liveDisabled,
-      () => {
-        liveDisabled = true;
-      },
-    );
+  it('writes go to the computer even while reads come from the published copy', async () => {
+    mocks.publishedWriteFile.mockReset();
+    const live = liveClient();
+    live.writeFile.mockResolvedValue({ path: 'untitled.md', commit_id: '', merged: false, conflicts: [] });
+    const client = createDrawerFileClient(live as unknown as FileClient, () => false, () => {});
 
-    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
-    mocks.liveListDir.mockRejectedValueOnce(abortErr);
+    await client.writeFile('proj-1', 'untitled.md', '# Untitled\n');
+    expect(live.writeFile).toHaveBeenCalledTimes(1);
+    expect(mocks.publishedWriteFile).not.toHaveBeenCalled();
+  });
+
+  it('a failed write is reported, never redirected to the published copy', async () => {
+    mocks.publishedWriteFile.mockReset();
+    const live = liveClient();
+    live.writeFile.mockRejectedValue(new Error('computer unavailable'));
+    const client = createDrawerFileClient(live as unknown as FileClient, () => true, () => {});
+
+    await expect(client.writeFile('proj-1', 'a.md', 'x')).rejects.toThrow('computer unavailable');
+    expect(mocks.publishedWriteFile).not.toHaveBeenCalled();
+  });
+
+  it('rethrows AbortError without disabling live reads', async () => {
+    const live = liveClient();
+    let disabled = false;
+    const client = createDrawerFileClient(live as unknown as FileClient, () => true, () => {
+      disabled = true;
+    });
+    live.listDir.mockRejectedValueOnce(Object.assign(new Error('aborted'), { name: 'AbortError' }));
 
     await expect(client.listDir('proj-1', '')).rejects.toThrow('aborted');
-    expect(liveDisabled).toBe(false);
+    expect(disabled).toBe(false);
   });
 });

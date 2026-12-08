@@ -36,29 +36,16 @@ export function sortFileNodes(nodes: readonly NodeInfo[]): NodeInfo[] {
  * - Published mode: uses `uploadFilesWithAuth` multipart S3 upload (preserves `webkitRelativePath`).
  * - Live sandbox mode: creates nested subdirectories via `mkdir` and writes raw bytes via `writeBinaryFile`.
  */
+/** Uploads always land on the computer (it wakes if it sleeps); the published copy is its backup. */
 export async function uploadWorkspaceFiles(params: {
   projectId: string;
   currentDir: string;
   filesList: File[];
   fileClient: FileClient;
-  isLiveWorkspace: boolean;
 }): Promise<void> {
-  const { projectId, currentDir, filesList, fileClient, isLiveWorkspace } = params;
+  const { projectId, currentDir, filesList, fileClient } = params;
   const realFiles = filesList.filter(f => !f.name.endsWith('.puppyone-skipped'));
   if (realFiles.length === 0) return;
-
-  if (!isLiveWorkspace) {
-    const results = await uploadFilesWithAuth({
-      projectId,
-      files: realFiles,
-      parentPath: currentDir || null,
-    });
-    const failed = results.find(r => r.status !== 'completed');
-    if (failed) {
-      throw new Error(failed.error || adeT('dr.uploadOneFailed', { name: failed.filename }));
-    }
-    return;
-  }
 
   const createdDirs = new Set<string>();
   for (const file of realFiles) {

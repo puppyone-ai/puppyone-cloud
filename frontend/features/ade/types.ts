@@ -127,6 +127,8 @@ export interface PreviewTarget {
   mimeType?: string | null;
   pathBytes?: string;
   inlineHtml?: string;
+  /** A file just created to be written: it opens with editing on. */
+  startEditing?: boolean;
 }
 
 export interface ActiveContext {
@@ -216,6 +218,8 @@ export interface CloudMachineCatalogItem {
   updatedAt?: string;
   canDelete: boolean;
   canManage: boolean;
+  /** `content.write`: files on this computer can be edited and saved. */
+  canWrite: boolean;
   isTeamSpace: boolean;
   sessions: AgentSession[];
   sessionsLoaded: boolean;

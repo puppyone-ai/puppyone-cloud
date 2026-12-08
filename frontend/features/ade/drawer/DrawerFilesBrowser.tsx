@@ -200,7 +200,8 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     pool,
   });
 
-  const [uploading, setUploading] = useState(false);
+  /** What a running change is waiting for; a sleeping computer wakes first. */
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -263,33 +264,39 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     else library.openPreview({ projectId, path: node.path, name: node.name, mimeType: node.mime_type });
   };
 
-  const runMutation = async (op: () => Promise<void>, fallbackMsg: string) => {
+  const runMutation = async (op: () => Promise<void>, fallbackMsg: string, label?: string) => {
+    setBusyLabel(label ?? (isLiveWorkspace ? null : t('dr.connectingComputer')));
     try {
       await op();
       await loadEntries();
     } catch (err) {
       setError(err instanceof Error ? err.message : fallbackMsg);
+    } finally {
+      setBusyLabel(null);
     }
   };
 
   const handleUploadFileArray = async (filesList: File[]) => {
     if (filesList.length === 0) return;
-    setUploading(true);
     setError(null);
     await runMutation(
-      () => uploadWorkspaceFiles({ projectId, currentDir, filesList, fileClient: filesRef.current, isLiveWorkspace }),
+      () => uploadWorkspaceFiles({ projectId, currentDir, filesList, fileClient: filesRef.current }),
       t('dr.uploadFailed'),
+      t('dr.uploading'),
     );
-    setUploading(false);
   };
 
   const handleCreateTemplateFile = (desiredName: string, content: string) => {
     const safeName = uniqueSiblingName(desiredName, entries.map(e => e.name));
     const fullPath = currentDir ? `${currentDir}/${safeName}` : safeName;
-    void runMutation(async () => {
-      await files.writeFile(projectId, fullPath, content);
-      library.openPreview({ projectId, path: fullPath, name: safeName });
-    }, t('dr.createFileFailed'));
+    void runMutation(
+      async () => {
+        await files.writeFile(projectId, fullPath, content);
+        library.openPreview({ projectId, path: fullPath, name: safeName, startEditing: true });
+      },
+      t('dr.createFileFailed'),
+      isLiveWorkspace ? t('dr.creatingFile', { name: safeName }) : undefined,
+    );
   };
 
   return (
@@ -352,10 +359,10 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
         </div>
       )}
 
-      {uploading && (
+      {busyLabel && (
         <div className="ade-files-fallback-bar" role="status">
           <AdeLoadingMark layout="inline" size="xs" ariaHidden />
-          <span>{t('dr.uploading')}</span>
+          <span>{busyLabel}</span>
         </div>
       )}
 
