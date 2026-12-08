@@ -27,7 +27,7 @@
 - [x] 5.3 Add transport unit tests and verify existing channel/screen/exec tests; commit Stage D.
 
 ## 6. Architecture Decision Record & Verification
-- [ ] 6.1 Write `docs/architecture/20-multi-platform-computers.md` and commit.
+- [x] 6.1 Write `docs/architecture/20-multi-platform-computers.md` and commit.
 - [ ] 6.2 Run targeted tests, full offline pytest suite (with baseline failure comparison), Node worker test suite + `layers/lock.mjs --check`, `lint-imports`, and `openspec validate --strict`.
 - [ ] 6.3 Build test bundle and run live Sprite v1 regression (`accept_sprites1_layers.py`), confirming pass and deletion of temporary Sprite.
 - [ ] 6.4 Rebase on latest `origin/qubits` if needed, push branch, open PR to `qubits` (do not merge), wait for green CI, and write `~/project/artifact/cloud-platforms/REPORT.md`.
