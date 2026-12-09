@@ -59,7 +59,14 @@ function Assert-Elevated {
 }
 
 function Get-Sha256Lower([string]$FilePath) {
-  return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs  = [System.IO.File]::OpenRead($FilePath)
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '').ToLowerInvariant())
+  } finally {
+    $fs.Dispose()
+    $sha.Dispose()
+  }
 }
 
 function Invoke-DownloadWithRetry([string]$Url, [string]$OutFile, [int]$Attempts = 3, [int]$TimeoutSec = 180) {

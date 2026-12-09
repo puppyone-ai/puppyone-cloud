@@ -3,6 +3,18 @@
 # SHA-256 against the upstream release checksums.txt, extracts cua-driver.exe,
 # and installs the Windows CLI wrappers + SKILL.md + telemetry-off config.
 $ErrorActionPreference = 'Stop'
+$ProgressPreference    = 'SilentlyContinue'
+
+function Get-Sha256Lower([string]$FilePath) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs  = [System.IO.File]::OpenRead($FilePath)
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '').ToLowerInvariant())
+  } finally {
+    $fs.Dispose()
+    $sha.Dispose()
+  }
+}
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and -not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
@@ -32,7 +44,7 @@ $NeedsInstall = $true
 if ((Test-Path -LiteralPath $CuaExe -PathType Leaf) -and (Test-Path -LiteralPath $MetaPath -PathType Leaf)) {
   try {
     $meta = Get-Content -LiteralPath $MetaPath -Raw | ConvertFrom-Json
-    $binHash = (Get-FileHash -LiteralPath $CuaExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $binHash = Get-Sha256Lower $CuaExe
     if ($meta.version -eq $CuaVersion -and $meta.archive_sha256 -eq $CuaArchiveSha256 -and $meta.binary_sha256 -eq $binHash) {
       $NeedsInstall = $false
     }
@@ -67,13 +79,14 @@ if ($NeedsInstall) {
       }
     }
 
-    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = Get-Sha256Lower $zipPath
     if ($actualHash -ne $CuaArchiveSha256) {
       throw "cua-driver archive SHA-256 mismatch: expected $CuaArchiveSha256, got $actualHash"
     }
 
     $extractDir = Join-Path $tmpDir 'extract'
-    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
     $found = Get-ChildItem -LiteralPath $extractDir -Filter 'cua-driver.exe' -Recurse -File | Select-Object -First 1
     if (-not $found) {
       throw "cua-driver.exe not found inside $CuaAssetName"
@@ -83,7 +96,7 @@ if ($NeedsInstall) {
     Copy-Item -LiteralPath $found.FullName -Destination $tmpExe -Force
     Move-Item -LiteralPath $tmpExe -Destination $CuaExe -Force
 
-    $binHash = (Get-FileHash -LiteralPath $CuaExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $binHash = Get-Sha256Lower $CuaExe
     @{
       version        = $CuaVersion
       asset          = $CuaAssetName

@@ -23,7 +23,14 @@ if ($meta.version -ne $ExpectedVersion -or $meta.archive_sha256 -ne $ExpectedArc
   Write-Error "cua-driver version/checksum mismatch: got version=$($meta.version) sha=$($meta.archive_sha256)"
   exit 1
 }
-$actualBinHash = (Get-FileHash -LiteralPath $CuaExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$fs  = [System.IO.File]::OpenRead($CuaExe)
+try {
+  $actualBinHash = [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+} finally {
+  $fs.Dispose()
+  $sha.Dispose()
+}
 if ($actualBinHash -ne $meta.binary_sha256) {
   Write-Error "cua-driver.exe binary hash mismatch"
   exit 1
