@@ -132,11 +132,19 @@ async def publish_computer_revocation(workbench_id: str, generation: str | None 
             async with httpx.AsyncClient(
                 trust_env=False, timeout=httpx.Timeout(10, connect=3)
             ) as client:
-                await client.post(
+                resp = await client.post(
                     f"{base}/internal/computers/tunnel/{wid}/disconnect",
                     params={"generation": gen} if gen else None,
                     headers={SECRET_HEADER: settings.HOST_GATEWAY_INTERNAL_SECRET},
                 )
+                if resp.status_code >= 400:
+                    logger.warning(
+                        "computer_tunnel_revocation_notice_rejected",
+                        extra={
+                            "workbench_id": wid,
+                            "status_code": resp.status_code,
+                        },
+                    )
         except httpx.HTTPError:
             logger.warning("computer_tunnel_revocation_notice_failed")
 

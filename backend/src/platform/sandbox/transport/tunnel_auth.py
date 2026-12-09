@@ -32,22 +32,47 @@ TOKEN_PREFIX = "p1ct1."
 TOKEN_TYPE = "puppyone_computer_tunnel_v1"
 TOKEN_PURPOSE_BOOT = "boot"
 TOKEN_PURPOSE_SESSION = "session"
-VALID_TOKEN_PURPOSES = frozenset({TOKEN_PURPOSE_BOOT, TOKEN_PURPOSE_SESSION})
+TOKEN_PURPOSE_RECONNECT = "reconnect"
+VALID_TOKEN_PURPOSES = frozenset(
+    {TOKEN_PURPOSE_BOOT, TOKEN_PURPOSE_SESSION, TOKEN_PURPOSE_RECONNECT}
+)
 # Short-lived rotating credential used once the tunnel is connected (renewed in-tunnel).
 DEFAULT_TOKEN_TTL_SECONDS = 300
-# Boot credential TTL: covers slow cold-start Windows VMs (image boot + clean Node/Git
-# bootstrap + create-time layers) before the computer makes its first outbound dial-in.
-# Immediately exchanged for a short-lived `session` token in the gateway's `ready` frame.
+# Single-use boot credential TTL: covers slow cold-start Windows VMs (image boot + clean
+# Node/Git bootstrap + create-time layers) before the computer makes its first outbound
+# dial-in. Immediately consumed and exchanged in `ready` for a 300s rotating `session`
+# token plus a generation-scoped `reconnect` credential.
 BOOT_TOKEN_TTL_SECONDS = 900
+# Long-lived generation-bound identity credential ("who you are") kept only in client
+# memory (or an Admin/SYSTEM-only file) so a running computer can reconnect after gateway
+# or network outages exceeding the 300s session TTL. Every handshake still validates live
+# against `cloud_workbenches` ("whether you may connect now"), so deletion, pause, retain,
+# retire, or generation change immediately invalidates it.
+RECONNECT_TOKEN_TTL_SECONDS = 365 * 24 * 3600
 MIN_TOKEN_TTL_SECONDS = 1
 MAX_TOKEN_TTL_SECONDS = 3600
+MAX_RECONNECT_TOKEN_TTL_SECONDS = 365 * 24 * 3600
 CLOCK_SKEW_SECONDS = 5
 
-# Process-local revocation fences:
+# Strict whitelist of `cloud_workbenches.state` values where a live computer may hold or
+# open a reverse tunnel (N2). States such as `paused`, `retained`, `retired`, and
+# `cleanup_pending` are always rejected.
+ALLOWED_LIVE_WORKBENCH_STATES = frozenset(
+    {
+        "allocating",
+        "resuming",
+        "running",
+        "pausing",
+    }
+)
+
+# Process-local fences:
 # - revoked workbenches (deleted computers): every generation rejected immediately.
 # - revoked `(workbench_id, generation)` pairs: specific old generation rejected immediately.
+# - consumed single-use boot token IDs (`jti -> expires_at`, pruned on expiry) (S4).
 _REVOKED_WORKBENCHES: set[str] = set()
 _REVOKED_GENERATIONS: set[tuple[str, str]] = set()
+_CONSUMED_BOOT_TOKENS: dict[str, int] = {}
 
 
 class TunnelCredentialError(PermissionError):
@@ -142,7 +167,12 @@ def issue_computer_tunnel_token(
         raise ValueError(f"Unsupported tunnel credential purpose: {purpose!r}")
     wid = _normalize_uuid(workbench_id, "workbench_id")
     gen = _normalize_uuid(generation, "generation")
-    ttl = max(MIN_TOKEN_TTL_SECONDS, min(MAX_TOKEN_TTL_SECONDS, int(ttl_seconds)))
+    max_ttl = (
+        MAX_RECONNECT_TOKEN_TTL_SECONDS
+        if purpose == TOKEN_PURPOSE_RECONNECT
+        else MAX_TOKEN_TTL_SECONDS
+    )
+    ttl = max(MIN_TOKEN_TTL_SECONDS, min(max_ttl, int(ttl_seconds)))
     iat = int(time.time() if now is None else now)
     exp = iat + ttl
     jti = secrets.token_hex(16)
@@ -194,9 +224,35 @@ def revoke_computer_credentials(workbench_id: str, generation: str | None = None
 
 
 def clear_revoked_credentials() -> None:
-    """Test helper: clear process-local revocation fences."""
+    """Test helper: clear process-local revocation and single-use boot fences."""
     _REVOKED_WORKBENCHES.clear()
     _REVOKED_GENERATIONS.clear()
+    _CONSUMED_BOOT_TOKENS.clear()
+
+
+def _prune_consumed_boot_tokens(current: float) -> None:
+    cutoff = current - CLOCK_SKEW_SECONDS
+    expired = [jti for jti, exp in _CONSUMED_BOOT_TOKENS.items() if exp < cutoff]
+    for jti in expired:
+        _CONSUMED_BOOT_TOKENS.pop(jti, None)
+
+
+def is_boot_token_consumed(token_id: str, *, now: float | None = None) -> bool:
+    current = time.time() if now is None else float(now)
+    _prune_consumed_boot_tokens(current)
+    return token_id in _CONSUMED_BOOT_TOKENS
+
+
+def consume_boot_token(claims: ComputerTunnelClaims, *, now: float | None = None) -> bool:
+    """Mark a single-use `boot` token consumed; returns False if already redeemed (S4)."""
+    if claims.purpose != TOKEN_PURPOSE_BOOT:
+        return True
+    current = time.time() if now is None else float(now)
+    _prune_consumed_boot_tokens(current)
+    if claims.token_id in _CONSUMED_BOOT_TOKENS:
+        return False
+    _CONSUMED_BOOT_TOKENS[claims.token_id] = claims.expires_at
+    return True
 
 
 def is_credential_revoked(workbench_id: str, generation: str) -> bool:
@@ -266,6 +322,11 @@ def verify_computer_tunnel_token(
     if is_credential_revoked(wid, gen):
         raise TunnelCredentialError("computer_revoked", "Computer tunnel credential revoked")
 
+    if purpose == TOKEN_PURPOSE_BOOT and is_boot_token_consumed(jti, now=current):
+        raise TunnelCredentialError(
+            "boot_token_used", "Single-use boot tunnel credential has already been redeemed"
+        )
+
     if validator is not None:
         try:
             active = bool(validator(wid, gen))
@@ -309,9 +370,4 @@ def default_workbench_validator(workbench_id: str, generation: str) -> bool:
         return False
     if str(row.get("generation") or "") != generation:
         return False
-    return str(row.get("state") or "") not in {
-        "deleted",
-        "retired",
-        "destroyed",
-        "cleanup_pending",
-    }
+    return str(row.get("state") or "") in ALLOWED_LIVE_WORKBENCH_STATES

@@ -151,7 +151,9 @@ process.stdin.on('data', (c) => {
 
   const initialToken = ['p1ct1', 'unit-boot', 'test'].join('.');
   const exchangedToken = ['p1ct1', 'unit-session', 'test'].join('.');
+  const reconnectToken = ['p1ct1', 'unit-reconnect', 'test'].join('.');
   const renewedToken = ['p1ct1', 'unit-renewed', 'test'].join('.');
+  const postOutageSession = ['p1ct1', 'unit-post-outage-session', 'test'].join('.');
 
   let srv = createMiniWsServer((peer) => {
     connectionCount++;
@@ -163,10 +165,16 @@ process.stdin.on('data', (c) => {
           type: 'ready',
           heartbeat_interval_s: 0.25,
           token: exchangedToken,
+          token_expires_at: Math.floor(Date.now() / 1000) + 300,
           token_purpose: 'session',
+          reconnect_token: reconnectToken,
         });
       } else if (msg.type === 'renew_token') {
-        peer.sendJson({ type: 'token_renewed', token: renewedToken, expires_at: 9999999999 });
+        peer.sendJson({
+          type: 'token_renewed',
+          token: renewedToken,
+          expires_at: Math.floor(Date.now() / 1000) + 1, // expires quickly to exercise N3 reconnect fallback
+        });
       } else if (msg.type === 'heartbeat') {
         peer.sendJson({ type: 'heartbeat_ack' });
       }
@@ -205,7 +213,9 @@ process.stdin.on('data', (c) => {
   assert.equal(received[0].type, 'hello');
   assert.equal(received[0].token, initialToken);
   assert.equal(states.find((s) => s.event === 'ready')?.tokenExchanged, true);
+  assert.equal(states.find((s) => s.event === 'ready')?.reconnectProvisioned, true);
   assert.equal(client.getToken(), exchangedToken);
+  assert.equal(client.getReconnectToken(), reconnectToken);
 
   // 1. Disallowed entry must be refused cleanly.
   peerRef.sendJson({ type: 'stream_open', stream: 'bad-1', command: ['node', '/bin/sh', '-c', 'id'] });
@@ -229,7 +239,7 @@ process.stdin.on('data', (c) => {
   // 3. Wait for automatic in-tunnel token renewal.
   await waitFor(() => client.getToken() === renewedToken);
 
-  // 4. Simulate gateway restart on the same port and verify automatic reconnect with renewed token.
+  // 4. Simulate gateway outage past session expiry -> client must automatically switch to reconnectToken (N3).
   await srv.close();
   let reconnectedHello = null;
   srv = createMiniWsServer((peer) => {
@@ -238,18 +248,27 @@ process.stdin.on('data', (c) => {
     peer.on('message', (msg) => {
       if (msg.type === 'hello') {
         reconnectedHello = msg;
-        peer.sendJson({ type: 'ready', heartbeat_interval_s: 5 });
+        peer.sendJson({
+          type: 'ready',
+          heartbeat_interval_s: 5,
+          token: postOutageSession,
+          token_expires_at: Math.floor(Date.now() / 1000) + 300,
+        });
       }
     });
   });
   await srv.listen(port);
   await waitFor(() => reconnectedHello !== null);
-  assert.equal(reconnectedHello.token, renewedToken);
+  assert.equal(reconnectedHello.token, reconnectToken);
+  await waitFor(() => client.getToken() === postOutageSession);
+  assert.equal(client.getReconnectToken(), reconnectToken);
 
-  // 5. Fatal revocation close (4004) must stop reconnect loop permanently.
+  // 5. Fatal revocation close (4004) must scrub both tokens and stop reconnect loop permanently.
   const countBeforeRevoke = connectionCount;
   peerRef.close(4004);
   await waitFor(() => states.some((s) => s.event === 'closed' && s.code === 4004));
   await new Promise((r) => setTimeout(r, 350));
   assert.equal(connectionCount, countBeforeRevoke);
+  assert.equal(client.getToken(), '');
+  assert.equal(client.getReconnectToken(), '');
 });

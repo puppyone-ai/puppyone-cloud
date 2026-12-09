@@ -15,18 +15,21 @@ import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from src.infra.execution.runner import run_blocking
 
 from .tunnel_auth import (
     DEFAULT_TOKEN_TTL_SECONDS,
+    RECONNECT_TOKEN_TTL_SECONDS,
     TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
     ComputerTunnelClaims,
     ComputerValidator,
     TunnelCredentialError,
+    consume_boot_token,
     default_workbench_validator,
     is_credential_revoked,
     issue_computer_tunnel_token,
@@ -44,6 +47,12 @@ OPEN_TIMEOUT = 15.0
 HELLO_TIMEOUT = 10.0
 DEFAULT_HEARTBEAT_TIMEOUT = 35.0
 DEFAULT_IDLE_TIMEOUT = 300.0
+DEFAULT_VALIDATION_CACHE_SECONDS = 60.0
+
+LiveValidationState = Literal["valid", "revoked", "unavailable"]
+LIVE_VALID: LiveValidationState = "valid"
+LIVE_REVOKED: LiveValidationState = "revoked"
+LIVE_UNAVAILABLE: LiveValidationState = "unavailable"
 
 CLOSE_REPLACED = 4001
 CLOSE_INVALID = 4003
@@ -145,10 +154,12 @@ class ComputerConnection:
     platform: str
     websocket: TunnelWebSocket
     claims: ComputerTunnelClaims
+    auth_purpose: str = TOKEN_PURPOSE_SESSION
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     streams: dict[str, MultiplexedStream] = field(default_factory=dict)
     closed: bool = False
     last_activity: float = field(default_factory=time.monotonic)
+    last_validated_at: float = field(default_factory=time.monotonic)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -252,12 +263,16 @@ class ComputerTunnelGateway:
         heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
         idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
         token_ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
+        reconnect_ttl_seconds: int = RECONNECT_TOKEN_TTL_SECONDS,
+        validation_cache_seconds: float = DEFAULT_VALIDATION_CACHE_SECONDS,
         secret: str | None = None,
     ):
         self.validator = validator
         self.heartbeat_timeout = float(heartbeat_timeout)
         self.idle_timeout = float(idle_timeout)
         self.token_ttl_seconds = int(token_ttl_seconds)
+        self.reconnect_ttl_seconds = int(reconnect_ttl_seconds)
+        self.validation_cache_seconds = max(0.0, float(validation_cache_seconds))
         self.secret = secret
         self.connections: dict[tuple[str, str], ComputerConnection] = {}
         self._waiters: dict[tuple[str, str], list[asyncio.Future[ComputerConnection]]] = {}
@@ -268,22 +283,27 @@ class ComputerTunnelGateway:
             if not fut.done():
                 fut.set_result(connection)
 
-    async def _validate_live(self, claims: ComputerTunnelClaims) -> bool:
+    async def _validate_live(self, claims: ComputerTunnelClaims) -> LiveValidationState:
+        """Tri-state live check (N1): distinguishes confirmed revocation from transient DB outages."""
         if is_credential_revoked(claims.workbench_id, claims.generation):
-            return False
+            return LIVE_REVOKED
         if self.validator is None:
-            return True
+            return LIVE_VALID
         try:
-            return bool(await run_blocking(self.validator, claims.workbench_id, claims.generation))
-        except Exception:
+            active = bool(
+                await run_blocking(self.validator, claims.workbench_id, claims.generation)
+            )
+        except Exception as exc:
             logger.warning(
-                "computer_tunnel_live_validation_failed",
+                "computer_tunnel_live_validation_unavailable",
                 extra={
                     "workbench_id": claims.workbench_id,
                     "generation": claims.generation,
+                    "error": type(exc).__name__,
                 },
             )
-            return False
+            return LIVE_UNAVAILABLE
+        return LIVE_VALID if active else LIVE_REVOKED
 
     async def connected(self, websocket: TunnelWebSocket) -> None:
         await websocket.accept()
@@ -311,8 +331,31 @@ class ComputerTunnelGateway:
                 return
 
             exchanged_token: str | None = None
+            reconnect_token: str | None = None
+            reconnect_claims: ComputerTunnelClaims | None = None
             active_claims = claims
             if claims.purpose == TOKEN_PURPOSE_BOOT:
+                if not consume_boot_token(claims):
+                    logger.warning(
+                        "computer_tunnel_auth_rejected", extra={"code": "boot_token_used"}
+                    )
+                    await _close_ws(websocket, CLOSE_INVALID)
+                    return
+                exchanged_token, active_claims = issue_computer_tunnel_token(
+                    claims.workbench_id,
+                    claims.generation,
+                    ttl_seconds=self.token_ttl_seconds,
+                    purpose=TOKEN_PURPOSE_SESSION,
+                    secret=self.secret,
+                )
+                reconnect_token, reconnect_claims = issue_computer_tunnel_token(
+                    claims.workbench_id,
+                    claims.generation,
+                    ttl_seconds=self.reconnect_ttl_seconds,
+                    purpose=TOKEN_PURPOSE_RECONNECT,
+                    secret=self.secret,
+                )
+            elif claims.purpose == TOKEN_PURPOSE_RECONNECT:
                 exchanged_token, active_claims = issue_computer_tunnel_token(
                     claims.workbench_id,
                     claims.generation,
@@ -328,6 +371,7 @@ class ComputerTunnelGateway:
                 platform=hello["platform"],
                 websocket=websocket,
                 claims=active_claims,
+                auth_purpose=claims.purpose,
             )
             previous = self.connections.get(connection.key)
             self.connections[connection.key] = connection
@@ -346,6 +390,9 @@ class ComputerTunnelGateway:
             }
             if exchanged_token is not None:
                 ready_frame["token"] = exchanged_token
+            if reconnect_token is not None and reconnect_claims is not None:
+                ready_frame["reconnect_token"] = reconnect_token
+                ready_frame["reconnect_expires_at"] = reconnect_claims.expires_at
             await connection.send(ready_frame)
             self._notify_connected(connection)
             logger.info(
@@ -354,8 +401,10 @@ class ComputerTunnelGateway:
                     "workbench_id": connection.workbench_id,
                     "generation": connection.generation,
                     "platform": connection.platform,
+                    "auth_purpose": claims.purpose,
                     "token_id": active_claims.token_id,
                     "token_exchanged": exchanged_token is not None,
+                    "reconnect_credential_issued": reconnect_token is not None,
                 },
             )
 
@@ -389,17 +438,42 @@ class ComputerTunnelGateway:
                 if kind == "heartbeat":
                     if set(message) != {"type"}:
                         raise ValueError("Invalid heartbeat frame")
-                    if (
-                        time.time() > connection.claims.expires_at + 5
-                        or not await self._validate_live(connection.claims)
-                    ):
+                    if is_credential_revoked(connection.workbench_id, connection.generation):
                         await _close_ws(websocket, CLOSE_REVOKED)
                         return
+                    if time.time() > connection.claims.expires_at + 5:
+                        # Session token expired (e.g. missed renewals during DB outage):
+                        # close with 4003 (retryable) rather than 4004 so client reconnects
+                        # using its generation-bound reconnect credential (N1 + N3).
+                        await _close_ws(websocket, CLOSE_INVALID)
+                        return
+                    if (
+                        time.monotonic() - connection.last_validated_at
+                        >= self.validation_cache_seconds
+                    ):
+                        state = await self._validate_live(connection.claims)
+                        if state == LIVE_REVOKED:
+                            await _close_ws(websocket, CLOSE_REVOKED)
+                            return
+                        if state == LIVE_VALID:
+                            connection.last_validated_at = time.monotonic()
+                        # LIVE_UNAVAILABLE: keep the live tunnel open and log warning (N1).
                     await connection.send({"type": "heartbeat_ack"})
                 elif kind == "renew_token":
-                    if not await self._validate_live(connection.claims):
+                    state = await self._validate_live(connection.claims)
+                    if state == LIVE_REVOKED:
                         await _close_ws(websocket, CLOSE_REVOKED)
                         return
+                    if state == LIVE_UNAVAILABLE:
+                        # Transient DB error: do NOT send 4004 or disconnect the live computer (N1).
+                        await connection.send(
+                            {
+                                "type": "token_renew_deferred",
+                                "reason": "validation_unavailable",
+                            }
+                        )
+                        continue
+                    connection.last_validated_at = time.monotonic()
                     new_token, new_claims = issue_computer_tunnel_token(
                         connection.workbench_id,
                         connection.generation,

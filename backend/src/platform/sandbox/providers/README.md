@@ -37,19 +37,32 @@ every provider for that OS family reuses it.
      (enforced by `test_provider_contract.py`). The workspace start lifecycle
      (`WorkbenchChannel.create` -> `allocate`, plus `WorkbenchLifecycle` before
      `resume`, `recreate`, and `replace_compute`) automatically detects
-     `capabilities.transport == "reverse_tunnel"`, mints a per-computer boot
-     credential (`purpose="boot"`, 900s TTL covering slow cold boots such as
-     Windows image startup + clean runtime bootstrap), calls
+     `capabilities.transport == "reverse_tunnel"`, mints a **single-use**
+     per-computer boot credential (`purpose="boot"`, 900s TTL covering slow cold
+     boots such as Windows image startup + clean runtime bootstrap), calls
      `prepare_tunnel_boot_for(...)`, and places the returned mapping in transient
      in-memory `host.tunnel_boot_env` (cleared immediately after the provider
-     call finishes; never persisted to `host.resource`, DB, or logs). Inside
-     `allocate`/`resume`/`recreate`, the adapter reads `host.tunnel_boot_env` and
-     injects **only** those boot parameters into the VM's environment or
-     cloud-init/user-data (never provider API keys, never log the token). On first
-     outbound dial-in to `/api/v1/computers/tunnel/connect`, the gateway verifies
-     `(workbench_id, generation)` live against `cloud_workbenches` and immediately
-     exchanges the 900s boot credential in the `ready` frame for a 300s rotating
-     `session` credential that `reverse-tunnel-client.mjs` renews in-tunnel.
+     call finishes; never persisted to `host.resource`, DB, or logs).
+     - **Security boundary for boot parameters (S4):** Inside
+       `allocate`/`resume`/`recreate`, the adapter reads `host.tunnel_boot_env`
+       and MUST place those boot parameters **only in Administrator / SYSTEM /
+       root-only locations** (for example root-only env, SYSTEM service config,
+       or encrypted/Admin-only cloud-init payload), NEVER in world-readable VM
+       metadata or files readable by unprivileged task users (`po_t_*`, UID
+       `20000+`), and never include provider API keys or log the token.
+     - **Single-use boot exchange & long-outage reconnect (N3):** On first
+       outbound dial-in to `/api/v1/computers/tunnel/connect`, the gateway
+       verifies `(workbench_id, generation)` live against `cloud_workbenches`
+       (strictly whitelisting `allocating`, `resuming`, `running`, `pausing`),
+       consumes the single-use `boot` token so it cannot be replayed, and issues
+       both a 300s rotating `session` token and a generation-bound `reconnect`
+       credential in the `ready` frame. `reverse-tunnel-client.mjs` holds the
+       `reconnect` credential strictly in memory (or an optional root/SYSTEM-only
+       `0600` file), never in vendor metadata or child task environments, so if
+       a disconnect outlives the 300s session token (e.g. a 6-minute gateway
+       outage), the computer re-handshakes with its `reconnect` credential while
+       live `cloud_workbenches` validation immediately invalidates it on delete,
+       pause, retain, retire, or generation change.
 2. **Register.** Add one line to `REGISTERED_PROVIDERS` in `sandbox/port.py`.
 3. **Offerings.** Add `catalog/offerings/<name>.json`: one row per
    `<os_version>/<arch>` with image source, regions, billing and `status`.

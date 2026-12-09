@@ -16,6 +16,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -79,6 +80,8 @@ function killChild(child) {
 export function startReverseTunnelClient({
   url = process.env.PUPPYONE_TUNNEL_URL || '',
   token = process.env.PUPPYONE_TUNNEL_TOKEN || '',
+  reconnectToken = process.env.PUPPYONE_TUNNEL_RECONNECT_TOKEN || '',
+  credentialFile = process.env.PUPPYONE_TUNNEL_CREDENTIAL_FILE || '',
   agentRoot = process.env.PUPPYONE_AGENT_ROOT || DEFAULT_AGENT_ROOT,
   heartbeatMs = Number(process.env.PUPPYONE_TUNNEL_HEARTBEAT_MS || 5000),
   renewIntervalMs = Number(process.env.PUPPYONE_TUNNEL_RENEW_MS || 60000),
@@ -88,27 +91,53 @@ export function startReverseTunnelClient({
   spawnImpl = spawn,
   onState = null,
 } = {}) {
-  if (!url || !token) {
-    throw new Error('PUPPYONE_TUNNEL_URL and PUPPYONE_TUNNEL_TOKEN are required');
+  // Remove boot/reconnect credentials from process.env immediately so child runtimes
+  // spawned over the tunnel can never inherit or read machine credentials.
+  delete process.env.PUPPYONE_TUNNEL_TOKEN;
+  delete process.env.PUPPYONE_TUNNEL_RECONNECT_TOKEN;
+  delete process.env.PUPPYONE_TUNNEL_CREDENTIAL_FILE;
+
+  let persistedReconnect = reconnectToken;
+  if (!persistedReconnect && credentialFile) {
+    try {
+      persistedReconnect = readFileSync(credentialFile, 'utf8').trim();
+    } catch {}
   }
-  // Remove the boot credential from process.env immediately so child runtimes
-  // spawned over the tunnel can never inherit or read the machine's tunnel token.
-  if (process.env.PUPPYONE_TUNNEL_TOKEN) {
-    delete process.env.PUPPYONE_TUNNEL_TOKEN;
+
+  if (!url || (!token && !persistedReconnect)) {
+    throw new Error('PUPPYONE_TUNNEL_URL and PUPPYONE_TUNNEL_TOKEN are required');
   }
 
   const sanitizedChildEnv = () => {
     const env = { ...process.env };
     delete env.PUPPYONE_TUNNEL_TOKEN;
+    delete env.PUPPYONE_TUNNEL_RECONNECT_TOKEN;
+    delete env.PUPPYONE_TUNNEL_CREDENTIAL_FILE;
     delete env.PUPPYONE_TUNNEL_URL;
     return env;
   };
 
   let currentToken = token;
+  let currentTokenExpiresAt = 0;
+  let reconnectCredential = persistedReconnect;
   let stopped = false;
   let ws = null;
   let reconnectTimer = null;
   let attempt = 0;
+
+  const persistReconnectCredential = (value) => {
+    if (!credentialFile || !value) return;
+    try {
+      writeFileSync(credentialFile, `${value}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch {}
+  };
+
+  const clearPersistedReconnectCredential = () => {
+    if (!credentialFile) return;
+    try {
+      unlinkSync(credentialFile);
+    } catch {}
+  };
   // Keep standalone process alive across TCP/WebSocket reconnect gaps until stopped or revoked.
   const keepAliveTimer = setInterval(() => {}, 60_000);
 
@@ -154,11 +183,22 @@ export function startReverseTunnelClient({
       }
     };
 
+    let authKind = 'current';
     socket.addEventListener('open', () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      let authToken = currentToken;
+      authKind = 'current';
+      if (
+        reconnectCredential &&
+        (!authToken || (currentTokenExpiresAt > 0 && nowSec >= currentTokenExpiresAt - 10))
+      ) {
+        authToken = reconnectCredential;
+        authKind = 'reconnect';
+      }
       sendFrame({
         type: 'hello',
         protocol: 1,
-        token: currentToken,
+        token: authToken,
         epoch,
         platform: currentPlatformFamily(),
       });
@@ -179,9 +219,18 @@ export function startReverseTunnelClient({
         attempt = 0;
         lastPongAt = Date.now();
         let tokenExchanged = false;
+        let reconnectProvisioned = false;
         if (typeof msg.token === 'string' && msg.token) {
           currentToken = msg.token;
           tokenExchanged = true;
+        }
+        if (typeof msg.token_expires_at === 'number' && msg.token_expires_at > 0) {
+          currentTokenExpiresAt = msg.token_expires_at;
+        }
+        if (typeof msg.reconnect_token === 'string' && msg.reconnect_token) {
+          reconnectCredential = msg.reconnect_token;
+          reconnectProvisioned = true;
+          persistReconnectCredential(reconnectCredential);
         }
         const serverHbMs =
           typeof msg.heartbeat_interval_s === 'number' && msg.heartbeat_interval_s > 0
@@ -204,13 +253,21 @@ export function startReverseTunnelClient({
         }, effectiveRenewMs);
         renewTimer.unref?.();
 
-        onState?.({ event: 'ready', epoch, tokenExchanged });
+        onState?.({ event: 'ready', epoch, authKind, tokenExchanged, reconnectProvisioned });
         return;
       }
 
       if (msg.type === 'token_renewed' && typeof msg.token === 'string' && msg.token) {
         currentToken = msg.token;
+        if (typeof msg.expires_at === 'number' && msg.expires_at > 0) {
+          currentTokenExpiresAt = msg.expires_at;
+        }
         onState?.({ event: 'token_renewed', expires_at: msg.expires_at });
+        return;
+      }
+
+      if (msg.type === 'token_renew_deferred') {
+        onState?.({ event: 'token_renew_deferred', reason: msg.reason || 'unavailable' });
         return;
       }
 
@@ -291,12 +348,22 @@ export function startReverseTunnelClient({
       onState?.({ event: 'closed', code, wasReady: ready });
       if (stopped) return;
       if (code === CLOSE_REVOKED || code === CLOSE_UNSUPPORTED) {
+        currentToken = '';
+        currentTokenExpiresAt = 0;
+        reconnectCredential = '';
+        clearPersistedReconnectCredential();
         stop();
         return;
       }
       if (code === 4008 && !reconnectOnIdle) {
         stop();
         return;
+      }
+      if (!ready && code === 4003 && authKind === 'current' && reconnectCredential) {
+        // Session token was rejected before ready (e.g. expired across an outage or clock skew):
+        // drop it so the next backoff attempt authenticates with the generation reconnect credential.
+        currentToken = '';
+        currentTokenExpiresAt = 0;
       }
       const delay = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(attempt++, 6));
       reconnectTimer = setTimeout(connect, delay);
@@ -323,6 +390,7 @@ export function startReverseTunnelClient({
   return {
     stop,
     getToken: () => currentToken,
+    getReconnectToken: () => reconnectCredential,
   };
 }
 

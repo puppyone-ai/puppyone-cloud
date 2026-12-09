@@ -19,12 +19,16 @@ from .port import IMPLEMENTED_TRANSPORTS, ComputerTransport, TransportUnavailabl
 from .provider_exec import ProviderExecTransport
 from .reverse_tunnel import ReverseTunnelTransport, prepare_reverse_tunnel_boot
 from .tunnel_auth import (
+    ALLOWED_LIVE_WORKBENCH_STATES,
     BOOT_TOKEN_TTL_SECONDS,
+    RECONNECT_TOKEN_TTL_SECONDS,
     TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
     ComputerTunnelClaims,
     TunnelCredentialError,
     computer_tunnel_connect_url,
+    consume_boot_token,
     default_workbench_validator,
     issue_computer_tunnel_token,
     revoke_computer_credentials,
@@ -69,9 +73,12 @@ def host_transport(host: Any) -> ComputerTransport:
 
 
 __all__ = [
+    "ALLOWED_LIVE_WORKBENCH_STATES",
     "BOOT_TOKEN_TTL_SECONDS",
     "IMPLEMENTED_TRANSPORTS",
+    "RECONNECT_TOKEN_TTL_SECONDS",
     "TOKEN_PURPOSE_BOOT",
+    "TOKEN_PURPOSE_RECONNECT",
     "TOKEN_PURPOSE_SESSION",
     "ComputerTransport",
     "ComputerTunnelClaims",
@@ -82,6 +89,7 @@ __all__ = [
     "TunnelCredentialError",
     "computer_transport",
     "computer_tunnel_connect_url",
+    "consume_boot_token",
     "default_workbench_validator",
     "get_computer_tunnel_gateway",
     "host_transport",

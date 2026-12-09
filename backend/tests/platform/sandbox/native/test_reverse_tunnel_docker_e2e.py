@@ -1,6 +1,6 @@
 """Real Docker container E2E test proving `ReverseTunnelTransport` over the production boot & gateway flow.
 
-Per `HANDOFF.md §6 E` and Round 2 `REVIEW.md` (M1 + M2):
+Per `HANDOFF.md §6 E`, Round 2 `REVIEW.md` (M1 + M2), and Round 3 `REVIEW.md` (N1 + N2 + N3 + S4):
 - Production `DockerRuntimeProvider` is NEVER modified; this test defines a test-only
   subclass that ONLY declares `transport="reverse_tunnel"` and implements
   `ReverseTunnelBootHooks.prepare_tunnel_boot` (ZERO manual token minting or injection!).
@@ -9,8 +9,8 @@ Per `HANDOFF.md §6 E` and Round 2 `REVIEW.md` (M1 + M2):
   `validator=lambda...`).
 - Boots the container via production `WorkbenchChannel.create()` -> `prepare_reverse_tunnel_boot()`
   -> `prepare_tunnel_boot_for()` -> `provider.allocate(host)` reading `host.tunnel_boot_env`.
-- Verifies the gateway immediately exchanges the 900s `boot` token for a 300s rotating `session`
-  token in the `ready` frame.
+- Verifies the gateway immediately exchanges the single-use 900s `boot` token for a 300s
+  rotating `session` token plus a generation-scoped `reconnect` credential in the `ready` frame.
 - Executes the FULL E2E flow exclusively through `ReverseTunnelTransport` (ZERO `docker exec`):
   1. Open computer (`WorkbenchChannel.create()` + `capabilities` + `initialize`)
   2. Files (`WorkbenchChannel`, purpose="files"): `hello` handshake, `write`, `read`, `list`, `remove`
@@ -23,7 +23,12 @@ Per `HANDOFF.md §6 E` and Round 2 `REVIEW.md` (M1 + M2):
   6. Gateway restart: stop gateway server, restart a fresh production-assembled gateway instance
      on the same port, verify the running container auto-reconnects using its exchanged session
      token and serves a fresh `WorkbenchChannel` `capabilities` request.
-  7. Live revocation on delete: run production `WorkbenchLifecycle.destroy(row)`, verify the
+  7. Gateway outage past session TTL (N3): stop gateway server for 6 minutes (365s > 300s real
+     session TTL), restart a fresh production-assembled gateway instance on the same port, verify
+     the running container auto-reconnects via its generation-scoped `reconnect` credential,
+     receives a fresh 300s `session` token, and serves both `WorkbenchChannel` `capabilities` and
+     a file read (`agent-output.txt`) over the recovered tunnel.
+  8. Live revocation on delete: run production `WorkbenchLifecycle.destroy(row)`, verify the
      already-online container socket is kicked immediately (`4004`), stops reconnecting, and
      re-handshake with the old token is rejected by the production gateway.
 - Writes a structured JSON receipt to `PUPPYONE_REVERSE_TUNNEL_RECEIPT_PATH` when set.
@@ -60,6 +65,8 @@ from src.platform.sandbox import (
 from src.platform.sandbox.providers.docker.provider import DockerRuntimeProvider
 from src.platform.sandbox.transport.tunnel_auth import (
     DEFAULT_TOKEN_TTL_SECONDS,
+    TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
     clear_revoked_credentials,
     default_workbench_validator,
@@ -177,7 +184,7 @@ class ReverseTunnelDockerTestProvider(DockerRuntimeProvider):
             "PUPPYONE_TUNNEL_TOKEN": token,
             "PUPPYONE_TUNNEL_HEARTBEAT_MS": "500",
             "PUPPYONE_TUNNEL_RECONNECT_BASE_MS": "100",
-            "PUPPYONE_TUNNEL_RECONNECT_MAX_MS": "300",
+            "PUPPYONE_TUNNEL_RECONNECT_MAX_MS": "1000",
         }
 
     async def allocate(self, host):
@@ -299,6 +306,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
     srv1 = _AsyncGatewayServer(app1, port, gw1)
     await srv1.start()
     srv2: _AsyncGatewayServer | None = None
+    srv3: _AsyncGatewayServer | None = None
 
     provider = ReverseTunnelDockerTestProvider()
     assert isinstance(provider, ReverseTunnelBootHooks)
@@ -329,7 +337,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
     receipt: dict[str, object] = {
         "phase": "E",
-        "round": 2,
+        "round": 3,
         "started_at": datetime.now(UTC).isoformat(),
         "image": DOCKER_IMAGE,
         "transport": "reverse_tunnel",
@@ -363,9 +371,10 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
                 )
             await asyncio.sleep(0.1)
 
-        # Verify 900s boot token was immediately exchanged for a 300s rotating session token on `ready`.
+        # Verify single-use 900s boot token was immediately exchanged for a 300s rotating session token on `ready`.
         conn1 = gw1.get_connection(wid, gen)
         assert conn1 is not None
+        assert conn1.auth_purpose == TOKEN_PURPOSE_BOOT
         assert conn1.claims.purpose == TOKEN_PURPOSE_SESSION
         assert conn1.claims.expires_at - conn1.claims.issued_at == DEFAULT_TOKEN_TTL_SECONDS
 
@@ -557,7 +566,10 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
         conn2 = gw2.get_connection(wid, gen)
         assert conn2 is not None
+        assert conn2.auth_purpose == TOKEN_PURPOSE_SESSION
         assert conn2.claims.purpose == TOKEN_PURPOSE_SESSION
+        prev_session_token_id = conn2.claims.token_id
+        prev_session_expires_at = conn2.claims.expires_at
 
         lifecycle2 = WorkbenchChannel(row, purpose="lifecycle")
         lifecycle2.runtime = provider
@@ -567,7 +579,76 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await lifecycle2.close()
         checks["gateway_restart_reconnect"] = {"ok": True, "reconnected_with_session_token": True}
 
-        # 7. Live revocation via production WorkbenchLifecycle.destroy(row) kicks container & stops reconnect.
+        # 7. Real 6-minute gateway outage past 300s session TTL -> container reconnects via N3 reconnect credential.
+        requested_outage_seconds = int(os.environ.get("PUPPYONE_E2E_OUTAGE_SECONDS", "365"))
+        outage_started_at = datetime.now(UTC).isoformat()
+        outage_t0 = time.monotonic()
+        await srv2.stop()
+        sleep_seconds = max(
+            requested_outage_seconds,
+            int(prev_session_expires_at - time.time()) + 15,
+        )
+        await asyncio.sleep(sleep_seconds)
+        actual_outage_seconds = round(time.monotonic() - outage_t0, 2)
+        outage_ended_at = datetime.now(UTC).isoformat()
+        assert time.time() > prev_session_expires_at + 5, (
+            f"Previous session token must have expired during outage "
+            f"(now={time.time()}, prev_exp={prev_session_expires_at})"
+        )
+
+        app3, gw3 = make_production_gateway()
+        srv3 = _AsyncGatewayServer(app3, port, gw3)
+        await srv3.start()
+
+        outage_reconnect_deadline = time.monotonic() + 20.0
+        while gw3.get_connection(wid, gen) is None:
+            if time.monotonic() >= outage_reconnect_deadline:
+                logs = subprocess.run(
+                    ["docker", "logs", container_name], capture_output=True, text=True
+                )
+                pytest.fail(
+                    f"Docker container did not auto-reconnect after {actual_outage_seconds}s outage.\n"
+                    f"stdout:\n{logs.stdout}\nstderr:\n{logs.stderr}"
+                )
+            await asyncio.sleep(0.1)
+
+        conn3 = gw3.get_connection(wid, gen)
+        assert conn3 is not None
+        assert conn3.auth_purpose == TOKEN_PURPOSE_RECONNECT
+        assert conn3.claims.purpose == TOKEN_PURPOSE_SESSION
+        assert conn3.claims.token_id != prev_session_token_id
+        assert conn3.claims.expires_at - conn3.claims.issued_at == DEFAULT_TOKEN_TTL_SECONDS
+
+        lifecycle3 = WorkbenchChannel(row, purpose="lifecycle")
+        lifecycle3.runtime = provider
+        await lifecycle3.connect()
+        caps3 = await lifecycle3.control("capabilities", timeout=30)
+        assert caps3["workbench_lifecycle"] == 1
+        await lifecycle3.close()
+
+        files_ch3 = WorkbenchChannel(row, purpose="files")
+        files_ch3.runtime = provider
+        await files_ch3.connect()
+        post_read = await files_ch3.control("files", {"action": "read", "path": "agent-output.txt"})
+        post_decoded = base64.b64decode(post_read["result"]["content_base64"]).decode("utf-8")
+        assert post_decoded == "agent task output over reverse tunnel\n"
+        await files_ch3.close()
+
+        checks["gateway_outage_past_session_ttl"] = {
+            "ok": True,
+            "session_ttl_seconds": DEFAULT_TOKEN_TTL_SECONDS,
+            "outage_started_at": outage_started_at,
+            "outage_ended_at": outage_ended_at,
+            "outage_seconds": actual_outage_seconds,
+            "session_expired_during_outage": True,
+            "reconnected_auth_purpose": conn3.auth_purpose,
+            "active_token_purpose": conn3.claims.purpose,
+            "new_session_token_issued": conn3.claims.token_id != prev_session_token_id,
+            "post_outage_capabilities_ok": True,
+            "post_outage_file_read_ok": True,
+        }
+
+        # 8. Live revocation via production WorkbenchLifecycle.destroy(row) kicks container & stops reconnect.
         class _StubChannels:
             async def invalidate(self, _wid: str) -> None:
                 pass
@@ -601,10 +682,10 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await wl.destroy(
             {**row, "resource": None, "owner_deleted_at": datetime.now(UTC).isoformat()}
         )
-        assert gw2.get_connection(wid, gen) is None
+        assert gw3.get_connection(wid, gen) is None
         # Give container time to see close 4004 and confirm it does NOT reconnect.
         await asyncio.sleep(1.5)
-        assert gw2.get_connection(wid, gen) is None
+        assert gw3.get_connection(wid, gen) is None
         checks["live_revocation_on_destroy"] = {
             "ok": True,
             "kicked_immediately": True,
@@ -618,6 +699,8 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         if receipt_path:
             Path(receipt_path).parent.mkdir(parents=True, exist_ok=True)
             Path(receipt_path).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        if srv3 is not None:
+            await srv3.stop()
         if srv2 is not None:
             await srv2.stop()
         if srv1.task is not None:

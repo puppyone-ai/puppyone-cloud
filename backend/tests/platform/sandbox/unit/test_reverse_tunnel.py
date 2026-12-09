@@ -58,10 +58,14 @@ from src.platform.sandbox import (
     provider_class,
 )
 from src.platform.sandbox.transport import (
+    ALLOWED_LIVE_WORKBENCH_STATES,
     BOOT_TOKEN_TTL_SECONDS,
     IMPLEMENTED_TRANSPORTS,
+    RECONNECT_TOKEN_TTL_SECONDS,
     TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
+    publish_computer_revocation,
 )
 from src.platform.sandbox.transport.tunnel_auth import (
     DEFAULT_TOKEN_TTL_SECONDS,
@@ -1116,3 +1120,433 @@ async def test_lifecycle_boot_flow_mints_boot_token_and_exchanges_on_ready(monke
     for _, env in seen_calls:
         assert env["PUPPYONE_TUNNEL_TOKEN"] not in all_logs
     assert session_tok not in all_logs
+
+
+def test_n1_transient_validator_errors_keep_tunnel_open_and_cache_heartbeat_queries(caplog):
+    """N1: tri-state validation keeps live sockets open on DB outages and avoids DB queries on every heartbeat."""
+    wid, gen = str(uuid4()), str(uuid4())
+    secret = "n1-tri-state-validation-secret-at-least-32-bytes"
+    mode = {"behavior": "valid"}
+    calls = {"count": 0}
+
+    def flaky_validator(w: str, g: str) -> bool:
+        calls["count"] += 1
+        assert (w, g) == (wid, gen)
+        if mode["behavior"] == "error":
+            raise RuntimeError("supabase connection pool timeout")
+        return mode["behavior"] == "valid"
+
+    tok, _ = issue_computer_tunnel_token(wid, gen, ttl_seconds=300, secret=secret)
+
+    # 1. Handshake when DB is unreachable MUST still reject with CLOSE_INVALID (4003), never 4004.
+    gw_err = ComputerTunnelGateway(validator=flaky_validator, secret=secret)
+    set_computer_tunnel_gateway(gw_err)
+    app = FastAPI()
+    app.include_router(computer_tunnel_gateway_router)
+    client = TestClient(app)
+
+    mode["behavior"] = "error"
+    with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "protocol": 1,
+                "token": tok,
+                "epoch": str(uuid4()),
+                "platform": "windows",
+            }
+        )
+        with pytest.raises(Exception) as exc_hs:
+            ws.receive_text()
+        assert getattr(exc_hs.value, "code", None) == CLOSE_INVALID
+
+    # 2. Heartbeat within 60s cache window makes ZERO extra DB queries!
+    mode["behavior"] = "valid"
+    calls["count"] = 0
+    gw_cached = ComputerTunnelGateway(
+        validator=flaky_validator,
+        secret=secret,
+        validation_cache_seconds=60.0,
+    )
+    set_computer_tunnel_gateway(gw_cached)
+    with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "protocol": 1,
+                "token": tok,
+                "epoch": str(uuid4()),
+                "platform": "windows",
+            }
+        )
+        assert ws.receive_json()["type"] == "ready"
+        assert calls["count"] == 1
+
+        for _ in range(5):
+            ws.send_json({"type": "heartbeat"})
+            assert ws.receive_json() == {"type": "heartbeat_ack"}
+        # Zero additional validator calls during heartbeat inside the 60s cache window.
+        assert calls["count"] == 1
+
+    # 3. When validator raises during BOTH heartbeat (cache expired) AND renew_token:
+    #    - heartbeat stays open and returns heartbeat_ack (never 4004)
+    #    - renew_token stays open and returns token_renew_deferred (never 4004)
+    #    - once DB recovers, renew_token succeeds again
+    #    - when DB confirms invalid (returns False), renew_token closes with 4004
+    calls["count"] = 0
+    gw_nocache = ComputerTunnelGateway(
+        validator=flaky_validator,
+        secret=secret,
+        validation_cache_seconds=0.0,
+    )
+    set_computer_tunnel_gateway(gw_nocache)
+    with (
+        caplog.at_level(logging.WARNING),
+        client.websocket_connect("/api/v1/computers/tunnel/connect") as ws,
+    ):
+        ws.send_json(
+            {
+                "type": "hello",
+                "protocol": 1,
+                "token": tok,
+                "epoch": str(uuid4()),
+                "platform": "windows",
+            }
+        )
+        assert ws.receive_json()["type"] == "ready"
+        assert calls["count"] == 1
+
+        # Simulate transient Supabase failure while tunnel is online.
+        mode["behavior"] = "error"
+        ws.send_json({"type": "heartbeat"})
+        assert ws.receive_json() == {"type": "heartbeat_ack"}
+        assert calls["count"] == 2
+
+        ws.send_json({"type": "renew_token"})
+        deferred = ws.receive_json()
+        assert deferred == {"type": "token_renew_deferred", "reason": "validation_unavailable"}
+        assert calls["count"] == 3
+
+        # Connection is still alive; once DB recovers, renewal succeeds normally.
+        mode["behavior"] = "valid"
+        ws.send_json({"type": "renew_token"})
+        renewed = ws.receive_json()
+        assert renewed["type"] == "token_renewed"
+        assert renewed["token"].startswith(TOKEN_PREFIX)
+
+        # Confirmed revocation (validator returns False) STILL closes with 4004!
+        mode["behavior"] = "revoked"
+        ws.send_json({"type": "renew_token"})
+        with pytest.raises(Exception) as exc_rev:
+            ws.receive_text()
+        assert getattr(exc_rev.value, "code", None) == CLOSE_REVOKED
+
+    assert any(
+        rec.getMessage() == "computer_tunnel_live_validation_unavailable" for rec in caplog.records
+    )
+
+
+def test_n2_default_workbench_validator_uses_strict_state_whitelist(monkeypatch):
+    """N2: only allocating/resuming/running/pausing are permitted; retained/paused/retired/cleanup_pending are rejected."""
+    secret = "n2-whitelist-secret-key-at-least-32-bytes"
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    wid, gen = str(uuid4()), str(uuid4())
+    db_rows = {wid: {"id": wid, "generation": gen, "state": "running", "owner_deleted_at": None}}
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    assert {"allocating", "resuming", "running", "pausing"} == ALLOWED_LIVE_WORKBENCH_STATES
+    for allowed_state in ("allocating", "resuming", "running", "pausing"):
+        db_rows[wid]["state"] = allowed_state
+        assert default_workbench_validator(wid, gen) is True, allowed_state
+
+    for rejected_state in ("retained", "paused", "retired", "cleanup_pending", "", "unknown"):
+        db_rows[wid]["state"] = rejected_state
+        assert default_workbench_validator(wid, gen) is False, rejected_state
+
+    # Also verify over the production-assembled gateway that `retained` and `paused` return CLOSE_REVOKED (4004).
+    set_computer_tunnel_gateway(None)
+    gw = get_computer_tunnel_gateway()
+    assert gw.validator is default_workbench_validator
+    app = FastAPI()
+    app.include_router(computer_tunnel_gateway_router)
+    client = TestClient(app)
+    tok, _ = issue_computer_tunnel_token(wid, gen, ttl_seconds=300)
+
+    for forbidden_state in ("retained", "paused"):
+        db_rows[wid]["state"] = forbidden_state
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
+            ws.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            with pytest.raises(Exception) as exc_info:
+                ws.receive_text()
+            assert getattr(exc_info.value, "code", None) == CLOSE_REVOKED
+
+
+@pytest.mark.asyncio
+async def test_n3_and_s4_single_use_boot_and_reconnect_credential_across_session_expiry(
+    monkeypatch, caplog
+):
+    """N3 + S4: single-use boot token mints generation reconnect credential; survives disconnect > session TTL; rejected on delete/gen-change."""
+    secret = "n3-s4-reconnect-and-single-use-boot-secret-32b"
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+
+    wid, gen1, gen2 = str(uuid4()), str(uuid4()), str(uuid4())
+    db_rows = {wid: {"id": wid, "generation": gen1, "state": "running", "owner_deleted_at": None}}
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    # 1. Single-use boot token (S4): first connect gets session + reconnect token; second use of same boot token rejected (4003).
+    set_computer_tunnel_gateway(None)
+    gw = get_computer_tunnel_gateway()
+    assert gw.validator is default_workbench_validator
+    app = FastAPI()
+    app.include_router(computer_tunnel_gateway_router)
+    client = TestClient(app)
+
+    boot_tok, _ = issue_computer_tunnel_token(
+        wid, gen1, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
+    )
+    with caplog.at_level(logging.DEBUG):
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
+            ws.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": boot_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["token_purpose"] == TOKEN_PURPOSE_SESSION
+            session_tok = ready["token"]
+            reconnect_tok = ready["reconnect_token"]
+            rec_claims = verify_computer_tunnel_token(reconnect_tok, secret=secret)
+            assert rec_claims.purpose == TOKEN_PURPOSE_RECONNECT
+            assert rec_claims.expires_at - rec_claims.issued_at == RECONNECT_TOKEN_TTL_SECONDS
+            assert rec_claims.workbench_id == wid
+            assert rec_claims.generation == gen1
+
+        # Replay of the exact same boot token MUST fail with CLOSE_INVALID (4003).
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_replay:
+            ws_replay.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": boot_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            with pytest.raises(Exception) as exc_rep:
+                ws_replay.receive_text()
+            assert getattr(exc_rep.value, "code", None) == CLOSE_INVALID
+
+        # 2. Reconnect credential is rejected immediately after generation change, paused/retained, or deletion!
+        db_rows[wid]["generation"] = gen2
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_gen:
+            ws_gen.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": reconnect_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            with pytest.raises(Exception) as exc_gen:
+                ws_gen.receive_text()
+            assert getattr(exc_gen.value, "code", None) == CLOSE_REVOKED
+
+        db_rows[wid]["generation"] = gen1
+        db_rows[wid]["state"] = "paused"
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_paused:
+            ws_paused.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": reconnect_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            with pytest.raises(Exception) as exc_paused:
+                ws_paused.receive_text()
+            assert getattr(exc_paused.value, "code", None) == CLOSE_REVOKED
+
+        del db_rows[wid]
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_del:
+            ws_del.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": reconnect_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            with pytest.raises(Exception) as exc_del:
+                ws_del.receive_text()
+            assert getattr(exc_del.value, "code", None) == CLOSE_REVOKED
+
+    # 3. Real reverse-tunnel-client.mjs recovers automatically after a disconnect OUTLIVES the session token TTL!
+    wid_live, gen_live = str(uuid4()), str(uuid4())
+    db_rows[wid_live] = {
+        "id": wid_live,
+        "generation": gen_live,
+        "state": "running",
+        "owner_deleted_at": None,
+    }
+    port = _free_port()
+
+    def build_short_session_gw() -> tuple[FastAPI, ComputerTunnelGateway]:
+        # Short 1s session TTL so a 7s outage exceeds TTL (1s) + clock skew (5s) deterministically in unit tests.
+        g = ComputerTunnelGateway(
+            token_ttl_seconds=1,
+            heartbeat_timeout=10.0,
+            idle_timeout=30.0,
+        )
+        assert g.validator is default_workbench_validator
+        set_computer_tunnel_gateway(g)
+        a = FastAPI()
+        a.include_router(computer_tunnel_gateway_router)
+        return a, g
+
+    with tempfile.TemporaryDirectory(prefix="puppyone-rt-n3-") as tmpdir:
+        Path(tmpdir, "controller.mjs").write_text(
+            "process.stdin.setEncoding('utf8');\n"
+            "process.stdin.on('data', (d) => {\n"
+            "  if (d.includes('ping')) {\n"
+            "    process.stdout.write(JSON.stringify({ok:true}) + '\\n');\n"
+            "    process.exit(0);\n"
+            "  }\n"
+            "});\n",
+            encoding="utf-8",
+        )
+        app1, gw1 = build_short_session_gw()
+        srv1 = _UvicornThread(app1, port, gw1)
+        srv1.start()
+
+        live_boot_tok, _ = issue_computer_tunnel_token(
+            wid_live, gen_live, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
+        )
+        env = {
+            **{
+                k: v
+                for k, v in dict(subprocess.os.environ).items()
+                if not k.startswith("PUPPYONE_TUNNEL")
+            },
+            "PUPPYONE_TUNNEL_URL": f"ws://127.0.0.1:{port}/api/v1/computers/tunnel/connect",
+            "PUPPYONE_TUNNEL_TOKEN": live_boot_tok,
+            "PUPPYONE_AGENT_ROOT": tmpdir,
+            "PUPPYONE_TUNNEL_HEARTBEAT_MS": "500",
+            "PUPPYONE_TUNNEL_RENEW_MS": "60000",
+            "PUPPYONE_TUNNEL_RECONNECT_BASE_MS": "100",
+            "PUPPYONE_TUNNEL_RECONNECT_MAX_MS": "250",
+        }
+        proc = subprocess.Popen(
+            ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        srv2 = None
+        try:
+            deadline = time.monotonic() + 8.0
+            while gw1.get_connection(wid_live, gen_live) is None:
+                assert time.monotonic() < deadline
+                await asyncio.sleep(0.05)
+            conn1 = gw1.get_connection(wid_live, gen_live)
+            assert conn1 is not None
+            assert conn1.auth_purpose == TOKEN_PURPOSE_BOOT
+            first_session_exp = conn1.claims.expires_at
+            first_session_jti = conn1.claims.token_id
+
+            # Stop gateway and wait PAST session expiry + 5s clock skew (7s > 1s + 5s).
+            srv1.stop()
+            await asyncio.sleep(7.0)
+            assert time.time() > first_session_exp + 5
+
+            # Restart gateway -> client's session token is expired; it MUST recover with its reconnect credential!
+            app2, gw2 = build_short_session_gw()
+            srv2 = _UvicornThread(app2, port, gw2)
+            srv2.start()
+
+            deadline = time.monotonic() + 10.0
+            while gw2.get_connection(wid_live, gen_live) is None:
+                assert time.monotonic() < deadline, (
+                    "reverse-tunnel-client did not recover with reconnect credential after session expiry"
+                )
+                await asyncio.sleep(0.05)
+            conn2 = gw2.get_connection(wid_live, gen_live)
+            assert conn2 is not None
+            assert conn2.auth_purpose == TOKEN_PURPOSE_RECONNECT
+            assert conn2.claims.purpose == TOKEN_PURPOSE_SESSION
+            assert conn2.claims.token_id != first_session_jti
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            if srv2 is not None:
+                srv2.stop()
+            if srv1.thread.is_alive():
+                srv1.stop()
+
+    all_logs = "\n".join(f"{rec.getMessage()} {rec.__dict__}" for rec in caplog.records)
+    for tok in (boot_tok, session_tok, reconnect_tok, live_boot_tok):
+        assert tok not in all_logs
+
+
+@pytest.mark.asyncio
+async def test_s5_publish_computer_revocation_logs_warning_on_gateway_http_error(
+    monkeypatch, caplog
+):
+    """S5: publish_computer_revocation checks HTTP status from device_gateway and logs a warning on 4xx/5xx."""
+    port = _free_port()
+    err_app = FastAPI()
+
+    @err_app.post("/internal/computers/tunnel/{workbench_id}/disconnect")
+    async def _fail_disconnect(workbench_id: str):
+        _ = workbench_id
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=503, detail="gateway overloaded")
+
+    srv = _UvicornThread(err_app, port)
+    srv.start()
+    try:
+        monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setattr(
+            settings,
+            "HOST_GATEWAY_INTERNAL_SECRET",
+            "s5-revocation-http-status-secret-32b",
+        )
+        monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+        wid, gen = str(uuid4()), str(uuid4())
+        with caplog.at_level(logging.WARNING):
+            await publish_computer_revocation(wid, gen)
+        assert any(
+            rec.getMessage() == "computer_tunnel_revocation_notice_rejected"
+            and getattr(rec, "status_code", None) == 503
+            for rec in caplog.records
+        )
+    finally:
+        srv.stop()
