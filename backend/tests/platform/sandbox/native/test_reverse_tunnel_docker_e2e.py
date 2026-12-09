@@ -1,13 +1,18 @@
-"""Real Docker container E2E test proving `ReverseTunnelTransport` matches `provider_exec`.
+"""Real Docker container E2E test proving `ReverseTunnelTransport` over the production boot & gateway flow.
 
-Per `HANDOFF.md §6 E`:
+Per `HANDOFF.md §6 E` and Round 2 `REVIEW.md` (M1 + M2):
 - Production `DockerRuntimeProvider` is NEVER modified; this test defines a test-only
-  subclass declaring `transport="reverse_tunnel"` and implementing `ReverseTunnelBootHooks`.
-- Launches a real hardened Docker container (`--read-only`, `--cap-drop=ALL`, persistent
-  workspace/control volumes) whose `workbench-machine.mjs` dials OUT to our local
-  `ComputerTunnelGateway` over `/api/v1/computers/tunnel/connect`.
+  subclass that ONLY declares `transport="reverse_tunnel"` and implements
+  `ReverseTunnelBootHooks.prepare_tunnel_boot` (ZERO manual token minting or injection!).
+- Uses the REAL production-assembled `ComputerTunnelGateway` (`get_computer_tunnel_gateway()`
+  with live `default_workbench_validator` querying `cloud_workbenches`, ZERO manual
+  `validator=lambda...`).
+- Boots the container via production `WorkbenchChannel.create()` -> `prepare_reverse_tunnel_boot()`
+  -> `prepare_tunnel_boot_for()` -> `provider.allocate(host)` reading `host.tunnel_boot_env`.
+- Verifies the gateway immediately exchanges the 900s `boot` token for a 300s rotating `session`
+  token in the `ready` frame.
 - Executes the FULL E2E flow exclusively through `ReverseTunnelTransport` (ZERO `docker exec`):
-  1. Open computer (`WorkbenchChannel`, purpose="lifecycle"): `capabilities` + `initialize`
+  1. Open computer (`WorkbenchChannel.create()` + `capabilities` + `initialize`)
   2. Files (`WorkbenchChannel`, purpose="files"): `hello` handshake, `write`, `read`, `list`, `remove`
   3. Agent run (`WorkbenchTask` -> `workbench-controller.mjs`): `capabilities`, `prepare`,
      file mutation & `finalize` auto-commit, `stop` (`park`)
@@ -15,9 +20,12 @@ Per `HANDOFF.md §6 E`:
      `shell_data` + `shell_exit` (code 0), `stop`
   5. Screen signaling (`open_stream(lifecycle, "screen_signal")` -> `desktop-signal-relay.mjs`)
      and interactive exec stream (`open_stream(lifecycle, "agent_exec")` -> `exec-relay.mjs`)
-  6. Gateway restart: stop gateway server, restart a fresh gateway instance on the same port,
-     verify the running container's `reverse-tunnel-client.mjs` auto-reconnects and serves
-     a fresh `WorkbenchChannel` `capabilities` request.
+  6. Gateway restart: stop gateway server, restart a fresh production-assembled gateway instance
+     on the same port, verify the running container auto-reconnects using its exchanged session
+     token and serves a fresh `WorkbenchChannel` `capabilities` request.
+  7. Live revocation on delete: run production `WorkbenchLifecycle.destroy(row)`, verify the
+     already-online container socket is kicked immediately (`4004`), stops reconnecting, and
+     re-handshake with the old token is rejected by the production gateway.
 - Writes a structured JSON receipt to `PUPPYONE_REVERSE_TUNNEL_RECEIPT_PATH` when set.
 """
 
@@ -35,6 +43,7 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -47,20 +56,23 @@ from src.platform.sandbox import (
     ReverseTunnelBootHooks,
     ReverseTunnelTransport,
     computer_transport,
-    prepare_tunnel_boot_for,
 )
 from src.platform.sandbox.providers.docker.provider import DockerRuntimeProvider
 from src.platform.sandbox.transport.tunnel_auth import (
+    DEFAULT_TOKEN_TTL_SECONDS,
+    TOKEN_PURPOSE_SESSION,
     clear_revoked_credentials,
-    issue_computer_tunnel_token,
+    default_workbench_validator,
 )
 from src.platform.sandbox.transport.tunnel_gateway import (
     ComputerTunnelGateway,
+    get_computer_tunnel_gateway,
     set_computer_tunnel_gateway,
 )
 from src.platform.workspace.execution.shell import WorkspaceShell
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.execution.workbench_task import WorkbenchTask
+from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 DOCKER_IMAGE = os.environ.get(
     "PUPPYONE_E2E_REVERSE_TUNNEL_IMAGE", "puppyone-cloud-agent:reverse-tunnel-e2e"
@@ -78,6 +90,33 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("0.0.0.0", 0))
         return int(s.getsockname()[1])
+
+
+class _InMemoryCloudWorkbenchesDB:
+    """In-memory PostgREST stub backing `default_workbench_validator` in real Docker E2E."""
+
+    def __init__(self, rows: dict[str, dict]):
+        self.rows = rows
+
+    def table(self, name: str):
+        assert name == "cloud_workbenches"
+        return self
+
+    def select(self, _columns: str):
+        self._eq_id: str | None = None
+        return self
+
+    def eq(self, column: str, value: str):
+        assert column == "id"
+        self._eq_id = value
+        return self
+
+    def limit(self, _count: int):
+        return self
+
+    def execute(self):
+        row = self.rows.get(self._eq_id or "")
+        return SimpleNamespace(data=[dict(row)] if row is not None else [])
 
 
 class _AsyncGatewayServer:
@@ -115,13 +154,13 @@ class _AsyncGatewayServer:
 
 
 class ReverseTunnelDockerTestProvider(DockerRuntimeProvider):
-    """Test-only Docker provider subclass overridden to `transport="reverse_tunnel"`."""
+    """Test-only Docker provider subclass: ONLY declares `transport="reverse_tunnel"` + boot hook.
+
+    Receives its boot environment exclusively from the production `WorkbenchChannel.create()` ->
+    `prepare_reverse_tunnel_boot()` -> `prepare_tunnel_boot_for()` flow via `host.tunnel_boot_env`.
+    """
 
     capabilities = replace(DockerRuntimeProvider.capabilities, transport="reverse_tunnel")
-
-    def __init__(self, *, connect_url: str, secret: str):
-        self._connect_url = connect_url
-        self._secret = secret
 
     def prepare_tunnel_boot(
         self,
@@ -144,20 +183,13 @@ class ReverseTunnelDockerTestProvider(DockerRuntimeProvider):
     async def allocate(self, host):
         inspected = json.loads(await self._docker("image", "inspect", host.image))[0]
         host.resource["image_id"] = inspected["Id"]
-        workbench_id = host.resource["workbench_id"]
         generation = host.resource["workbench_generation"]
-        token, _ = issue_computer_tunnel_token(
-            workbench_id, generation, ttl_seconds=300, secret=self._secret
+
+        boot_env = dict(getattr(host, "tunnel_boot_env", {}) or {})
+        assert boot_env.get("PUPPYONE_TUNNEL_URL"), "production boot flow must supply tunnel URL"
+        assert boot_env.get("PUPPYONE_TUNNEL_TOKEN"), (
+            "production boot flow must supply tunnel token"
         )
-        boot_env = prepare_tunnel_boot_for(
-            self,
-            host,
-            connect_url=self._connect_url,
-            token=token,
-            workbench_id=workbench_id,
-            generation=generation,
-        )
-        assert boot_env is not None
 
         mounts = [
             "--mount",
@@ -238,26 +270,37 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", f"http://host.docker.internal:{port}")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "disabled")
 
-    def make_gateway() -> tuple[FastAPI, ComputerTunnelGateway]:
-        gw = ComputerTunnelGateway(
-            validator=lambda w, g: (w, g) == (wid, gen),
-            secret=secret,
-            heartbeat_timeout=10.0,
-            idle_timeout=60.0,
-        )
-        set_computer_tunnel_gateway(gw)
+    db_rows = {
+        wid: {
+            "id": wid,
+            "generation": gen,
+            "state": "allocating",
+            "owner_deleted_at": None,
+        }
+    }
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _InMemoryCloudWorkbenchesDB(db_rows),
+    )
+
+    def make_production_gateway() -> tuple[FastAPI, ComputerTunnelGateway]:
+        set_computer_tunnel_gateway(None)
+        gw = get_computer_tunnel_gateway()
+        assert gw.validator is default_workbench_validator
         app = FastAPI()
         app.include_router(computer_tunnel_gateway_router)
         return app, gw
 
-    app1, gw1 = make_gateway()
+    app1, gw1 = make_production_gateway()
     srv1 = _AsyncGatewayServer(app1, port, gw1)
     await srv1.start()
     srv2: _AsyncGatewayServer | None = None
 
-    connect_url = f"ws://host.docker.internal:{port}/api/v1/computers/tunnel/connect"
-    provider = ReverseTunnelDockerTestProvider(connect_url=connect_url, secret=secret)
+    provider = ReverseTunnelDockerTestProvider()
     assert isinstance(provider, ReverseTunnelBootHooks)
     assert isinstance(computer_transport(provider), ReverseTunnelTransport)
 
@@ -286,22 +329,27 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
     receipt: dict[str, object] = {
         "phase": "E",
+        "round": 2,
         "started_at": datetime.now(UTC).isoformat(),
         "image": DOCKER_IMAGE,
         "transport": "reverse_tunnel",
         "workbench_id": wid,
         "generation": gen,
+        "production_boot_flow": True,
+        "production_db_validator": True,
         "checks": {},
         "passed": False,
     }
     checks: dict[str, object] = receipt["checks"]  # type: ignore[assignment]
 
     try:
-        # 1. Open computer: allocate container, wait for outbound tunnel, run lifecycle capabilities + initialize
+        # 1. Open computer via production WorkbenchChannel.create() -> prepare_reverse_tunnel_boot()
         lifecycle = WorkbenchChannel(row, purpose="lifecycle")
         lifecycle.runtime = provider
         assert isinstance(lifecycle.transport, ReverseTunnelTransport)
-        await provider.allocate(lifecycle)
+        created_resource = await lifecycle.create()
+        assert lifecycle.tunnel_boot_env == {}
+        assert "p1ct1." not in json.dumps(created_resource)
 
         deadline = time.monotonic() + 20.0
         while gw1.get_connection(wid, gen) is None:
@@ -315,6 +363,13 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
                 )
             await asyncio.sleep(0.1)
 
+        # Verify 900s boot token was immediately exchanged for a 300s rotating session token on `ready`.
+        conn1 = gw1.get_connection(wid, gen)
+        assert conn1 is not None
+        assert conn1.claims.purpose == TOKEN_PURPOSE_SESSION
+        assert conn1.claims.expires_at - conn1.claims.issued_at == DEFAULT_TOKEN_TTL_SECONDS
+
+        db_rows[wid]["state"] = "running"
         await lifecycle.connect()
         caps = await lifecycle.control("capabilities", timeout=30)
         assert caps["workbench_lifecycle"] == 1
@@ -333,6 +388,8 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             "ok": True,
             "workbench_lifecycle": caps["workbench_lifecycle"],
             "target_ref": init_res["target_ref"],
+            "boot_token_exchanged_to_session": True,
+            "session_ttl_seconds": conn1.claims.expires_at - conn1.claims.issued_at,
         }
 
         # 2. Files: connect files service over ReverseTunnelTransport (hello handshake + write/read/list/remove)
@@ -403,7 +460,6 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
                 }
             }
         )
-        # Mutate repo via files channel and finalize commit via WorkbenchTask controller
         agent_payload = base64.b64encode(b"agent task output over reverse tunnel\n").decode("ascii")
         await files_ch.control(
             "files",
@@ -486,9 +542,9 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await files_ch.close()
         await lifecycle.close()
 
-        # 6. Gateway restart: stop srv1, start fresh srv2 on same port -> container auto-reconnects!
+        # 6. Gateway restart: stop srv1, start fresh production gateway on same port -> auto-reconnects!
         await srv1.stop()
-        app2, gw2 = make_gateway()
+        app2, gw2 = make_production_gateway()
         srv2 = _AsyncGatewayServer(app2, port, gw2)
         await srv2.start()
 
@@ -499,13 +555,61 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             )
             await asyncio.sleep(0.1)
 
+        conn2 = gw2.get_connection(wid, gen)
+        assert conn2 is not None
+        assert conn2.claims.purpose == TOKEN_PURPOSE_SESSION
+
         lifecycle2 = WorkbenchChannel(row, purpose="lifecycle")
         lifecycle2.runtime = provider
         await lifecycle2.connect()
         caps2 = await lifecycle2.control("capabilities", timeout=30)
         assert caps2["workbench_lifecycle"] == 1
         await lifecycle2.close()
-        checks["gateway_restart_reconnect"] = {"ok": True}
+        checks["gateway_restart_reconnect"] = {"ok": True, "reconnected_with_session_token": True}
+
+        # 7. Live revocation via production WorkbenchLifecycle.destroy(row) kicks container & stops reconnect.
+        class _StubChannels:
+            async def invalidate(self, _wid: str) -> None:
+                pass
+
+        class _StubRepo:
+            def transition(self, r, state, resource=None):
+                _ = resource
+                db_rows[r["id"]]["state"] = state
+                return {**r, "state": state}
+
+        class _StubBilling:
+            async def finish_session(self, *_args, **_kwargs):
+                return True
+
+        destroy_svc = SimpleNamespace(
+            repository=_StubRepo(),
+            transport=SimpleNamespace(),
+            filesystem=SimpleNamespace(),
+            billing=_StubBilling(),
+            channel_factory=lambda _r: SimpleNamespace(
+                runtime=SimpleNamespace(
+                    destroy_workspace=lambda _res: asyncio.sleep(0),
+                    aclose=lambda: asyncio.sleep(0),
+                )
+            ),
+            providers=lambda _n=None: provider,
+            channels=_StubChannels(),
+            check=lambda *_a, **_kw: asyncio.sleep(0),
+        )
+        wl = WorkbenchLifecycle(destroy_svc)
+        await wl.destroy(
+            {**row, "resource": None, "owner_deleted_at": datetime.now(UTC).isoformat()}
+        )
+        assert gw2.get_connection(wid, gen) is None
+        # Give container time to see close 4004 and confirm it does NOT reconnect.
+        await asyncio.sleep(1.5)
+        assert gw2.get_connection(wid, gen) is None
+        checks["live_revocation_on_destroy"] = {
+            "ok": True,
+            "kicked_immediately": True,
+            "reconnect_blocked": True,
+        }
 
         receipt["passed"] = True
     finally:

@@ -16,6 +16,7 @@ from src.platform.sandbox import (
     binding_profile,
     enabled_features,
     platform_family,
+    prepare_reverse_tunnel_boot,
     workbench_mount_env,
     workspace_event,
     workspace_stage,
@@ -87,9 +88,19 @@ class WorkbenchChannel(ControlChannel):
         self.watch_lock = asyncio.Lock()
         self.watch_started = False
         self.service_receipt = None
+        self.tunnel_boot_env: dict[str, str] = {}
 
     async def create(self):
-        await self.runtime.allocate(self)
+        prepare_reverse_tunnel_boot(
+            self.runtime,
+            self,
+            binding=self.admitted_row.get("binding"),
+            resource=self.resource,
+        )
+        try:
+            await self.runtime.allocate(self)
+        finally:
+            self.tunnel_boot_env = {}
         self.resource["allocation_pending"] = False
         return dict(self.resource)
 

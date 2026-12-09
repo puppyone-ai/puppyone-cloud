@@ -138,6 +138,8 @@ from .transport import (
     TransportUnavailable,
     computer_transport,
     host_transport,
+    prepare_reverse_tunnel_boot,
+    publish_computer_revocation,
 )
 
 __all__ = [
@@ -217,6 +219,7 @@ __all__ = [
     "load_catalog",
     "offering_has_profile_image",
     "platform_family",
+    "prepare_reverse_tunnel_boot",
     "prepare_tunnel_boot_for",
     "profile_artifact",
     "profile_provider",
@@ -226,6 +229,7 @@ __all__ = [
     "provider_capabilities_for_name",
     "provider_class",
     "provisioning",
+    "publish_computer_revocation",
     "read_binding_metadata",
     "reclamation_passes",
     "require_binding",

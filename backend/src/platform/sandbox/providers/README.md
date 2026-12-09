@@ -34,11 +34,22 @@ every provider for that OS family reuses it.
    protocols (`ProvisioningHooks`, `HostExportHooks`, `InPlaceUpgradeHooks`,
    `ReverseTunnelBootHooks`) matching the adapter's declared capabilities.
    - For `transport="reverse_tunnel"`, implement `ReverseTunnelBootHooks.prepare_tunnel_boot(host, connect_url=..., token=..., workbench_id=..., generation=...)`
-     to inject **only** the short-lived per-computer tunnel URL and credential into
-     the computer's boot environment/user-data (never provider API keys, never log
-     the token). The in-machine `reverse-tunnel-client.mjs` dials outbound, renews
-     the credential over the tunnel, and carries control channels, `files`, and
-     raw byte streams (`screen`, `screen_signal`, `agent_exec`).
+     (enforced by `test_provider_contract.py`). The workspace start lifecycle
+     (`WorkbenchChannel.create` -> `allocate`, plus `WorkbenchLifecycle` before
+     `resume`, `recreate`, and `replace_compute`) automatically detects
+     `capabilities.transport == "reverse_tunnel"`, mints a per-computer boot
+     credential (`purpose="boot"`, 900s TTL covering slow cold boots such as
+     Windows image startup + clean runtime bootstrap), calls
+     `prepare_tunnel_boot_for(...)`, and places the returned mapping in transient
+     in-memory `host.tunnel_boot_env` (cleared immediately after the provider
+     call finishes; never persisted to `host.resource`, DB, or logs). Inside
+     `allocate`/`resume`/`recreate`, the adapter reads `host.tunnel_boot_env` and
+     injects **only** those boot parameters into the VM's environment or
+     cloud-init/user-data (never provider API keys, never log the token). On first
+     outbound dial-in to `/api/v1/computers/tunnel/connect`, the gateway verifies
+     `(workbench_id, generation)` live against `cloud_workbenches` and immediately
+     exchanges the 900s boot credential in the `ready` frame for a 300s rotating
+     `session` credential that `reverse-tunnel-client.mjs` renews in-tunnel.
 2. **Register.** Add one line to `REGISTERED_PROVIDERS` in `sandbox/port.py`.
 3. **Offerings.** Add `catalog/offerings/<name>.json`: one row per
    `<os_version>/<arch>` with image source, regions, billing and `status`.

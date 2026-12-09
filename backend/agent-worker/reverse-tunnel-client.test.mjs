@@ -149,7 +149,8 @@ process.stdin.on('data', (c) => {
   let peerRef = null;
   let connectionCount = 0;
 
-  const initialToken = ['p1ct1', 'unit-initial', 'test'].join('.');
+  const initialToken = ['p1ct1', 'unit-boot', 'test'].join('.');
+  const exchangedToken = ['p1ct1', 'unit-session', 'test'].join('.');
   const renewedToken = ['p1ct1', 'unit-renewed', 'test'].join('.');
 
   let srv = createMiniWsServer((peer) => {
@@ -158,7 +159,12 @@ process.stdin.on('data', (c) => {
     peer.on('message', (msg) => {
       received.push(msg);
       if (msg.type === 'hello') {
-        peer.sendJson({ type: 'ready', heartbeat_interval_s: 0.25 });
+        peer.sendJson({
+          type: 'ready',
+          heartbeat_interval_s: 0.25,
+          token: exchangedToken,
+          token_purpose: 'session',
+        });
       } else if (msg.type === 'renew_token') {
         peer.sendJson({ type: 'token_renewed', token: renewedToken, expires_at: 9999999999 });
       } else if (msg.type === 'heartbeat') {
@@ -198,6 +204,8 @@ process.stdin.on('data', (c) => {
   await waitFor(() => states.some((s) => s.event === 'ready'));
   assert.equal(received[0].type, 'hello');
   assert.equal(received[0].token, initialToken);
+  assert.equal(states.find((s) => s.event === 'ready')?.tokenExchanged, true);
+  assert.equal(client.getToken(), exchangedToken);
 
   // 1. Disallowed entry must be refused cleanly.
   peerRef.sendJson({ type: 'stream_open', stream: 'bad-1', command: ['node', '/bin/sh', '-c', 'id'] });

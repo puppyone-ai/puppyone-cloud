@@ -30,7 +30,15 @@ from src.config import settings
 
 TOKEN_PREFIX = "p1ct1."
 TOKEN_TYPE = "puppyone_computer_tunnel_v1"
+TOKEN_PURPOSE_BOOT = "boot"
+TOKEN_PURPOSE_SESSION = "session"
+VALID_TOKEN_PURPOSES = frozenset({TOKEN_PURPOSE_BOOT, TOKEN_PURPOSE_SESSION})
+# Short-lived rotating credential used once the tunnel is connected (renewed in-tunnel).
 DEFAULT_TOKEN_TTL_SECONDS = 300
+# Boot credential TTL: covers slow cold-start Windows VMs (image boot + clean Node/Git
+# bootstrap + create-time layers) before the computer makes its first outbound dial-in.
+# Immediately exchanged for a short-lived `session` token in the gateway's `ready` frame.
+BOOT_TOKEN_TTL_SECONDS = 900
 MIN_TOKEN_TTL_SECONDS = 1
 MAX_TOKEN_TTL_SECONDS = 3600
 CLOCK_SKEW_SECONDS = 5
@@ -57,6 +65,7 @@ class ComputerTunnelClaims:
     issued_at: int
     expires_at: int
     token_id: str
+    purpose: str = TOKEN_PURPOSE_SESSION
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -74,8 +83,12 @@ def _signing_key(secret_override: str | None = None) -> bytes:
         or settings.HOST_GATEWAY_INTERNAL_SECRET
         or settings.INTERNAL_API_SECRET
         or settings.JWT_SECRET
-        or "dev-computer-tunnel-signing-key"
     )
+    if not isinstance(raw_secret, str) or not raw_secret.strip():
+        raise RuntimeError(
+            "Computer tunnel signing secret is not configured "
+            "(set HOST_GATEWAY_INTERNAL_SECRET, INTERNAL_API_SECRET, or JWT_SECRET)"
+        )
     # Domain-separate from JWT_SECRET and internal secrets so a tunnel token can
     # never verify under any other verifier (nor can a user JWT verify here).
     return hmac.new(
@@ -83,6 +96,27 @@ def _signing_key(secret_override: str | None = None) -> bytes:
         b"puppyone:computer_tunnel_token:v1",
         hashlib.sha256,
     ).digest()
+
+
+def computer_tunnel_connect_url() -> str:
+    """Resolve the WebSocket URL Cloud Computers dial for reverse-tunnel connections."""
+    raw = (settings.HOST_GATEWAY_PUBLIC_URL or settings.PUBLIC_URL or "").strip().rstrip("/")
+    if not raw:
+        raise ValueError(
+            "Reverse-tunnel connect URL is not configured "
+            "(set HOST_GATEWAY_PUBLIC_URL or PUBLIC_URL)"
+        )
+    if raw.startswith("https://"):
+        ws_base = "wss://" + raw[len("https://") :]
+    elif raw.startswith("http://"):
+        ws_base = "ws://" + raw[len("http://") :]
+    elif raw.startswith(("wss://", "ws://")):
+        ws_base = raw
+    else:
+        raise ValueError("Reverse-tunnel connect URL must use http(s):// or ws(s)://")
+    if ws_base.endswith("/api/v1/computers/tunnel/connect"):
+        return ws_base
+    return f"{ws_base}/api/v1/computers/tunnel/connect"
 
 
 def _normalize_uuid(value: Any, label: str) -> str:
@@ -99,10 +133,13 @@ def issue_computer_tunnel_token(
     generation: str,
     *,
     ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
+    purpose: str = TOKEN_PURPOSE_SESSION,
     now: float | None = None,
     secret: str | None = None,
 ) -> tuple[str, ComputerTunnelClaims]:
     """Mint a short-lived HMAC-signed reverse-tunnel credential bound to `(workbench_id, generation)`."""
+    if purpose not in VALID_TOKEN_PURPOSES:
+        raise ValueError(f"Unsupported tunnel credential purpose: {purpose!r}")
     wid = _normalize_uuid(workbench_id, "workbench_id")
     gen = _normalize_uuid(generation, "generation")
     ttl = max(MIN_TOKEN_TTL_SECONDS, min(MAX_TOKEN_TTL_SECONDS, int(ttl_seconds)))
@@ -111,6 +148,7 @@ def issue_computer_tunnel_token(
     jti = secrets.token_hex(16)
     payload = {
         "typ": TOKEN_TYPE,
+        "pur": purpose,
         "wid": wid,
         "gen": gen,
         "iat": iat,
@@ -128,17 +166,31 @@ def issue_computer_tunnel_token(
         issued_at=iat,
         expires_at=exp,
         token_id=jti,
+        purpose=purpose,
     )
     return token, claims
 
 
+def _try_normalize_uuid(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return None
+
+
 def revoke_computer_credentials(workbench_id: str, generation: str | None = None) -> None:
     """Immediately fence a deleted computer or superseded generation."""
-    wid = str(UUID(workbench_id))
+    wid = _try_normalize_uuid(workbench_id)
+    if wid is None:
+        return
     if generation is None:
         _REVOKED_WORKBENCHES.add(wid)
     else:
-        _REVOKED_GENERATIONS.add((wid, str(UUID(generation))))
+        gen = _try_normalize_uuid(generation)
+        if gen is not None:
+            _REVOKED_GENERATIONS.add((wid, gen))
 
 
 def clear_revoked_credentials() -> None:
@@ -186,6 +238,9 @@ def verify_computer_tunnel_token(
 
     if not isinstance(payload, dict) or payload.get("typ") != TOKEN_TYPE:
         raise TunnelCredentialError("invalid_type", "Unexpected credential type")
+    purpose = payload.get("pur", TOKEN_PURPOSE_SESSION)
+    if not isinstance(purpose, str) or purpose not in VALID_TOKEN_PURPOSES:
+        raise TunnelCredentialError("invalid_type", "Unexpected credential purpose")
 
     wid = _normalize_uuid(payload.get("wid"), "workbench_id")
     gen = _normalize_uuid(payload.get("gen"), "generation")
@@ -230,17 +285,18 @@ def verify_computer_tunnel_token(
         issued_at=iat,
         expires_at=exp,
         token_id=jti,
+        purpose=purpose,
     )
 
 
 def default_workbench_validator(workbench_id: str, generation: str) -> bool:
     """Verify `(workbench_id, generation)` is active in existing `cloud_workbenches` (no new table)."""
-    from src.infra.supabase.client import get_supabase_admin_client
+    from src.infra.supabase.dependencies import get_supabase_client
 
-    client = get_supabase_admin_client()
+    client = get_supabase_client()
     response = (
         client.table("cloud_workbenches")
-        .select("id, generation, state")
+        .select("id, generation, state, owner_deleted_at")
         .eq("id", workbench_id)
         .limit(1)
         .execute()
@@ -249,6 +305,13 @@ def default_workbench_validator(workbench_id: str, generation: str) -> bool:
     if not rows:
         return False
     row = rows[0]
+    if row.get("owner_deleted_at") is not None:
+        return False
     if str(row.get("generation") or "") != generation:
         return False
-    return str(row.get("state") or "") not in {"deleted", "retired", "destroyed"}
+    return str(row.get("state") or "") not in {
+        "deleted",
+        "retired",
+        "destroyed",
+        "cleanup_pending",
+    }

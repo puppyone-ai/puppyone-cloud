@@ -18,7 +18,8 @@ import httpx
 
 from src.config import settings
 
-from .tunnel_gateway import ComputerTunnelGateway
+from .tunnel_auth import _try_normalize_uuid
+from .tunnel_gateway import ComputerTunnelGateway, get_computer_tunnel_gateway
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,17 @@ async def forward_computer_websocket(websocket, path: str) -> None:
 
 
 async def publish_computer_revocation(workbench_id: str, generation: str | None = None) -> None:
-    """Broadcast computer deletion or generation change to all gateway instances."""
+    """Fence and kick locally, then broadcast deletion or generation change to all gateways."""
+    wid = _try_normalize_uuid(workbench_id)
+    if wid is None:
+        return
+    gen = _try_normalize_uuid(generation) if generation is not None else None
+    if generation is not None and gen is None:
+        return
+
+    # Always revoke process-local fences and kick any connected socket hosted in this process.
+    await get_computer_tunnel_gateway().revoke(wid, gen)
+
     base = (settings.HOST_GATEWAY_INTERNAL_URL or "").rstrip("/")
     if base and settings.HOST_GATEWAY_INTERNAL_SECRET:
         try:
@@ -122,8 +133,8 @@ async def publish_computer_revocation(workbench_id: str, generation: str | None 
                 trust_env=False, timeout=httpx.Timeout(10, connect=3)
             ) as client:
                 await client.post(
-                    f"{base}/internal/computers/tunnel/{workbench_id}/disconnect",
-                    params={"generation": generation} if generation else None,
+                    f"{base}/internal/computers/tunnel/{wid}/disconnect",
+                    params={"generation": gen} if gen else None,
                     headers={SECRET_HEADER: settings.HOST_GATEWAY_INTERNAL_SECRET},
                 )
         except httpx.HTTPError:
@@ -135,7 +146,7 @@ async def publish_computer_revocation(workbench_id: str, generation: str | None 
 
     client = redis.from_url(settings.NOTIFICATIONS_REDIS_URL)
     try:
-        payload = json.dumps({"workbench_id": workbench_id, "generation": generation})
+        payload = json.dumps({"workbench_id": wid, "generation": gen})
         await client.publish(REVOCATION_CHANNEL, payload)
     except Exception:
         logger.warning("computer_tunnel_revocation_publish_failed")

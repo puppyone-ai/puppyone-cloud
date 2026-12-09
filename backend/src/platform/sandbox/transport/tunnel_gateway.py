@@ -22,9 +22,13 @@ from src.infra.execution.runner import run_blocking
 
 from .tunnel_auth import (
     DEFAULT_TOKEN_TTL_SECONDS,
+    TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_SESSION,
     ComputerTunnelClaims,
     ComputerValidator,
     TunnelCredentialError,
+    default_workbench_validator,
+    is_credential_revoked,
     issue_computer_tunnel_token,
     revoke_computer_credentials,
     verify_computer_tunnel_token,
@@ -244,7 +248,7 @@ class ComputerTunnelGateway:
     def __init__(
         self,
         *,
-        validator: ComputerValidator | None = None,
+        validator: ComputerValidator | None = default_workbench_validator,
         heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
         idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
         token_ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
@@ -265,9 +269,21 @@ class ComputerTunnelGateway:
                 fut.set_result(connection)
 
     async def _validate_live(self, claims: ComputerTunnelClaims) -> bool:
+        if is_credential_revoked(claims.workbench_id, claims.generation):
+            return False
         if self.validator is None:
             return True
-        return bool(await run_blocking(self.validator, claims.workbench_id, claims.generation))
+        try:
+            return bool(await run_blocking(self.validator, claims.workbench_id, claims.generation))
+        except Exception:
+            logger.warning(
+                "computer_tunnel_live_validation_failed",
+                extra={
+                    "workbench_id": claims.workbench_id,
+                    "generation": claims.generation,
+                },
+            )
+            return False
 
     async def connected(self, websocket: TunnelWebSocket) -> None:
         await websocket.accept()
@@ -294,13 +310,24 @@ class ComputerTunnelGateway:
                 )
                 return
 
+            exchanged_token: str | None = None
+            active_claims = claims
+            if claims.purpose == TOKEN_PURPOSE_BOOT:
+                exchanged_token, active_claims = issue_computer_tunnel_token(
+                    claims.workbench_id,
+                    claims.generation,
+                    ttl_seconds=self.token_ttl_seconds,
+                    purpose=TOKEN_PURPOSE_SESSION,
+                    secret=self.secret,
+                )
+
             connection = ComputerConnection(
-                workbench_id=claims.workbench_id,
-                generation=claims.generation,
+                workbench_id=active_claims.workbench_id,
+                generation=active_claims.generation,
                 epoch=hello["epoch"],
                 platform=hello["platform"],
                 websocket=websocket,
-                claims=claims,
+                claims=active_claims,
             )
             previous = self.connections.get(connection.key)
             self.connections[connection.key] = connection
@@ -309,15 +336,17 @@ class ComputerTunnelGateway:
                 _end_all_streams(previous)
                 await _close_ws(previous.websocket, CLOSE_REPLACED)
 
-            await connection.send(
-                {
-                    "type": "ready",
-                    "epoch": connection.epoch,
-                    "heartbeat_interval_s": max(1.0, min(10.0, self.heartbeat_timeout / 3.0)),
-                    "idle_timeout_s": self.idle_timeout,
-                    "token_expires_at": claims.expires_at,
-                }
-            )
+            ready_frame: dict[str, Any] = {
+                "type": "ready",
+                "epoch": connection.epoch,
+                "heartbeat_interval_s": max(1.0, min(10.0, self.heartbeat_timeout / 3.0)),
+                "idle_timeout_s": self.idle_timeout,
+                "token_expires_at": active_claims.expires_at,
+                "token_purpose": active_claims.purpose,
+            }
+            if exchanged_token is not None:
+                ready_frame["token"] = exchanged_token
+            await connection.send(ready_frame)
             self._notify_connected(connection)
             logger.info(
                 "computer_tunnel_connected",
@@ -325,7 +354,8 @@ class ComputerTunnelGateway:
                     "workbench_id": connection.workbench_id,
                     "generation": connection.generation,
                     "platform": connection.platform,
-                    "token_id": claims.token_id,
+                    "token_id": active_claims.token_id,
+                    "token_exchanged": exchanged_token is not None,
                 },
             )
 
@@ -374,6 +404,7 @@ class ComputerTunnelGateway:
                         connection.workbench_id,
                         connection.generation,
                         ttl_seconds=self.token_ttl_seconds,
+                        purpose=TOKEN_PURPOSE_SESSION,
                         secret=self.secret,
                     )
                     connection.claims = new_claims

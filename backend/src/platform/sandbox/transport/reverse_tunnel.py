@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any
 
@@ -19,7 +19,18 @@ from src.config import settings
 
 from ..errors import WorkerDisconnected
 from ..platforms import guest_platform_for
-from ..port import RuntimeStream
+from ..port import (
+    TRANSPORT_REVERSE_TUNNEL,
+    RuntimeStream,
+    prepare_tunnel_boot_for,
+    provider_capabilities,
+)
+from .tunnel_auth import (
+    BOOT_TOKEN_TTL_SECONDS,
+    TOKEN_PURPOSE_BOOT,
+    computer_tunnel_connect_url,
+    issue_computer_tunnel_token,
+)
 from .tunnel_gateway import ComputerTunnelGateway, MultiplexedStream, get_computer_tunnel_gateway
 from .tunnel_routing import MAX_FORWARDED_MESSAGE, SECRET_HEADER, internal_gateway_ws_url
 
@@ -125,6 +136,59 @@ def _stream_argv(host: Any, service: str) -> list[str]:
             getattr(host, "binding", None), getattr(host, "resource", None)
         )
     return list(platform.stream_command(service))
+
+
+def prepare_reverse_tunnel_boot(
+    runtime: Any,
+    host: Any,
+    *,
+    binding: Mapping[str, Any] | None = None,
+    resource: Mapping[str, Any] | None = None,
+    ttl_seconds: int = BOOT_TOKEN_TTL_SECONDS,
+) -> dict[str, str] | None:
+    """Mint a boot tunnel credential and hand boot parameters to a ``reverse_tunnel`` adapter.
+
+    Called by workspace computer-start flows (``allocate`` / ``resume`` / ``recreate`` /
+    ``replace_compute``) before invoking the provider adapter. Strictly a no-op (returns
+    ``None``) for ``provider_exec`` adapters.
+
+    The minted boot credential uses ``purpose="boot"`` with a 900-second TTL so slow
+    cold-start VMs (e.g. Windows boot + clean runtime bootstrap) can dial in safely; on
+    first connect the gateway immediately exchanges it for a 300-second rotating
+    ``session`` credential in the ``ready`` frame. Boot parameters are stored ONLY in
+    transient in-memory ``host.tunnel_boot_env`` and never written to ``host.resource``,
+    persisted to the database, or logged.
+    """
+    if runtime is None:
+        return None
+    caps = provider_capabilities(runtime, binding=binding, resource=resource)
+    if caps.transport != TRANSPORT_REVERSE_TUNNEL:
+        return None
+    workbench_id, generation = _host_identity(host)
+    connect_url = computer_tunnel_connect_url()
+    token, _ = issue_computer_tunnel_token(
+        workbench_id,
+        generation,
+        ttl_seconds=ttl_seconds,
+        purpose=TOKEN_PURPOSE_BOOT,
+    )
+    boot_env = prepare_tunnel_boot_for(
+        runtime,
+        host,
+        connect_url=connect_url,
+        token=token,
+        workbench_id=workbench_id,
+        generation=generation,
+    )
+    if boot_env is None:
+        provider_name = getattr(runtime, "name", type(runtime).__name__)
+        raise RuntimeError(
+            f"Provider {provider_name!r} declares transport='reverse_tunnel' "
+            "but does not implement ReverseTunnelBootHooks.prepare_tunnel_boot()"
+        )
+    prepared = {str(k): str(v) for k, v in boot_env.items()}
+    host.tunnel_boot_env = prepared
+    return prepared
 
 
 class ReverseTunnelTransport:

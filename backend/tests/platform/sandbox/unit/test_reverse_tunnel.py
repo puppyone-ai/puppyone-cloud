@@ -36,6 +36,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.composition import device_gateway as composed_device_gateway
 from src.composition.computer_tunnel_router import (
     api_router as computer_tunnel_api_router,
 )
@@ -50,15 +51,24 @@ from src.platform.sandbox import (
     ReverseTunnelBootHooks,
     ReverseTunnelTransport,
     RuntimeCapabilities,
+    WorkerLost,
     computer_transport,
+    prepare_reverse_tunnel_boot,
     prepare_tunnel_boot_for,
     provider_class,
 )
-from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS
+from src.platform.sandbox.transport import (
+    BOOT_TOKEN_TTL_SECONDS,
+    IMPLEMENTED_TRANSPORTS,
+    TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_SESSION,
+)
 from src.platform.sandbox.transport.tunnel_auth import (
+    DEFAULT_TOKEN_TTL_SECONDS,
     TOKEN_PREFIX,
     TunnelCredentialError,
     clear_revoked_credentials,
+    default_workbench_validator,
     issue_computer_tunnel_token,
     revoke_computer_credentials,
     verify_computer_tunnel_token,
@@ -68,9 +78,12 @@ from src.platform.sandbox.transport.tunnel_gateway import (
     CLOSE_INVALID,
     CLOSE_REVOKED,
     ComputerTunnelGateway,
+    get_computer_tunnel_gateway,
     set_computer_tunnel_gateway,
 )
 from src.platform.sandbox.transport.tunnel_routing import SECRET_HEADER
+from src.platform.workspace.execution.workbench_host import WorkbenchChannel
+from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 AGENT_WORKER_DIR = Path(__file__).resolve().parents[4] / "agent-worker"
 
@@ -695,3 +708,411 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             assert wid not in list_resp.text
         finally:
             app.dependency_overrides.pop(hosts_router_mod.get_signed_in_person, None)
+
+
+class _FakeCloudWorkbenchesDB:
+    """In-memory PostgREST stub matching `cloud_workbenches` queries in `default_workbench_validator`."""
+
+    def __init__(self, rows: dict[str, dict]):
+        self.rows = rows
+
+    def table(self, name: str):
+        assert name == "cloud_workbenches"
+        return self
+
+    def select(self, _columns: str):
+        self._eq_id: str | None = None
+        return self
+
+    def eq(self, column: str, value: str):
+        assert column == "id"
+        self._eq_id = value
+        return self
+
+    def limit(self, _count: int):
+        return self
+
+    def execute(self):
+        row = self.rows.get(self._eq_id or "")
+        return SimpleNamespace(data=[dict(row)] if row is not None else [])
+
+
+def test_missing_signing_secret_raises_runtime_error(monkeypatch):
+    """S1: never fall back to any hardcoded signing key when all three secrets are unset."""
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", "")
+    monkeypatch.setattr(settings, "INTERNAL_API_SECRET", "")
+    monkeypatch.setattr(settings, "JWT_SECRET", "")
+    wid, gen = str(uuid4()), str(uuid4())
+
+    with pytest.raises(RuntimeError, match="Computer tunnel signing secret is not configured"):
+        issue_computer_tunnel_token(wid, gen)
+
+    with pytest.raises(RuntimeError, match="Computer tunnel signing secret is not configured"):
+        verify_computer_tunnel_token("p1ct1.e30.AAAA")
+
+
+@pytest.mark.asyncio
+async def test_production_assembled_gateway_enforces_live_db_and_revocation(monkeypatch):
+    """M1: prove all 4 revocation guarantees on the REAL production-assembled gateway (zero manual validator)."""
+    import websockets
+    from websockets.exceptions import ConnectionClosed
+
+    secret = "prod-assembled-gateway-m1-secret-at-least-32-bytes"
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "disabled")
+
+    wid1, gen1_a, gen1_b = str(uuid4()), str(uuid4()), str(uuid4())
+    wid2, gen2_a, gen2_b = str(uuid4()), str(uuid4()), str(uuid4())
+    wid3, gen3 = str(uuid4()), str(uuid4())
+
+    db_rows: dict[str, dict] = {
+        wid1: {"id": wid1, "generation": gen1_a, "state": "running", "owner_deleted_at": None},
+        wid2: {"id": wid2, "generation": gen2_a, "state": "running", "owner_deleted_at": None},
+        wid3: {"id": wid3, "generation": gen3, "state": "running", "owner_deleted_at": None},
+    }
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    # Reset singleton and verify production assembly wires default_workbench_validator automatically.
+    set_computer_tunnel_gateway(None)
+    gw = get_computer_tunnel_gateway()
+    assert gw.validator is default_workbench_validator
+
+    port = _free_port()
+    srv = _UvicornThread(composed_device_gateway.app, port, gw)
+    srv.start()
+    ws_url = f"ws://127.0.0.1:{port}/api/v1/computers/tunnel/connect"
+
+    async def dial_and_recv(token: str):
+        ws = await websockets.connect(ws_url, proxy=None)
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": token,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+        )
+        return ws
+
+    try:
+        # (1) Deleted / retired / owner_deleted_at computer rejected at handshake on production gateway.
+        tok3, _ = issue_computer_tunnel_token(wid3, gen3, ttl_seconds=300)
+        db_rows[wid3]["state"] = "retired"
+        ws_ret = await dial_and_recv(tok3)
+        try:
+            with pytest.raises(ConnectionClosed) as exc_ret:
+                await ws_ret.recv()
+            assert exc_ret.value.code == CLOSE_REVOKED
+        finally:
+            await ws_ret.close()
+
+        db_rows[wid3]["state"] = "running"
+        db_rows[wid3]["owner_deleted_at"] = "2026-12-09T12:00:00Z"
+        ws_owner_del = await dial_and_recv(tok3)
+        try:
+            with pytest.raises(ConnectionClosed) as exc_owner_del:
+                await ws_owner_del.recv()
+            assert exc_owner_del.value.code == CLOSE_REVOKED
+        finally:
+            await ws_owner_del.close()
+
+        del db_rows[wid3]
+        ws_del = await dial_and_recv(tok3)
+        try:
+            with pytest.raises(ConnectionClosed) as exc_del:
+                await ws_del.recv()
+            assert exc_del.value.code == CLOSE_REVOKED
+        finally:
+            await ws_del.close()
+
+        # (2) Generation change rejects old token at handshake while accepting new generation.
+        tok1_old, _ = issue_computer_tunnel_token(wid1, gen1_a, ttl_seconds=300)
+        tok1_new, _ = issue_computer_tunnel_token(wid1, gen1_b, ttl_seconds=300)
+        db_rows[wid1]["generation"] = gen1_b
+
+        ws_old_gen = await dial_and_recv(tok1_old)
+        try:
+            with pytest.raises(ConnectionClosed) as exc_old:
+                await ws_old_gen.recv()
+            assert exc_old.value.code == CLOSE_REVOKED
+        finally:
+            await ws_old_gen.close()
+
+        # (3) Online connection is kicked immediately when WorkbenchLifecycle.destroy(row) runs!
+        ws_live = await dial_and_recv(tok1_new)
+        try:
+            ready1 = json.loads(await ws_live.recv())
+            assert ready1["type"] == "ready"
+            assert gw.get_connection(wid1, gen1_b) is not None
+
+            # Run real WorkbenchLifecycle.destroy(row) — triggers publish_computer_revocation.
+            class _MockChannels:
+                async def invalidate(self, _wid: str) -> None:
+                    pass
+
+            class _MockRepo:
+                def transition(self, row, state, resource=None):
+                    _ = resource
+                    db_rows[row["id"]]["state"] = state
+                    return {**row, "state": state}
+
+            class _MockBilling:
+                async def finish_session(self, *_args, **_kwargs):
+                    return True
+
+            svc = SimpleNamespace(
+                repository=_MockRepo(),
+                transport=SimpleNamespace(),
+                filesystem=SimpleNamespace(),
+                billing=_MockBilling(),
+                channel_factory=lambda _row: SimpleNamespace(
+                    runtime=SimpleNamespace(
+                        destroy_workspace=lambda _res: asyncio.sleep(0),
+                        aclose=lambda: asyncio.sleep(0),
+                    )
+                ),
+                providers=lambda _name=None: None,
+                channels=_MockChannels(),
+                check=lambda *_a, **_kw: asyncio.sleep(0),
+            )
+            lifecycle = WorkbenchLifecycle(svc)
+            await lifecycle.destroy(
+                {
+                    "id": wid1,
+                    "generation": gen1_b,
+                    "compute_epoch": 1,
+                    "resource": None,
+                    "owner_deleted_at": "2026-12-09T12:00:00Z",
+                }
+            )
+            with pytest.raises(ConnectionClosed) as exc_kick:
+                await asyncio.wait_for(ws_live.recv(), timeout=3.0)
+            assert exc_kick.value.code == CLOSE_REVOKED
+            assert gw.get_connection(wid1, gen1_b) is None
+        finally:
+            await ws_live.close()
+
+        # (4) renew_token on an already-connected socket is rejected by live DB validation
+        #     even without a local revocation broadcast (e.g., DB updated by another replica).
+        tok2_a, _ = issue_computer_tunnel_token(wid2, gen2_a, ttl_seconds=300)
+        ws_renew = await dial_and_recv(tok2_a)
+        try:
+            ready2 = json.loads(await ws_renew.recv())
+            assert ready2["type"] == "ready"
+
+            # Succeeds while DB still matches (wid2, gen2_a).
+            await ws_renew.send(json.dumps({"type": "renew_token"}))
+            renewed = json.loads(await ws_renew.recv())
+            assert renewed["type"] == "token_renewed"
+
+            # Now generation changes directly in cloud_workbenches -> renew_token MUST reject with 4004!
+            db_rows[wid2]["generation"] = gen2_b
+            await ws_renew.send(json.dumps({"type": "renew_token"}))
+            with pytest.raises(ConnectionClosed) as exc_ren_gen:
+                await asyncio.wait_for(ws_renew.recv(), timeout=3.0)
+            assert exc_ren_gen.value.code == CLOSE_REVOKED
+        finally:
+            await ws_renew.close()
+
+        # Also verify renew_token rejects when DB row is deleted while socket is live.
+        tok2_b, _ = issue_computer_tunnel_token(wid2, gen2_b, ttl_seconds=300)
+        ws_renew_del = await dial_and_recv(tok2_b)
+        try:
+            ready2b = json.loads(await ws_renew_del.recv())
+            assert ready2b["type"] == "ready"
+            del db_rows[wid2]
+            await ws_renew_del.send(json.dumps({"type": "renew_token"}))
+            with pytest.raises(ConnectionClosed) as exc_ren_del:
+                await asyncio.wait_for(ws_renew_del.recv(), timeout=3.0)
+            assert exc_ren_del.value.code == CLOSE_REVOKED
+        finally:
+            await ws_renew_del.close()
+    finally:
+        srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_boot_flow_mints_boot_token_and_exchanges_on_ready(monkeypatch, caplog):
+    """M2: allocate / resume / recreate mint 900s boot token -> prepare_tunnel_boot_for -> 300s session swap."""
+    secret = "m2-boot-lifecycle-secret-at-least-32-bytes"
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", "https://gw.puppyone.example")
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+
+    wid, gen, project_id = str(uuid4()), str(uuid4()), str(uuid4())
+    db_rows = {wid: {"id": wid, "generation": gen, "state": "allocating", "owner_deleted_at": None}}
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+
+    class _FakeReverseTunnelProvider:
+        name = "fake_win_rt"
+        capabilities = RuntimeCapabilities(
+            recovery_backend=None,
+            transport="reverse_tunnel",
+            platforms=frozenset({"windows"}),
+        )
+
+        def prepare_tunnel_boot(
+            self, _host, *, connect_url: str, token: str, workbench_id: str, generation: str
+        ):
+            return {
+                "PUPPYONE_TUNNEL_URL": connect_url,
+                "PUPPYONE_TUNNEL_TOKEN": token,
+                "PUPPYONE_WORKBENCH_ID": workbench_id,
+                "PUPPYONE_WORKBENCH_GENERATION": generation,
+            }
+
+        async def allocate(self, host):
+            seen_calls.append(("allocate", dict(host.tunnel_boot_env)))
+            host.resource["resource_id"] = "vm-1"
+
+        async def resume(self, host):
+            seen_calls.append(("resume", dict(host.tunnel_boot_env)))
+            if len([c for c in seen_calls if c[0] == "resume"]) == 2:
+                raise WorkerLost("compute disappeared")
+
+        async def recreate(self, host):
+            seen_calls.append(("recreate", dict(host.tunnel_boot_env)))
+            host.resource["resource_id"] = "vm-2"
+
+        async def aclose(self):
+            pass
+
+    provider = _FakeReverseTunnelProvider()
+    row = {
+        "id": wid,
+        "generation": gen,
+        "project_id": project_id,
+        "user_id": str(uuid4()),
+        "is_default": True,
+        "workbench_kind": "personal_agent",
+        "compute_epoch": 1,
+        "state": "allocating",
+        "binding": {
+            "provider": "docker",
+            "profile": "personal_agent",
+            "artifact": "win-image-v1",
+            "api_version": "v1",
+            "platform": "windows",
+        },
+        "resource": {
+            "provider": "docker",
+            "workbench_id": wid,
+            "workbench_generation": gen,
+        },
+    }
+
+    # (a) WorkbenchChannel.create() -> automatically mints 900s boot token + calls prepare_tunnel_boot
+    with caplog.at_level(logging.DEBUG):
+        channel = WorkbenchChannel(row, purpose="lifecycle")
+        channel.runtime = provider
+        res = await channel.create()
+        assert channel.tunnel_boot_env == {}  # Cleared immediately after allocate()
+        assert "PUPPYONE_TUNNEL_TOKEN" not in json.dumps(res)
+        assert "p1ct1." not in json.dumps(res)
+
+    assert len(seen_calls) == 1
+    op, boot_env = seen_calls[0]
+    assert op == "allocate"
+    assert (
+        boot_env["PUPPYONE_TUNNEL_URL"]
+        == "wss://gw.puppyone.example/api/v1/computers/tunnel/connect"
+    )
+    boot_tok = boot_env["PUPPYONE_TUNNEL_TOKEN"]
+    boot_claims = verify_computer_tunnel_token(boot_tok, secret=secret)
+    assert boot_claims.purpose == TOKEN_PURPOSE_BOOT
+    assert boot_claims.expires_at - boot_claims.issued_at == BOOT_TOKEN_TTL_SECONDS == 900
+    assert boot_claims.workbench_id == wid
+    assert boot_claims.generation == gen
+
+    # (b) WorkbenchLifecycle._resume_or_upgrade() -> resume, then WorkerLost -> _recreate()
+    class _StubRepo:
+        def transition(self, r, state, resource=None):
+            return {
+                **r,
+                "state": state,
+                "resource": resource if resource is not None else r["resource"],
+            }
+
+    svc = SimpleNamespace(
+        repository=_StubRepo(),
+        transport=SimpleNamespace(),
+        filesystem=SimpleNamespace(),
+        billing=SimpleNamespace(),
+        channel_factory=lambda _r: channel,
+        providers=lambda _n=None: provider,
+        channels=SimpleNamespace(),
+        check=lambda *_a, **_kw: asyncio.sleep(0),
+    )
+    lifecycle = WorkbenchLifecycle(svc)
+    await lifecycle._resume_or_upgrade(row, channel)  # succeeds via resume
+    await lifecycle._resume_or_upgrade(row, channel)  # WorkerLost -> _recreate
+    assert [op for op, _ in seen_calls] == ["allocate", "resume", "resume", "recreate"]
+    for _, env in seen_calls:
+        claims = verify_computer_tunnel_token(env["PUPPYONE_TUNNEL_TOKEN"], secret=secret)
+        assert claims.purpose == TOKEN_PURPOSE_BOOT
+        assert claims.expires_at - claims.issued_at == 900
+    assert channel.tunnel_boot_env == {}
+
+    # (c) Production-assembled gateway immediately swaps 900s boot token -> 300s session token on `ready`!
+    set_computer_tunnel_gateway(None)
+    gw = get_computer_tunnel_gateway()
+    assert gw.validator is default_workbench_validator
+    app = FastAPI()
+    app.include_router(computer_tunnel_gateway_router)
+    client = TestClient(app)
+    with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "protocol": 1,
+                "token": boot_tok,
+                "epoch": str(uuid4()),
+                "platform": "windows",
+            }
+        )
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        assert ready["token_purpose"] == TOKEN_PURPOSE_SESSION
+        session_tok = ready["token"]
+        assert session_tok != boot_tok
+        session_claims = verify_computer_tunnel_token(session_tok, secret=secret)
+        assert session_claims.purpose == TOKEN_PURPOSE_SESSION
+        assert (
+            session_claims.expires_at - session_claims.issued_at == DEFAULT_TOKEN_TTL_SECONDS == 300
+        )
+        assert session_claims.token_id != boot_claims.token_id
+
+    # (d) Missing ReverseTunnelBootHooks fails fast.
+    broken_provider = SimpleNamespace(
+        name="broken_rt",
+        capabilities=RuntimeCapabilities(recovery_backend=None, transport="reverse_tunnel"),
+    )
+    with pytest.raises(RuntimeError, match="prepare_tunnel_boot"):
+        prepare_reverse_tunnel_boot(broken_provider, channel)
+
+    # (e) provider_exec adapters are completely unaffected (no-op).
+    exec_provider = SimpleNamespace(
+        name="exec_only",
+        capabilities=RuntimeCapabilities(recovery_backend=None, transport="provider_exec"),
+    )
+    assert prepare_reverse_tunnel_boot(exec_provider, channel) is None
+
+    # Never logged any token.
+    all_logs = "\n".join(f"{rec.getMessage()} {rec.__dict__}" for rec in caplog.records)
+    for _, env in seen_calls:
+        assert env["PUPPYONE_TUNNEL_TOKEN"] not in all_logs
+    assert session_tok not in all_logs

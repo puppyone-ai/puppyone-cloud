@@ -24,7 +24,8 @@ Each provider adapter declares `capabilities.transport` (`TransportKind` in `san
 
 `ReverseTunnelTransport` (`kind = "reverse_tunnel"`) implements `ComputerTransport` over a dedicated Cloud Computer inbound gateway (`tunnel_gateway.py`, `tunnel_auth.py`, `tunnel_routing.py`, `tunnel_router.py`) composed into `device_gateway` (`src.composition.device_gateway`) without touching `platform/hosts` tables, routes, or protocols:
 
-1. Each Cloud Computer connects outbound to `/api/v1/computers/tunnel/connect` using a short-lived per-computer HMAC-signed credential (`p1ct1.*`) bound to `(workbench_id, generation)` and renewed over the live tunnel (provider credentials never enter the computer; credentials are never logged).
-2. Computer deletion or generation changes immediately invalidate old credentials and close active sockets.
-3. Idle tunnels disconnect cleanly (`4008`) without mutating provider compute state.
-4. Business callers (`ControlChannel`, `workspace/screen/`, `agent_compute/exec_bridge.py`) require zero code changes because they already speak `ComputerTransport`.
+1. Workspace start flows (`allocate`, `resume`, `recreate`, `replace_compute`) call `prepare_reverse_tunnel_boot(...)` for any adapter declaring `capabilities.transport == "reverse_tunnel"`: minting a 900s `purpose="boot"` HMAC-signed credential (`p1ct1.*`) bound to `(workbench_id, generation)` and handing it to the adapter's `prepare_tunnel_boot(...)` via transient `host.tunnel_boot_env` (provider credentials never enter the computer; credentials are never persisted or logged).
+2. On outbound connect to `/api/v1/computers/tunnel/connect`, the production gateway validates `(workbench_id, generation)` live against `cloud_workbenches` (row present, `owner_deleted_at IS NULL`, matching `generation`, state not retired/deleted/destroyed/cleanup_pending) and immediately exchanges the 900s boot token for a 300s rotating `purpose="session"` credential in the `ready` frame. Both `heartbeat` and `renew_token` re-run live validation.
+3. Computer deletion, retirement, disk loss, or generation changes call `publish_computer_revocation(...)`, immediately fencing credentials and closing active sockets (`4004`).
+4. Idle tunnels disconnect cleanly (`4008`) without mutating provider compute state.
+5. Business callers (`ControlChannel`, `workspace/screen/`, `agent_compute/exec_bridge.py`) require zero code changes because they already speak `ComputerTransport`.

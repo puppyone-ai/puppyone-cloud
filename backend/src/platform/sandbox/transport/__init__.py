@@ -17,10 +17,15 @@ from ..port import (
 )
 from .port import IMPLEMENTED_TRANSPORTS, ComputerTransport, TransportUnavailable
 from .provider_exec import ProviderExecTransport
-from .reverse_tunnel import ReverseTunnelTransport
+from .reverse_tunnel import ReverseTunnelTransport, prepare_reverse_tunnel_boot
 from .tunnel_auth import (
+    BOOT_TOKEN_TTL_SECONDS,
+    TOKEN_PURPOSE_BOOT,
+    TOKEN_PURPOSE_SESSION,
     ComputerTunnelClaims,
     TunnelCredentialError,
+    computer_tunnel_connect_url,
+    default_workbench_validator,
     issue_computer_tunnel_token,
     revoke_computer_credentials,
     verify_computer_tunnel_token,
@@ -30,6 +35,7 @@ from .tunnel_gateway import (
     get_computer_tunnel_gateway,
     set_computer_tunnel_gateway,
 )
+from .tunnel_routing import publish_computer_revocation
 
 
 def transport_kind(provider: Any) -> str:
@@ -63,7 +69,10 @@ def host_transport(host: Any) -> ComputerTransport:
 
 
 __all__ = [
+    "BOOT_TOKEN_TTL_SECONDS",
     "IMPLEMENTED_TRANSPORTS",
+    "TOKEN_PURPOSE_BOOT",
+    "TOKEN_PURPOSE_SESSION",
     "ComputerTransport",
     "ComputerTunnelClaims",
     "ComputerTunnelGateway",
@@ -72,9 +81,13 @@ __all__ = [
     "TransportUnavailable",
     "TunnelCredentialError",
     "computer_transport",
+    "computer_tunnel_connect_url",
+    "default_workbench_validator",
     "get_computer_tunnel_gateway",
     "host_transport",
     "issue_computer_tunnel_token",
+    "prepare_reverse_tunnel_boot",
+    "publish_computer_revocation",
     "revoke_computer_credentials",
     "set_computer_tunnel_gateway",
     "transport_kind",

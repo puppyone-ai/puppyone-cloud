@@ -178,6 +178,11 @@ export function startReverseTunnelClient({
         ready = true;
         attempt = 0;
         lastPongAt = Date.now();
+        let tokenExchanged = false;
+        if (typeof msg.token === 'string' && msg.token) {
+          currentToken = msg.token;
+          tokenExchanged = true;
+        }
         const serverHbMs =
           typeof msg.heartbeat_interval_s === 'number' && msg.heartbeat_interval_s > 0
             ? Math.max(200, Math.min(heartbeatMs, Math.round(msg.heartbeat_interval_s * 1000)))
@@ -199,7 +204,7 @@ export function startReverseTunnelClient({
         }, effectiveRenewMs);
         renewTimer.unref?.();
 
-        onState?.({ event: 'ready', epoch });
+        onState?.({ event: 'ready', epoch, tokenExchanged });
         return;
       }
 
