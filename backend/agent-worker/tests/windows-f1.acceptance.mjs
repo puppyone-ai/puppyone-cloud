@@ -32,6 +32,8 @@ const CONTROL_STATE = path.win32.join(CONTROL_ROOT, 'control');
 const REPO_ROOT = 'C:\\workspace\\repo';
 const HELPER_EXE = path.win32.join(BIN_DIR, 'PuppyOneTaskHelper.exe');
 const SERVICE_NAME = 'PuppyOneTaskHelper';
+const USE_BOOTSTRAPPED = process.env.PUPPYONE_USE_BOOTSTRAPPED_RUNTIME === '1';
+const KEEP_SERVICE_ON_EXIT = process.env.PUPPYONE_KEEP_SERVICE_ON_EXIT === '1';
 const RECEIPT_PATH = process.env.PUPPYONE_F1_RECEIPT_PATH || path.join(process.cwd(), 'windows-f1-receipt.json');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -196,6 +198,7 @@ async function runAcceptance() {
 
   const receipt = {
     phase: 'F1',
+    bootstrapped_runtime: USE_BOOTSTRAPPED,
     started_at: startedAt,
     finished_at: null,
     os_platform: process.platform,
@@ -203,6 +206,8 @@ async function runAcceptance() {
     os_version: os.version(),
     arch: process.arch,
     node_version: process.version,
+    node_executable: process.execPath,
+    git_executable: null,
     commands_from_guest_platform: commands,
     helper_service: null,
     checks: {},
@@ -216,41 +221,54 @@ async function runAcceptance() {
   let winPlatform = null;
 
   try {
-    // 0. Stage runtime into C:\ProgramData\PuppyOne\agent (exact D3 layout) & install Windows Helper Service.
-    stopAndDeleteService();
-    await sleep(300);
-    await rm(AGENT_ROOT, { recursive: true, force: true }).catch(() => {});
-    await rm(REPO_ROOT, { recursive: true, force: true }).catch(() => {});
-    await rm(CONTROL_ROOT, { recursive: true, force: true }).catch(() => {});
-    await mkdir(AGENT_ROOT, { recursive: true });
-    await mkdir(BIN_DIR, { recursive: true });
+    // 0. Stage runtime into C:\ProgramData\PuppyOne\agent (exact D3 layout) & install Windows Helper Service,
+    //    or reuse an already-bootstrapped machine (M3 clean-bootstrap acceptance).
+    if (USE_BOOTSTRAPPED) {
+      await rm(REPO_ROOT, { recursive: true, force: true }).catch(() => {});
+      await rm(CONTROL_ROOT, { recursive: true, force: true }).catch(() => {});
+      await mkdir(REPO_ROOT, { recursive: true });
+      await stat(path.win32.join(AGENT_ROOT, 'runtime-manifest.json'));
+      await stat(path.win32.join(AGENT_ROOT, '.windows-artifact'));
+      await stat(HELPER_EXE);
+    } else {
+      stopAndDeleteService();
+      await sleep(300);
+      await rm(AGENT_ROOT, { recursive: true, force: true }).catch(() => {});
+      await rm(REPO_ROOT, { recursive: true, force: true }).catch(() => {});
+      await rm(CONTROL_ROOT, { recursive: true, force: true }).catch(() => {});
+      await mkdir(AGENT_ROOT, { recursive: true });
+      await mkdir(BIN_DIR, { recursive: true });
 
-    await cp(AGENT_WORKER_SRC, AGENT_ROOT, {
-      recursive: true,
-      filter: (src) => !src.includes('node_modules') && !src.includes(`${path.sep}target`),
-    });
+      await cp(AGENT_WORKER_SRC, AGENT_ROOT, {
+        recursive: true,
+        filter: (src) => !src.includes('node_modules') && !src.includes(`${path.sep}target`),
+      });
 
-    // Generate runtime-manifest.json inside C:\ProgramData\PuppyOne\agent.
-    execFileSync(process.execPath, [path.win32.join(AGENT_ROOT, 'write-runtime-manifest.mjs')], {
-      cwd: AGENT_ROOT,
-      stdio: 'pipe',
-      windowsHide: true,
-    });
+      // Generate runtime-manifest.json inside C:\ProgramData\PuppyOne\agent.
+      execFileSync(process.execPath, [path.win32.join(AGENT_ROOT, 'write-runtime-manifest.mjs')], {
+        cwd: AGENT_ROOT,
+        stdio: 'pipe',
+        windowsHide: true,
+      });
+    }
 
     // Dynamically import staged platform/windows.mjs and git fixture from C:\ProgramData\PuppyOne\agent.
     const stagedUrl = (rel) => `file:///${path.win32.join(AGENT_ROOT, rel).replaceAll('\\', '/')}`;
     winPlatform = await import(stagedUrl('platform\\windows.mjs'));
+    receipt.git_executable = winPlatform.resolveRealGit();
     const { gitHttpFixture } = await import(stagedUrl('workbench-git-http-fixture.mjs'));
     const { createExecDaemon } = await import(stagedUrl('execd\\daemon.mjs'));
 
-    // Compile and install real LocalSystem Windows Service (PuppyOneTaskHelper).
-    winPlatform.compileTaskHelperBinary(HELPER_EXE);
-    execFileSync(
-      'sc.exe',
-      ['create', SERVICE_NAME, 'binPath=', `"${HELPER_EXE}"`, 'start=', 'demand', 'obj=', 'LocalSystem'],
-      { stdio: 'pipe', windowsHide: true },
-    );
-    execFileSync('sc.exe', ['start', SERVICE_NAME], { stdio: 'pipe', windowsHide: true });
+    if (!USE_BOOTSTRAPPED) {
+      // Compile and install real LocalSystem Windows Service (PuppyOneTaskHelper).
+      winPlatform.compileTaskHelperBinary(HELPER_EXE);
+      execFileSync(
+        'sc.exe',
+        ['create', SERVICE_NAME, 'binPath=', `"${HELPER_EXE}"`, 'start=', 'demand', 'obj=', 'LocalSystem'],
+        { stdio: 'pipe', windowsHide: true },
+      );
+      execFileSync('sc.exe', ['start', SERVICE_NAME], { stdio: 'pipe', windowsHide: true });
+    }
     assert.equal(await waitForPipe(winPlatform.taskHelperPipe, 15000), true, 'Helper service pipe did not come up');
     const ping = await winPlatform.helperRequest({ op: 'ping' });
     assert.equal(ping.ok, true);
@@ -629,8 +647,10 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
         homeDir: path.win32.join(CONTROL_ROOT, 'homes', 'workspace'),
       }).catch(() => {});
     }
-    stopAndDeleteService();
-    await sleep(300);
+    if (!KEEP_SERVICE_ON_EXIT) {
+      stopAndDeleteService();
+      await sleep(300);
+    }
     await rm(REPO_ROOT, { recursive: true, force: true }).catch(() => {});
     await rm(CONTROL_ROOT, { recursive: true, force: true }).catch(() => {});
 

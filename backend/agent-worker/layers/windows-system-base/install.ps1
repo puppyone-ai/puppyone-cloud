@@ -25,22 +25,36 @@ foreach ($dir in @($DataRoot, $AgentRoot, $BinDir, $LayersDir, $LogsDir, $RunLay
   }
 }
 
-$nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
-if (-not $nodeCmd) {
-  Write-Error 'node.exe not found on PATH'
+$bootstrappedNode = Join-Path $DataRoot 'tools\node\node.exe'
+$nodeExe = $null
+if (Test-Path -LiteralPath $bootstrappedNode -PathType Leaf) {
+  $nodeExe = $bootstrappedNode
+} else {
+  $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+  if ($nodeCmd) { $nodeExe = $nodeCmd.Source }
+}
+if (-not $nodeExe) {
+  Write-Error 'node.exe not found (run platform/win32/bootstrap.ps1 first)'
   exit 1
 }
 
-$gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
-if (-not $gitCmd) {
-  Write-Error 'git.exe (Git for Windows) not found on PATH'
+$bootstrappedGit = Join-Path $DataRoot 'tools\git\cmd\git.exe'
+$gitExe = $null
+if (Test-Path -LiteralPath $bootstrappedGit -PathType Leaf) {
+  $gitExe = $bootstrappedGit
+} else {
+  $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+  if ($gitCmd) { $gitExe = $gitCmd.Source }
+}
+if (-not $gitExe) {
+  Write-Error 'git.exe (Git for Windows) not found (run platform/win32/bootstrap.ps1 first)'
   exit 1
 }
 
 if ($env:PUPPYONE_SKIP_MACHINE_GIT_CONFIG -ne '1') {
   try {
-    & $gitCmd.Source config --system core.autocrlf false | Out-Null
-    & $gitCmd.Source config --system core.longpaths true | Out-Null
+    & $gitExe config --system core.autocrlf false | Out-Null
+    & $gitExe config --system core.longpaths true | Out-Null
   } catch {
     # Best effort when system gitconfig is read-only on hosted runners.
   }
@@ -60,8 +74,10 @@ $marker = Join-Path $BinDir '.windows-system-base-ready.json'
 @{
   layer = 'windows-system-base'
   version = 1
-  node = (& $nodeCmd.Source -v).Trim()
-  git = (& $gitCmd.Source --version).Trim()
+  node_exe = $nodeExe
+  node = (& $nodeExe -v).Trim()
+  git_exe = $gitExe
+  git = (& $gitExe --version).Trim()
   installed_at = (Get-Date).ToUniversalTime().ToString('o')
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $marker -Encoding UTF8
 

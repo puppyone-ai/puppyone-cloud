@@ -34,6 +34,7 @@ const CONTROL_STATE = path.win32.join(CONTROL_ROOT, 'control');
 const HOMES_DIR = path.win32.join(DATA_ROOT, 'homes');
 const HELPER_EXE = path.win32.join(BIN_DIR, 'PuppyOneTaskHelper.exe');
 const SERVICE_NAME = 'PuppyOneTaskHelper';
+const USE_BOOTSTRAPPED = process.env.PUPPYONE_USE_BOOTSTRAPPED_RUNTIME === '1';
 const EXPECTED_CUA_VERSION = '0.73.1';
 const EXPECTED_CUA_ARCHIVE_SHA256 =
   '7a8ce0f05b86f4af8d5e13daa266acd7da3f7a926c88541187fe8937e1428ad9';
@@ -224,13 +225,18 @@ function runTaskHelperProcess(winPlatform, { taskKey, username, executable, args
 async function main() {
   await mkdir(ARTIFACT_DIR, { recursive: true });
   const psExe = findPowerShell();
-  const streamBinSrc = path.resolve(
-    process.env.PUPPYONE_STREAM_BIN_SRC ||
-      path.join(AGENT_WORKER_SRC, 'screen', 'stream', 'target', 'release', 'puppyone-stream.exe'),
-  );
+  const streamBinSrc = USE_BOOTSTRAPPED
+    ? process.env.PUPPYONE_STREAM_BIN_SRC
+      ? path.resolve(process.env.PUPPYONE_STREAM_BIN_SRC)
+      : ''
+    : path.resolve(
+        process.env.PUPPYONE_STREAM_BIN_SRC ||
+          path.join(AGENT_WORKER_SRC, 'screen', 'stream', 'target', 'release', 'puppyone-stream.exe'),
+      );
 
   const receipt = {
     phase: 'F2',
+    bootstrapped_runtime: USE_BOOTSTRAPPED,
     os_label: OS_LABEL,
     started_at: new Date().toISOString(),
     finished_at: null,
@@ -239,8 +245,10 @@ async function main() {
     os_version: os.version(),
     arch: process.arch,
     node_version: process.version,
+    node_executable: process.execPath,
+    git_executable: null,
     powershell: psExe,
-    stream_bin_src: streamBinSrc,
+    stream_bin_src: streamBinSrc || path.win32.join(BIN_DIR, 'puppyone-stream.exe'),
     session_info: null,
     checks: {},
     passed: false,
@@ -273,37 +281,62 @@ async function main() {
   const taskHome = path.win32.join(HOMES_DIR, taskUser);
 
   try {
-    // 0. Stage clean agent-worker into C:\ProgramData\PuppyOne\agent (D3 layout) and start PuppyOneTaskHelper service.
-    stopAndDeleteService();
-    await sleep(300);
-    for (const dir of [AGENT_ROOT, LAYERS_STATE_DIR, LAYERS_LOG_DIR, path.win32.join(DATA_ROOT, 'run'), BIN_DIR]) {
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
-    }
-    await mkdir(AGENT_ROOT, { recursive: true });
-    await mkdir(BIN_DIR, { recursive: true });
+    // 0. Stage clean agent-worker into C:\ProgramData\PuppyOne\agent (D3 layout) and start PuppyOneTaskHelper service,
+    //    or reuse an already-bootstrapped machine (M3 clean-bootstrap acceptance).
+    if (USE_BOOTSTRAPPED) {
+      // Preserve bootstrapped agent/, tools/, bin/PuppyOneTaskHelper.exe, bin/puppyone-stream.exe,
+      // and layers/agent-runtime.json; clear prior F2 layer state so all 3 Windows layers install fresh.
+      await stat(path.win32.join(AGENT_ROOT, '.windows-artifact'));
+      await stat(HELPER_EXE);
+      await stat(path.win32.join(BIN_DIR, 'puppyone-stream.exe'));
+      for (const stale of [
+        LAYERS_LOG_DIR,
+        path.win32.join(DATA_ROOT, 'run'),
+        path.win32.join(BIN_DIR, '.windows-system-base-ready.json'),
+        path.win32.join(BIN_DIR, '.cua-driver-version.json'),
+        path.win32.join(BIN_DIR, 'cua-driver.exe'),
+        path.win32.join(LAYERS_STATE_DIR, 'plan.json'),
+        path.win32.join(LAYERS_STATE_DIR, 'windows-system-base.json'),
+        path.win32.join(LAYERS_STATE_DIR, 'windows-computer-use.json'),
+        path.win32.join(LAYERS_STATE_DIR, 'windows-desktop.json'),
+      ]) {
+        await rm(stale, { recursive: true, force: true }).catch(() => {});
+      }
+    } else {
+      stopAndDeleteService();
+      await sleep(300);
+      for (const dir of [AGENT_ROOT, LAYERS_STATE_DIR, LAYERS_LOG_DIR, path.win32.join(DATA_ROOT, 'run'), BIN_DIR]) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+      await mkdir(AGENT_ROOT, { recursive: true });
+      await mkdir(BIN_DIR, { recursive: true });
 
-    const { cp } = await import('node:fs/promises');
-    await cp(AGENT_WORKER_SRC, AGENT_ROOT, {
-      recursive: true,
-      filter: (src) => !src.includes('node_modules') && !src.includes(`${path.sep}target`),
-    });
+      const { cp } = await import('node:fs/promises');
+      await cp(AGENT_WORKER_SRC, AGENT_ROOT, {
+        recursive: true,
+        filter: (src) => !src.includes('node_modules') && !src.includes(`${path.sep}target`),
+      });
+    }
 
     const stagedUrl = (rel) => `file:///${path.win32.join(AGENT_ROOT, rel).replaceAll('\\', '/')}`;
     winPlatform = await import(stagedUrl('platform\\windows.mjs'));
+    receipt.git_executable = winPlatform.resolveRealGit();
     const { createLayersHelper } = await import(stagedUrl('layers\\helper.mjs'));
     const { ensureCapability, EXIT_NOT_ENABLED, EXIT_PREPARING, EXIT_READY } = await import(
       stagedUrl('layers\\ensure-client.mjs'),
     );
     const { desktopRuntimeEnv } = await import(stagedUrl('screen\\supervisor.mjs'));
 
-    // Compile and start LocalSystem PuppyOneTaskHelper service
-    winPlatform.compileTaskHelperBinary(HELPER_EXE);
-    execFileSync(
-      'sc.exe',
-      ['create', SERVICE_NAME, 'binPath=', `"${HELPER_EXE}"`, 'start=', 'demand', 'obj=', 'LocalSystem'],
-      { stdio: 'pipe', windowsHide: true },
-    );
-    execFileSync('sc.exe', ['start', SERVICE_NAME], { stdio: 'pipe', windowsHide: true });
+    if (!USE_BOOTSTRAPPED) {
+      // Compile and start LocalSystem PuppyOneTaskHelper service
+      winPlatform.compileTaskHelperBinary(HELPER_EXE);
+      execFileSync(
+        'sc.exe',
+        ['create', SERVICE_NAME, 'binPath=', `"${HELPER_EXE}"`, 'start=', 'demand', 'obj=', 'LocalSystem'],
+        { stdio: 'pipe', windowsHide: true },
+      );
+      execFileSync('sc.exe', ['start', SERVICE_NAME], { stdio: 'pipe', windowsHide: true });
+    }
     assert.equal(await waitForPipe(winPlatform.taskHelperPipe, 15_000), true, 'Task helper pipe did not come up');
     const ping = await winPlatform.helperRequest({ op: 'ping' });
     assert.equal(ping.ok, true);
@@ -318,8 +351,11 @@ async function main() {
       PUPPYONE_LAYERS_DIR: path.win32.join(AGENT_ROOT, 'layers'),
       PUPPYONE_LAYERS_STATE_DIR: LAYERS_STATE_DIR,
       PUPPYONE_LAYERS_LOG_DIR: LAYERS_LOG_DIR,
-      PUPPYONE_STREAM_BIN_SRC: streamBinSrc,
+      ...(streamBinSrc ? { PUPPYONE_STREAM_BIN_SRC: streamBinSrc } : {}),
     };
+    if (!streamBinSrc) {
+      delete layerEnv.PUPPYONE_STREAM_BIN_SRC;
+    }
 
     // 1. Clean 3-layer install: windows-system-base -> windows-computer-use -> windows-desktop
     const basePlan = {

@@ -137,12 +137,12 @@ export function resolveRealGit() {
   if (process.env.PUPPYONE_REAL_GIT) return process.env.PUPPYONE_REAL_GIT;
   if (cachedRealGit) return cachedRealGit;
   if (process.platform !== 'win32') return 'git.exe';
-  const candidates = [
-    'C:\\Program Files\\Git\\cmd\\git.exe',
-    'C:\\Program Files\\Git\\mingw64\\bin\\git.exe',
-    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+  const dataRoot = process.env.PUPPYONE_DATA_ROOT || 'C:\\ProgramData\\PuppyOne';
+  const bootstrappedCandidates = [
+    path.win32.join(dataRoot, 'tools', 'git', 'cmd', 'git.exe'),
+    path.win32.join(dataRoot, 'tools', 'git', 'mingw64', 'bin', 'git.exe'),
   ];
-  for (const candidate of candidates) {
+  for (const candidate of bootstrappedCandidates) {
     if (existsSync(candidate)) {
       cachedRealGit = candidate;
       return cachedRealGit;
@@ -158,13 +158,25 @@ export function resolveRealGit() {
     for (const rawLine of out.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (line.toLowerCase().includes('puppyone')) continue;
+      // Never pick a hypothetical shim in PuppyOne\bin; allow bootstrapped PuppyOne\tools\git.
+      if (line.toLowerCase().includes('puppyone\\bin\\')) continue;
       if (existsSync(line)) {
         cachedRealGit = line;
         return cachedRealGit;
       }
     }
   } catch {}
+  const systemCandidates = [
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+    'C:\\Program Files\\Git\\mingw64\\bin\\git.exe',
+    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+  ];
+  for (const candidate of systemCandidates) {
+    if (existsSync(candidate)) {
+      cachedRealGit = candidate;
+      return cachedRealGit;
+    }
+  }
   return 'git.exe';
 }
 

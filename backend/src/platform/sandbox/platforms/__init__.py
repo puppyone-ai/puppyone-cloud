@@ -22,6 +22,21 @@ from .port import (
     PlatformUnavailable,
 )
 from .windows import WINDOWS
+from .windows_bootstrap import (
+    WINDOWS_AGENT_RUNTIME_RECEIPT,
+    WINDOWS_BOOTSTRAP_ARTIFACT_MARKER,
+    WINDOWS_CUA_SHA256,
+    WINDOWS_CUA_VERSION,
+    WINDOWS_GIT_SHA256,
+    WINDOWS_GIT_URL,
+    WINDOWS_GIT_VERSION,
+    WINDOWS_NODE_SHA256,
+    WINDOWS_NODE_URL,
+    WINDOWS_NODE_VERSION,
+    bootstrap_command,
+    bootstrap_script_path,
+    pinned_toolchain,
+)
 
 GUEST_PLATFORMS: dict[str, GuestPlatform] = {
     platform.family: platform for platform in (LINUX, WINDOWS, MACOS)
@@ -78,13 +93,26 @@ __all__ = [
     "MACOS",
     "STREAM_ENTRIES",
     "WINDOWS",
+    "WINDOWS_AGENT_RUNTIME_RECEIPT",
+    "WINDOWS_BOOTSTRAP_ARTIFACT_MARKER",
+    "WINDOWS_CUA_SHA256",
+    "WINDOWS_CUA_VERSION",
+    "WINDOWS_GIT_SHA256",
+    "WINDOWS_GIT_URL",
+    "WINDOWS_GIT_VERSION",
+    "WINDOWS_NODE_SHA256",
+    "WINDOWS_NODE_URL",
+    "WINDOWS_NODE_VERSION",
     "GuestPlatform",
     "LayerScripts",
     "PlatformStatus",
     "PlatformUnavailable",
     "available_families",
+    "bootstrap_command",
+    "bootstrap_script_path",
     "guest_platform",
     "guest_platform_for",
+    "pinned_toolchain",
     "platform_family",
     "require_available",
 ]

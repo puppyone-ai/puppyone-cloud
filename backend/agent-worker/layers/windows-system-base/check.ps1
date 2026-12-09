@@ -12,14 +12,16 @@ foreach ($dir in @($BinDir, $LayersDir, $RepoRoot)) {
   }
 }
 
-$nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
-if (-not $nodeCmd) {
+$bootstrappedNode = Join-Path $DataRoot 'tools\node\node.exe'
+$nodeExe = if (Test-Path -LiteralPath $bootstrappedNode -PathType Leaf) { $bootstrappedNode } else { (Get-Command node.exe -ErrorAction SilentlyContinue).Source }
+if (-not $nodeExe) {
   Write-Error 'node.exe not found'
   exit 1
 }
 
-$gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
-if (-not $gitCmd) {
+$bootstrappedGit = Join-Path $DataRoot 'tools\git\cmd\git.exe'
+$gitExe = if (Test-Path -LiteralPath $bootstrappedGit -PathType Leaf) { $bootstrappedGit } else { (Get-Command git.exe -ErrorAction SilentlyContinue).Source }
+if (-not $gitExe) {
   Write-Error 'git.exe not found'
   exit 1
 }
