@@ -50,18 +50,28 @@ every provider for that OS family reuses it.
        or encrypted/Admin-only cloud-init payload), NEVER in world-readable VM
        metadata or files readable by unprivileged task users (`po_t_*`, UID
        `20000+`), and never include provider API keys or log the token.
-     - **Single-use boot exchange & long-outage reconnect (N3):** On first
-       outbound dial-in to `/api/v1/computers/tunnel/connect`, the gateway
-       verifies `(workbench_id, generation)` live against `cloud_workbenches`
-       (strictly whitelisting `allocating`, `resuming`, `running`, `pausing`),
-       consumes the single-use `boot` token so it cannot be replayed, and issues
+     - **Mandatory credential file & single-use boot exchange (P1 / N3 / S6):**
+       `prepare_reverse_tunnel_boot(...)` unconditionally injects
+       `PUPPYONE_TUNNEL_CREDENTIAL_FILE` from `GuestPlatform.tunnel_credential_file`
+       (Linux `/run/puppyone-workbench/tunnel/reconnect.cred`; Windows
+       `C:\ProgramData\PuppyOne\run\tunnel\reconnect.cred`) into
+       `host.tunnel_boot_env` so providers do not choose credential paths; the
+       adapter must pass every key of `host.tunnel_boot_env` through to
+       `reverse-tunnel-client.mjs`. On first outbound dial-in to
+       `/api/v1/computers/tunnel/connect`, the gateway verifies
+       `(workbench_id, generation)` live against `cloud_workbenches` (strictly
+       whitelisting `allocating`, `resuming`, `running`, `pausing`) and issues
        both a 300s rotating `session` token and a generation-bound `reconnect`
-       credential in the `ready` frame. `reverse-tunnel-client.mjs` holds the
-       `reconnect` credential strictly in memory (or an optional root/SYSTEM-only
-       `0600` file), never in vendor metadata or child task environments, so if
-       a disconnect outlives the 300s session token (e.g. a 6-minute gateway
-       outage), the computer re-handshakes with its `reconnect` credential while
-       live `cloud_workbenches` validation immediately invalidates it on delete,
+       credential in the `ready` frame. `reverse-tunnel-client.mjs` atomically
+       persists the `reconnect` credential to `PUPPYONE_TUNNEL_CREDENTIAL_FILE`
+       with verified root/SYSTEM-only permissions (POSIX `0700`/`0600`; Windows
+       protected `icacls` ACL with inheritance disabled for `SYSTEM` +
+       `Administrators` only, refusing to write if permissions cannot be
+       guaranteed) and immediately sends a `heartbeat` so the gateway consumes
+       the single-use `boot` token only after `ready` receipt. Thus both
+       client/service/VM restarts and disconnects longer than the 300s session
+       token automatically reconnect using the `reconnect` credential while live
+       `cloud_workbenches` validation immediately invalidates it on delete,
        pause, retain, retire, or generation change.
 2. **Register.** Add one line to `REGISTERED_PROVIDERS` in `sandbox/port.py`.
 3. **Offerings.** Add `catalog/offerings/<name>.json`: one row per

@@ -6,7 +6,10 @@ import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 import { startReverseTunnelClient } from './reverse-tunnel-client.mjs';
 
 await superviseFiles();
-if (process.env.PUPPYONE_TUNNEL_URL && process.env.PUPPYONE_TUNNEL_TOKEN) {
+if (
+  process.env.PUPPYONE_TUNNEL_URL &&
+  (process.env.PUPPYONE_TUNNEL_TOKEN || process.env.PUPPYONE_TUNNEL_CREDENTIAL_FILE)
+) {
   const tunnelClient = startReverseTunnelClient();
   const stopTunnel = () => tunnelClient.stop();
   process.once('SIGTERM', stopTunnel);

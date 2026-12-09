@@ -2,12 +2,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { startReverseTunnelClient } from './reverse-tunnel-client.mjs';
+import {
+  persistReconnectCredentialSecure,
+  readReconnectCredentialSecure,
+  startReverseTunnelClient,
+} from './reverse-tunnel-client.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -271,4 +275,225 @@ process.stdin.on('data', (c) => {
   assert.equal(connectionCount, countBeforeRevoke);
   assert.equal(client.getToken(), '');
   assert.equal(client.getReconnectToken(), '');
+});
+
+test('persistReconnectCredentialSecure writes atomically with 0700/0600 on POSIX and fails closed on unsafe targets (P1)', async (t) => {
+  if (process.platform === 'win32') return;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'puppyone-rt-perm-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  const credDir = path.join(tmpDir, 'tunnel');
+  const credFile = path.join(credDir, 'reconnect.cred');
+  const secretToken = 'p1ct1.eyJ3aWQiOiIxIiwiZ2VuIjoiMiJ9.secret-reconnect-value';
+  const warnings = [];
+
+  const ok = persistReconnectCredentialSecure(credFile, secretToken, {
+    platform: 'linux',
+    logError: (m) => warnings.push(m),
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(warnings, []);
+
+  const dirStat = await lstat(credDir);
+  const fileStat = await lstat(credFile);
+  assert.equal(dirStat.mode & 0o777, 0o700);
+  assert.equal(fileStat.mode & 0o777, 0o600);
+  assert.equal((await readFile(credFile, 'utf8')).trim(), secretToken);
+  assert.equal(readReconnectCredentialSecure(credFile, { platform: 'linux' }), secretToken);
+
+  // Refuses reading if file permissions are loosened to group/world readable.
+  await chmod(credFile, 0o644);
+  const readWarnings = [];
+  assert.equal(
+    readReconnectCredentialSecure(credFile, {
+      platform: 'linux',
+      logError: (m) => readWarnings.push(m),
+    }),
+    '',
+  );
+  assert.ok(readWarnings.some((w) => w.includes('insecure permissions')));
+
+  // Refuses writing to a symlink target without leaking the token.
+  const linkFile = path.join(credDir, 'link.cred');
+  await symlink(credFile, linkFile);
+  const linkWarnings = [];
+  assert.equal(
+    persistReconnectCredentialSecure(linkFile, secretToken, {
+      platform: 'linux',
+      logError: (m) => linkWarnings.push(m),
+    }),
+    false,
+  );
+  assert.ok(linkWarnings.length > 0);
+  assert.ok(linkWarnings.every((w) => !w.includes(secretToken)));
+
+  // Refuses writing directly inside shared directories like /tmp.
+  const sharedWarnings = [];
+  assert.equal(
+    persistReconnectCredentialSecure('/tmp/should-not-write-puppyone.cred', secretToken, {
+      platform: 'linux',
+      logError: (m) => sharedWarnings.push(m),
+    }),
+    false,
+  );
+  assert.ok(sharedWarnings.some((w) => w.includes('shared directory')));
+  assert.ok(sharedWarnings.every((w) => !w.includes(secretToken)));
+});
+
+test('persistReconnectCredentialSecure enforces Windows SYSTEM+Administrators ACLs and fails closed on ACL error (P1)', async (t) => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'puppyone-rt-winacl-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  const credDir = path.join(tmpDir, 'tunnel');
+  const credFile = path.join(credDir, 'reconnect.cred');
+  const secretToken = 'p1ct1.win-secret.do-not-log';
+
+  // 1. Happy path: icacls locks dir + temp file (disabling inheritance, SYSTEM + Administrators only),
+  //    PowerShell verifies dir + temp file + renamed target, and file is atomically persisted.
+  const calls = [];
+  const warnings = [];
+  const ok = persistReconnectCredentialSecure(credFile, secretToken, {
+    platform: 'win32',
+    execFileSyncImpl: (exe, args, opts) => {
+      calls.push({ exe, args, target: opts?.env?.PUPPYONE_ACL_TARGET });
+      return '';
+    },
+    logError: (m) => warnings.push(m),
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(warnings, []);
+  assert.equal((await readFile(credFile, 'utf8')).trim(), secretToken);
+
+  const icaclsCalls = calls.filter((c) => c.exe.toLowerCase().endsWith('icacls.exe'));
+  const verifyCalls = calls.filter((c) => c.exe.toLowerCase().endsWith('powershell.exe'));
+  assert.equal(icaclsCalls.length, 2);
+  assert.equal(icaclsCalls[0].args[0], credDir);
+  assert.ok(icaclsCalls[0].args.includes('/inheritance:r'));
+  assert.ok(icaclsCalls[0].args.includes('*S-1-5-18:(OI)(CI)(F)'));
+  assert.ok(icaclsCalls[0].args.includes('*S-1-5-32-544:(OI)(CI)(F)'));
+  assert.ok(icaclsCalls[1].args[0].includes('.reconnect.cred.tmp.'));
+  assert.ok(icaclsCalls[1].args.includes('/inheritance:r'));
+  assert.ok(icaclsCalls[1].args.includes('*S-1-5-18:(F)'));
+  assert.ok(icaclsCalls[1].args.includes('*S-1-5-32-544:(F)'));
+  assert.equal(verifyCalls.length, 3);
+  assert.equal(verifyCalls[0].target, credDir);
+  assert.ok(verifyCalls[1].target.includes('.reconnect.cred.tmp.'));
+  assert.equal(verifyCalls[2].target, credFile);
+
+  // 2. Failure path: if icacls/verification fails, refuse to persist, clean up temp file, and never log token.
+  const failDir = path.join(tmpDir, 'tunnel-fail');
+  const failFile = path.join(failDir, 'reconnect.cred');
+  const failWarnings = [];
+  const okFail = persistReconnectCredentialSecure(failFile, secretToken, {
+    platform: 'win32',
+    execFileSyncImpl: () => {
+      throw new Error('icacls access denied');
+    },
+    logError: (m) => failWarnings.push(m),
+  });
+  assert.equal(okFail, false);
+  await assert.rejects(() => lstat(failFile), { code: 'ENOENT' });
+  assert.ok(failWarnings.some((w) => w.includes('unable to guarantee secure permissions')));
+  assert.ok(failWarnings.every((w) => !w.includes(secretToken)));
+});
+
+test('startReverseTunnelClient sends immediate heartbeat on ready (S6) and reconnects via persisted file after restart (P1)', async (t) => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'puppyone-rt-restart-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  const credFile = path.join(tmpDir, 'tunnel', 'reconnect.cred');
+  const wid = '11111111-1111-4111-8111-111111111111';
+  const gen = '22222222-2222-4222-8222-222222222222';
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const bootToken = `p1ct1.${b64({ wid, gen, pur: 'boot' })}.sig`;
+  const session1 = `p1ct1.${b64({ wid, gen, pur: 'session', n: 1 })}.sig`;
+  const session2 = `p1ct1.${b64({ wid, gen, pur: 'session', n: 2 })}.sig`;
+  const reconnectToken = `p1ct1.${b64({ wid, gen, pur: 'reconnect' })}.sig`;
+
+  let bootConsumed = false;
+  let heartbeatsReceived = 0;
+  const hellos = [];
+  let activePeer = null;
+
+  const srv = createMiniWsServer((peer) => {
+    activePeer = peer;
+    peer.on('message', (msg) => {
+      if (msg.type === 'hello') {
+        hellos.push(msg.token);
+        if (msg.token === bootToken) {
+          if (bootConsumed) {
+            peer.close(4003);
+            return;
+          }
+          peer.sendJson({
+            type: 'ready',
+            heartbeat_interval_s: 60, // long interval proves immediate ready-ack heartbeat!
+            token: session1,
+            token_expires_at: Math.floor(Date.now() / 1000) + 300,
+            token_purpose: 'session',
+            reconnect_token: reconnectToken,
+          });
+        } else if (msg.token === reconnectToken) {
+          peer.sendJson({
+            type: 'ready',
+            heartbeat_interval_s: 60,
+            token: session2,
+            token_expires_at: Math.floor(Date.now() / 1000) + 300,
+            token_purpose: 'session',
+          });
+        } else {
+          peer.close(4003);
+        }
+      } else if (msg.type === 'heartbeat') {
+        heartbeatsReceived++;
+        bootConsumed = true;
+        peer.sendJson({ type: 'heartbeat_ack' });
+      }
+    });
+  });
+  const port = await srv.listen(0);
+  t.after(() => srv.close().catch(() => {}));
+
+  const waitFor = async (pred, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('Timed out waiting for condition');
+  };
+
+  // Run 1: boot with bootToken -> persists reconnectToken -> sends immediate heartbeat -> boot consumed.
+  const client1 = startReverseTunnelClient({
+    url: `ws://127.0.0.1:${port}/api/v1/computers/tunnel/connect`,
+    token: bootToken,
+    credentialFile: credFile,
+    agentRoot: tmpDir,
+    heartbeatMs: 60_000,
+  });
+  await waitFor(() => heartbeatsReceived >= 1);
+  assert.equal(bootConsumed, true);
+  assert.equal(hellos[0], bootToken);
+  assert.equal((await readFile(credFile, 'utf8')).trim(), reconnectToken);
+  client1.stop();
+
+  // Run 2 (simulated restart with identical boot env): MUST reconnect immediately via reconnectToken!
+  const states2 = [];
+  const client2 = startReverseTunnelClient({
+    url: `ws://127.0.0.1:${port}/api/v1/computers/tunnel/connect`,
+    token: bootToken,
+    credentialFile: credFile,
+    agentRoot: tmpDir,
+    heartbeatMs: 60_000,
+    onState: (s) => states2.push(s),
+  });
+  t.after(() => client2.stop());
+  await waitFor(() => states2.some((s) => s.event === 'ready'));
+  assert.equal(hellos[1], reconnectToken);
+  assert.equal(client2.getToken(), session2);
+
+  // Revocation (4004) wipes persisted credential file on disk.
+  activePeer.close(4004);
+  await waitFor(() => states2.some((s) => s.event === 'closed' && s.code === 4004));
+  await assert.rejects(() => lstat(credFile), { code: 'ENOENT' });
 });

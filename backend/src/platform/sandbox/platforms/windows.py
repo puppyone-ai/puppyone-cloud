@@ -16,6 +16,7 @@ WINDOWS = GuestPlatform(
     agent_root="C:\\ProgramData\\PuppyOne\\agent",
     path_separator="\\",
     repo_root="C:\\workspace\\repo",
+    tunnel_credential_file="C:\\ProgramData\\PuppyOne\\run\\tunnel\\reconnect.cred",
     layer_scripts=LayerScripts(install="install.ps1", check="check.ps1"),
     reserved_reason="Windows guest runtime not built yet",
 )

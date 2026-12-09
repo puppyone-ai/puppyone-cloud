@@ -34,6 +34,8 @@ from .tunnel_auth import (
 from .tunnel_gateway import ComputerTunnelGateway, MultiplexedStream, get_computer_tunnel_gateway
 from .tunnel_routing import MAX_FORWARDED_MESSAGE, SECRET_HEADER, internal_gateway_ws_url
 
+TUNNEL_CREDENTIAL_FILE_ENV = "PUPPYONE_TUNNEL_CREDENTIAL_FILE"
+
 
 class _ForwardedTunnelStream:
     """Client handle to `/internal/computers/tunnel/stream` when running in an API/agent worker."""
@@ -138,6 +140,21 @@ def _stream_argv(host: Any, service: str) -> list[str]:
     return list(platform.stream_command(service))
 
 
+def _platform_for_host(
+    host: Any,
+    *,
+    binding: Mapping[str, Any] | None = None,
+    resource: Mapping[str, Any] | None = None,
+):
+    platform = getattr(host, "guest_platform", None)
+    if platform is not None:
+        return platform
+    return guest_platform_for(
+        binding if binding is not None else getattr(host, "binding", None),
+        resource if resource is not None else getattr(host, "resource", None),
+    )
+
+
 def prepare_reverse_tunnel_boot(
     runtime: Any,
     host: Any,
@@ -154,10 +171,14 @@ def prepare_reverse_tunnel_boot(
 
     The minted boot credential uses ``purpose="boot"`` with a 900-second TTL so slow
     cold-start VMs (e.g. Windows boot + clean runtime bootstrap) can dial in safely; on
-    first connect the gateway immediately exchanges it for a 300-second rotating
-    ``session`` credential in the ``ready`` frame. Boot parameters are stored ONLY in
-    transient in-memory ``host.tunnel_boot_env`` and never written to ``host.resource``,
-    persisted to the database, or logged.
+    first connect the gateway immediately delivers a 300-second rotating ``session``
+    credential plus a generation-bound ``reconnect`` credential in the ``ready`` frame.
+    ``PUPPYONE_TUNNEL_CREDENTIAL_FILE`` is ALWAYS populated by this shared helper from
+    ``GuestPlatform.tunnel_credential_file`` (never left to individual providers) so the
+    in-machine client persists its reconnect credential inside a root/SYSTEM-only path
+    and survives client process crashes, service restarts, and VM reboots. Boot
+    parameters live ONLY in transient in-memory ``host.tunnel_boot_env`` and are never
+    written to ``host.resource``, persisted to the database, or logged.
     """
     if runtime is None:
         return None
@@ -165,6 +186,12 @@ def prepare_reverse_tunnel_boot(
     if caps.transport != TRANSPORT_REVERSE_TUNNEL:
         return None
     workbench_id, generation = _host_identity(host)
+    platform = _platform_for_host(host, binding=binding, resource=resource)
+    credential_file = (platform.tunnel_credential_file or "").strip()
+    if not credential_file:
+        raise RuntimeError(
+            f"Guest platform {platform.family!r} does not define tunnel_credential_file"
+        )
     connect_url = computer_tunnel_connect_url()
     token, _ = issue_computer_tunnel_token(
         workbench_id,
@@ -187,6 +214,9 @@ def prepare_reverse_tunnel_boot(
             "but does not implement ReverseTunnelBootHooks.prepare_tunnel_boot()"
         )
     prepared = {str(k): str(v) for k, v in boot_env.items()}
+    # Mandatory shared setting: every reverse-tunnel computer gets its OS-owned
+    # root/SYSTEM-only credential file path regardless of provider adapter.
+    prepared[TUNNEL_CREDENTIAL_FILE_ENV] = credential_file
     host.tunnel_boot_env = prepared
     return prepared
 

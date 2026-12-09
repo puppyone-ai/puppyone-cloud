@@ -1,6 +1,7 @@
 """Real Docker container E2E test proving `ReverseTunnelTransport` over the production boot & gateway flow.
 
-Per `HANDOFF.md §6 E`, Round 2 `REVIEW.md` (M1 + M2), and Round 3 `REVIEW.md` (N1 + N2 + N3 + S4):
+Per `HANDOFF.md §6 E`, Round 2 `REVIEW.md` (M1 + M2), Round 3 `REVIEW.md` (N1 + N2 + N3 + S4),
+and Round 4 `REVIEW.md` (P1 + S6):
 - Production `DockerRuntimeProvider` is NEVER modified; this test defines a test-only
   subclass that ONLY declares `transport="reverse_tunnel"` and implements
   `ReverseTunnelBootHooks.prepare_tunnel_boot` (ZERO manual token minting or injection!).
@@ -8,10 +9,13 @@ Per `HANDOFF.md §6 E`, Round 2 `REVIEW.md` (M1 + M2), and Round 3 `REVIEW.md` (
   with live `default_workbench_validator` querying `cloud_workbenches`, ZERO manual
   `validator=lambda...`).
 - Boots the container via production `WorkbenchChannel.create()` -> `prepare_reverse_tunnel_boot()`
-  -> `prepare_tunnel_boot_for()` -> `provider.allocate(host)` reading `host.tunnel_boot_env`.
-- Verifies the gateway immediately exchanges the single-use 900s `boot` token for a 300s
-  rotating `session` token plus a generation-scoped `reconnect` credential in the `ready` frame.
-- Executes the FULL E2E flow exclusively through `ReverseTunnelTransport` (ZERO `docker exec`):
+  -> `prepare_tunnel_boot_for()` -> `provider.allocate(host)` reading `host.tunnel_boot_env`
+  (including the mandatory platform-owned `PUPPYONE_TUNNEL_CREDENTIAL_FILE`).
+- Verifies the gateway delivers a 300s rotating `session` token plus a generation-scoped
+  `reconnect` credential in `ready` and marks the single-use `boot` token consumed upon
+  the client's first heartbeat (S6).
+- Executes the FULL E2E flow exclusively through `ReverseTunnelTransport` (ZERO `docker exec`
+  for control/service/stream operations):
   1. Open computer (`WorkbenchChannel.create()` + `capabilities` + `initialize`)
   2. Files (`WorkbenchChannel`, purpose="files"): `hello` handshake, `write`, `read`, `list`, `remove`
   3. Agent run (`WorkbenchTask` -> `workbench-controller.mjs`): `capabilities`, `prepare`,
@@ -20,17 +24,24 @@ Per `HANDOFF.md §6 E`, Round 2 `REVIEW.md` (M1 + M2), and Round 3 `REVIEW.md` (
      `shell_data` + `shell_exit` (code 0), `stop`
   5. Screen signaling (`open_stream(lifecycle, "screen_signal")` -> `desktop-signal-relay.mjs`)
      and interactive exec stream (`open_stream(lifecycle, "agent_exec")` -> `exec-relay.mjs`)
-  6. Gateway restart: stop gateway server, restart a fresh production-assembled gateway instance
+  6. Credential file permission isolation (P1): verify `/run/puppyone-workbench/tunnel` is
+     `0700` root-only and `reconnect.cred` is `0600` root-only, and BOTH an unprivileged task
+     user (`uid=20001`) and `WorkspaceShell` (`uid=1000, gid=20002`) receive `EACCES`.
+  7. Client process restart (P1): run `docker restart` (wiping all container RAM and restarting
+     the client with the exact same spent boot env) while the SAME gateway (`gw1`) still holds
+     the consumed boot token; verify the container automatically reconnects via its persisted
+     `reconnect` credential and serves `capabilities` + file read (`agent-output.txt`).
+  8. Gateway restart: stop gateway server, restart a fresh production-assembled gateway instance
      on the same port, verify the running container auto-reconnects using its exchanged session
      token and serves a fresh `WorkbenchChannel` `capabilities` request.
-  7. Gateway outage past session TTL (N3): stop gateway server for 6 minutes (365s > 300s real
+  9. Gateway outage past session TTL (N3): stop gateway server for 6 minutes (365s > 300s real
      session TTL), restart a fresh production-assembled gateway instance on the same port, verify
      the running container auto-reconnects via its generation-scoped `reconnect` credential,
      receives a fresh 300s `session` token, and serves both `WorkbenchChannel` `capabilities` and
      a file read (`agent-output.txt`) over the recovered tunnel.
-  8. Live revocation on delete: run production `WorkbenchLifecycle.destroy(row)`, verify the
-     already-online container socket is kicked immediately (`4004`), stops reconnecting, and
-     re-handshake with the old token is rejected by the production gateway.
+  10. Live revocation on delete: run production `WorkbenchLifecycle.destroy(row)`, verify the
+      already-online container socket is kicked immediately (`4004`), stops reconnecting, and
+      re-handshake with the old token is rejected by the production gateway.
 - Writes a structured JSON receipt to `PUPPYONE_REVERSE_TUNNEL_RECEIPT_PATH` when set.
 """
 
@@ -197,6 +208,10 @@ class ReverseTunnelDockerTestProvider(DockerRuntimeProvider):
         assert boot_env.get("PUPPYONE_TUNNEL_TOKEN"), (
             "production boot flow must supply tunnel token"
         )
+        assert (
+            boot_env.get("PUPPYONE_TUNNEL_CREDENTIAL_FILE")
+            == "/run/puppyone-workbench/tunnel/reconnect.cred"
+        ), "production boot flow must always supply platform-owned tunnel credential file"
 
         mounts = [
             "--mount",
@@ -337,7 +352,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
     receipt: dict[str, object] = {
         "phase": "E",
-        "round": 3,
+        "round": 4,
         "started_at": datetime.now(UTC).isoformat(),
         "image": DOCKER_IMAGE,
         "transport": "reverse_tunnel",
@@ -551,7 +566,190 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await files_ch.close()
         await lifecycle.close()
 
-        # 6. Gateway restart: stop srv1, start fresh production gateway on same port -> auto-reconnects!
+        # 6. Credential file isolation (P1): verify 0700/0600 root-only on disk and EACCES for
+        #    BOTH an unprivileged task user (uid=20001) and WorkspaceShell (uid=1000, gid=20002).
+        hb_deadline = time.monotonic() + 10.0
+        while conn1.pending_boot_claims is not None:
+            assert time.monotonic() < hb_deadline, (
+                "Client did not send initial heartbeat to consume single-use boot token (S6)"
+            )
+            await asyncio.sleep(0.05)
+
+        stat_proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "--user",
+                "0:0",
+                container_name,
+                "node",
+                "-e",
+                (
+                    "const fs=require('fs');"
+                    "const d=fs.lstatSync('/run/puppyone-workbench/tunnel');"
+                    "const f=fs.lstatSync('/run/puppyone-workbench/tunnel/reconnect.cred');"
+                    "console.log(JSON.stringify({"
+                    "dir_mode:(d.mode&0o777).toString(8),dir_uid:d.uid,"
+                    "file_mode:(f.mode&0o777).toString(8),file_uid:f.uid"
+                    "}));"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        cred_meta = json.loads(stat_proc.stdout.strip())
+        assert cred_meta == {"dir_mode": "700", "dir_uid": 0, "file_mode": "600", "file_uid": 0}
+
+        unpriv_probe_script = (
+            "const fs=require('fs');let r='OK',d='OK';"
+            "try{fs.readFileSync('/run/puppyone-workbench/tunnel/reconnect.cred');}catch(e){r=e.code||e.message;}"
+            "try{fs.readdirSync('/run/puppyone-workbench/tunnel');}catch(e){d=e.code||e.message;}"
+            "console.log('CRED_'+'ISOLATION='+JSON.stringify({uid:process.getuid(),gid:process.getgid(),read:r,readdir:d}));"
+        )
+        uid20001_proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "--user",
+                "20001:20001",
+                container_name,
+                "node",
+                "-e",
+                unpriv_probe_script,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        uid20001_line = next(
+            line.split("CRED_ISOLATION=", 1)[1]
+            for line in uid20001_proc.stdout.splitlines()
+            if "CRED_ISOLATION=" in line
+        )
+        uid20001_res = json.loads(uid20001_line)
+        assert uid20001_res == {
+            "uid": 20001,
+            "gid": 20001,
+            "read": "EACCES",
+            "readdir": "EACCES",
+        }
+
+        # Also prove WorkspaceShell over ReverseTunnelTransport (uid=1000, gid=20002) gets EACCES.
+        iso_shell_id = str(uuid4())
+        iso_shell = WorkspaceShell(
+            {
+                "id": iso_shell_id,
+                "workbench_id": wid,
+                "generation": gen,
+                "project_id": project_id,
+                "task_uid": 20003,
+                "binding": row["binding"],
+                "resource": {
+                    **row["resource"],
+                    "task_execution_id": iso_shell_id,
+                    "task_uid": 20003,
+                },
+            },
+            adapter=provider,
+        )
+        await iso_shell.connect()
+        await iso_shell.control(
+            "start",
+            {
+                "command": f"node -e {json.dumps(unpriv_probe_script)}",
+                "term": "dumb",
+                "size": [24, 240],
+            },
+        )
+        iso_out = ""
+        iso_exit = None
+        iso_deadline = time.monotonic() + 15.0
+        while time.monotonic() < iso_deadline:
+            ev = await asyncio.wait_for(iso_shell.receive(), 10.0)
+            if ev.get("type") == "shell_data":
+                iso_out += base64.b64decode(ev["data"]).decode("utf-8", errors="replace")
+            elif ev.get("type") == "shell_exit":
+                iso_exit = ev.get("status")
+                break
+        await iso_shell.stop()
+        await iso_shell.close()
+        assert iso_exit == 0, f"Unexpected isolation shell exit {iso_exit}; out={iso_out!r}"
+        iso_line = next(
+            line.split("CRED_ISOLATION=", 1)[1].strip()
+            for line in iso_out.replace("\r", "").splitlines()
+            if "CRED_ISOLATION=" in line
+        )
+        shell_iso_res = json.loads(iso_line)
+        assert shell_iso_res["read"] == "EACCES"
+        assert shell_iso_res["readdir"] == "EACCES"
+        checks["credential_file_isolation"] = {
+            "ok": True,
+            "path": "/run/puppyone-workbench/tunnel/reconnect.cred",
+            **cred_meta,
+            "task_uid_20001": uid20001_res,
+            "workspace_shell": shell_iso_res,
+        }
+
+        # 7. Client process restart (P1): restart the container with identical spent boot env while
+        #    the SAME gateway (gw1, still holding the consumed boot token) stays up!
+        pre_restart_epoch = conn1.epoch
+        pre_restart_session_jti = conn1.claims.token_id
+        subprocess.run(["docker", "restart", "-t", "2", container_name], check=True)
+
+        restart_deadline = time.monotonic() + 20.0
+        conn_restarted = None
+        while time.monotonic() < restart_deadline:
+            cur = gw1.get_connection(wid, gen)
+            if cur is not None and cur.epoch != pre_restart_epoch:
+                conn_restarted = cur
+                break
+            await asyncio.sleep(0.1)
+        if conn_restarted is None:
+            logs = subprocess.run(
+                ["docker", "logs", container_name], capture_output=True, text=True
+            )
+            pytest.fail(
+                f"Docker container did not auto-reconnect after client process restart (P1).\n"
+                f"stdout:\n{logs.stdout}\nstderr:\n{logs.stderr}"
+            )
+        assert conn_restarted.auth_purpose == TOKEN_PURPOSE_RECONNECT
+        assert conn_restarted.claims.purpose == TOKEN_PURPOSE_SESSION
+        assert conn_restarted.claims.token_id != pre_restart_session_jti
+        assert (
+            conn_restarted.claims.expires_at - conn_restarted.claims.issued_at
+            == DEFAULT_TOKEN_TTL_SECONDS
+        )
+
+        lifecycle_post_restart = WorkbenchChannel(row, purpose="lifecycle")
+        lifecycle_post_restart.runtime = provider
+        await lifecycle_post_restart.connect()
+        caps_post_restart = await lifecycle_post_restart.control("capabilities", timeout=30)
+        assert caps_post_restart["workbench_lifecycle"] == 1
+        await lifecycle_post_restart.close()
+
+        files_post_restart = WorkbenchChannel(row, purpose="files")
+        files_post_restart.runtime = provider
+        await files_post_restart.connect()
+        restart_read = await files_post_restart.control(
+            "files", {"action": "read", "path": "agent-output.txt"}
+        )
+        restart_decoded = base64.b64decode(restart_read["result"]["content_base64"]).decode("utf-8")
+        assert restart_decoded == "agent task output over reverse tunnel\n"
+        await files_post_restart.close()
+
+        checks["client_process_restart_reconnect"] = {
+            "ok": True,
+            "boot_token_consumed_before_restart": True,
+            "reconnected_auth_purpose": conn_restarted.auth_purpose,
+            "active_token_purpose": conn_restarted.claims.purpose,
+            "new_session_token_issued": conn_restarted.claims.token_id != pre_restart_session_jti,
+            "new_epoch": conn_restarted.epoch != pre_restart_epoch,
+            "post_restart_capabilities_ok": True,
+            "post_restart_file_read_ok": True,
+        }
+
+        # 8. Gateway restart: stop srv1, start fresh production gateway on same port -> auto-reconnects!
         await srv1.stop()
         app2, gw2 = make_production_gateway()
         srv2 = _AsyncGatewayServer(app2, port, gw2)

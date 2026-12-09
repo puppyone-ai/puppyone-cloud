@@ -14,9 +14,22 @@
  * - Only spawns allowlisted PuppyOne runtime entries inside `agentRoot` (never
  *   executes arbitrary shell commands from tunnel frames).
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -35,6 +48,326 @@ const MAX_CHUNK = 64 * 1024;
 const CLOSE_REVOKED = 4004;
 const CLOSE_UNSUPPORTED = 4005;
 const DEFAULT_AGENT_ROOT = fileURLToPath(new URL('.', import.meta.url));
+
+const FORBIDDEN_POSIX_CREDENTIAL_DIRS = new Set([
+  '/',
+  '/tmp',
+  '/var/tmp',
+  '/private/tmp',
+  '/run',
+  '/var/run',
+  '/run/puppyone-workbench',
+  '/etc',
+  '/home',
+]);
+
+const FORBIDDEN_WINDOWS_CREDENTIAL_DIRS = new Set([
+  'c:',
+  'c:\\',
+  'c:\\windows',
+  'c:\\programdata',
+  'c:\\programdata\\puppyone',
+  'c:\\programdata\\puppyone\\run',
+  'c:\\users',
+  'c:\\temp',
+]);
+
+const WINDOWS_ACL_VERIFY_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  '$target = $env:PUPPYONE_ACL_TARGET',
+  'if (-not $target) { exit 2 }',
+  '$acl = Get-Acl -LiteralPath $target',
+  'if (-not $acl.AreAccessRulesProtected) { exit 3 }',
+  "$allowed = @('S-1-5-18', 'S-1-5-32-544')",
+  '$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))',
+  'if ($rules.Count -eq 0) { exit 4 }',
+  'foreach ($r in $rules) {',
+  '  if ($r.IsInherited) { exit 5 }',
+  '  if ($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and ($allowed -notcontains $r.IdentityReference.Value)) { exit 6 }',
+  '}',
+  'exit 0',
+].join('; ');
+
+function parseTokenIdentity(token) {
+  if (typeof token !== 'string' || !token.startsWith('p1ct1.')) return null;
+  const parts = token.slice('p1ct1.'.length).split('.');
+  if (parts.length !== 2 || !parts[0]) return null;
+  try {
+    const raw = Buffer.from(parts[0], 'base64url').toString('utf8');
+    const payload = JSON.parse(raw);
+    if (
+      payload &&
+      typeof payload.wid === 'string' &&
+      payload.wid &&
+      typeof payload.gen === 'string' &&
+      payload.gen
+    ) {
+      return {
+        wid: payload.wid,
+        gen: payload.gen,
+        pur: typeof payload.pur === 'string' ? payload.pur : 'session',
+      };
+    }
+  } catch {}
+  return null;
+}
+
+function isForbiddenCredentialDir(dir, platform) {
+  if (!dir) return true;
+  if (platform === 'win32') {
+    const norm = dir.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase() || '\\';
+    if (FORBIDDEN_WINDOWS_CREDENTIAL_DIRS.has(norm) || /^[a-z]:$/.test(norm)) return true;
+    return false;
+  }
+  const norm = path.posix.resolve(dir).replace(/\/+$/, '') || '/';
+  return FORBIDDEN_POSIX_CREDENTIAL_DIRS.has(norm);
+}
+
+function windowsSystemTool(toolName) {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return path.win32.join(sysRoot, 'System32', toolName);
+}
+
+function verifyWindowsAdminOnlyAcl(targetPath, execFileSyncImpl) {
+  const psExe = path.win32.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  execFileSyncImpl(
+    psExe,
+    ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_VERIFY_PS],
+    {
+      stdio: 'pipe',
+      windowsHide: true,
+      env: { ...process.env, PUPPYONE_ACL_TARGET: targetPath },
+    },
+  );
+}
+
+function lockWindowsAdminOnlyAcl(targetPath, isDir, execFileSyncImpl) {
+  const icaclsExe = windowsSystemTool('icacls.exe');
+  const grants = isDir
+    ? ['*S-1-5-18:(OI)(CI)(F)', '*S-1-5-32-544:(OI)(CI)(F)']
+    : ['*S-1-5-18:(F)', '*S-1-5-32-544:(F)'];
+  execFileSyncImpl(icaclsExe, [targetPath, '/inheritance:r', '/grant:r', ...grants], {
+    stdio: 'pipe',
+    windowsHide: true,
+  });
+  verifyWindowsAdminOnlyAcl(targetPath, execFileSyncImpl);
+}
+
+function safeLogCredentialWarning(logError, message) {
+  try {
+    logError(`[reverse-tunnel] ${message}`);
+  } catch {}
+}
+
+/**
+ * Atomically persist the generation reconnect credential and verify OS-enforced
+ * owner/admin-only permissions before and after rename (P1).
+ *
+ * - POSIX: ensures dedicated parent dir is 0700 (owner-only), writes temp file
+ *   with O_CREAT|O_EXCL|O_NOFOLLOW at 0600, fsyncs, renames atomically, and
+ *   verifies final file mode === 0600 and owner === euid.
+ * - Windows: disables ACL inheritance and grants full control strictly to
+ *   NT AUTHORITY\SYSTEM (*S-1-5-18) and BUILTIN\Administrators (*S-1-5-32-544)
+ *   via icacls.exe on both the parent directory (before writing temp file) and
+ *   the temp file, atomically renames, and verifies the final ACL via .NET SIDs.
+ * - Fail-closed: if permissions cannot be guaranteed, removes temp/target files,
+ *   logs a sanitized warning (never logging any token), and returns false.
+ */
+export function persistReconnectCredentialSecure(
+  credentialFile,
+  value,
+  {
+    platform = process.platform,
+    execFileSyncImpl = execFileSync,
+    logError = (msg) => console.error(msg),
+    getEuid = typeof process.geteuid === 'function' ? () => process.geteuid() : null,
+  } = {},
+) {
+  if (!credentialFile || !value) return false;
+  const dir = path.dirname(credentialFile);
+  const base = path.basename(credentialFile);
+  if (!dir || !base || base === '.' || base === '..' || dir === credentialFile) {
+    safeLogCredentialWarning(logError, 'refusing to persist reconnect credential: invalid path');
+    return false;
+  }
+  if (isForbiddenCredentialDir(dir, platform)) {
+    safeLogCredentialWarning(
+      logError,
+      `refusing to persist reconnect credential in shared directory: ${dir}`,
+    );
+    return false;
+  }
+
+  let tmpPath = '';
+  try {
+    // Reject symlinks on parent directory or existing target file.
+    try {
+      const existingDir = lstatSync(dir);
+      if (existingDir.isSymbolicLink() || !existingDir.isDirectory()) {
+        safeLogCredentialWarning(
+          logError,
+          'refusing to persist reconnect credential: parent path is not a regular directory',
+        );
+        return false;
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+
+    if (platform === 'win32') {
+      // Lock and verify parent directory BEFORE creating temp file (zero race window).
+      lockWindowsAdminOnlyAcl(dir, true, execFileSyncImpl);
+    } else {
+      chmodSync(dir, 0o700);
+      const dirStat = lstatSync(dir);
+      if (
+        dirStat.isSymbolicLink() ||
+        !dirStat.isDirectory() ||
+        (dirStat.mode & 0o077) !== 0 ||
+        (getEuid && dirStat.uid !== getEuid())
+      ) {
+        safeLogCredentialWarning(
+          logError,
+          'refusing to persist reconnect credential: parent directory is not owner-only (0700)',
+        );
+        return false;
+      }
+    }
+
+    try {
+      const existingFile = lstatSync(credentialFile);
+      if (existingFile.isSymbolicLink() || !existingFile.isFile()) {
+        safeLogCredentialWarning(
+          logError,
+          'refusing to persist reconnect credential: target path is not a regular file',
+        );
+        return false;
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+
+    tmpPath = path.join(dir, `.${base}.tmp.${process.pid}.${randomUUID()}`);
+    const openFlags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_EXCL |
+      (platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+        ? fsConstants.O_NOFOLLOW
+        : 0);
+
+    const fd = openSync(tmpPath, openFlags, 0o600);
+    try {
+      writeFileSync(fd, `${value}\n`, 'utf8');
+      fsyncSync(fd);
+      if (platform !== 'win32') {
+        fchmodSync(fd, 0o600);
+      }
+    } finally {
+      closeSync(fd);
+    }
+
+    if (platform === 'win32') {
+      lockWindowsAdminOnlyAcl(tmpPath, false, execFileSyncImpl);
+    } else {
+      const tmpStat = lstatSync(tmpPath);
+      if (
+        tmpStat.isSymbolicLink() ||
+        !tmpStat.isFile() ||
+        (tmpStat.mode & 0o777) !== 0o600 ||
+        (getEuid && tmpStat.uid !== getEuid())
+      ) {
+        throw new Error('temp_file_mode_verification_failed');
+      }
+    }
+
+    renameSync(tmpPath, credentialFile);
+    tmpPath = '';
+
+    // Post-rename verification on the final target file.
+    if (platform === 'win32') {
+      try {
+        verifyWindowsAdminOnlyAcl(credentialFile, execFileSyncImpl);
+      } catch (err) {
+        try { unlinkSync(credentialFile); } catch {}
+        throw err;
+      }
+    } else {
+      const finalStat = lstatSync(credentialFile);
+      if (
+        finalStat.isSymbolicLink() ||
+        !finalStat.isFile() ||
+        (finalStat.mode & 0o777) !== 0o600 ||
+        (getEuid && finalStat.uid !== getEuid())
+      ) {
+        try { unlinkSync(credentialFile); } catch {}
+        safeLogCredentialWarning(
+          logError,
+          'refusing to keep reconnect credential: final file mode is not 0600',
+        );
+        return false;
+      }
+    }
+
+    return true;
+  } catch (err) {
+    if (tmpPath) {
+      try { unlinkSync(tmpPath); } catch {}
+    }
+    const reason = err?.code || err?.message || 'unknown_error';
+    safeLogCredentialWarning(
+      logError,
+      `refusing to persist reconnect credential: unable to guarantee secure permissions (${reason})`,
+    );
+    return false;
+  }
+}
+
+export function readReconnectCredentialSecure(
+  credentialFile,
+  {
+    platform = process.platform,
+    logError = (msg) => console.error(msg),
+    getEuid = typeof process.geteuid === 'function' ? () => process.geteuid() : null,
+  } = {},
+) {
+  if (!credentialFile) return '';
+  try {
+    const st = lstatSync(credentialFile);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      safeLogCredentialWarning(
+        logError,
+        'ignoring reconnect credential file: path is not a regular file',
+      );
+      return '';
+    }
+    if (platform !== 'win32') {
+      if ((st.mode & 0o077) !== 0 || (getEuid && st.uid !== getEuid())) {
+        safeLogCredentialWarning(
+          logError,
+          'ignoring reconnect credential file: insecure permissions (expected 0600)',
+        );
+        return '';
+      }
+    }
+    return readFileSync(credentialFile, 'utf8').trim();
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      safeLogCredentialWarning(
+        logError,
+        `unable to read reconnect credential file (${err?.code || err?.message || 'error'})`,
+      );
+    }
+    return '';
+  }
+}
 
 function currentPlatformFamily() {
   if (process.platform === 'win32') return 'windows';
@@ -98,10 +431,20 @@ export function startReverseTunnelClient({
   delete process.env.PUPPYONE_TUNNEL_CREDENTIAL_FILE;
 
   let persistedReconnect = reconnectToken;
+  let loadedFromCredentialFile = false;
   if (!persistedReconnect && credentialFile) {
-    try {
-      persistedReconnect = readFileSync(credentialFile, 'utf8').trim();
-    } catch {}
+    const fromDisk = readReconnectCredentialSecure(credentialFile);
+    if (fromDisk) {
+      const diskId = parseTokenIdentity(fromDisk);
+      const bootId = parseTokenIdentity(token);
+      if (diskId && bootId && (diskId.wid !== bootId.wid || diskId.gen !== bootId.gen)) {
+        // Stale credential from a different computer/generation: ignore it and boot fresh.
+        persistedReconnect = '';
+      } else {
+        persistedReconnect = fromDisk;
+        loadedFromCredentialFile = true;
+      }
+    }
   }
 
   if (!url || (!token && !persistedReconnect)) {
@@ -117,7 +460,7 @@ export function startReverseTunnelClient({
     return env;
   };
 
-  let currentToken = token;
+  let currentToken = loadedFromCredentialFile ? '' : token;
   let currentTokenExpiresAt = 0;
   let reconnectCredential = persistedReconnect;
   let stopped = false;
@@ -126,10 +469,8 @@ export function startReverseTunnelClient({
   let attempt = 0;
 
   const persistReconnectCredential = (value) => {
-    if (!credentialFile || !value) return;
-    try {
-      writeFileSync(credentialFile, `${value}\n`, { encoding: 'utf8', mode: 0o600 });
-    } catch {}
+    if (!credentialFile || !value) return false;
+    return persistReconnectCredentialSecure(credentialFile, value);
   };
 
   const clearPersistedReconnectCredential = () => {
@@ -232,6 +573,9 @@ export function startReverseTunnelClient({
           reconnectProvisioned = true;
           persistReconnectCredential(reconnectCredential);
         }
+        // Acknowledge `ready` (and durable reconnect credential persistence) with an
+        // immediate heartbeat so the gateway can safely consume a single-use boot token (S6).
+        sendFrame({ type: 'heartbeat' });
         const serverHbMs =
           typeof msg.heartbeat_interval_s === 'number' && msg.heartbeat_interval_s > 0
             ? Math.max(200, Math.min(heartbeatMs, Math.round(msg.heartbeat_interval_s * 1000)))

@@ -17,7 +17,11 @@ from ..port import (
 )
 from .port import IMPLEMENTED_TRANSPORTS, ComputerTransport, TransportUnavailable
 from .provider_exec import ProviderExecTransport
-from .reverse_tunnel import ReverseTunnelTransport, prepare_reverse_tunnel_boot
+from .reverse_tunnel import (
+    TUNNEL_CREDENTIAL_FILE_ENV,
+    ReverseTunnelTransport,
+    prepare_reverse_tunnel_boot,
+)
 from .tunnel_auth import (
     ALLOWED_LIVE_WORKBENCH_STATES,
     BOOT_TOKEN_TTL_SECONDS,
@@ -80,6 +84,7 @@ __all__ = [
     "TOKEN_PURPOSE_BOOT",
     "TOKEN_PURPOSE_RECONNECT",
     "TOKEN_PURPOSE_SESSION",
+    "TUNNEL_CREDENTIAL_FILE_ENV",
     "ComputerTransport",
     "ComputerTunnelClaims",
     "ComputerTunnelGateway",

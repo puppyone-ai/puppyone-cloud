@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -65,6 +67,7 @@ from src.platform.sandbox.transport import (
     TOKEN_PURPOSE_BOOT,
     TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
+    TUNNEL_CREDENTIAL_FILE_ENV,
     publish_computer_revocation,
 )
 from src.platform.sandbox.transport.tunnel_auth import (
@@ -73,6 +76,7 @@ from src.platform.sandbox.transport.tunnel_auth import (
     TunnelCredentialError,
     clear_revoked_credentials,
     default_workbench_validator,
+    is_boot_token_consumed,
     issue_computer_tunnel_token,
     revoke_computer_credentials,
     verify_computer_tunnel_token,
@@ -1035,6 +1039,23 @@ async def test_lifecycle_boot_flow_mints_boot_token_and_exchanges_on_ready(monke
         boot_env["PUPPYONE_TUNNEL_URL"]
         == "wss://gw.puppyone.example/api/v1/computers/tunnel/connect"
     )
+    # P1: prepare_reverse_tunnel_boot ALWAYS injects the platform-owned credential file path,
+    # even though _FakeReverseTunnelProvider.prepare_tunnel_boot did not supply it.
+    assert (
+        boot_env[TUNNEL_CREDENTIAL_FILE_ENV]
+        == "C:\\ProgramData\\PuppyOne\\run\\tunnel\\reconnect.cred"
+    )
+    linux_row = {**row, "binding": {**row["binding"], "platform": "linux"}}
+    linux_channel = WorkbenchChannel(linux_row, purpose="lifecycle")
+    linux_channel.runtime = provider
+    linux_boot_env = prepare_reverse_tunnel_boot(provider, linux_channel)
+    assert linux_boot_env is not None
+    assert (
+        linux_boot_env[TUNNEL_CREDENTIAL_FILE_ENV]
+        == "/run/puppyone-workbench/tunnel/reconnect.cred"
+    )
+    linux_channel.tunnel_boot_env = {}
+
     boot_tok = boot_env["PUPPYONE_TUNNEL_TOKEN"]
     boot_claims = verify_computer_tunnel_token(boot_tok, secret=secret)
     assert boot_claims.purpose == TOKEN_PURPOSE_BOOT
@@ -1309,7 +1330,9 @@ async def test_n3_and_s4_single_use_boot_and_reconnect_credential_across_session
         lambda: _FakeCloudWorkbenchesDB(db_rows),
     )
 
-    # 1. Single-use boot token (S4): first connect gets session + reconnect token; second use of same boot token rejected (4003).
+    # 1. Single-use boot token (S4 + S6):
+    #    - If socket drops after `ready` BEFORE first heartbeat, boot token is NOT yet consumed (S6).
+    #    - Once client sends first heartbeat acknowledging `ready`, boot token IS consumed and replay fails (4003).
     set_computer_tunnel_gateway(None)
     gw = get_computer_tunnel_gateway()
     assert gw.validator is default_workbench_validator
@@ -1317,10 +1340,26 @@ async def test_n3_and_s4_single_use_boot_and_reconnect_credential_across_session
     app.include_router(computer_tunnel_gateway_router)
     client = TestClient(app)
 
-    boot_tok, _ = issue_computer_tunnel_token(
+    boot_tok, boot_claims = issue_computer_tunnel_token(
         wid, gen1, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
     )
     with caplog.at_level(logging.DEBUG):
+        # Simulate connection drop right after `ready` before any heartbeat (S6).
+        with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_drop:
+            ws_drop.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "token": boot_tok,
+                    "epoch": str(uuid4()),
+                    "platform": "windows",
+                }
+            )
+            ready_drop = ws_drop.receive_json()
+            assert ready_drop["type"] == "ready"
+        assert not is_boot_token_consumed(boot_claims.token_id)
+
+        # Client retries with the same boot token, receives `ready`, and acknowledges via heartbeat.
         with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws:
             ws.send_json(
                 {
@@ -1341,6 +1380,10 @@ async def test_n3_and_s4_single_use_boot_and_reconnect_credential_across_session
             assert rec_claims.expires_at - rec_claims.issued_at == RECONNECT_TOKEN_TTL_SECONDS
             assert rec_claims.workbench_id == wid
             assert rec_claims.generation == gen1
+
+            ws.send_json({"type": "heartbeat"})
+            assert ws.receive_json() == {"type": "heartbeat_ack"}
+            assert is_boot_token_consumed(boot_claims.token_id)
 
         # Replay of the exact same boot token MUST fail with CLOSE_INVALID (4003).
         with client.websocket_connect("/api/v1/computers/tunnel/connect") as ws_replay:
@@ -1549,4 +1592,164 @@ async def test_s5_publish_computer_revocation_logs_warning_on_gateway_http_error
             for rec in caplog.records
         )
     finally:
+        srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_p1_client_process_restart_reconnects_via_persisted_credential_file(monkeypatch):
+    """P1: killing and restarting reverse-tunnel-client with identical boot env reconnects via persisted 0600 credential."""
+    secret = "p1-client-restart-persisted-cred-secret-32b"
+    port = _free_port()
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+
+    wid, gen = str(uuid4()), str(uuid4())
+    db_rows = {wid: {"id": wid, "generation": gen, "state": "running", "owner_deleted_at": None}}
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    set_computer_tunnel_gateway(None)
+    gw = get_computer_tunnel_gateway()
+    assert gw.validator is default_workbench_validator
+    app = FastAPI()
+    app.include_router(computer_tunnel_gateway_router)
+    srv = _UvicornThread(app, port, gw)
+    srv.start()
+
+    class _AdapterTryingToOmitCredFile:
+        name = "test_rt_restart"
+        capabilities = RuntimeCapabilities(
+            recovery_backend=None,
+            transport="reverse_tunnel",
+            platforms=frozenset({"linux"}),
+        )
+
+        def prepare_tunnel_boot(
+            self, _host, *, connect_url: str, token: str, workbench_id: str, generation: str
+        ):
+            _ = workbench_id, generation
+            # Intentionally try to supply a bogus/empty path; shared boot helper MUST override it.
+            return {
+                "PUPPYONE_TUNNEL_URL": connect_url,
+                "PUPPYONE_TUNNEL_TOKEN": token,
+                TUNNEL_CREDENTIAL_FILE_ENV: "",
+            }
+
+    host = SimpleNamespace(
+        workbench_id=wid,
+        generation=gen,
+        binding={"platform": "linux"},
+        resource={"workbench_id": wid, "workbench_generation": gen},
+        tunnel_boot_env={},
+    )
+    boot_env = prepare_reverse_tunnel_boot(_AdapterTryingToOmitCredFile(), host)
+    assert boot_env is not None
+    assert boot_env[TUNNEL_CREDENTIAL_FILE_ENV] == "/run/puppyone-workbench/tunnel/reconnect.cred"
+    boot_claims = verify_computer_tunnel_token(boot_env["PUPPYONE_TUNNEL_TOKEN"], secret=secret)
+
+    procs: list[subprocess.Popen[bytes]] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="puppyone-rt-p1-") as tmpdir:
+            cred_dir = Path(tmpdir) / "tunnel"
+            cred_file = cred_dir / "reconnect.cred"
+            proc_env = {
+                **{
+                    k: v
+                    for k, v in dict(subprocess.os.environ).items()
+                    if not k.startswith("PUPPYONE_TUNNEL")
+                },
+                **boot_env,
+                # Point to writable test-scoped path while keeping the exact same boot token & URL.
+                TUNNEL_CREDENTIAL_FILE_ENV: str(cred_file),
+                "PUPPYONE_AGENT_ROOT": tmpdir,
+                "PUPPYONE_TUNNEL_HEARTBEAT_MS": "500",
+                "PUPPYONE_TUNNEL_RECONNECT_BASE_MS": "100",
+                "PUPPYONE_TUNNEL_RECONNECT_MAX_MS": "400",
+            }
+
+            # 1. Initial boot with single-use boot token.
+            p1 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=proc_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p1)
+
+            deadline = time.monotonic() + 10.0
+            while (
+                gw.get_connection(wid, gen) is None
+                or not is_boot_token_consumed(boot_claims.token_id)
+                or not cred_file.exists()
+            ):
+                assert time.monotonic() < deadline, (
+                    "Initial boot did not connect, persist credential, and acknowledge heartbeat"
+                )
+                await asyncio.sleep(0.05)
+
+            conn1 = gw.get_connection(wid, gen)
+            assert conn1 is not None
+            assert conn1.auth_purpose == TOKEN_PURPOSE_BOOT
+            first_epoch = conn1.epoch
+            first_session_jti = conn1.claims.token_id
+
+            # Verify strict POSIX permissions: parent dir 0700, credential file 0600.
+            assert stat.S_IMODE(cred_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(cred_file.stat().st_mode) == 0o600
+            persisted = cred_file.read_text(encoding="utf-8").strip()
+            persisted_claims = verify_computer_tunnel_token(persisted, secret=secret)
+            assert persisted_claims.purpose == TOKEN_PURPOSE_RECONNECT
+            assert persisted_claims.workbench_id == wid
+            assert persisted_claims.generation == gen
+
+            # 2. SIGKILL client (crash / service restart / VM reboot) and wait for gateway disconnect.
+            p1.send_signal(signal.SIGKILL)
+            p1.wait(timeout=5)
+            drop_deadline = time.monotonic() + 10.0
+            while gw.get_connection(wid, gen) is not None:
+                assert time.monotonic() < drop_deadline, "Gateway did not drop killed client"
+                await asyncio.sleep(0.05)
+
+            # 3. Restart a fresh client process with the EXACT SAME boot env (spent boot token + cred file).
+            p2 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=proc_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p2)
+
+            back_deadline = time.monotonic() + 10.0
+            while gw.get_connection(wid, gen) is None:
+                assert time.monotonic() < back_deadline, (
+                    "Restarted client did not reconnect via persisted reconnect credential (P1)"
+                )
+                await asyncio.sleep(0.05)
+
+            conn2 = gw.get_connection(wid, gen)
+            assert conn2 is not None
+            assert conn2.auth_purpose == TOKEN_PURPOSE_RECONNECT
+            assert conn2.claims.purpose == TOKEN_PURPOSE_SESSION
+            assert conn2.epoch != first_epoch
+            assert conn2.claims.token_id != first_session_jti
+
+            # 4. Revocation (4004) wipes the persisted credential file and stops the client.
+            await gw.revoke(wid, gen)
+            wipe_deadline = time.monotonic() + 5.0
+            while cred_file.exists() or p2.poll() is None:
+                assert time.monotonic() < wipe_deadline, (
+                    "Revoked client did not wipe persisted credential file and exit"
+                )
+                await asyncio.sleep(0.05)
+            assert not cred_file.exists()
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                with suppress(Exception):
+                    p.wait(timeout=3)
         srv.stop()
