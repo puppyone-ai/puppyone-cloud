@@ -54,9 +54,10 @@ $RepoRoot = 'C:\workspace\repo'
 
 New-Item -ItemType Directory -Path $ArtifactDir -Force | Out-Null
 
-$ReceiptPath   = Join-Path $ArtifactDir "windows-clean-bootstrap-receipt-$OsLabel.json"
-$F1ReceiptPath = Join-Path $ArtifactDir "windows-f1-clean-receipt-$OsLabel.json"
-$F2ArtDir      = Join-Path $ArtifactDir "f2-clean-$OsLabel"
+$ReceiptPath          = Join-Path $ArtifactDir "windows-clean-bootstrap-receipt-$OsLabel.json"
+$F1ReceiptPath        = Join-Path $ArtifactDir "windows-f1-clean-receipt-$OsLabel.json"
+$TunnelAclReceiptPath = Join-Path $ArtifactDir "windows-tunnel-acl-receipt-$OsLabel.json"
+$F2ArtDir             = Join-Path $ArtifactDir "f2-clean-$OsLabel"
 New-Item -ItemType Directory -Path $F2ArtDir -Force | Out-Null
 
 $savedProcessPath = $env:PATH
@@ -86,6 +87,7 @@ $receipt = [ordered]@{
   d10_checks          = @{}
   post_bootstrap_path = @{}
   f1_acceptance       = @{}
+  tunnel_credential_acl = @{}
   f2_acceptance       = @{}
   passed              = $false
 }
@@ -245,6 +247,35 @@ try {
     node_executable = $f1Json.node_executable
     git_executable  = $f1Json.git_executable
     checks_passed   = @($f1Json.checks.PSObject.Properties | ForEach-Object { $_.Name })
+  }
+
+  # 6b. Q2: When reverse-tunnel-client.mjs is bundled (F2+E integration / post-merge), verify real
+  #     Windows ACL persistence (persistReconnectCredentialSecure + icacls + po_t_* denial)!
+  $tunnelClientPath = "$DataRoot\agent\reverse-tunnel-client.mjs"
+  if (Test-Path -LiteralPath $tunnelClientPath -PathType Leaf) {
+    $env:PUPPYONE_DATA_ROOT              = $DataRoot
+    $env:PUPPYONE_TUNNEL_ACL_RECEIPT_PATH = $TunnelAclReceiptPath
+    Push-Location $BackendDir
+    try {
+      & $resolvedNode 'agent-worker\tests\windows-tunnel-cred-acl.acceptance.mjs'
+      if ($LASTEXITCODE -ne 0) {
+        throw "Windows tunnel credential ACL acceptance (Q2) failed with exit code $LASTEXITCODE"
+      }
+    } finally {
+      Pop-Location
+    }
+    $aclJson = Get-Content -LiteralPath $TunnelAclReceiptPath -Raw | ConvertFrom-Json
+    if (-not $aclJson.passed) {
+      throw 'Windows tunnel credential ACL receipt reports passed=false'
+    }
+    $receipt.tunnel_credential_acl = $aclJson
+  } elseif ($env:PUPPYONE_REQUIRE_TUNNEL_ACL_CHECK -eq '1') {
+    throw "PUPPYONE_REQUIRE_TUNNEL_ACL_CHECK=1 but $tunnelClientPath is missing"
+  } else {
+    $receipt.tunnel_credential_acl = [ordered]@{
+      skipped = $true
+      reason  = 'reverse-tunnel-client.mjs not present on standalone F2 branch (verified on F2+E integration branch)'
+    }
   }
 
   # 7. Run F2 acceptance end-to-end using the bootstrapped Node + Git + bundle-staged puppyone-stream.exe!
