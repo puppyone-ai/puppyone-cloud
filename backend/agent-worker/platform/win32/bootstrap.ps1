@@ -34,6 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference    = 'SilentlyContinue'
 
 # Pinned toolchain (MUST stay byte-for-byte in sync with windows_bootstrap.py & build_windows_bundle.py).
 $NodeVersion = '22.22.3'
@@ -196,7 +197,9 @@ function Ensure-PinnedGit([string]$ToolsDir, [string]$TmpDir, [string]$LocalArch
     } catch {}
   }
 
-  $sfxFile = Join-Path $TmpDir $GitAsset
+  $gitWork = Join-Path $TmpDir 'git-sfx'
+  New-Item -ItemType Directory -Path $gitWork -Force | Out-Null
+  $sfxFile = Join-Path $gitWork $GitAsset
   if ($LocalArchive -and (Test-Path -LiteralPath $LocalArchive -PathType Leaf)) {
     Copy-Item -LiteralPath $LocalArchive -Destination $sfxFile -Force
   } else {
@@ -208,18 +211,35 @@ function Ensure-PinnedGit([string]$ToolsDir, [string]$TmpDir, [string]$LocalArch
     throw "Git for Windows archive SHA-256 mismatch: expected $GitSha256, got $actual"
   }
 
-  $stage = Join-Path $TmpDir 'git-stage'
+  $stage = Join-Path $gitWork 'git-stage'
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
-  # PortableGit uses 7zS.sfx: -y -gm2 -o<dir> extracts silently with zero GUI window.
-  $proc = Start-Process -FilePath $sfxFile -ArgumentList @('-y', '-gm2', "-o$stage") -Wait -NoNewWindow -PassThru
+  # PortableGit embeds 7zS.sfx with InstallPath="%%S\\PortableGit" (extracts next to the .exe)
+  # and honors -y -gm2 for fully silent headless extraction.
+  $proc = Start-Process -FilePath $sfxFile -WorkingDirectory $gitWork -ArgumentList @('-y', '-gm2', "-o$stage") -Wait -NoNewWindow -PassThru
   if ($proc.ExitCode -ne 0) {
     throw "PortableGit extraction failed with exit code $($proc.ExitCode)"
   }
-  if (-not (Test-Path -LiteralPath (Join-Path $stage 'cmd\git.exe') -PathType Leaf)) {
-    throw "Extracted Git for Windows missing cmd\git.exe"
+
+  $extractedRoot = $null
+  foreach ($cand in @($stage, (Join-Path $gitWork 'PortableGit'))) {
+    if (Test-Path -LiteralPath (Join-Path $cand 'cmd\git.exe') -PathType Leaf) {
+      $extractedRoot = $cand
+      break
+    }
+  }
+  if (-not $extractedRoot) {
+    $foundGit = Get-ChildItem -LiteralPath $gitWork -Filter 'git.exe' -Recurse -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Directory.Name -eq 'cmd' } | Select-Object -First 1
+    if ($foundGit) {
+      $extractedRoot = Split-Path -Parent $foundGit.Directory.FullName
+    }
+  }
+  if (-not $extractedRoot) {
+    $tree = (Get-ChildItem -LiteralPath $gitWork -Depth 2 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) -join '; '
+    throw "Extracted Git for Windows missing cmd\git.exe (contents under ${gitWork}: $tree)"
   }
 
-  $httpBackend = Get-ChildItem -LiteralPath $stage -Filter 'git-http-backend.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+  $httpBackend = Get-ChildItem -LiteralPath $extractedRoot -Filter 'git-http-backend.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $httpBackend) {
     throw "Extracted Git for Windows missing git-http-backend.exe"
   }
@@ -228,7 +248,7 @@ function Ensure-PinnedGit([string]$ToolsDir, [string]$TmpDir, [string]$LocalArch
     Remove-Item -LiteralPath $gitDir -Recurse -Force
   }
   New-Item -ItemType Directory -Path $ToolsDir -Force | Out-Null
-  Move-Item -LiteralPath $stage -Destination $gitDir
+  Move-Item -LiteralPath $extractedRoot -Destination $gitDir
 
   $postInstall = Join-Path $gitDir 'post-install.bat'
   $gitBash = Join-Path $gitDir 'git-bash.exe'
