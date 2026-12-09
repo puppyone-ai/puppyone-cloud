@@ -176,23 +176,24 @@ jobs:
 
           # Compile PuppyOneTaskHelper.exe once at bundle build time (zero csc.exe needed on target VMs).
           $helperExe = Join-Path $buildDir 'PuppyOneTaskHelper.exe'
+          $helperSrc = Join-Path $env:GITHUB_WORKSPACE 'backend\agent-worker\platform\win32\PuppyOneTaskHelper.cs'
           $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $csc /nologo /optimize+ /target:exe /r:System.ServiceProcess.dll /r:System.Web.Extensions.dll "/out:$helperExe" backend/agent-worker/platform/win32/PuppyOneTaskHelper.cs
+          & $csc /nologo /optimize+ /target:exe /r:System.ServiceProcess.dll /r:System.Web.Extensions.dll "/out:$helperExe" "$helperSrc"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Generate runtime-manifest.json and move it into buildDir (keep repo checkout clean).
-          node.exe backend/agent-worker/write-runtime-manifest.mjs
+          node.exe backend\agent-worker\write-runtime-manifest.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $manifestPath = Join-Path $buildDir 'runtime-manifest.json'
-          Move-Item -LiteralPath backend/agent-worker/runtime-manifest.json -Destination $manifestPath -Force
+          Move-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'backend\agent-worker\runtime-manifest.json') -Destination $manifestPath -Force
 
           $bundleZip = Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip'
           $bundleSha = Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip.sha256'
           $bundleManifest = Join-Path $buildDir 'bundle-manifest.json'
-          python backend/agent-worker/build_windows_bundle.py `
-            --agent-dir backend/agent-worker `
+          python backend\agent-worker\build_windows_bundle.py `
+            --agent-dir backend\agent-worker `
             --helper-exe $helperExe `
-            --stream-exe backend/agent-worker/screen/stream/target/release/puppyone-stream.exe `
+            --stream-exe backend\agent-worker\screen\stream\target\release\puppyone-stream.exe `
             --runtime-manifest $manifestPath `
             --output $bundleZip `
             --sha256-output $bundleSha `
@@ -209,7 +210,7 @@ jobs:
           Copy-Item (Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip.sha256') $artDir -Force
           Copy-Item (Join-Path $buildDir 'bundle-manifest.json') $artDir -Force
 
-          & backend/agent-worker/tests/windows-clean-bootstrap.acceptance.ps1 `
+          & (Join-Path $env:GITHUB_WORKSPACE 'backend\agent-worker\tests\windows-clean-bootstrap.acceptance.ps1') `
             -BundlePath (Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip') `
             -BundleSha256Path (Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip.sha256') `
             -ArtifactDir $artDir `
