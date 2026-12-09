@@ -1753,3 +1753,203 @@ async def test_p1_client_process_restart_reconnects_via_persisted_credential_fil
                 with suppress(Exception):
                     p.wait(timeout=3)
         srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_q1_stale_and_corrupted_credential_file_fall_back_to_fresh_boot_token(monkeypatch):
+    """Q1: stale (rotated-key) or corrupted credential files never shadow a fresh boot token; reconnect also rotates reconnect_token."""
+    secret_s1 = "q1-old-signing-secret-at-least-32-bytes-1"
+    secret_s2 = "q1-new-signing-secret-at-least-32-bytes-2"
+    port = _free_port()
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret_s1)
+    monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+
+    wid, gen = str(uuid4()), str(uuid4())
+    db_rows = {wid: {"id": wid, "generation": gen, "state": "running", "owner_deleted_at": None}}
+    monkeypatch.setattr(
+        "src.infra.supabase.dependencies.get_supabase_client",
+        lambda: _FakeCloudWorkbenchesDB(db_rows),
+    )
+
+    def make_client_env(boot_tok: str, cred_file: Path, agent_root: str) -> dict[str, str]:
+        return {
+            **{
+                k: v
+                for k, v in dict(subprocess.os.environ).items()
+                if not k.startswith("PUPPYONE_TUNNEL")
+            },
+            "PUPPYONE_TUNNEL_URL": f"ws://127.0.0.1:{port}/api/v1/computers/tunnel/connect",
+            "PUPPYONE_TUNNEL_TOKEN": boot_tok,
+            TUNNEL_CREDENTIAL_FILE_ENV: str(cred_file),
+            "PUPPYONE_AGENT_ROOT": agent_root,
+            "PUPPYONE_TUNNEL_HEARTBEAT_MS": "500",
+            "PUPPYONE_TUNNEL_RECONNECT_BASE_MS": "80",
+            "PUPPYONE_TUNNEL_RECONNECT_MAX_MS": "250",
+        }
+
+    procs: list[subprocess.Popen[bytes]] = []
+    srv1 = None
+    srv2 = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="puppyone-rt-q1-") as tmpdir:
+            cred_dir = Path(tmpdir) / "tunnel"
+            cred_file = cred_dir / "reconnect.cred"
+
+            # --- Part A (Scenario C): Secret rotation S1 -> S2 while S1 reconnect.cred stays on disk ---
+            set_computer_tunnel_gateway(None)
+            gw1 = get_computer_tunnel_gateway()
+            assert gw1.validator is default_workbench_validator
+            app1 = FastAPI()
+            app1.include_router(computer_tunnel_gateway_router)
+            srv1 = _UvicornThread(app1, port, gw1)
+            srv1.start()
+
+            boot_s1, _ = issue_computer_tunnel_token(
+                wid, gen, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
+            )
+            p1 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=make_client_env(boot_s1, cred_file, tmpdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p1)
+
+            deadline = time.monotonic() + 10.0
+            while gw1.get_connection(wid, gen) is None or not cred_file.exists():
+                assert time.monotonic() < deadline
+                await asyncio.sleep(0.05)
+
+            persisted_s1 = cred_file.read_text(encoding="utf-8").strip()
+            assert verify_computer_tunnel_token(persisted_s1, secret=secret_s1).purpose == (
+                TOKEN_PURPOSE_RECONNECT
+            )
+
+            # Machine pauses; gateway stops; signing secret rotates S1 -> S2.
+            p1.send_signal(signal.SIGKILL)
+            p1.wait(timeout=5)
+            srv1.stop()
+            srv1 = None
+            clear_revoked_credentials()
+
+            monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", secret_s2)
+            set_computer_tunnel_gateway(None)
+            gw2 = get_computer_tunnel_gateway()
+            assert gw2.validator is default_workbench_validator
+            app2 = FastAPI()
+            app2.include_router(computer_tunnel_gateway_router)
+            srv2 = _UvicornThread(app2, port, gw2)
+            srv2.start()
+
+            # Resume computer with fresh S2 boot token while stale S1 reconnect.cred is STILL on disk!
+            boot_s2, boot_s2_claims = issue_computer_tunnel_token(
+                wid, gen, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
+            )
+            p2 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=make_client_env(boot_s2, cred_file, tmpdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p2)
+
+            deadline = time.monotonic() + 10.0
+            while (
+                gw2.get_connection(wid, gen) is None
+                or not is_boot_token_consumed(boot_s2_claims.token_id)
+                or cred_file.read_text(encoding="utf-8").strip() == persisted_s1
+            ):
+                assert time.monotonic() < deadline, (
+                    "Resumed client with stale S1 credential file did not fall back to fresh S2 boot token (Q1)"
+                )
+                await asyncio.sleep(0.05)
+
+            conn2 = gw2.get_connection(wid, gen)
+            assert conn2 is not None
+            assert conn2.auth_purpose == TOKEN_PURPOSE_BOOT
+            persisted_s2 = cred_file.read_text(encoding="utf-8").strip()
+            s2_claims = verify_computer_tunnel_token(persisted_s2, secret=secret_s2)
+            assert s2_claims.purpose == TOKEN_PURPOSE_RECONNECT
+            with pytest.raises(TunnelCredentialError):
+                verify_computer_tunnel_token(persisted_s2, secret=secret_s1)
+
+            # Restart client again -> connects with S2 reconnect credential AND receives rotated reconnect_token!
+            p2.send_signal(signal.SIGKILL)
+            p2.wait(timeout=5)
+            drop_deadline = time.monotonic() + 10.0
+            while gw2.get_connection(wid, gen) is not None:
+                assert time.monotonic() < drop_deadline
+                await asyncio.sleep(0.05)
+
+            p3 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=make_client_env(boot_s2, cred_file, tmpdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p3)
+            deadline = time.monotonic() + 10.0
+            while (
+                gw2.get_connection(wid, gen) is None
+                or cred_file.read_text(encoding="utf-8").strip() == persisted_s2
+            ):
+                assert time.monotonic() < deadline
+                await asyncio.sleep(0.05)
+
+            conn3 = gw2.get_connection(wid, gen)
+            assert conn3 is not None
+            assert conn3.auth_purpose == TOKEN_PURPOSE_RECONNECT
+            rotated_s2 = cred_file.read_text(encoding="utf-8").strip()
+            rotated_claims = verify_computer_tunnel_token(rotated_s2, secret=secret_s2)
+            assert rotated_claims.purpose == TOKEN_PURPOSE_RECONNECT
+            assert rotated_claims.token_id != s2_claims.token_id
+
+            p3.send_signal(signal.SIGKILL)
+            p3.wait(timeout=5)
+            drop_deadline = time.monotonic() + 10.0
+            while gw2.get_connection(wid, gen) is not None:
+                assert time.monotonic() < drop_deadline
+                await asyncio.sleep(0.05)
+
+            # --- Part B: Corrupted credential file on disk is deleted & ignored; fresh boot succeeds ---
+            cred_file.write_text("not-a-valid-p1ct1-token\n", encoding="utf-8")
+            cred_file.chmod(0o600)
+            boot_s2_corrupt, _ = issue_computer_tunnel_token(
+                wid, gen, ttl_seconds=BOOT_TOKEN_TTL_SECONDS, purpose=TOKEN_PURPOSE_BOOT
+            )
+            p4 = subprocess.Popen(
+                ["node", str(AGENT_WORKER_DIR / "reverse-tunnel-client.mjs")],
+                env=make_client_env(boot_s2_corrupt, cred_file, tmpdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            procs.append(p4)
+            deadline = time.monotonic() + 10.0
+            while (
+                gw2.get_connection(wid, gen) is None
+                or not cred_file.exists()
+                or cred_file.read_text(encoding="utf-8").strip() == "not-a-valid-p1ct1-token"
+            ):
+                assert time.monotonic() < deadline, (
+                    "Client did not recover from corrupted credential file on startup (Q1)"
+                )
+                await asyncio.sleep(0.05)
+            conn4 = gw2.get_connection(wid, gen)
+            assert conn4 is not None
+            assert conn4.auth_purpose == TOKEN_PURPOSE_BOOT
+            healed = cred_file.read_text(encoding="utf-8").strip()
+            assert verify_computer_tunnel_token(healed, secret=secret_s2).purpose == (
+                TOKEN_PURPOSE_RECONNECT
+            )
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                with suppress(Exception):
+                    p.wait(timeout=3)
+        if srv2 is not None:
+            srv2.stop()
+        if srv1 is not None:
+            srv1.stop()

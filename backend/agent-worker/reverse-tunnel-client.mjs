@@ -76,7 +76,7 @@ const WINDOWS_ACL_VERIFY_PS = [
   "$ErrorActionPreference = 'Stop'",
   '$target = $env:PUPPYONE_ACL_TARGET',
   'if (-not $target) { exit 2 }',
-  '$acl = Get-Acl -LiteralPath $target',
+  'if ([System.IO.Directory]::Exists($target)) { $acl = [System.IO.Directory]::GetAccessControl($target) } elseif ([System.IO.File]::Exists($target)) { $acl = [System.IO.File]::GetAccessControl($target) } else { exit 7 }',
   'if (-not $acl.AreAccessRulesProtected) { exit 3 }',
   "$allowed = @('S-1-5-18', 'S-1-5-32-544')",
   '$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))',
@@ -136,23 +136,33 @@ function verifyWindowsAdminOnlyAcl(targetPath, execFileSyncImpl) {
     'v1.0',
     'powershell.exe',
   );
+  const psEnv = { ...process.env, PUPPYONE_ACL_TARGET: targetPath };
+  // Avoid PowerShell 7 -> Windows PowerShell 5.1 PSModulePath cross-contamination.
+  delete psEnv.PSModulePath;
   execFileSyncImpl(
     psExe,
     ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_VERIFY_PS],
     {
       stdio: 'pipe',
       windowsHide: true,
-      env: { ...process.env, PUPPYONE_ACL_TARGET: targetPath },
+      env: psEnv,
     },
   );
 }
 
 function lockWindowsAdminOnlyAcl(targetPath, isDir, execFileSyncImpl) {
   const icaclsExe = windowsSystemTool('icacls.exe');
-  const grants = isDir
-    ? ['*S-1-5-18:(OI)(CI)(F)', '*S-1-5-32-544:(OI)(CI)(F)']
-    : ['*S-1-5-18:(F)', '*S-1-5-32-544:(F)'];
-  execFileSyncImpl(icaclsExe, [targetPath, '/inheritance:r', '/grant:r', ...grants], {
+  const args = isDir
+    ? [
+        targetPath,
+        '/inheritance:r',
+        '/grant:r',
+        '*S-1-5-18:(OI)(CI)(F)',
+        '/grant:r',
+        '*S-1-5-32-544:(OI)(CI)(F)',
+      ]
+    : [targetPath, '/inheritance:r', '/grant:r', '*S-1-5-18:(F)', '/grant:r', '*S-1-5-32-544:(F)'];
+  execFileSyncImpl(icaclsExe, args, {
     stdio: 'pipe',
     windowsHide: true,
   });
@@ -430,19 +440,33 @@ export function startReverseTunnelClient({
   delete process.env.PUPPYONE_TUNNEL_RECONNECT_TOKEN;
   delete process.env.PUPPYONE_TUNNEL_CREDENTIAL_FILE;
 
+  const clearPersistedReconnectCredential = () => {
+    if (!credentialFile) return;
+    try {
+      unlinkSync(credentialFile);
+    } catch {}
+  };
+
   let persistedReconnect = reconnectToken;
-  let loadedFromCredentialFile = false;
   if (!persistedReconnect && credentialFile) {
     const fromDisk = readReconnectCredentialSecure(credentialFile);
     if (fromDisk) {
       const diskId = parseTokenIdentity(fromDisk);
       const bootId = parseTokenIdentity(token);
-      if (diskId && bootId && (diskId.wid !== bootId.wid || diskId.gen !== bootId.gen)) {
-        // Stale credential from a different computer/generation: ignore it and boot fresh.
+      if (!diskId) {
+        // Corrupted/unparseable credential file: treat as missing and delete it (Q1).
+        safeLogCredentialWarning(
+          (msg) => console.error(msg),
+          'deleting corrupted reconnect credential file on startup',
+        );
+        clearPersistedReconnectCredential();
+        persistedReconnect = '';
+      } else if (bootId && (diskId.wid !== bootId.wid || diskId.gen !== bootId.gen)) {
+        // Stale credential from a different computer/generation: remove it and boot fresh.
+        clearPersistedReconnectCredential();
         persistedReconnect = '';
       } else {
         persistedReconnect = fromDisk;
-        loadedFromCredentialFile = true;
       }
     }
   }
@@ -460,9 +484,11 @@ export function startReverseTunnelClient({
     return env;
   };
 
-  let currentToken = loadedFromCredentialFile ? '' : token;
-  let currentTokenExpiresAt = 0;
+  let sessionToken = '';
+  let sessionTokenExpiresAt = 0;
   let reconnectCredential = persistedReconnect;
+  let bootToken = token;
+  let authCycleIndex = 0;
   let stopped = false;
   let ws = null;
   let reconnectTimer = null;
@@ -471,13 +497,6 @@ export function startReverseTunnelClient({
   const persistReconnectCredential = (value) => {
     if (!credentialFile || !value) return false;
     return persistReconnectCredentialSecure(credentialFile, value);
-  };
-
-  const clearPersistedReconnectCredential = () => {
-    if (!credentialFile) return;
-    try {
-      unlinkSync(credentialFile);
-    } catch {}
   };
   // Keep standalone process alive across TCP/WebSocket reconnect gaps until stopped or revoked.
   const keepAliveTimer = setInterval(() => {}, 60_000);
@@ -524,22 +543,34 @@ export function startReverseTunnelClient({
       }
     };
 
-    let authKind = 'current';
+    let authKind = 'boot';
+    let authTokenUsedIndex = 0;
     socket.addEventListener('open', () => {
+      // Ordered fallback (Q1): session -> reconnect -> boot.
+      // When a handshake fails with 4003 before ready, authCycleIndex rotates to the next
+      // candidate so a stale reconnect file can never shadow a valid fresh boot token.
       const nowSec = Math.floor(Date.now() / 1000);
-      let authToken = currentToken;
-      authKind = 'current';
-      if (
-        reconnectCredential &&
-        (!authToken || (currentTokenExpiresAt > 0 && nowSec >= currentTokenExpiresAt - 10))
-      ) {
-        authToken = reconnectCredential;
-        authKind = 'reconnect';
+      const candidates = [];
+      if (sessionToken && (sessionTokenExpiresAt === 0 || nowSec < sessionTokenExpiresAt - 10)) {
+        candidates.push({ kind: 'session', token: sessionToken });
       }
+      if (reconnectCredential) {
+        candidates.push({ kind: 'reconnect', token: reconnectCredential });
+      }
+      if (bootToken) {
+        candidates.push({ kind: 'boot', token: bootToken });
+      }
+      if (candidates.length === 0 && sessionToken) {
+        candidates.push({ kind: 'session', token: sessionToken });
+      }
+      const chosenIndex = candidates.length > 0 ? authCycleIndex % candidates.length : 0;
+      const chosen = candidates[chosenIndex] || { kind: 'boot', token: '' };
+      authKind = chosen.kind;
+      authTokenUsedIndex = chosenIndex;
       sendFrame({
         type: 'hello',
         protocol: 1,
-        token: authToken,
+        token: chosen.token,
         epoch,
         platform: currentPlatformFamily(),
       });
@@ -558,15 +589,16 @@ export function startReverseTunnelClient({
       if (msg.type === 'ready') {
         ready = true;
         attempt = 0;
+        authCycleIndex = 0;
         lastPongAt = Date.now();
         let tokenExchanged = false;
         let reconnectProvisioned = false;
         if (typeof msg.token === 'string' && msg.token) {
-          currentToken = msg.token;
+          sessionToken = msg.token;
           tokenExchanged = true;
         }
         if (typeof msg.token_expires_at === 'number' && msg.token_expires_at > 0) {
-          currentTokenExpiresAt = msg.token_expires_at;
+          sessionTokenExpiresAt = msg.token_expires_at;
         }
         if (typeof msg.reconnect_token === 'string' && msg.reconnect_token) {
           reconnectCredential = msg.reconnect_token;
@@ -602,9 +634,9 @@ export function startReverseTunnelClient({
       }
 
       if (msg.type === 'token_renewed' && typeof msg.token === 'string' && msg.token) {
-        currentToken = msg.token;
+        sessionToken = msg.token;
         if (typeof msg.expires_at === 'number' && msg.expires_at > 0) {
-          currentTokenExpiresAt = msg.expires_at;
+          sessionTokenExpiresAt = msg.expires_at;
         }
         onState?.({ event: 'token_renewed', expires_at: msg.expires_at });
         return;
@@ -692,9 +724,10 @@ export function startReverseTunnelClient({
       onState?.({ event: 'closed', code, wasReady: ready });
       if (stopped) return;
       if (code === CLOSE_REVOKED || code === CLOSE_UNSUPPORTED) {
-        currentToken = '';
-        currentTokenExpiresAt = 0;
+        sessionToken = '';
+        sessionTokenExpiresAt = 0;
         reconnectCredential = '';
+        bootToken = '';
         clearPersistedReconnectCredential();
         stop();
         return;
@@ -703,11 +736,10 @@ export function startReverseTunnelClient({
         stop();
         return;
       }
-      if (!ready && code === 4003 && authKind === 'current' && reconnectCredential) {
-        // Session token was rejected before ready (e.g. expired across an outage or clock skew):
-        // drop it so the next backoff attempt authenticates with the generation reconnect credential.
-        currentToken = '';
-        currentTokenExpiresAt = 0;
+      if (!ready && code === 4003) {
+        // Rotate to the next available credential (session -> reconnect -> boot -> session...)
+        // so expired/rotated/stale credentials never block a valid fresh boot token (Q1).
+        authCycleIndex = authTokenUsedIndex + 1;
       }
       const delay = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(attempt++, 6));
       reconnectTimer = setTimeout(connect, delay);
@@ -733,7 +765,7 @@ export function startReverseTunnelClient({
   connect();
   return {
     stop,
-    getToken: () => currentToken,
+    getToken: () => sessionToken || bootToken,
     getReconnectToken: () => reconnectCredential,
   };
 }

@@ -79,8 +79,10 @@ from src.platform.sandbox.transport.tunnel_auth import (
     TOKEN_PURPOSE_BOOT,
     TOKEN_PURPOSE_RECONNECT,
     TOKEN_PURPOSE_SESSION,
+    TunnelCredentialError,
     clear_revoked_credentials,
     default_workbench_validator,
+    verify_computer_tunnel_token,
 )
 from src.platform.sandbox.transport.tunnel_gateway import (
     ComputerTunnelGateway,
@@ -322,6 +324,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
     await srv1.start()
     srv2: _AsyncGatewayServer | None = None
     srv3: _AsyncGatewayServer | None = None
+    srv4: _AsyncGatewayServer | None = None
 
     provider = ReverseTunnelDockerTestProvider()
     assert isinstance(provider, ReverseTunnelBootHooks)
@@ -352,7 +355,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
 
     receipt: dict[str, object] = {
         "phase": "E",
-        "round": 4,
+        "round": 5,
         "started_at": datetime.now(UTC).isoformat(),
         "image": DOCKER_IMAGE,
         "transport": "reverse_tunnel",
@@ -846,7 +849,103 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             "post_outage_file_read_ok": True,
         }
 
-        # 8. Live revocation via production WorkbenchLifecycle.destroy(row) kicks container & stops reconnect.
+        # 10. Secret rotation + resume with fresh boot token while stale S1 credential file stays on disk (Q1).
+        await srv3.stop()
+        # Stop & remove the container while keeping the persistent volumes intact (so old S1 reconnect.cred stays on disk!).
+        subprocess.run(["docker", "rm", "-f", container_name], check=True, capture_output=True)
+        clear_revoked_credentials()
+
+        rotated_secret = "docker-reverse-tunnel-e2e-rotated-secret-s2-32b"
+        monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", rotated_secret)
+        app4, gw4 = make_production_gateway()
+        srv4 = _AsyncGatewayServer(app4, port, gw4)
+        await srv4.start()
+
+        # Resume container through production WorkbenchChannel.create() -> prepare_reverse_tunnel_boot() (mints S2 boot token).
+        lifecycle_resume = WorkbenchChannel(row, purpose="lifecycle")
+        lifecycle_resume.runtime = provider
+        await lifecycle_resume.create()
+        assert lifecycle_resume.tunnel_boot_env == {}
+
+        rotate_deadline = time.monotonic() + 20.0
+        while gw4.get_connection(wid, gen) is None:
+            if time.monotonic() >= rotate_deadline:
+                logs = subprocess.run(
+                    ["docker", "logs", container_name], capture_output=True, text=True
+                )
+                pytest.fail(
+                    f"Docker container did not recover after signing secret rotation + fresh boot token (Q1).\n"
+                    f"stdout:\n{logs.stdout}\nstderr:\n{logs.stderr}"
+                )
+            await asyncio.sleep(0.1)
+
+        conn4 = gw4.get_connection(wid, gen)
+        assert conn4 is not None
+        assert conn4.auth_purpose == TOKEN_PURPOSE_BOOT
+        assert conn4.claims.purpose == TOKEN_PURPOSE_SESSION
+
+        hb4_deadline = time.monotonic() + 10.0
+        while conn4.pending_boot_claims is not None:
+            assert time.monotonic() < hb4_deadline
+            await asyncio.sleep(0.05)
+
+        # Confirm the stale S1 credential file on disk was atomically overwritten with a valid S2 reconnect credential (0600).
+        rot_cred_proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "--user",
+                "0:0",
+                container_name,
+                "node",
+                "-e",
+                (
+                    "const fs=require('fs');"
+                    "const p='/run/puppyone-workbench/tunnel/reconnect.cred';"
+                    "const st=fs.lstatSync(p);"
+                    "console.log(JSON.stringify({mode:(st.mode&0o777).toString(8),tok:fs.readFileSync(p,'utf8').trim()}));"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        rot_cred_info = json.loads(rot_cred_proc.stdout.strip())
+        assert rot_cred_info["mode"] == "600"
+        rot_claims = verify_computer_tunnel_token(rot_cred_info["tok"], secret=rotated_secret)
+        assert rot_claims.purpose == TOKEN_PURPOSE_RECONNECT
+        assert rot_claims.workbench_id == wid
+        assert rot_claims.generation == gen
+        with pytest.raises(TunnelCredentialError):
+            verify_computer_tunnel_token(rot_cred_info["tok"], secret=secret)
+
+        lifecycle4 = WorkbenchChannel(row, purpose="lifecycle")
+        lifecycle4.runtime = provider
+        await lifecycle4.connect()
+        caps4 = await lifecycle4.control("capabilities", timeout=30)
+        assert caps4["workbench_lifecycle"] == 1
+        await lifecycle4.close()
+
+        files_ch4 = WorkbenchChannel(row, purpose="files")
+        files_ch4.runtime = provider
+        await files_ch4.connect()
+        rot_read = await files_ch4.control("files", {"action": "read", "path": "agent-output.txt"})
+        rot_decoded = base64.b64decode(rot_read["result"]["content_base64"]).decode("utf-8")
+        assert rot_decoded == "agent task output over reverse tunnel\n"
+        await files_ch4.close()
+
+        checks["secret_rotation_resume_with_fresh_boot_token"] = {
+            "ok": True,
+            "stale_disk_credential_present_on_resume": True,
+            "recovered_auth_purpose": conn4.auth_purpose,
+            "active_token_purpose": conn4.claims.purpose,
+            "disk_credential_overwritten_with_new_key": True,
+            "disk_credential_mode": rot_cred_info["mode"],
+            "post_rotation_capabilities_ok": True,
+            "post_rotation_file_read_ok": True,
+        }
+
+        # 11. Live revocation via production WorkbenchLifecycle.destroy(row) kicks container & stops reconnect.
         class _StubChannels:
             async def invalidate(self, _wid: str) -> None:
                 pass
@@ -880,10 +979,10 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await wl.destroy(
             {**row, "resource": None, "owner_deleted_at": datetime.now(UTC).isoformat()}
         )
-        assert gw3.get_connection(wid, gen) is None
+        assert gw4.get_connection(wid, gen) is None
         # Give container time to see close 4004 and confirm it does NOT reconnect.
         await asyncio.sleep(1.5)
-        assert gw3.get_connection(wid, gen) is None
+        assert gw4.get_connection(wid, gen) is None
         checks["live_revocation_on_destroy"] = {
             "ok": True,
             "kicked_immediately": True,
@@ -897,6 +996,8 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         if receipt_path:
             Path(receipt_path).parent.mkdir(parents=True, exist_ok=True)
             Path(receipt_path).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        if srv4 is not None:
+            await srv4.stop()
         if srv3 is not None:
             await srv3.stop()
         if srv2 is not None:

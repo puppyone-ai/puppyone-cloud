@@ -362,6 +362,15 @@ class ComputerTunnelGateway:
                     purpose=TOKEN_PURPOSE_SESSION,
                     secret=self.secret,
                 )
+                # Refresh the generation reconnect credential on every reconnect (Q1):
+                # keeps active computers rolling forward past 365d and picks up key rotations.
+                reconnect_token, reconnect_claims = issue_computer_tunnel_token(
+                    claims.workbench_id,
+                    claims.generation,
+                    ttl_seconds=self.reconnect_ttl_seconds,
+                    purpose=TOKEN_PURPOSE_RECONNECT,
+                    secret=self.secret,
+                )
 
             connection = ComputerConnection(
                 workbench_id=active_claims.workbench_id,

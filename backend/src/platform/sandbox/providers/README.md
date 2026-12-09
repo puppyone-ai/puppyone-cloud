@@ -68,11 +68,20 @@ every provider for that OS family reuses it.
        protected `icacls` ACL with inheritance disabled for `SYSTEM` +
        `Administrators` only, refusing to write if permissions cannot be
        guaranteed) and immediately sends a `heartbeat` so the gateway consumes
-       the single-use `boot` token only after `ready` receipt. Thus both
-       client/service/VM restarts and disconnects longer than the 300s session
-       token automatically reconnect using the `reconnect` credential while live
+       the single-use `boot` token only after `ready` receipt. On subsequent
+       reconnects, the client tries credentials in `session -> reconnect -> boot`
+       order (cycling on `4003` before `ready`) so a stale or rotated credential
+       file never shadows a valid fresh boot token, and the gateway refreshes the
+       `reconnect` credential on every `reconnect` handshake while live
        `cloud_workbenches` validation immediately invalidates it on delete,
        pause, retain, retire, or generation change.
+     - **Linux persistent control directory requirement (S8):** Any Linux
+       `reverse_tunnel` adapter MUST back `/run/puppyone-workbench` with
+       persistent storage (for example bind-mounting a persistent volume such as
+       Fly's `/data/control` onto `/run/puppyone-workbench`, or attaching a
+       persistent Docker volume). Mounting `/run/puppyone-workbench` on a
+       RAM-only tmpfs `/run` would discard `/run/puppyone-workbench/tunnel/reconnect.cred`
+       across VM reboots.
 2. **Register.** Add one line to `REGISTERED_PROVIDERS` in `sandbox/port.py`.
 3. **Offerings.** Add `catalog/offerings/<name>.json`: one row per
    `<os_version>/<arch>` with image source, regions, billing and `status`.

@@ -368,13 +368,21 @@ test('persistReconnectCredentialSecure enforces Windows SYSTEM+Administrators AC
   const verifyCalls = calls.filter((c) => c.exe.toLowerCase().endsWith('powershell.exe'));
   assert.equal(icaclsCalls.length, 2);
   assert.equal(icaclsCalls[0].args[0], credDir);
-  assert.ok(icaclsCalls[0].args.includes('/inheritance:r'));
-  assert.ok(icaclsCalls[0].args.includes('*S-1-5-18:(OI)(CI)(F)'));
-  assert.ok(icaclsCalls[0].args.includes('*S-1-5-32-544:(OI)(CI)(F)'));
+  assert.deepEqual(icaclsCalls[0].args.slice(1), [
+    '/inheritance:r',
+    '/grant:r',
+    '*S-1-5-18:(OI)(CI)(F)',
+    '/grant:r',
+    '*S-1-5-32-544:(OI)(CI)(F)',
+  ]);
   assert.ok(icaclsCalls[1].args[0].includes('.reconnect.cred.tmp.'));
-  assert.ok(icaclsCalls[1].args.includes('/inheritance:r'));
-  assert.ok(icaclsCalls[1].args.includes('*S-1-5-18:(F)'));
-  assert.ok(icaclsCalls[1].args.includes('*S-1-5-32-544:(F)'));
+  assert.deepEqual(icaclsCalls[1].args.slice(1), [
+    '/inheritance:r',
+    '/grant:r',
+    '*S-1-5-18:(F)',
+    '/grant:r',
+    '*S-1-5-32-544:(F)',
+  ]);
   assert.equal(verifyCalls.length, 3);
   assert.equal(verifyCalls[0].target, credDir);
   assert.ok(verifyCalls[1].target.includes('.reconnect.cred.tmp.'));
@@ -496,4 +504,130 @@ test('startReverseTunnelClient sends immediate heartbeat on ready (S6) and recon
   activePeer.close(4004);
   await waitFor(() => states2.some((s) => s.event === 'closed' && s.code === 4004));
   await assert.rejects(() => lstat(credFile), { code: 'ENOENT' });
+});
+
+test('startReverseTunnelClient cycles session -> reconnect -> boot on 4003 and deletes corrupted credential files (Q1)', async (t) => {
+  if (process.platform === 'win32') return;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'puppyone-rt-q1-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  const credDir = path.join(tmpDir, 'tunnel');
+  const credFile = path.join(credDir, 'reconnect.cred');
+  const wid = '33333333-3333-4333-8333-333333333333';
+  const gen = '44444444-4444-4444-8444-444444444444';
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const boot1 = `p1ct1.${b64({ wid, gen, pur: 'boot', k: 1 })}.sig1`;
+  const session1 = `p1ct1.${b64({ wid, gen, pur: 'session', k: 1 })}.sig1`;
+  const reconnect1 = `p1ct1.${b64({ wid, gen, pur: 'reconnect', k: 1 })}.sig1`;
+  const boot2 = `p1ct1.${b64({ wid, gen, pur: 'boot', k: 2 })}.sig2`;
+  const session2 = `p1ct1.${b64({ wid, gen, pur: 'session', k: 2 })}.sig2`;
+  const reconnect2 = `p1ct1.${b64({ wid, gen, pur: 'reconnect', k: 2 })}.sig2`;
+
+  // Pre-seed a CORRUPTED (unparseable) 0600 credential file -> startup must delete it and boot cleanly.
+  assert.equal(
+    persistReconnectCredentialSecure(credFile, '<<<corrupted-garbage-not-a-token>>>', {
+      platform: 'linux',
+    }),
+    true,
+  );
+
+  const waitFor = async (pred, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('Timed out waiting for condition');
+  };
+
+  let phase = 'boot1';
+  const hellos = [];
+  let peerRef = null;
+  const srv = createMiniWsServer((peer) => {
+    peerRef = peer;
+    peer.on('message', (msg) => {
+      if (msg.type === 'hello') {
+        hellos.push(msg.token);
+        if (phase === 'boot1' && msg.token === boot1) {
+          peer.sendJson({
+            type: 'ready',
+            heartbeat_interval_s: 60,
+            token: session1,
+            token_expires_at: Math.floor(Date.now() / 1000) + 300,
+            token_purpose: 'session',
+            reconnect_token: reconnect1,
+          });
+        } else if (phase === 'cycle_to_boot2' && msg.token === boot2) {
+          peer.sendJson({
+            type: 'ready',
+            heartbeat_interval_s: 60,
+            token: session2,
+            token_expires_at: Math.floor(Date.now() / 1000) + 300,
+            token_purpose: 'session',
+            reconnect_token: reconnect2,
+          });
+        } else {
+          peer.close(4003);
+        }
+      } else if (msg.type === 'heartbeat') {
+        peer.sendJson({ type: 'heartbeat_ack' });
+      }
+    });
+  });
+  const port = await srv.listen(0);
+  t.after(() => srv.close().catch(() => {}));
+
+  // Part 1: Corrupted file is deleted on startup; client boots with boot1 and writes reconnect1.
+  const states1 = [];
+  const client1 = startReverseTunnelClient({
+    url: `ws://127.0.0.1:${port}/api/v1/computers/tunnel/connect`,
+    token: boot1,
+    credentialFile: credFile,
+    agentRoot: tmpDir,
+    heartbeatMs: 60_000,
+    reconnectBaseMs: 40,
+    reconnectMaxMs: 80,
+    onState: (s) => states1.push(s),
+  });
+  t.after(() => client1.stop());
+  await waitFor(() => states1.some((s) => s.event === 'ready'));
+  assert.equal(hellos[0], boot1);
+  assert.equal((await readFile(credFile, 'utf8')).trim(), reconnect1);
+
+  // Part 2: Simulate secret rotation while live: server rejects BOTH session1 and reconnect1 (4003),
+  //         so client cycles session1 -> reconnect1 -> boot1 -> session1...
+  //         Then restart client with fresh boot2 while stale reconnect1 is still on disk ->
+  //         client tries reconnect1 (4003), falls back to boot2, and overwrites disk with reconnect2!
+  phase = 'reject_all';
+  const beforeDrop = hellos.length;
+  peerRef.close(1012);
+  await waitFor(() => hellos.length >= beforeDrop + 4);
+  assert.deepEqual(hellos.slice(beforeDrop, beforeDrop + 4), [
+    session1,
+    reconnect1,
+    boot1,
+    session1,
+  ]);
+  client1.stop();
+
+  // Part 3: Resume with fresh boot2 while stale reconnect1 remains on disk (Scenario C).
+  phase = 'cycle_to_boot2';
+  const beforeResume = hellos.length;
+  const states2 = [];
+  const client2 = startReverseTunnelClient({
+    url: `ws://127.0.0.1:${port}/api/v1/computers/tunnel/connect`,
+    token: boot2,
+    credentialFile: credFile,
+    agentRoot: tmpDir,
+    heartbeatMs: 60_000,
+    reconnectBaseMs: 40,
+    reconnectMaxMs: 80,
+    onState: (s) => states2.push(s),
+  });
+  t.after(() => client2.stop());
+  await waitFor(() => states2.some((s) => s.event === 'ready'));
+  assert.deepEqual(hellos.slice(beforeResume, beforeResume + 2), [reconnect1, boot2]);
+  assert.equal(client2.getToken(), session2);
+  assert.equal(client2.getReconnectToken(), reconnect2);
+  assert.equal((await readFile(credFile, 'utf8')).trim(), reconnect2);
 });
