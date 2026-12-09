@@ -19,6 +19,7 @@ from src.platform.sandbox import (
     HostExportHooks,
     InPlaceUpgradeHooks,
     ProvisioningHooks,
+    ReverseTunnelBootHooks,
     RuntimeCapabilities,
     RuntimeProvider,
     get_catalog,
@@ -27,6 +28,7 @@ from src.platform.sandbox import (
 from src.platform.sandbox.port import (
     HOST_EXPORT_TRANSPORT_NONE,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
+    TRANSPORT_REVERSE_TUNNEL,
     TransportKind,
 )
 from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS
@@ -109,6 +111,10 @@ def test_declared_hooks_match_capabilities(name):
             )
         if caps.streams:
             assert callable(getattr(cls, "open_stream", None)), f"{name} {label}"
+        if caps.transport == TRANSPORT_REVERSE_TUNNEL:
+            assert isinstance(adapter, ReverseTunnelBootHooks), (
+                f"{name} {label} declares reverse_tunnel without ReverseTunnelBootHooks.prepare_tunnel_boot"
+            )
 
 
 @pytest.mark.parametrize("name", sorted(PROVIDERS))

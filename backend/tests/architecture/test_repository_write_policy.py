@@ -27,7 +27,7 @@ _DEPLOYED_POLICY_LOADERS = {
     "src.platform.agent.runtime.worker": "main",
     "src.platform.access.adapters.ssh.gateway": "main",
     "src.platform.chat_apps.gateway": "main",
-    "src.platform.hosts.gateway_service": None,
+    "src.composition.device_gateway": None,
     "src.platform.imports.worker": "startup",
     "src.platform.synchronize.worker": "startup",
     "src.platform.upload.worker": "startup",

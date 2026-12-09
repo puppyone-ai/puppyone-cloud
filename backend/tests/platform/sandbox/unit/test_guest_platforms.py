@@ -83,6 +83,18 @@ def test_families_agree_across_catalog_layers_and_platforms():
     assert GUEST_PLATFORMS["windows"].reserved_reason is None
     assert GUEST_PLATFORMS["macos"].status == "reserved"
     assert GUEST_PLATFORMS["macos"].reserved_reason
+    assert (
+        GUEST_PLATFORMS["linux"].tunnel_credential_file
+        == "/run/puppyone-workbench/tunnel/reconnect.cred"
+    )
+    assert (
+        GUEST_PLATFORMS["windows"].tunnel_credential_file
+        == "C:\\ProgramData\\PuppyOne\\run\\tunnel\\reconnect.cred"
+    )
+    assert (
+        GUEST_PLATFORMS["macos"].tunnel_credential_file
+        == "/Library/Application Support/PuppyOne/run/tunnel/reconnect.cred"
+    )
 
 
 def test_linux_stream_commands_are_unchanged():

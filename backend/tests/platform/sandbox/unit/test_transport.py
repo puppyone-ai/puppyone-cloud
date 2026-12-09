@@ -99,15 +99,19 @@ async def test_control_channel_and_host_transport_route_through_computer_transpo
     custom.provider.send.assert_awaited_once()
 
 
-def test_transport_kinds_and_reserved_reverse_tunnel():
+def test_transport_kinds_and_implemented_reverse_tunnel():
     from typing import get_args
 
-    from src.platform.sandbox import RuntimeCapabilities, TransportUnavailable
+    from src.platform.sandbox import (
+        ReverseTunnelTransport,
+        RuntimeCapabilities,
+        TransportUnavailable,
+    )
     from src.platform.sandbox.port import TransportKind
     from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS, transport_kind
 
     assert set(get_args(TransportKind)) == {"provider_exec", "reverse_tunnel"}
-    assert frozenset({"provider_exec"}) == IMPLEMENTED_TRANSPORTS
+    assert frozenset({"provider_exec", "reverse_tunnel"}) == IMPLEMENTED_TRANSPORTS
     assert RuntimeCapabilities(recovery_backend=None).transport == "provider_exec"
 
     # Undeclared fakes and declared provider_exec adapters keep the exec channel.
@@ -116,12 +120,21 @@ def test_transport_kinds_and_reserved_reverse_tunnel():
     declared.capabilities = RuntimeCapabilities(recovery_backend=None)
     assert isinstance(computer_transport(declared), ProviderExecTransport)
 
-    # A reserved transport fails fast instead of silently using the exec channel.
+    # Declared reverse_tunnel adapters resolve to ReverseTunnelTransport.
     tunnel = _fake_provider()
     tunnel.name = "future-windows-cloud"
     tunnel.capabilities = RuntimeCapabilities(recovery_backend=None, transport="reverse_tunnel")
-    with pytest.raises(TransportUnavailable, match="reverse_tunnel"):
-        computer_transport(tunnel)
+    resolved = computer_transport(tunnel)
+    assert isinstance(resolved, ReverseTunnelTransport)
+    assert isinstance(resolved, ComputerTransport)
+    assert resolved.kind == "reverse_tunnel"
+
+    # Unknown transport kinds still fail fast instead of silently using the exec channel.
+    unknown = _fake_provider()
+    unknown.name = "unknown-cloud"
+    unknown.capabilities = RuntimeCapabilities(recovery_backend=None, transport="mystery")
+    with pytest.raises(TransportUnavailable, match="mystery"):
+        computer_transport(unknown)
 
 
 def test_every_registered_provider_resolves_to_an_implemented_transport():
