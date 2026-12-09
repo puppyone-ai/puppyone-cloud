@@ -201,6 +201,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Simulate clean Windows (no Node/Git on PATH), bootstrap from bundle, and run F1 + F2 end-to-end
         shell: pwsh
+        env:
+          # The reverse-tunnel client is part of the bundle now; fail instead of
+          # silently skipping the tunnel credential ACL check if it goes missing.
+          PUPPYONE_REQUIRE_TUNNEL_ACL_CHECK: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           $pyExe = (Get-Command python.exe -ErrorAction Stop).Source
