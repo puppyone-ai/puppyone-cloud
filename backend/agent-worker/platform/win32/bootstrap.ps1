@@ -417,13 +417,13 @@ try {
     Start-Sleep -Milliseconds 300
     & $scExe delete $ServiceName 2>$null | Out-Null
     Start-Sleep -Milliseconds 300
-    & $scExe create $ServiceName "binPath= `"$helperExe`"" 'start=' 'auto' 'obj=' 'LocalSystem' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      throw "sc.exe create $ServiceName failed with exit code $LASTEXITCODE"
+    $scCreate = Start-Process -FilePath $scExe -ArgumentList "create $ServiceName binPath= `"$helperExe`" start= auto obj= LocalSystem" -Wait -NoNewWindow -PassThru
+    if ($scCreate.ExitCode -ne 0) {
+      throw "sc.exe create $ServiceName failed with exit code $($scCreate.ExitCode)"
     }
-    & $scExe start $ServiceName | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      throw "sc.exe start $ServiceName failed with exit code $LASTEXITCODE"
+    $scStart = Start-Process -FilePath $scExe -ArgumentList "start $ServiceName" -Wait -NoNewWindow -PassThru
+    if ($scStart.ExitCode -ne 0) {
+      throw "sc.exe start $ServiceName failed with exit code $($scStart.ExitCode)"
     }
     if (-not (Wait-NamedPipe -Name $PipeName -TimeoutMs 15000)) {
       throw "PuppyOneTaskHelper named pipe \\.\pipe\$PipeName did not become ready"
