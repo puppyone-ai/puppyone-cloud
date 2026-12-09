@@ -417,13 +417,23 @@ try {
     Start-Sleep -Milliseconds 300
     & $scExe delete $ServiceName 2>$null | Out-Null
     Start-Sleep -Milliseconds 300
-    $scCreate = Start-Process -FilePath $scExe -ArgumentList "create $ServiceName binPath= `"$helperExe`" start= auto obj= LocalSystem" -Wait -NoNewWindow -PassThru
+    $scCreate = Start-Process -FilePath $scExe `
+      -ArgumentList "create $ServiceName binPath= `"$helperExe`" start= auto obj= LocalSystem" `
+      -RedirectStandardOutput (Join-Path $tmpDir 'sc-create.out') `
+      -RedirectStandardError (Join-Path $tmpDir 'sc-create.err') `
+      -Wait -NoNewWindow -PassThru
     if ($scCreate.ExitCode -ne 0) {
-      throw "sc.exe create $ServiceName failed with exit code $($scCreate.ExitCode)"
+      $scErr = (Get-Content -LiteralPath (Join-Path $tmpDir 'sc-create.out') -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath (Join-Path $tmpDir 'sc-create.err') -Raw -ErrorAction SilentlyContinue)
+      throw "sc.exe create $ServiceName failed with exit code $($scCreate.ExitCode): $scErr"
     }
-    $scStart = Start-Process -FilePath $scExe -ArgumentList "start $ServiceName" -Wait -NoNewWindow -PassThru
+    $scStart = Start-Process -FilePath $scExe `
+      -ArgumentList "start $ServiceName" `
+      -RedirectStandardOutput (Join-Path $tmpDir 'sc-start.out') `
+      -RedirectStandardError (Join-Path $tmpDir 'sc-start.err') `
+      -Wait -NoNewWindow -PassThru
     if ($scStart.ExitCode -ne 0) {
-      throw "sc.exe start $ServiceName failed with exit code $($scStart.ExitCode)"
+      $scErr = (Get-Content -LiteralPath (Join-Path $tmpDir 'sc-start.out') -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath (Join-Path $tmpDir 'sc-start.err') -Raw -ErrorAction SilentlyContinue)
+      throw "sc.exe start $ServiceName failed with exit code $($scStart.ExitCode): $scErr"
     }
     if (-not (Wait-NamedPipe -Name $PipeName -TimeoutMs 15000)) {
       throw "PuppyOneTaskHelper named pipe \\.\pipe\$PipeName did not become ready"
