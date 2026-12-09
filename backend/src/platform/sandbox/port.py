@@ -280,6 +280,26 @@ class InPlaceUpgradeHooks(Protocol):
     async def replace_compute(self, host: Any) -> None: ...
 
 
+@runtime_checkable
+class ReverseTunnelBootHooks(Protocol):
+    """Optional boot-credential hook for providers using ``transport="reverse_tunnel"``.
+
+    At computer allocation/boot, the provider injects ONLY the short-lived per-computer
+    tunnel credential and gateway URL (never provider API keys) into the machine's boot
+    environment or cloud-init/user-data payload.
+    """
+
+    def prepare_tunnel_boot(
+        self,
+        host: Any,
+        *,
+        connect_url: str,
+        token: str,
+        workbench_id: str,
+        generation: str,
+    ) -> Mapping[str, str]: ...
+
+
 def provider_capabilities(
     provider: Any,
     *,
@@ -423,6 +443,30 @@ def supports_in_place_upgrade(
         return False
     caps = provider_capabilities(runtime, binding=binding, resource=resource)
     return caps.in_place_upgrade and callable(getattr(runtime, "replace_compute", None))
+
+
+def prepare_tunnel_boot_for(
+    runtime: Any,
+    host: Any,
+    *,
+    connect_url: str,
+    token: str,
+    workbench_id: str,
+    generation: str,
+) -> Mapping[str, str] | None:
+    """Invoke ``ReverseTunnelBootHooks.prepare_tunnel_boot`` when implemented by ``runtime``."""
+    if runtime is None:
+        return None
+    fn = getattr(runtime, "prepare_tunnel_boot", None)
+    if not callable(fn):
+        return None
+    return fn(
+        host,
+        connect_url=connect_url,
+        token=token,
+        workbench_id=workbench_id,
+        generation=generation,
+    )
 
 
 def host_export_endpoint_for(

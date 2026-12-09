@@ -26,8 +26,11 @@ from src.platform.sandbox import (
     host_export_transport_kind,
     host_export_transport_wire,
     is_host_export_row,
+    platform_family,
+    prepare_reverse_tunnel_boot,
     profile_artifact,
     provisioning,
+    publish_computer_revocation,
     revoke_host_export_grant_for,
     select_computer,
     supports_in_place_upgrade,
@@ -69,11 +72,13 @@ async def schedule_post_ready_provisioning(
     resource = row.get("resource") if isinstance(row, dict) else None
     if not provisioning.is_layered_resource(resource):
         return
+    family = platform_family(row.get("binding"), resource)
     if only_if_missing_desktop:
         layers_summary = resource.get("layers") if isinstance(resource, dict) else None
+        target_desktop_id = provisioning.desktop_layer_id(family)
         desktop_state = (
-            (layers_summary.get("desktop") or {}).get("state")
-            if isinstance(layers_summary, dict)
+            (layers_summary.get(target_desktop_id) or {}).get("state")
+            if isinstance(layers_summary, dict) and target_desktop_id
             else None
         )
         if desktop_state in {"ready", "outdated"}:
@@ -97,8 +102,9 @@ async def schedule_post_ready_provisioning(
     plan_payload = provisioning.plan(
         profile,
         entitled=lambda key: entitled if key == "desktop" else True,
+        platform=family,
     )
-    bg_ids = provisioning.background_layer_ids(plan_payload)
+    bg_ids = provisioning.background_layer_ids(plan_payload, platform=family)
     if bg_ids:
         provisioning.schedule_background(row, channel_factory, plan_payload, ids=bg_ids)
     else:
@@ -206,6 +212,27 @@ class WorkbenchLifecycle:
         self.active = {}
         # Last poll of this pool's open queue: (pending requests, oldest age in seconds).
         self.pending_snapshot = (0, 0.0)
+
+    @staticmethod
+    def _prepare_tunnel_boot(row, host) -> None:
+        prepare_reverse_tunnel_boot(
+            host.runtime,
+            host,
+            binding=(row or {}).get("binding") if isinstance(row, dict) else None,
+            resource=getattr(host, "resource", None),
+        )
+
+    @staticmethod
+    def _clear_tunnel_boot(host) -> None:
+        if hasattr(host, "tunnel_boot_env"):
+            host.tunnel_boot_env = {}
+
+    @staticmethod
+    async def _revoke_tunnel(row, *, entire_workbench: bool = False) -> None:
+        if not isinstance(row, dict) or not row.get("id"):
+            return
+        generation = None if entire_workbench else row.get("generation")
+        await publish_computer_revocation(str(row["id"]), str(generation) if generation else None)
 
     def context(self, *args):
         return self.service.context(*args)
@@ -335,7 +362,7 @@ class WorkbenchLifecycle:
         binding = existing_binding or new_binding(
             provider, row, host_row=host_row, providers=self.providers
         )
-        return await run_blocking(
+        opened = await run_blocking(
             self.repository.request_open,
             row,
             binding,
@@ -343,6 +370,14 @@ class WorkbenchLifecycle:
             settings.AGENT_WORKER_POOL,
             **user_kw,
         )
+        if (
+            isinstance(opened, dict)
+            and row.get("generation")
+            and opened.get("generation")
+            and opened["generation"] != row["generation"]
+        ):
+            await self._revoke_tunnel(row)
+        return opened
 
     async def ensure_running(self, run, row, *, base=None):
         row = await self.request(run["user_id"], run["project_id"], row)
@@ -537,8 +572,7 @@ class WorkbenchLifecycle:
                 else host_export_transport_wire(HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK)
             )
             uses_provider_service = (
-                host_export_transport_kind(wire_transport)
-                == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
+                host_export_transport_kind(wire_transport) == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
             )
 
             start_params = {"protocol": protocol}
@@ -576,9 +610,7 @@ class WorkbenchLifecycle:
             await project_host.control("host-export-grant", grant_payload)
 
             target_host = (
-                endpoint["host_target"]
-                if uses_provider_service
-                else export_info["host_ip"]
+                endpoint["host_target"] if uses_provider_service else export_info["host_ip"]
             )
             target_port = endpoint["port"] if uses_provider_service else export_info["port"]
             mount_payload = {
@@ -672,9 +704,7 @@ class WorkbenchLifecycle:
 
     async def revoke_member_personal_agents(self, project_id: str, user_id: str) -> int:
         """Immediately revoke all Tier 2 NFS mount tunnels for a removed Project member."""
-        rows = await run_blocking(
-            self.repository.personal_agents_for_member, project_id, user_id
-        )
+        rows = await run_blocking(self.repository.personal_agents_for_member, project_id, user_id)
         revoked = 0
         for row in rows or ():
             await self.revoke_host_export_agent(row)
@@ -683,9 +713,7 @@ class WorkbenchLifecycle:
 
     async def revoke_org_member_personal_agents(self, org_id: str, user_id: str) -> int:
         """Immediately revoke all Tier 2 NFS mount tunnels across an Org for a removed member."""
-        rows = await run_blocking(
-            self.repository.personal_agents_for_org_member, org_id, user_id
-        )
+        rows = await run_blocking(self.repository.personal_agents_for_org_member, org_id, user_id)
         revoked = 0
         for row in rows or ():
             await self.revoke_host_export_agent(row)
@@ -761,7 +789,11 @@ class WorkbenchLifecycle:
                     )
                 host.resource = matches[0]
                 # Recovered intents carry the original pinned artifact.
-                await host.runtime.resume(host)
+                self._prepare_tunnel_boot(row, host)
+                try:
+                    await host.runtime.resume(host)
+                finally:
+                    self._clear_tunnel_boot(host)
         elif row["state"] == "resuming":
             row = await self._resume_or_upgrade(row, host)
         else:
@@ -840,7 +872,11 @@ class WorkbenchLifecycle:
                         "Allocation outcome is ambiguous; preserve the original intent"
                     )
                 host.resource = matches[0]
-                await host.runtime.resume(host)
+                self._prepare_tunnel_boot(row, host)
+                try:
+                    await host.runtime.resume(host)
+                finally:
+                    self._clear_tunnel_boot(host)
         elif row["state"] == "resuming":
             row = await self._resume_or_upgrade(row, host)
         else:
@@ -877,8 +913,12 @@ class WorkbenchLifecycle:
         creates a new workspace. Only a confirmed lost machine (`WorkerLost`)
         recreates compute on the surviving persistent disk.
         """
+        self._prepare_tunnel_boot(row, host)
         try:
-            await host.runtime.resume(host)
+            try:
+                await host.runtime.resume(host)
+            finally:
+                self._clear_tunnel_boot(host)
         except WorkerLost:
             row = await self._recreate(row, host)
         return row
@@ -895,9 +935,14 @@ class WorkbenchLifecycle:
         host.resource = intent
         try:
             with workspace_stage("opening.recreate_compute"):
-                await host.runtime.recreate(host)
+                self._prepare_tunnel_boot(row, host)
+                try:
+                    await host.runtime.recreate(host)
+                finally:
+                    self._clear_tunnel_boot(host)
         except WorkspaceDiskLost:
             await run_blocking(self.repository.disk_lost, row)
+            await self._revoke_tunnel(row)
             logger.warning("workbench_disk_lost", extra={"workbench_id": row["id"]})
             raise WorkspaceUnavailable("workbench_disk_lost", retryable=True) from None
         logger.warning("workbench_compute_recreated", extra={"workbench_id": row["id"]})
@@ -1009,7 +1054,11 @@ class WorkbenchLifecycle:
         upgrade_started = time.monotonic()
         try:
             try:
-                await host.runtime.replace_compute(host)
+                self._prepare_tunnel_boot(upgraded_row, host)
+                try:
+                    await host.runtime.replace_compute(host)
+                finally:
+                    self._clear_tunnel_boot(host)
             except (
                 ConnectionError,
                 WorkerDisconnected,
@@ -1212,6 +1261,7 @@ class WorkbenchLifecycle:
     async def destroy(self, row):
         """Destroy compute and disk: the owner was deleted, or the work is on its branch."""
         await self.channels.invalidate(row["id"])
+        await self._revoke_tunnel(row, entire_workbench=bool(row.get("owner_deleted_at")))
         if is_host_export_row(row):
             await self.revoke_host_export_agent(row)
         if row["resource"] is not None:
@@ -1237,11 +1287,14 @@ class WorkbenchLifecycle:
                 if row["resource"] is not None and await host.runtime.resolve(host.resource):
                     raise WorkerDisconnected("Allocation outcome requires reconciliation")
                 await self._seal_cancel_billing(row)
+                next_state = "retired" if row["state"] == "retained" else "retained"
                 await run_blocking(
                     self.repository.transition,
                     row,
-                    "retired" if row["state"] == "retained" else "retained",
+                    next_state,
                 )
+                if next_state == "retired":
+                    await self._revoke_tunnel(row)
                 await self._try_cancel_billing(row)
                 return
             matches = await host.runtime.resolve(host.resource)
@@ -1408,6 +1461,7 @@ class WorkbenchLifecycle:
         except WorkspaceDiskLost:
             await self._seal_billing(row)
             await run_blocking(self.repository.disk_lost, row)
+            await self._revoke_tunnel(row)
             logger.error("workbench_disk_lost", extra={"workbench_id": row["id"]})
             await self._try_settle_billing(row)
             return

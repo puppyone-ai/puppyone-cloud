@@ -10,6 +10,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from '../git.mjs';
+import {
+  childIdentityForAgent,
+  defaultAgentHome,
+  defaultCargoTargetDir,
+  isElevated,
+  isExecutableFile,
+  isWindows,
+  pathDelimiter,
+  resolveAllowedBinary,
+  systemAgentsBin,
+} from '../platform/index.mjs';
 import { screenRuntimeEnv } from '../screen/supervisor.mjs';
 import { agentCliEnv } from './agent-env.mjs';
 import { acpModelsToRaw, probeAcpSession } from './acp-probe.mjs';
@@ -19,8 +30,8 @@ export const execFileAsync = promisify(execFile);
 
 export const AGENT_UID = 1000;
 export const AGENT_GID = 1000;
-export const DEFAULT_AGENT_HOME = '/home/node';
-export const SYSTEM_AGENTS_BIN = '/opt/puppyone/agents/bin';
+export const DEFAULT_AGENT_HOME = defaultAgentHome;
+export const SYSTEM_AGENTS_BIN = systemAgentsBin;
 export const AUTH_PROBE_TIMEOUT_MS = 10_000;
 export const AUTH_STATES = Object.freeze([
   'not_installed',
@@ -76,43 +87,55 @@ export function loadAgentCatalog(catalogPath = CATALOG_PATH) {
 export const AGENT_CATALOG = loadAgentCatalog();
 
 export function isRoot() {
-  return typeof process.getuid === 'function' && process.getuid() === 0;
+  return isElevated();
 }
 
 export function childIdentity() {
-  return isRoot() ? { uid: AGENT_UID, gid: AGENT_GID } : {};
+  return childIdentityForAgent();
 }
 
 export function resolveAgentEnv(baseEnv = process.env, homeDir) {
+  const baseHome = baseEnv.HOME || (isWindows ? baseEnv.USERPROFILE : '');
   const resolvedHome =
     homeDir ||
-    (isRoot() || !baseEnv.HOME || baseEnv.HOME === '/root'
+    (isRoot() || !baseHome || baseHome === '/root'
       ? DEFAULT_AGENT_HOME
-      : baseEnv.HOME);
-  const localBin = path.join(resolvedHome, '.local', 'bin');
-  const existingPath = baseEnv.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
-  const pathParts = [localBin, SYSTEM_AGENTS_BIN, ...existingPath.split(':').filter(Boolean)];
-  const dedupedPath = [...new Set(pathParts)].join(':');
+      : baseHome);
+  const localDir = path.join(resolvedHome, '.local');
+  const localBin = path.join(localDir, 'bin');
+  const existingPath =
+    baseEnv.PATH ||
+    (isWindows
+      ? baseEnv.Path || ''
+      : '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin');
+  const pathParts = [
+    localBin,
+    ...(isWindows ? [localDir] : []),
+    SYSTEM_AGENTS_BIN,
+    ...existingPath.split(pathDelimiter).filter(Boolean),
+  ];
+  const dedupedPath = [...new Set(pathParts)].join(pathDelimiter);
   const cacheRoot = path.join(resolvedHome, '.cache');
   const desktopEnv = screenRuntimeEnv(baseEnv);
   return {
     ...baseEnv,
     ...desktopEnv,
-    ...(isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
+    ...(!isWindows && isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
+    ...(isWindows ? { USERPROFILE: resolvedHome, Path: dedupedPath } : {}),
     HOME: resolvedHome,
     PATH: dedupedPath,
     XDG_CACHE_HOME: cacheRoot,
     npm_config_cache: path.join(cacheRoot, 'npm'),
     PIP_CACHE_DIR: path.join(cacheRoot, 'pip'),
     UV_CACHE_DIR: path.join(cacheRoot, 'uv'),
-    CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || '/tmp/cargo-target',
+    CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || defaultCargoTargetDir(),
     ...agentCliEnv(baseEnv),
   };
 }
 
 export async function ensureAgentOwnedDir(dirPath) {
   await mkdir(dirPath, { recursive: true });
-  if (isRoot()) {
+  if (!isWindows && isRoot()) {
     await chown(dirPath, AGENT_UID, AGENT_GID).catch(() => {});
   }
 }
@@ -149,7 +172,7 @@ export async function writeInstalledReceipt(homeDir, spec) {
     installed_at: new Date().toISOString(),
   };
   await writeFile(receiptPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o644 });
-  if (isRoot()) {
+  if (!isWindows && isRoot()) {
     await chown(receiptPath, AGENT_UID, AGENT_GID).catch(() => {});
   }
 }
@@ -160,25 +183,10 @@ export function extractSemver(rawVersion) {
   return match ? match[1] : null;
 }
 
-async function isExecutable(filePath) {
-  try {
-    await access(filePath, fsConstants.X_OK);
-    const info = await stat(filePath);
-    return info.isFile();
-  } catch {
-    return false;
-  }
-}
-
 export async function findBinary(binaryName, env = resolveAgentEnv()) {
-  const dirs = (env.PATH || '').split(':').filter(Boolean);
-  for (const dir of dirs) {
-    const candidate = path.join(dir, binaryName);
-    if (await isExecutable(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
+  const rawPath = env.PATH || (isWindows ? env.Path || '' : '');
+  const dirs = rawPath.split(pathDelimiter).filter(Boolean);
+  return resolveAllowedBinary(binaryName, dirs);
 }
 
 export function stripAnsi(text) {

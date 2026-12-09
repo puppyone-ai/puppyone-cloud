@@ -1,9 +1,9 @@
 /** All filesystem access to the user-mutable .git runs WITHOUT root privilege. */
 import { sharedGit } from './shared-git.mjs';
 import { validTaskUid } from './workbench-state.mjs';
-if (process.getuid() !== 1000 && !validTaskUid(process.getuid()))
-  throw new Error('Invalid workbench Git file identity');
-process.umask(0o002);
+import { applyUmask, assertUnprivilegedGitIdentity } from './platform/index.mjs';
+assertUnprivilegedGitIdentity(validTaskUid);
+applyUmask(0o002);
 let input = '';
 for await (const chunk of process.stdin) {
   input += chunk;

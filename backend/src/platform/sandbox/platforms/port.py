@@ -57,6 +57,7 @@ class GuestPlatform:
     agent_root: str
     path_separator: str
     repo_root: str
+    tunnel_credential_file: str
     layer_scripts: LayerScripts
     reserved_reason: str | None = None
 

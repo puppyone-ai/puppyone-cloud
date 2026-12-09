@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -63,12 +64,29 @@ function connectNdjson(socketPath) {
   });
 }
 
+async function writeFakeNodeCli(binDir, name, jsBody) {
+  if (process.platform === 'win32') {
+    const scriptPath = path.join(binDir, `${name}.mjs`);
+    const cmdPath = path.join(binDir, `${name}.cmd`);
+    await writeFile(scriptPath, jsBody, 'utf8');
+    await writeFile(cmdPath, `@echo off\r\n"${process.execPath}" "%~dp0${name}.mjs" %*\r\n`, 'utf8');
+    return cmdPath;
+  }
+  const target = path.join(binDir, name);
+  await writeFile(target, `#!${process.execPath}\n${jsBody}`, { mode: 0o755 });
+  await chmod(target, 0o755);
+  return target;
+}
+
 async function setupSandboxEnv() {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'puppyone-execd-test-'));
   const homeDir = path.join(tmp, 'home');
   const repoRoot = path.join(tmp, 'repo');
   const binDir = path.join(homeDir, '.local', 'bin');
-  const socketPath = path.join(tmp, 'exec.sock');
+  const socketPath =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\puppyone-execd-test-${randomUUID()}`
+      : path.join(tmp, 'exec.sock');
   await mkdir(binDir, { recursive: true });
   await mkdir(repoRoot, { recursive: true });
   return { tmp, homeDir, repoRoot, binDir, socketPath };
@@ -78,11 +96,10 @@ test('execd streams interactive stdin/stdout/stderr, supports disconnect + offse
   const { homeDir, repoRoot, binDir, socketPath } = await setupSandboxEnv();
 
   // Fake interactive JSON-RPC CLI (simulates `codex app-server --listen stdio://`)
-  const fakeCli = path.join(binDir, 'codex');
-  await writeFile(
-    fakeCli,
-    `#!${process.execPath}
-process.stdin.setEncoding('utf8');
+  const fakeCli = await writeFakeNodeCli(
+    binDir,
+    'codex',
+    `process.stdin.setEncoding('utf8');
 let buf = '';
 process.stderr.write('boot-ok\\n');
 process.stdin.on('data', (chunk) => {
@@ -105,9 +122,7 @@ process.stdin.on('data', (chunk) => {
   }
 });
 `,
-    { mode: 0o755 },
   );
-  await chmod(fakeCli, 0o755);
 
   const daemon = createExecDaemon({
     socketPath,
@@ -212,9 +227,7 @@ test('execd enforces security boundaries: binary traversal, cwd jail, env blockl
   await new Promise((resolve) => fakeOauthServer.listen(0, '127.0.0.1', resolve));
   const oauthPort = fakeOauthServer.address().port;
 
-  const sleeperBin = path.join(binDir, 'sleeper');
-  await writeFile(sleeperBin, `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
-  await chmod(sleeperBin, 0o755);
+  await writeFakeNodeCli(binDir, 'sleeper', 'setInterval(() => {}, 1000);\n');
 
   const daemon = createExecDaemon({
     socketPath,

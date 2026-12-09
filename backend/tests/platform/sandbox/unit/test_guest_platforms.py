@@ -1,4 +1,4 @@
-"""Guest platform slot: Linux layout is unchanged, Windows/macOS are reserved and unsellable."""
+"""Guest platform slot: Linux and Windows are available, macOS stays reserved."""
 
 from __future__ import annotations
 
@@ -76,9 +76,25 @@ def _row(binding_extra=None, provider="docker"):
 def test_families_agree_across_catalog_layers_and_platforms():
     assert set(GUEST_PLATFORMS) == set(get_args(OSFamily))
     assert frozenset(GUEST_PLATFORMS) == provisioning_layers.VALID_PLATFORMS
-    assert available_families() == frozenset({"linux"})
-    assert GUEST_PLATFORMS["windows"].status == "reserved"
+    assert available_families() == frozenset({"linux", "windows"})
+    assert GUEST_PLATFORMS["linux"].status == "available"
+    assert GUEST_PLATFORMS["linux"].reserved_reason is None
+    assert GUEST_PLATFORMS["windows"].status == "available"
+    assert GUEST_PLATFORMS["windows"].reserved_reason is None
     assert GUEST_PLATFORMS["macos"].status == "reserved"
+    assert GUEST_PLATFORMS["macos"].reserved_reason
+    assert (
+        GUEST_PLATFORMS["linux"].tunnel_credential_file
+        == "/run/puppyone-workbench/tunnel/reconnect.cred"
+    )
+    assert (
+        GUEST_PLATFORMS["windows"].tunnel_credential_file
+        == "C:\\ProgramData\\PuppyOne\\run\\tunnel\\reconnect.cred"
+    )
+    assert (
+        GUEST_PLATFORMS["macos"].tunnel_credential_file
+        == "/Library/Application Support/PuppyOne/run/tunnel/reconnect.cred"
+    )
 
 
 def test_linux_stream_commands_are_unchanged():
@@ -195,9 +211,9 @@ def test_platform_family_reads_bindings_like_placement():
 
 def test_reserved_platforms_refuse_to_be_required():
     assert require_available(guest_platform("linux")).family == "linux"
-    for family in ("windows", "macos"):
-        with pytest.raises(PlatformUnavailable, match="reserved"):
-            require_available(guest_platform(family))
+    assert require_available(guest_platform("windows")).family == "windows"
+    with pytest.raises(PlatformUnavailable, match="reserved"):
+        require_available(guest_platform("macos"))
 
 
 @pytest.mark.parametrize("entry", ["", "a/b", "a\\b", "controller.mjs"])
@@ -310,12 +326,12 @@ def _catalog_copy(tmp_path: Path) -> Path:
 def test_catalog_refuses_enabled_offering_on_a_reserved_platform(tmp_path):
     root = _catalog_copy(tmp_path)
     versions = json.loads((root / "os_versions.json").read_text(encoding="utf-8"))
-    versions["windows-server-2022"] = {
-        "family": "windows",
-        "display_name": "Windows Server 2022",
-        "arch": ["x86_64"],
+    versions["macos-15"] = {
+        "family": "macos",
+        "display_name": "macOS 15",
+        "arch": ["arm64"],
         "status": "available",
-        "supported_until": "2031-10-14",
+        "supported_until": "2028-09-01",
         "agent_runtime": True,
         "computer_use": True,
         "known_issues": [],
@@ -324,17 +340,17 @@ def test_catalog_refuses_enabled_offering_on_a_reserved_platform(tmp_path):
     offerings_path = root / "offerings" / "docker.json"
     offerings = json.loads(offerings_path.read_text(encoding="utf-8"))
     template = dict(offerings[0])
-    template.update({"os_version": "windows-server-2022", "arch": "x86_64", "status": "enabled"})
+    template.update({"os_version": "macos-15", "arch": "arm64", "status": "enabled"})
     offerings.append(template)
     offerings_path.write_text(json.dumps(offerings), encoding="utf-8")
 
     with pytest.raises(ValueError, match="guest platform is not available"):
         load_catalog(root, layers_dir=LAYERS_DIR)
 
-    # Disabled and explicitly not offered, the reserved family may be described.
+    # Disabled and explicitly not offered, the reserved family without layers is still rejected.
     offerings[-1]["status"] = "disabled"
     offerings_path.write_text(json.dumps(offerings), encoding="utf-8")
-    versions["windows-server-2022"]["not_offered"] = True
+    versions["macos-15"]["not_offered"] = True
     (root / "os_versions.json").write_text(json.dumps(versions), encoding="utf-8")
     with pytest.raises(ValueError, match="lack provisioning layers"):
         load_catalog(root, layers_dir=LAYERS_DIR)
@@ -345,3 +361,9 @@ def test_shipped_catalog_still_loads():
     assert {catalog.os_versions[o.os_version].family for o in catalog.offerings.values()} == {
         "linux"
     }
+    enabled_windows = [
+        o
+        for o in catalog.offerings.values()
+        if catalog.os_versions[o.os_version].family == "windows" and o.status == "enabled"
+    ]
+    assert enabled_windows == []

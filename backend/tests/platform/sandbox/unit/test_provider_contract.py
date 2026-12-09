@@ -19,6 +19,7 @@ from src.platform.sandbox import (
     HostExportHooks,
     InPlaceUpgradeHooks,
     ProvisioningHooks,
+    ReverseTunnelBootHooks,
     RuntimeCapabilities,
     RuntimeProvider,
     get_catalog,
@@ -27,6 +28,7 @@ from src.platform.sandbox import (
 from src.platform.sandbox.port import (
     HOST_EXPORT_TRANSPORT_NONE,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
+    TRANSPORT_REVERSE_TUNNEL,
     TransportKind,
 )
 from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS
@@ -109,6 +111,10 @@ def test_declared_hooks_match_capabilities(name):
             )
         if caps.streams:
             assert callable(getattr(cls, "open_stream", None)), f"{name} {label}"
+        if caps.transport == TRANSPORT_REVERSE_TUNNEL:
+            assert isinstance(adapter, ReverseTunnelBootHooks), (
+                f"{name} {label} declares reverse_tunnel without ReverseTunnelBootHooks.prepare_tunnel_boot"
+            )
 
 
 @pytest.mark.parametrize("name", sorted(PROVIDERS))
@@ -132,3 +138,16 @@ def test_adapter_is_listed_in_placement_or_explicitly_unplaced(name):
     placed = {p for rule in get_catalog().placement.values() for p in rule.providers}
     if _enabled_offerings(name):
         assert name in placed, f"{name} has enabled offerings but no placement.json entry"
+
+
+@pytest.mark.parametrize("name", sorted(PROVIDERS))
+def test_windows_adapters_never_declare_in_place_upgrade(name):
+    """D10 Never Reinstall: any Windows-capable adapter must declare in_place_upgrade=False."""
+    cls = provider_class(name)
+    adapter = cls()
+    for label, caps in _capability_variants(name, cls):
+        if "windows" in caps.platforms:
+            assert caps.in_place_upgrade is False, f"{name} {label} violates D10 never-reinstall"
+            assert not isinstance(adapter, InPlaceUpgradeHooks), (
+                f"{name} {label} must not implement InPlaceUpgradeHooks (D10)"
+            )

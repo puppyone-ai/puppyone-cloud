@@ -2,19 +2,20 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-const root = new URL('.', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('.', import.meta.url));
 const hash = createHash('sha256');
 const profile = process.env.PUPPYONE_SANDBOX_PROFILE || 'base';
 async function visit(directory) {
   for (const entry of (await readdir(directory, {withFileTypes: true})).sort((a,b) => a.name.localeCompare(b.name, 'en'))) {
     if (entry.name === 'node_modules' || entry.name === 'runtime-manifest.json' || entry.name === 'target') continue;
     const file = join(directory, entry.name);
-    const rel = relative(root, file);
+    const rel = relative(root, file).replaceAll('\\', '/');
     if (entry.isDirectory()) {
       if (rel === 'screen/tests' || rel === 'screen/stream' || rel === 'layers/tests') continue;
       await visit(file);
     } else if (
-      (/\.(mjs|py|json)$/.test(entry.name) && !entry.name.endsWith('.test.mjs')) ||
+      (/\.(mjs|py|json|cs|cmd)$/.test(entry.name) && !entry.name.endsWith('.test.mjs')) ||
       rel.startsWith('screen/') ||
       (rel.startsWith('layers/') && !entry.name.endsWith('.test.mjs'))
     ) {
@@ -25,7 +26,10 @@ async function visit(directory) {
 await visit(root);
 // Include compiled native binaries (if installed in the image) in build_id so
 // streamer or Cua Driver updates publish a fresh content-addressed image tag.
-for (const binPath of ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver']) {
+const nativeBins = process.platform === 'win32'
+  ? ['C:\\ProgramData\\PuppyOne\\bin\\puppyone-stream.exe', 'C:\\ProgramData\\PuppyOne\\bin\\cua-driver.exe']
+  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver'];
+for (const binPath of nativeBins) {
   try {
     const bin = await readFile(binPath);
     hash.update(`${binPath}\0`);

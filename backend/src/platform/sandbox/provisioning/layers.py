@@ -175,6 +175,53 @@ def layers_for_platform(
     return {layer_id: layer for layer_id, layer in registry.items() if platform in layer.platforms}
 
 
+def layers_for_feature(
+    platform: str,
+    feature: str,
+    *,
+    when: str | None = None,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> dict[str, ProvisioningLayer]:
+    """Return provisioning layers on ``platform`` providing ``feature`` (optionally filtered by ``when``)."""
+    scoped = layers_for_platform(platform, layers=layers)
+    return {
+        layer_id: layer
+        for layer_id, layer in scoped.items()
+        if layer.feature == feature and (when is None or layer.when == when)
+    }
+
+
+def feature_layer_ids(
+    platform: str,
+    feature: str,
+    *,
+    when: str | None = None,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> tuple[str, ...]:
+    """Return topologically ordered layer IDs on ``platform`` for ``feature``."""
+    scoped = layers_for_platform(platform, layers=layers)
+    matching = [
+        layer_id
+        for layer_id, layer in scoped.items()
+        if layer.feature == feature and (when is None or layer.when == when)
+    ]
+    if not matching:
+        return ()
+    ordered = order(matching, layers=scoped)
+    selected = set(matching)
+    return tuple(layer_id for layer_id in ordered if layer_id in selected)
+
+
+def desktop_layer_id(
+    platform: str = LEGACY_PLATFORM,
+    *,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> str | None:
+    """Return the background desktop layer ID for ``platform`` (e.g. ``desktop`` or ``windows-desktop``)."""
+    ids = feature_layer_ids(platform, "desktop", when="background", layers=layers)
+    return ids[-1] if ids else None
+
+
 def supported_layer_platforms(layers_dir: Path | None = None) -> frozenset[str]:
     """Return all OS families covered by at least one validated provisioning layer."""
     registry = load_layers(layers_dir)
@@ -219,12 +266,15 @@ def plan(
     profile: catalog.SandboxProfile,
     entitled: Callable[[str], bool] | None = None,
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Generate the per-computer ``plan.json`` payload from ``catalog`` and entitlement callback.
 
     Rules (architecture §5.3):
+    - Only layers targeting ``platform`` are included (default ``"linux"`` preserves
+      byte-for-byte Linux compatibility).
     - ``feature=None`` layers are always allowed.
     - ``when="create"`` layers are allowed whenever the Profile includes the Feature
       (and it is not disabled by deployment switch), regardless of entitlement, so
@@ -233,7 +283,7 @@ def plan(
       (e.g., during provider allocation before workspace entitlement evaluation),
       they are marked ``allowed=False, reason="pending"``.
     """
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     resolved = {item["id"]: item for item in catalog.resolve_features(profile, None, entitled)}
     entries: dict[str, dict[str, Any]] = {}
 
@@ -288,6 +338,7 @@ def plan(
 def initial_plan_for_features(
     features: Collection[str],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -298,7 +349,7 @@ def initial_plan_for_features(
     background / on-demand feature layers are marked ``reason="pending"`` until
     the workspace layer evaluates entitlements after first ready.
     """
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     feature_set = set(features or ())
     entries: dict[str, dict[str, Any]] = {}
 
@@ -327,10 +378,11 @@ def initial_plan_for_features(
 def create_layer_ids(
     plan_payload: Mapping[str, Any],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
 ) -> list[str]:
     """Topologically ordered ``when="create"`` layer IDs allowed by ``plan_payload``."""
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     planned = plan_payload.get("layers") or {}
     selected = [
         layer_id
@@ -343,10 +395,11 @@ def create_layer_ids(
 def background_layer_ids(
     plan_payload: Mapping[str, Any],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
 ) -> list[str]:
     """Topologically ordered ``when="background"`` layer IDs allowed by ``plan_payload``."""
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     planned = plan_payload.get("layers") or {}
     selected = [
         layer_id

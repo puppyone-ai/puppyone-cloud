@@ -9,8 +9,12 @@ import posixpath
 import shlex
 from datetime import UTC, datetime
 
+from src.platform.sandbox.platforms import LINUX, GuestPlatform
+
 # An unanswered Run must not hold its machine awake forever.
 APPROVAL_WAIT_SECONDS = 1800
+
+_WINDOWS_DELETE_COMMANDS = frozenset({"remove-item", "ri", "del", "erase", "rd", "rmdir"})
 
 
 def approval_expired(receipt: dict) -> bool:
@@ -19,22 +23,70 @@ def approval_expired(receipt: dict) -> bool:
     return (datetime.now(UTC) - waiting_since).total_seconds() >= APPROVAL_WAIT_SECONDS
 
 
-def approval_reason(name: str, value: dict) -> str | None:
+def _normalize_guest_path(raw: str, platform: GuestPlatform) -> str:
+    if platform.path_separator == "\\":
+        return posixpath.normpath(raw.replace("\\", "/"))
+    return posixpath.normpath(raw)
+
+
+def _strip_repo_root(path: str, platform: GuestPlatform) -> str:
+    repo = _normalize_guest_path(platform.repo_root, platform).rstrip("/")
+    prefix = f"{repo}/"
+    if platform.path_separator == "\\":
+        if path.lower().startswith(prefix.lower()):
+            return path[len(prefix) :]
+        return path
+    if path.startswith(prefix):
+        return path[len(prefix) :]
+    return path
+
+
+def _workspace_roots(platform: GuestPlatform) -> set[str]:
+    repo = _normalize_guest_path(platform.repo_root, platform).rstrip("/")
+    parent = posixpath.dirname(repo)
+    roots = {".", "..", "/", "~", "$PWD", repo}
+    if parent:
+        roots.add(parent)
+    if platform.path_separator == "\\":
+        # Include drive root (e.g. "c:/", "c:") and lowercase variants for case-insensitive matching.
+        drive = repo.split("/", 1)[0] if ":" in repo.split("/", 1)[0] else ""
+        extra = {item.lower() for item in roots}
+        if drive:
+            extra.update({drive.lower(), f"{drive.lower()}/"})
+        roots |= extra
+    return roots
+
+
+def approval_reason(
+    name: str,
+    value: dict,
+    *,
+    platform: GuestPlatform | None = None,
+) -> str | None:
+    active = platform or LINUX
     if name in {"write", "edit"}:
-        path = posixpath.normpath(str(value.get("path", "")))
-        if path.startswith("/workspace/repo/"):
-            path = path[len("/workspace/repo/") :]
-        if path == ".git" or path.startswith(".git/"):
+        path = _strip_repo_root(_normalize_guest_path(str(value.get("path", "")), active), active)
+        normalized_check = path.lower() if active.path_separator == "\\" else path
+        if normalized_check == ".git" or normalized_check.startswith(".git/"):
             return "Change Git repository metadata"
     if name == "bash":
-        return _shell_reason(str(value.get("command", "")))
+        return _shell_reason(str(value.get("command", "")), platform=active)
     return None
 
 
-def _shell_reason(command: str, depth: int = 0) -> str | None:
+def _shell_reason(
+    command: str,
+    depth: int = 0,
+    *,
+    platform: GuestPlatform = LINUX,
+) -> str | None:
     if depth > 8:
         return "Review deeply nested shell execution"
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+    lexer = shlex.shlex(
+        command,
+        posix=platform.path_separator != "\\",
+        punctuation_chars=";&|()\n",
+    )
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     try:
@@ -42,10 +94,12 @@ def _shell_reason(command: str, depth: int = 0) -> str | None:
     except ValueError:
         # Invalid syntax is a normal tool error, not a reason to wait for a human.
         return None
+    if platform.path_separator == "\\":
+        tokens = [_unquote_windows_token(token) for token in tokens]
     words: list[str] = []
     for token in [*tokens, ";"]:
         if token and all(char in ";&|()\n" for char in token):
-            reason = _command_reason(words, depth)
+            reason = _command_reason(words, depth, platform=platform)
             if reason:
                 return reason
             words = []
@@ -54,7 +108,18 @@ def _shell_reason(command: str, depth: int = 0) -> str | None:
     return None
 
 
-def _command_reason(words: list[str], depth: int) -> str | None:
+def _unquote_windows_token(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+        return token[1:-1]
+    return token
+
+
+def _command_reason(
+    words: list[str],
+    depth: int,
+    *,
+    platform: GuestPlatform = LINUX,
+) -> str | None:
     # Common shell prefixes. Do not search argument strings: e.g. printing a
     # document that mentions `git reset --hard` must execute without a prompt.
     while words and (
@@ -65,28 +130,54 @@ def _command_reason(words: list[str], depth: int) -> str | None:
     if not words:
         return None
     executable, *args = words
-    executable = posixpath.basename(executable)
-    if executable in {"bash", "sh", "zsh", "dash"}:
+    is_windows = platform.path_separator == "\\"
+    executable = posixpath.basename(executable.replace("\\", "/") if is_windows else executable)
+    exec_cmp = executable.lower() if is_windows else executable
+    if is_windows and exec_cmp.endswith(".exe"):
+        exec_cmp = exec_cmp[:-4]
+    if exec_cmp in {"bash", "sh", "zsh", "dash"}:
         for index, arg in enumerate(args[:-1]):
             if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
-                return _shell_reason(args[index + 1], depth + 1)
-    if executable == "eval":
-        return _shell_reason(" ".join(args), depth + 1)
-    if executable == "git":
+                return _shell_reason(args[index + 1], depth + 1, platform=platform)
+    if is_windows and exec_cmp in {"powershell", "pwsh"}:
+        for index, arg in enumerate(args[:-1]):
+            if arg.lower() in {"-c", "-command"}:
+                return _shell_reason(" ".join(args[index + 1 :]), depth + 1, platform=platform)
+    if is_windows and exec_cmp == "cmd":
+        for index, arg in enumerate(args[:-1]):
+            if arg.lower() == "/c":
+                return _shell_reason(" ".join(args[index + 1 :]), depth + 1, platform=platform)
+    if exec_cmp == "eval":
+        return _shell_reason(" ".join(args), depth + 1, platform=platform)
+    if exec_cmp == "git":
         while args and args[0].startswith("-"):
             option = args.pop(0)
             if option in {"-C", "-c", "--git-dir", "--work-tree", "--namespace"} and args:
                 args.pop(0)
         return _git_reason(args)
-    if executable == "rm":
-        recursive = any(_flag(arg, "rR", "--recursive") for arg in args)
-        targets = [posixpath.normpath(arg) for arg in args if not arg.startswith("-")]
-        if any(".git" in target.split("/") for target in targets):
+    if exec_cmp == "rm" or (is_windows and exec_cmp in _WINDOWS_DELETE_COMMANDS):
+        recursive = any(
+            _flag(arg, "rR", "--recursive")
+            or (is_windows and arg.lower() in {"-recurse", "/s", "-r"})
+            for arg in args
+        )
+        targets = [
+            _normalize_guest_path(arg, platform)
+            for arg in args
+            if not arg.startswith("-") and not (is_windows and arg.startswith("/"))
+        ]
+        if any(
+            ".git" in (target.lower() if is_windows else target).split("/") for target in targets
+        ):
             return "Delete Git repository metadata"
-        roots = {".", "..", "/", "/workspace", "/workspace/repo", "~", "$PWD"}
-        if any(target.endswith("*") or (recursive and target in roots) for target in targets):
+        roots = _workspace_roots(platform)
+        if any(
+            target.endswith("*")
+            or (recursive and ((target.lower() if is_windows else target) in roots))
+            for target in targets
+        ):
             return "Recursively delete a workspace or many files"
-    if executable == "find" and "-delete" in args:
+    if exec_cmp == "find" and "-delete" in args:
         return "Delete files across a directory tree"
     return None
 

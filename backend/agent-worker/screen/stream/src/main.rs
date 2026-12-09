@@ -7,6 +7,7 @@
 mod capture;
 mod encoder;
 mod input;
+mod loopback_verify;
 mod peer;
 mod signaling;
 
@@ -16,15 +17,35 @@ use signaling::{IncomingSignal, OutgoingSignal};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-fn parse_args() -> StreamOptions {
-    let mut display = std::env::var("DISPLAY").unwrap_or_else(|_| ":1".to_owned());
+enum CliMode {
+    Version,
+    Stream(StreamOptions),
+    #[cfg(target_os = "windows")]
+    LoopbackVerify {
+        display: String,
+        out_png: String,
+    },
+}
+
+fn parse_args() -> CliMode {
+    let default_display = if cfg!(target_os = "windows") {
+        "0".to_owned()
+    } else {
+        std::env::var("DISPLAY").unwrap_or_else(|_| ":1".to_owned())
+    };
+    let mut display = default_display;
     let mut fps: u32 = 30;
     let mut bitrate_kbps: u32 = 2500;
     let mut test_pattern = false;
+    #[cfg(target_os = "windows")]
+    let mut loopback_out: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--version" | "-V" => {
+                return CliMode::Version;
+            }
             "--display" => {
                 if let Some(val) = args.next() {
                     display = val;
@@ -43,20 +64,45 @@ fn parse_args() -> StreamOptions {
             "--test-pattern" => {
                 test_pattern = true;
             }
+            #[cfg(target_os = "windows")]
+            "--loopback-verify" => {
+                if let Some(val) = args.next() {
+                    loopback_out = Some(val);
+                }
+            }
             _ => {}
         }
     }
-    StreamOptions {
+    #[cfg(target_os = "windows")]
+    if let Some(out_png) = loopback_out {
+        return CliMode::LoopbackVerify { display, out_png };
+    }
+    CliMode::Stream(StreamOptions {
         display,
         fps,
         bitrate_kbps,
         test_pattern,
-    }
+    })
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let opts = parse_args();
+    let opts = match parse_args() {
+        CliMode::Version => {
+            println!("puppyone-stream {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        CliMode::LoopbackVerify { display, out_png } => {
+            let report = loopback_verify::run_windows_loopback_verify(&display, &out_png).await?;
+            println!("{}", serde_json::to_string(&report)?);
+            if !report.ok {
+                std::process::exit(2);
+            }
+            return Ok(());
+        }
+        CliMode::Stream(opts) => opts,
+    };
     let (in_tx, in_rx) = mpsc::channel::<IncomingSignal>(64);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
 

@@ -9,6 +9,7 @@
 import { access, chmod, chown, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isWindows } from '../platform/index.mjs';
 
 export const DEFAULT_SCREEN_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SCREEN_ASSETS = join(DEFAULT_SCREEN_DIR, 'assets');
@@ -35,7 +36,7 @@ async function exists(path) {
 
 async function ensureDir(path, owner) {
   await mkdir(path, { recursive: true });
-  if (owner) await chown(path, owner.uid, owner.gid);
+  if (owner && !isWindows) await chown(path, owner.uid, owner.gid);
 }
 
 async function copyTree(source, target, owner) {
@@ -100,7 +101,8 @@ async function writeProfileMarkers(markerDir, profile, owner, hadLegacyMarker) {
 }
 
 async function ensureComputerUseSkills(homeDir, assetsDir, owner) {
-  const skillSrc = join(assetsDir, 'skills', 'computer-use', 'SKILL.md');
+  const skillFile = isWindows ? 'SKILL.windows.md' : 'SKILL.md';
+  const skillSrc = join(assetsDir, 'skills', 'computer-use', skillFile);
   if (!(await exists(skillSrc))) return;
   for (const rel of [
     join('.agents', 'skills', 'computer-use', 'SKILL.md'),
@@ -111,7 +113,7 @@ async function ensureComputerUseSkills(homeDir, assetsDir, owner) {
     const dir = dirname(dest);
     await mkdir(dir, { recursive: true });
     await copyFile(skillSrc, dest);
-    if (owner) {
+    if (owner && !isWindows) {
       let cur = dir;
       while (cur.startsWith(homeDir) && cur !== homeDir) {
         await chown(cur, owner.uid, owner.gid);
@@ -128,14 +130,14 @@ async function ensureCuaDriverConfig(homeDir, owner) {
   if (await exists(configPath)) return;
   await ensureDir(dir, owner);
   await writeFile(configPath, JSON.stringify({ telemetry_enabled: false }, null, 2) + '\n');
-  if (owner) await chown(configPath, owner.uid, owner.gid);
+  if (owner && !isWindows) await chown(configPath, owner.uid, owner.gid);
 }
 
 export async function ensureScreenProfile({
-  homeDir = '/home/node',
+  homeDir = isWindows ? (process.env.PUPPYONE_AGENT_HOME || 'C:\\ProgramData\\PuppyOne\\homes\\agent') : '/home/node',
   screenDir = DEFAULT_SCREEN_DIR,
   assetsDir = join(screenDir, 'assets'),
-  owner = { uid: 1000, gid: 1000 },
+  owner = isWindows ? null : { uid: 1000, gid: 1000 },
 } = {}) {
   const profileFile = join(screenDir, 'profile.json');
   if (!(await exists(profileFile))) {
@@ -146,12 +148,22 @@ export async function ensureScreenProfile({
   const markerDir = join(configDir, 'puppyone');
   const screenMarkerPath = join(markerDir, 'screen-profile.json');
   const legacyMarkerPath = join(markerDir, 'desktop-profile.json');
-  const panelConfig = join(configDir, PANEL_REL_PATH);
-  const sessionConfig = join(configDir, SESSION_REL_PATH);
-  const templateSessionConfig = join(assetsDir, SESSION_REL_PATH);
 
   await ensureComputerUseSkills(homeDir, assetsDir, owner);
   await ensureCuaDriverConfig(homeDir, owner);
+
+  if (isWindows) {
+    const existingWin = await readJsonIfPresent(screenMarkerPath);
+    if (existingWin && existingWin.id === profile.id && existingWin.schema_version === profile.schema_version) {
+      return { applied: false, reason: 'already_configured', profile };
+    }
+    await writeProfileMarkers(markerDir, profile, null, false);
+    return { applied: true, migrated: false, repaired: [], profile };
+  }
+
+  const panelConfig = join(configDir, PANEL_REL_PATH);
+  const sessionConfig = join(configDir, SESSION_REL_PATH);
+  const templateSessionConfig = join(assetsDir, SESSION_REL_PATH);
 
   const screenMarker = await readJsonIfPresent(screenMarkerPath);
   const legacyMarker = await readJsonIfPresent(legacyMarkerPath);

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
 async function controller(t, args = []) {
-  const child = spawn(process.execPath, [new URL('./controller.mjs', import.meta.url).pathname, ...args],
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./controller.mjs', import.meta.url)), ...args],
     { stdio: ['pipe', 'pipe', 'pipe'] });
   const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   t.after(async () => { const done = once(child, 'exit'); child.kill(); await done; });

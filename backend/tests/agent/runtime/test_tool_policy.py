@@ -3,6 +3,7 @@
 import pytest
 
 from src.platform.agent.runtime.control.tool_policy import approval_reason
+from src.platform.sandbox.platforms import guest_platform
 
 
 @pytest.mark.parametrize(
@@ -86,3 +87,50 @@ def test_git_metadata_edits_require_confirmation(name, path):
 
 def test_reading_git_metadata_does_not_require_confirmation():
     assert approval_reason("read", {"path": ".git/config"}) is None
+
+
+@pytest.mark.parametrize("name", ["write", "edit"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\workspace\repo\.git\HEAD",
+        r"c:\workspace\repo\.git\config",
+        "C:/workspace/repo/.git/index",
+        r".git\HEAD",
+    ],
+)
+def test_windows_git_metadata_edits_require_confirmation(name, path):
+    win = guest_platform("windows")
+    assert approval_reason(name, {"path": path}, platform=win) == "Change Git repository metadata"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"Remove-Item -Recurse -Force C:\workspace\repo",
+        r"Remove-Item -Recurse C:\workspace",
+        r"Remove-Item -Recurse C:\workspace\repo\.git",
+        r"rm -rf C:\workspace\repo",
+        r"rd /s /q C:\workspace\repo",
+        r"del /s C:\workspace\repo\.git\HEAD",
+        'powershell.exe -Command "git reset --hard HEAD"',
+        'cmd.exe /c "git push --force origin main"',
+    ],
+)
+def test_windows_destructive_commands_require_approval(command):
+    win = guest_platform("windows")
+    assert approval_reason("bash", {"command": command}, platform=win)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"Get-ChildItem C:\workspace\repo",
+        r"Remove-Item C:\workspace\repo\notes\old.md",
+        r"git status",
+    ],
+)
+def test_windows_ordinary_commands_proceed_automatically(command):
+    win = guest_platform("windows")
+    assert approval_reason("bash", {"command": command}, platform=win) is None
+    assert approval_reason("write", {"path": r"C:\workspace\repo\notes.md"}, platform=win) is None

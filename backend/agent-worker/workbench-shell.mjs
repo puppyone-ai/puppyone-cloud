@@ -1,23 +1,24 @@
 /** Trusted shell controller: no Loop, publication or VM lifecycle ownership. */
-import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { channel } from './protocol.mjs';
 import { ROOT, exists } from './git.mjs';
 import { STATE, taskBinding, initializeTask, signalTask, withTaskControlLock, forgetTask } from './workbench-task.mjs';
 import { screenRuntimeEnv } from './screen/supervisor.mjs';
+import { applyUmask, buildShellEnv, spawnTaskShell } from './platform/index.mjs';
 
 const task = taskBinding(process.argv.slice(2));
 // Settings such as `git config --global` and shell history carry from one command to the next.
 const home = await initializeTask(task, { sharedHome: true });
-const flag = name => `${STATE}/task-${task.uid}.${name}`;
+const flag = name => path.join(STATE, `task-${task.uid}.${name}`);
 // Stopped stays true once the stop's records are forgotten, so a start can never follow.
 let child, closed = false, stopped = false, stopping, operations = Promise.resolve();
 let leaseUntil = Date.now() + 30000;
 const control = channel(process.stdin, process.stdout, {
   maxFrame: 128 * 1024, maxBuffered: 1024 * 1024, onError: () => close(),
 });
-process.umask(0o002);
+applyUmask(0o002);
 setInterval(() => { if (Date.now() >= leaseUntil) close(); }, 1000).unref();
 
 async function stop() {
@@ -45,12 +46,9 @@ async function start(value) {
         !Array.isArray(value.size) || value.size.length !== 2 ||
         value.size.some(n => !Number.isInteger(n) || n < 1 || n > 1000)) throw new Error('Invalid terminal');
     await writeFile(flag('started'), '', { flag: 'wx', mode: 0o600 });
-    child = spawn('setpriv', ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all',
-      'python3', '-u', '/opt/puppyone-agent/workbench-shell.py', Buffer.from(JSON.stringify(value)).toString('base64')], {
-      cwd: ROOT, uid: 1000, gid: task.uid, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, TERM: value.term || 'dumb',
-        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
-        ...screenRuntimeEnv(process.env) },
+    child = spawnTaskShell(task, value, {
+      home,
+      env: buildShellEnv({ home, term: value.term || 'dumb', extra: screenRuntimeEnv(process.env) }),
     });
     child.stdin.on('error', close);
     child.stderr.on('data', () => {});

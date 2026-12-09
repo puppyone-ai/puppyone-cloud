@@ -10,10 +10,12 @@
  *   1  = setup failed, including packages that could not be downloaded
  */
 import net from 'node:net';
-import { pathToFileURL } from 'node:url';
+import { resolve as resolvePath } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isWindows, layersHelperIpcEndpoint } from '../platform/index.mjs';
 import { DEFAULT_DESKTOP_ETA_SECONDS } from './state.mjs';
 
-export const DEFAULT_HELPER_SOCKET = '/run/puppyone-layers/helper.sock';
+export const DEFAULT_HELPER_SOCKET = layersHelperIpcEndpoint;
 export const DEFAULT_WAIT_SECONDS = 100;
 
 export const EXIT_READY = 0;
@@ -26,6 +28,7 @@ export function ensureCapability(
   {
     waitSeconds = DEFAULT_WAIT_SECONDS,
     socketPath = process.env.PUPPYONE_LAYERS_HELPER_SOCK || DEFAULT_HELPER_SOCKET,
+    ifHelperAvailable = false,
     stderr = (line) => process.stderr.write(`${line}\n`),
   } = {},
 ) {
@@ -131,6 +134,10 @@ export function ensureCapability(
     });
 
     socket.once('error', (err) => {
+      if (ifHelperAvailable && ['ENOENT', 'ECONNREFUSED'].includes(err?.code)) {
+        finish(EXIT_READY);
+        return;
+      }
       finish(
         EXIT_FAILED,
         `Desktop setup failed: ${err?.message || 'helper unavailable'}. Tell the user; do not retry right away.`,
@@ -153,6 +160,7 @@ export function ensureCapability(
 function parseCliArgs(argv) {
   let capability = null;
   let waitSeconds = DEFAULT_WAIT_SECONDS;
+  let ifHelperAvailable = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--wait' && i + 1 < argv.length) {
@@ -161,19 +169,29 @@ function parseCliArgs(argv) {
     } else if (arg.startsWith('--wait=')) {
       const parsed = Number(arg.slice('--wait='.length));
       if (Number.isFinite(parsed) && parsed > 0) waitSeconds = parsed;
+    } else if (arg === '--if-helper-available') {
+      ifHelperAvailable = true;
     } else if (!arg.startsWith('-') && !capability) {
       capability = arg;
     }
   }
-  return { capability, waitSeconds };
+  return { capability, waitSeconds, ifHelperAvailable };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { capability, waitSeconds } = parseCliArgs(process.argv.slice(2));
+const isDirectRun = Boolean(
+  process.argv[1] &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      (isWindows &&
+        resolvePath(fileURLToPath(import.meta.url)).toLowerCase() ===
+          resolvePath(process.argv[1]).toLowerCase())),
+);
+
+if (isDirectRun) {
+  const { capability, waitSeconds, ifHelperAvailable } = parseCliArgs(process.argv.slice(2));
   if (!capability) {
-    console.error('Usage: ensure-client.mjs <capability> [--wait <seconds>]');
+    console.error('Usage: ensure-client.mjs <capability> [--wait <seconds>] [--if-helper-available]');
     process.exit(1);
   }
-  const code = await ensureCapability(capability, { waitSeconds });
+  const code = await ensureCapability(capability, { waitSeconds, ifHelperAvailable });
   process.exit(code);
 }

@@ -14,6 +14,7 @@ MACOS = GuestPlatform(
     agent_root="/opt/puppyone-agent",
     path_separator="/",
     repo_root="/Users/Shared/puppyone/repo",
+    tunnel_credential_file="/Library/Application Support/PuppyOne/run/tunnel/reconnect.cred",
     layer_scripts=LayerScripts(install="install.sh", check="check.sh"),
     reserved_reason="macOS guest runtime not built yet",
 )

@@ -264,12 +264,22 @@ def test_a_chinese_chat_hears_chinese_progress_and_endings():
 def test_a_waiting_step_carries_approve_only_where_the_owner_can_press_it():
     waiting = run(
         "waiting_approval",
-        tools=[{"call_id": "call-3", "name": "bash", "state": "waiting", "input": {"command": "rm a.md"}}],
+        tools=[
+            {
+                "call_id": "call-3",
+                "name": "bash",
+                "state": "waiting",
+                "input": {"command": "rm a.md"},
+            }
+        ],
     )
     here = show_in(waiting, approvals=True).message
     assert here.text == "需要 小林 同意：bash rm a.md" and here.approval == ("rep", "call-3")
     elsewhere = show_in(waiting).message
-    assert elsewhere.text == "需要 小林 在 PuppyOne 里同意：bash rm a.md" and elsewhere.approval is None
+    assert (
+        elsewhere.text == "需要 小林 在 PuppyOne 里同意：bash rm a.md"
+        and elsewhere.approval is None
+    )
     assert digest(here) != digest(Message(here.text, stop_reply_id="rep", status=True))
 
 
@@ -324,7 +334,13 @@ def test_a_step_list_names_each_tool_call_the_same_before_and_after():
     ]
     zh = render(
         run("running", tools=tools[:1]),
-        reply_id="rep", owner="小林", asker="阿杰", open_url="u", pacing=SLACK, now=NOW, locale="zh",
+        reply_id="rep",
+        owner="小林",
+        asker="阿杰",
+        open_url="u",
+        pacing=SLACK,
+        now=NOW,
+        locale="zh",
     ).message
     assert (zh.steps_title, zh.steps[0].title) == ("正在干活…", "读 行程.md")
 
@@ -345,7 +361,13 @@ def test_listing_and_searching_read_as_what_the_agent_looks_at():
     ]
     zh = render(
         run("running", tools=tools[:2]),
-        reply_id="rep", owner="小林", asker="阿杰", open_url="u", pacing=SLACK, now=NOW, locale="zh",
+        reply_id="rep",
+        owner="小林",
+        asker="阿杰",
+        open_url="u",
+        pacing=SLACK,
+        now=NOW,
+        locale="zh",
     ).message.steps
     assert [s.title for s in zh] == ["看项目里有什么", "看 Learn more 文件夹"]
 
@@ -367,7 +389,13 @@ def test_a_waiting_step_says_where_to_approve_and_a_denied_one_who_denied():
     assert there.steps[0].status == "pending"
     assert there.steps[0].details == "Waiting for Alex to approve in PuppyOne: bash rm a.md"
     here = render(
-        waiting, reply_id="rep", owner="Alex", asker="Mia", open_url="u", pacing=SLACK, now=NOW,
+        waiting,
+        reply_id="rep",
+        owner="Alex",
+        asker="Mia",
+        open_url="u",
+        pacing=SLACK,
+        now=NOW,
         approvals=True,
     ).message
     # Approve / Deny are in the Stop message; the step keeps its command.
@@ -388,3 +416,35 @@ def test_an_ended_run_closes_every_step_and_counts_them():
     assert [s.status for s in stopped.steps] == ["complete", "error"]
     one = show(run("failed", tools=tools[:1]), pacing=SLACK).message
     assert one.steps_title == "1 step"
+
+
+def test_windows_repo_paths_strip_and_format_identically_to_linux():
+    from src.platform.chat_apps.relay import changed_files
+    from src.platform.sandbox.platforms import guest_platform
+
+    win = guest_platform("windows")
+    win_run = run(
+        "succeeded",
+        tools=[
+            call("c1", "ls", "completed", path=r"C:\workspace\repo"),
+            call("c2", "ls", "completed", path=r"C:\workspace\repo\Learn more\\"),
+            call("c3", "find", "completed", pattern="*.md", path=r"c:\workspace\repo\Context"),
+            call("c4", "read", "completed", path=r"C:\workspace\repo\notes.md"),
+            call("c5", "write", "completed", path=r"C:\workspace\repo\src\app.py"),
+            call("c6", "edit", "completed", path="c:/workspace/repo/README.md"),
+        ],
+    )
+    win_run["binding"] = {"platform": "windows", "provider": "docker"}
+    assert changed_files(win_run, platform=win) == ["README.md", "src/app.py"]
+    assert changed_files(win_run) == ["README.md", "src/app.py"]
+
+    rendered = show(win_run, pacing=SLACK).message
+    assert [(s.title, s.details) for s in rendered.steps] == [
+        ("Look through the project", ""),
+        ("Look in Learn more", ""),
+        ("Find *.md", "Context"),
+        ("Read notes.md", ""),
+        ("Write app.py", ""),
+        ("Edit README.md", ""),
+    ]
+    assert "README.md, src/app.py" in rendered.text

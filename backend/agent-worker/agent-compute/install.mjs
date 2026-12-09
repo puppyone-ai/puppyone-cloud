@@ -16,6 +16,7 @@ import {
   resolveAgentEnv,
   writeInstalledReceipt,
 } from './status.mjs';
+import { isWindows, killProcessGroup } from '../platform/index.mjs';
 
 export function computeSha512Integrity(buffer) {
   return `sha512-${createHash('sha512').update(buffer).digest('base64')}`;
@@ -49,11 +50,12 @@ export function runNpmStep(command, args, { env, timeoutMs, spawnImpl = nodeSpaw
     const child = spawnImpl(command, args, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
+      detached: !isWindows,
+      windowsHide: true,
       ...childIdentity(),
     });
     const killGroup = (signal) => {
-      try { process.kill(-child.pid, signal); } catch {}
+      if (child.pid) killProcessGroup(child.pid, signal === 'SIGKILL');
       try { child.kill(signal); } catch {}
     };
     const timer = setTimeout(() => {

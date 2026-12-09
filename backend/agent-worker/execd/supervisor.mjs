@@ -5,31 +5,16 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import net from 'node:net';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXEC_PID_FILE, EXEC_RUN_DIR, EXEC_SOCKET } from './daemon.mjs';
+import { prepareIpcParent, probeIpcEndpoint } from '../platform/index.mjs';
 
 const DAEMON_SCRIPT = fileURLToPath(new URL('./daemon.mjs', import.meta.url));
 
 async function isSocketReady(socketPath) {
-  try {
-    const info = await stat(socketPath);
-    if (!info.isSocket()) return false;
-  } catch {
-    return false;
-  }
-  return await new Promise((resolve) => {
-    const sock = net.connect(socketPath);
-    const done = (ok) => {
-      try { sock.destroy(); } catch {}
-      resolve(ok);
-    };
-    sock.setTimeout(1000, () => done(false));
-    sock.once('connect', () => done(true));
-    sock.once('error', () => done(false));
-  });
+  return probeIpcEndpoint(socketPath, 1000);
 }
 
 async function isPidAliveFromFile(pidFile) {
@@ -51,15 +36,18 @@ export async function ensureExecdRunning({
   if (await isSocketReady(socketPath)) {
     return;
   }
-  await mkdir(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  await prepareIpcParent(socketPath, 0o700);
+  await mkdir(EXEC_RUN_DIR, { recursive: true, mode: 0o700 });
   if (!(await isPidAliveFromFile(pidFile))) {
     const child = spawn(process.execPath, [DAEMON_SCRIPT], {
       cwd: EXEC_RUN_DIR,
       stdio: 'ignore',
       detached: true,
+      windowsHide: true,
     });
     child.unref();
     if (Number.isInteger(child.pid)) {
+      await mkdir(path.dirname(pidFile), { recursive: true, mode: 0o700 }).catch(() => {});
       await writeFile(pidFile, `${child.pid}\n`, { mode: 0o600 }).catch(() => {});
     }
   }

@@ -10,16 +10,28 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, unlink } from 'node:fs/promises';
 import net from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CUA_DRIVER_SOCKET, ensureScreenRunning } from '../screen/supervisor.mjs';
+import {
+  cleanupIpcEndpoint,
+  finalizeIpcEndpoint,
+  isElevated,
+  isNamedPipe,
+  isWindows,
+  layersHelperIpcEndpoint,
+  layersLogDir,
+  prepareIpcParent,
+  probeIpcEndpoint,
+} from '../platform/index.mjs';
+import { CUA_DRIVER_BIN, CUA_DRIVER_SOCKET, ensureScreenRunning } from '../screen/supervisor.mjs';
 import {
   DEFAULT_DESKTOP_ETA_SECONDS,
   DEFAULT_STATE_DIR,
+  DESKTOP_LAYER_ID,
   HELPER_FAILURE_COOLDOWN_MS,
+  desktopLayerIdForPlan,
   firstReasonLine,
   parseTimestampMs,
   readComputerUseState,
@@ -27,9 +39,9 @@ import {
   readReceiptSync,
 } from './state.mjs';
 
-export const HELPER_RUN_DIR = '/run/puppyone-layers';
-export const HELPER_SOCKET = `${HELPER_RUN_DIR}/helper.sock`;
-export const ALLOWED_CAPABILITIES = Object.freeze({ desktop: 'desktop' });
+export const HELPER_RUN_DIR = isWindows ? 'C:\\ProgramData\\PuppyOne\\run\\layers' : '/run/puppyone-layers';
+export const HELPER_SOCKET = layersHelperIpcEndpoint;
+export const ALLOWED_CAPABILITIES = Object.freeze({ desktop: DESKTOP_LAYER_ID });
 
 const RUN_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'run.mjs');
 const MAX_LINE_BYTES = 16 * 1024;
@@ -46,13 +58,23 @@ function writeLine(socket, payload) {
 async function waitForFile(filePath, timeoutMs = 20_000, pollMs = 150) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
-    if (existsSync(filePath)) return true;
+    if (isNamedPipe(filePath)) {
+      if (await probeIpcEndpoint(filePath, Math.min(500, pollMs * 3))) return true;
+    } else if (existsSync(filePath)) {
+      return true;
+    }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
-  return existsSync(filePath);
+  return isNamedPipe(filePath) ? probeIpcEndpoint(filePath, 500) : existsSync(filePath);
 }
 
 async function defaultStartDesktop({ cuaSocket = CUA_DRIVER_SOCKET, timeoutMs = 20_000 } = {}) {
+  if (isWindows) {
+    if (!existsSync(CUA_DRIVER_BIN)) {
+      throw new Error(`cua-driver.exe not found at ${CUA_DRIVER_BIN}`);
+    }
+    return;
+  }
   await ensureScreenRunning({ timeoutMs });
   const ready = await waitForFile(cuaSocket, timeoutMs);
   if (!ready) {
@@ -60,12 +82,13 @@ async function defaultStartDesktop({ cuaSocket = CUA_DRIVER_SOCKET, timeoutMs = 
   }
 }
 
-function defaultRunDesktopEnsure(onEvent) {
+function defaultRunDesktopEnsure(onEvent, layerId = DESKTOP_LAYER_ID) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [RUN_SCRIPT, 'ensure', '--respect-plan', 'desktop'], {
-      cwd: '/',
+    const child = spawn(process.execPath, [RUN_SCRIPT, 'ensure', '--respect-plan', layerId], {
+      cwd: isWindows ? (process.env.SystemRoot || 'C:\\Windows') : '/',
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     let stderr = '';
     let lastEvent = null;
@@ -112,12 +135,12 @@ export function createLayersHelper({
   let inFlight = null;
   let lastFailure = null;
 
-  function checkRecentFailure() {
+  function checkRecentFailure(layerId = DESKTOP_LAYER_ID) {
     const currentNow = now();
     if (lastFailure && currentNow - lastFailure.atMs < failureCooldownMs) {
       return lastFailure.event;
     }
-    const receipt = readReceiptSync('desktop', stateDir);
+    const receipt = readReceiptSync(layerId, stateDir);
     if (receipt && receipt.state === 'failed') {
       const failedAt = parseTimestampMs(receipt.finished_at) ?? parseTimestampMs(receipt.started_at);
       if (failedAt !== null && currentNow - failedAt < failureCooldownMs) {
@@ -166,9 +189,11 @@ export function createLayersHelper({
     };
 
     (async () => {
+      let targetLayerId = DESKTOP_LAYER_ID;
       try {
         const plan = readPlanSync(stateDir);
-        const desktopPlan = plan?.layers?.desktop;
+        targetLayerId = desktopLayerIdForPlan(plan);
+        const desktopPlan = plan?.layers?.[targetLayerId];
         if (!desktopPlan || desktopPlan.allowed !== true) {
           if (desktopPlan?.reason === 'pending') {
             broadcast({
@@ -185,14 +210,14 @@ export function createLayersHelper({
           return;
         }
 
-        const state = readComputerUseState({ stateDir, nowMs: now() });
+        const state = readComputerUseState({ stateDir, desktopLayerId: targetLayerId, nowMs: now() });
         if (state && state.state === 'ready') {
           await startDesktop();
           broadcast({ event: 'ready' });
           return;
         }
 
-        const cached = checkRecentFailure();
+        const cached = checkRecentFailure(targetLayerId);
         if (cached) {
           broadcast(cached);
           return;
@@ -207,7 +232,7 @@ export function createLayersHelper({
               message: ev.message || '',
             });
           }
-        });
+        }, targetLayerId);
 
         if (result.code === 2 || result.lastEvent?.event === 'refused') {
           broadcast({
@@ -224,7 +249,7 @@ export function createLayersHelper({
             message:
               result.lastEvent?.message ||
               firstReasonLine(result.stderr, 'Desktop installation failed'),
-            log: result.lastEvent?.log || '/var/log/puppyone/layers/desktop.log',
+            log: result.lastEvent?.log || join(layersLogDir, `${targetLayerId}.log`),
           };
           lastFailure = { atMs: now(), event: { ...failEvent, cached: true } };
           broadcast(failEvent);
@@ -239,7 +264,7 @@ export function createLayersHelper({
           event: 'failed',
           reason: 'start_failed',
           message: firstReasonLine(err?.message || String(err), 'Desktop failed to start'),
-          log: '/var/log/puppyone/layers/desktop.log',
+          log: join(layersLogDir, `${targetLayerId}.log`),
         };
         lastFailure = { atMs: now(), event: { ...failEvent, cached: true } };
         broadcast(failEvent);
@@ -291,11 +316,8 @@ export function createLayersHelper({
   }
 
   async function start() {
-    await mkdir(dirname(socketPath), { recursive: true, mode: 0o755 });
-    await chmod(dirname(socketPath), 0o755).catch(() => {});
-    await unlink(socketPath).catch((err) => {
-      if (err?.code !== 'ENOENT') throw err;
-    });
+    await prepareIpcParent(socketPath, 0o755);
+    await cleanupIpcEndpoint(socketPath);
 
     server = net.createServer((socket) => {
       let buffer = '';
@@ -333,7 +355,7 @@ export function createLayersHelper({
         resolve();
       });
     });
-    await chmod(socketPath, 0o666);
+    await finalizeIpcEndpoint(socketPath, 0o666);
     return server;
   }
 
@@ -343,15 +365,23 @@ export function createLayersHelper({
       server = null;
       await new Promise((resolve) => s.close(() => resolve()));
     }
-    await unlink(socketPath).catch(() => {});
+    await cleanupIpcEndpoint(socketPath);
   }
 
   return { start, close, socketPath };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-    console.error('layers/helper.mjs must run as root');
+const isDirectRun = Boolean(
+  process.argv[1] &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      (isWindows &&
+        resolvePath(fileURLToPath(import.meta.url)).toLowerCase() ===
+          resolvePath(process.argv[1]).toLowerCase())),
+);
+
+if (isDirectRun) {
+  if (!isElevated()) {
+    console.error(isWindows ? 'layers/helper.mjs must run elevated (Administrator or SYSTEM)' : 'layers/helper.mjs must run as root');
     process.exit(3);
   }
   const helper = createLayersHelper();

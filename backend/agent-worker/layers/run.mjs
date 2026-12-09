@@ -29,8 +29,18 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  atomicRename,
+  family as PLATFORM_FAMILY,
+  isElevated,
+  isWindows,
+  killProcessGroup,
+  layersLockFile,
+  layersLogDir,
+} from '../platform/index.mjs';
+import { PLATFORM_SCRIPTS } from './lock.mjs';
 import {
   DEFAULT_STATE_DIR,
   currentBootId,
@@ -41,8 +51,8 @@ import {
 } from './state.mjs';
 
 export const DEFAULT_LAYERS_DIR = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_LOG_DIR = '/var/log/puppyone/layers';
-export const DEFAULT_LOCK_FILE = '/run/puppyone-layers/install.lock';
+export const DEFAULT_LOG_DIR = layersLogDir;
+export const DEFAULT_LOCK_FILE = layersLockFile;
 // Root-only Sprites management socket that sprites-init.mjs binds from /.sprite/api.sock.
 export const DEFAULT_MANAGEMENT_SOCKET = '/run/puppyone-sprites/api.sock';
 export const KEEP_AWAKE_TASK = 'puppyone-layers-install';
@@ -55,10 +65,15 @@ export const EXIT_USAGE_OR_AUTH = 3;
 const NETWORK_ERROR_RE =
   /(?:could not resolve host|temporary failure resolving|network is unreachable|failed to fetch|could not connect|connection timed out|name or service not known|connection refused)/i;
 
-export async function loadAvailableLayers(layersDir = DEFAULT_LAYERS_DIR) {
+export async function loadAvailableLayers(
+  layersDir = DEFAULT_LAYERS_DIR,
+  { platform = isWindows ? 'windows' : 'linux' } = {},
+) {
   const entries = (await readdir(layersDir, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  const scripts = PLATFORM_SCRIPTS[platform] || PLATFORM_SCRIPTS.linux;
+  const [installName, checkName] = scripts;
   const layers = {};
   for (const entry of entries) {
     const dir = join(layersDir, entry.name);
@@ -72,11 +87,16 @@ export async function loadAvailableLayers(layersDir = DEFAULT_LAYERS_DIR) {
     if (meta.id !== entry.name) {
       throw new Error(`Layer id "${meta.id}" does not match folder "${entry.name}"`);
     }
+    const declaredPlatforms =
+      Array.isArray(meta.platforms) && meta.platforms.length ? meta.platforms : ['linux'];
+    if (!declaredPlatforms.includes(platform)) {
+      continue;
+    }
     layers[meta.id] = {
       ...meta,
       dir,
-      installScript: join(dir, 'install.sh'),
-      checkScript: join(dir, 'check.sh'),
+      installScript: join(dir, installName),
+      checkScript: join(dir, checkName),
     };
   }
   return layers;
@@ -122,8 +142,12 @@ async function atomicWriteJson(filePath, value, mode = 0o644) {
   await mkdir(dirname(filePath), { recursive: true, mode: 0o755 });
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', { mode });
-  await chmod(tmp, mode);
-  await rename(tmp, filePath);
+  if (!isWindows) {
+    await chmod(tmp, mode);
+    await rename(tmp, filePath);
+  } else {
+    await atomicRename(tmp, filePath);
+  }
 }
 
 export async function acquireInstallLock(
@@ -186,6 +210,13 @@ export async function acquireInstallLock(
   }
 }
 
+function resolveWindowsPowerShell() {
+  const pwsh7 = `${process.env.ProgramFiles || 'C:\\Program Files'}\\PowerShell\\7\\pwsh.exe`;
+  if (existsSync(pwsh7)) return pwsh7;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+}
+
 function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.env, onSpawn = null } = {}) {
   return new Promise((resolve) => {
     let settled = false;
@@ -198,12 +229,23 @@ function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.e
       logStream.write(`\n=== ${new Date().toISOString()} running ${scriptPath} ===\n`);
     }
 
-    const child = spawn('/bin/sh', [scriptPath], {
-      cwd: '/',
-      env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = isWindows
+      ? spawn(
+          resolveWindowsPowerShell(),
+          ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+          {
+            cwd: process.env.SystemRoot || 'C:\\Windows',
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          },
+        )
+      : spawn('/bin/sh', [scriptPath], {
+          cwd: '/',
+          env,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
     // Settle only after onSpawn has written its records, so a fast script cannot
     // have its final receipt overwritten by the late "installing" one.
     const spawned = onSpawn && Number.isInteger(child.pid)
@@ -229,10 +271,14 @@ function runShellScript(scriptPath, { timeoutMs, logPath = null, env = process.e
       timer = setTimeout(() => {
         timedOut = true;
         if (child.pid) {
-          try { process.kill(-child.pid, 'SIGTERM'); } catch {}
-          setTimeout(() => {
-            try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-          }, 2000).unref();
+          if (isWindows) {
+            killProcessGroup(child.pid, true);
+          } else {
+            try { process.kill(-child.pid, 'SIGTERM'); } catch {}
+            setTimeout(() => {
+              try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+            }, 2000).unref();
+          }
         }
       }, timeoutMs);
     }
@@ -294,7 +340,7 @@ export async function startKeepAwake({
   refreshMs = 120_000,
   request = spritesTaskRequest,
 } = {}) {
-  if (!existsSync(socketPath)) return async () => {};
+  if (isWindows || !existsSync(socketPath)) return async () => {};
   const hold = () => request(socketPath, 'PUT', { expire: '5m' });
   await hold();
   const timer = setInterval(() => {
@@ -320,7 +366,11 @@ export async function readStatus({
     const rawReceipt = await readJsonFile(join(stateDir, `${id}.json`));
     const receipt = normalizeReceipt(rawReceipt);
     const plannedVersion = Number.isInteger(planLayers[id]?.version) ? planLayers[id].version : null;
-    const outdated = plannedVersion !== null && plannedVersion > meta.version;
+    const installedVersion = receipt?.state === 'ready' && Number.isInteger(receipt.version) ? receipt.version : null;
+    const outdated =
+      (plannedVersion !== null && plannedVersion > meta.version) ||
+      (installedVersion !== null && installedVersion < meta.version) ||
+      (installedVersion !== null && plannedVersion !== null && plannedVersion > installedVersion);
 
     let state = 'not_installed';
     if (outdated) {
@@ -426,15 +476,28 @@ export async function ensureLayers(
       }
 
       const existing = normalizeReceipt(await readJsonFile(receiptPath));
-      if (existing && existing.state === 'ready' && existing.version === layer.version) {
-        const checkRes = await runShellScript(layer.checkScript, { timeoutMs: 30_000, env });
-        if (checkRes.code === 0) {
+      if (existing && existing.state === 'ready') {
+        // D10 never-reinstall: a completed layer on a running computer is never re-run
+        // when a newer layer version ships; report outdated and keep the existing install.
+        if (Number.isInteger(existing.version) && existing.version < layer.version) {
           emit({
             layer: id,
             event: 'skip',
-            message: `Layer "${id}" v${layer.version} already installed`,
+            reason: 'outdated',
+            message: `Layer "${id}" installed v${existing.version} is older than available v${layer.version}; skipping reinstall (never reinstall)`,
           });
           continue;
+        }
+        if (existing.version === layer.version) {
+          const checkRes = await runShellScript(layer.checkScript, { timeoutMs: 30_000, env });
+          if (checkRes.code === 0) {
+            emit({
+              layer: id,
+              event: 'skip',
+              message: `Layer "${id}" v${layer.version} already installed`,
+            });
+            continue;
+          }
         }
       }
 
@@ -484,7 +547,7 @@ export async function ensureLayers(
           const postCheck = await runShellScript(layer.checkScript, { timeoutMs: 30_000, logPath, env });
           if (postCheck.code !== 0) {
             ok = false;
-            failureOutput = postCheck.output || 'check.sh verification failed';
+            failureOutput = postCheck.output || `${isWindows ? 'check.ps1' : 'check.sh'} verification failed`;
             failureReason = 'check_failed';
           }
         }
@@ -564,8 +627,8 @@ async function readStdinText() {
 }
 
 export async function runCli(argv, { requireRoot = true, layersDir, stateDir, logDir, lockFile } = {}) {
-  if (requireRoot && (typeof process.getuid !== 'function' || process.getuid() !== 0)) {
-    console.error('layers/run.mjs must run as root');
+  if (requireRoot && !isElevated()) {
+    console.error(isWindows ? 'layers/run.mjs must run elevated (Administrator or SYSTEM)' : 'layers/run.mjs must run as root');
     return EXIT_USAGE_OR_AUTH;
   }
 
@@ -635,7 +698,15 @@ export async function runCli(argv, { requireRoot = true, layersDir, stateDir, lo
   return EXIT_USAGE_OR_AUTH;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isDirectRun = Boolean(
+  process.argv[1] &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      (isWindows &&
+        resolvePath(fileURLToPath(import.meta.url)).toLowerCase() ===
+          resolvePath(process.argv[1]).toLowerCase())),
+);
+
+if (isDirectRun) {
   const code = await runCli(process.argv.slice(2));
   process.exit(code);
 }

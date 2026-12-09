@@ -7,8 +7,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { access, chown, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isWindows } from '../platform/index.mjs';
 import {
   DEFAULT_SCREEN_ASSETS,
   DEFAULT_SCREEN_DIR,
@@ -16,27 +17,39 @@ import {
 } from './profile.mjs';
 
 // Runtime path kept stable for rolling upgrades across existing VMs.
-export const SCREEN_RUN = '/run/puppyone-desktop';
-export const VNC_SOCKET = `${SCREEN_RUN}/vnc.sock`;
-export const X11_SOCKET = '/tmp/.X11-unix/X1';
-export const DESKTOP_DBUS_SOCKET = `${SCREEN_RUN}/bus`;
-export const DESKTOP_DBUS_ADDRESS = `unix:path=${DESKTOP_DBUS_SOCKET}`;
-export const SUPERVISOR_PID = `${SCREEN_RUN}/supervisor.pid`;
-export const START_LOCK = `${SCREEN_RUN}/starting.lock`;
-export const DESKTOP_DISPLAY = ':1';
+export const SCREEN_RUN = isWindows
+  ? process.env.PUPPYONE_DESKTOP_RUN_DIR || 'C:\\ProgramData\\PuppyOne\\run\\desktop'
+  : '/run/puppyone-desktop';
+export const VNC_SOCKET = isWindows
+  ? process.env.PUPPYONE_DESKTOP_VNC_PIPE || '\\\\.\\pipe\\puppyone-desktop-vnc'
+  : `${SCREEN_RUN}/vnc.sock`;
+export const X11_SOCKET = isWindows ? '' : '/tmp/.X11-unix/X1';
+export const DESKTOP_DBUS_SOCKET = isWindows ? '' : `${SCREEN_RUN}/bus`;
+export const DESKTOP_DBUS_ADDRESS = isWindows ? '' : `unix:path=${DESKTOP_DBUS_SOCKET}`;
+export const SUPERVISOR_PID = join(SCREEN_RUN, 'supervisor.pid');
+export const START_LOCK = join(SCREEN_RUN, 'starting.lock');
+export const DESKTOP_DISPLAY = isWindows ? '0' : ':1';
 export const DESKTOP_GEOMETRY = '1024x768';
-export const DESKTOP_BROWSER = '/usr/local/bin/puppyone-chromium';
-export const STREAMER_BIN = '/usr/local/bin/puppyone-stream';
-export const CUA_DRIVER_BIN = '/usr/local/libexec/cua-driver';
-export const CUA_DRIVER_SOCKET = `${SCREEN_RUN}/cua-driver.sock`;
-export const CUA_DRIVER_PID = `${SCREEN_RUN}/cua-driver.pid`;
+const WIN_BIN_DIR = process.env.PUPPYONE_BIN_DIR || 'C:\\ProgramData\\PuppyOne\\bin';
+export const DESKTOP_BROWSER = isWindows
+  ? join(WIN_BIN_DIR, 'puppyone-chromium.cmd')
+  : '/usr/local/bin/puppyone-chromium';
+export const STREAMER_BIN = isWindows
+  ? process.env.PUPPYONE_STREAM_BIN || join(WIN_BIN_DIR, 'puppyone-stream.exe')
+  : '/usr/local/bin/puppyone-stream';
+export const CUA_DRIVER_BIN = isWindows
+  ? process.env.PUPPYONE_CUA_BIN || join(WIN_BIN_DIR, 'cua-driver.exe')
+  : '/usr/local/libexec/cua-driver';
+export const CUA_DRIVER_SOCKET = isWindows
+  ? process.env.PUPPYONE_CUA_SOCKET || '\\\\.\\pipe\\puppyone-cua-driver'
+  : `${SCREEN_RUN}/cua-driver.sock`;
+export const CUA_DRIVER_PID = join(SCREEN_RUN, 'cua-driver.pid');
 
 const SUPERVISOR_SCRIPT = fileURLToPath(import.meta.url);
 const USER = { uid: 1000, gid: 1000 };
 const DISPLAY = DESKTOP_DISPLAY;
 
-/** Concise guidance injected into Agent CLIs and hosted loops when the live X11 desktop is active. */
-export const COMPUTER_USE_PROMPT = [
+const LINUX_COMPUTER_USE_PROMPT = [
   'This Cloud Computer has a live X11 desktop on DISPLAY=:1 that the user can watch in real time.',
   'Prefer the local `cua-driver` pure CLI (no MCP) against the supervised daemon for accessibility-first GUI and Chromium CDP control:',
   '- Discover & observe: `cua-driver call list_windows \'{}\'`, `cua-driver call get_window_state \'{"pid":<pid>,"window_id":<id>}\'`, `cua-driver call get_desktop_state \'{}\' --screenshot-out-file /tmp/puppyone-screen.png`.',
@@ -44,6 +57,20 @@ export const COMPUTER_USE_PROMPT = [
   '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
   'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `click`, `type`, `key`, `scroll`, `drag`, `status`).',
 ].join('\n');
+
+export const WINDOWS_COMPUTER_USE_PROMPT = [
+  'This Windows Cloud Computer has a live desktop that the user can watch in real time.',
+  'Prefer the local `cua-driver` pure CLI (no MCP) for Windows UI Automation (UIA) and Chrome/Edge CDP control:',
+  '- Discover & observe: `cua-driver call list_windows \'{}\'`, `cua-driver call get_window_state \'{"pid":<pid>,"window_id":<id>}\'`, `cua-driver call get_desktop_state \'{}\' --screenshot-out-file "$env:TEMP\\puppyone-screen.png"`.',
+  '- Chrome/Edge web pages (CDP on 127.0.0.1:9222): `browser_prepare` (`strategy:{"kind":"existing_profile"}`) -> `get_browser_state` (bind with `pid`+`window_id`, then snapshot with `target_id`+`tab_id`+`snapshot_format:"semantic_v2"`) -> `browser_click` (`delivery_mode:"foreground"`).',
+  '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
+  'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `status`).',
+].join('\n');
+
+/** Concise guidance injected into Agent CLIs and hosted loops when the live desktop is active. */
+export const COMPUTER_USE_PROMPT = isWindows
+  ? WINDOWS_COMPUTER_USE_PROMPT
+  : LINUX_COMPUTER_USE_PROMPT;
 
 export const COMPUTER_USE_FAILED_PROMPT =
   'Computer use is temporarily unavailable here (desktop setup failed). If the user asks for it, say so; do not call cua-driver.';
@@ -94,6 +121,16 @@ export function screenAvailable(
 
 /** Desktop runtime env exported unconditionally when layered provisioning enables desktop. */
 export function desktopRuntimeEnv(baseEnv = process.env) {
+  if (isWindows) {
+    return {
+      PUPPYONE_DESKTOP: '1',
+      PUPPYONE_BROWSER: DESKTOP_BROWSER,
+      PUPPYONE_CUA_BIN: CUA_DRIVER_BIN,
+      CUA_DRIVER_PERMISSION_MODE: 'unrestricted',
+      CUA_DRIVER_TELEMETRY: '0',
+      DO_NOT_TRACK: '1',
+    };
+  }
   return {
     DISPLAY: baseEnv?.DISPLAY || DESKTOP_DISPLAY,
     XDG_RUNTIME_DIR: baseEnv?.XDG_RUNTIME_DIR || `${SCREEN_RUN}/xdg`,
@@ -301,6 +338,10 @@ export async function ensureScreenRunning({
   pollMs = 150,
   spawnSupervisor = spawnDetachedSupervisor,
 } = {}) {
+  if (isWindows) {
+    // Windows uses its native interactive desktop session (no Xvnc/XFCE supervisor needed).
+    return { started: false, socketPath };
+  }
   if ((await exists(socketPath)) && (await isSupervisorRunning(pidFile))) {
     return { started: false, socketPath };
   }
