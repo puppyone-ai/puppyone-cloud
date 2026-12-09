@@ -1,12 +1,21 @@
 /** Shared-workbench task protocol. Deliberately separate from legacy snapshot control. */
-import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { channel } from './protocol.mjs';
 import { ROOT, exists } from './git.mjs';
 import { gitRelay } from './git-relay.mjs';
 import { requireWorkspace } from './workbench-state.mjs';
 import { STATE, taskBinding, initializeTask, signalTask, withWorkbenchGitLock, withTaskControlLock, workbenchGit } from './workbench-task.mjs';
+import {
+  applyUmask,
+  buildWorkerEnv,
+  cleanupTaskIdentity,
+  desktopEnvFlags,
+  isElevated,
+  isWindows,
+  spawnTaskWorker,
+} from './platform/index.mjs';
 import {
   CUA_DRIVER_SOCKET,
   ensureScreenRunning,
@@ -17,12 +26,12 @@ const task = taskBinding(process.argv.slice(2));
 const home = await initializeTask(task);
 const control = channel();
 const childIds = new Set();
-const flag = name => `${STATE}/task-${task.uid}.${name}`;
+const flag = name => path.join(STATE, `task-${task.uid}.${name}`);
 let worker, relay, config, stopping, stopped = false, closing = false;
 const configuredLease = Number(process.env.PUPPYONE_WORKBENCH_TASK_LEASE_MS || 60000);
 const leaseMilliseconds = Number.isFinite(configuredLease) ? Math.min(60000, Math.max(1000, configuredLease)) : 60000;
 let leaseUntil = Date.now() + leaseMilliseconds;
-process.umask(0o002);
+applyUmask(0o002);
 setInterval(() => { if (Date.now() >= leaseUntil) close(); }, Math.min(1000, leaseMilliseconds / 4)).unref();
 
 function liveTask(operation) {
@@ -65,12 +74,7 @@ function start(value) {
     await writeFile(flag('started'), '', { flag: 'wx', mode: 0o600 });
     // Drop UID/GID before exec. The task GID is inherited by detached children;
     // the shared file UID preserves ordinary native file ownership.
-    const workerEnv = {
-      PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, NODE_ENV: 'production',
-      PUPPYONE_AGENT_DIR: `${home}/pi`,
-      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
-      ...screenRuntimeEnv(process.env),
-    };
+    const workerEnv = buildWorkerEnv({ home, extra: screenRuntimeEnv(process.env) });
     const computerUseState = value?.computer_use && typeof value.computer_use === 'object'
       ? value.computer_use.state
       : null;
@@ -78,28 +82,15 @@ function start(value) {
       ? computerUseState === 'ready' || computerUseState === 'preparing'
       : value?.desktop_enabled === true;
     if (exportDesktopEnv) {
-      workerEnv.DISPLAY = ':1';
-      workerEnv.PUPPYONE_DESKTOP_ENABLED = '1';
-      workerEnv.PUPPYONE_DESKTOP = '1';
-      workerEnv.PUPPYONE_CUA_SOCKET = CUA_DRIVER_SOCKET;
-      workerEnv.CUA_DRIVER_TELEMETRY = '0';
-      workerEnv.DO_NOT_TRACK = '1';
+      Object.assign(workerEnv, desktopEnvFlags(CUA_DRIVER_SOCKET));
     }
     const shouldPrestartScreen = computerUseState !== null
       ? computerUseState === 'ready'
       : value?.desktop_enabled === true || screenEnabled(process.env.PUPPYONE_SANDBOX_FEATURES);
-    if (
-      typeof process.getuid === 'function' &&
-      process.getuid() === 0 &&
-      shouldPrestartScreen
-    ) {
+    if (isElevated() && shouldPrestartScreen) {
       void ensureScreenRunning().catch(() => {});
     }
-    worker = spawn('setpriv', ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all',
-      'node', '/opt/puppyone-agent/worker.mjs'], {
-      cwd: ROOT, uid: 1000, gid: task.uid, stdio: ['pipe', 'pipe', 'pipe'],
-      env: workerEnv,
-    });
+    worker = spawnTaskWorker(task, { home, env: workerEnv });
     worker.stderr.on('data', () => {});
     worker.on('error', () => control.send({ type: 'failed', error: 'Task process unavailable' }));
     createInterface({ input: worker.stdout }).on('line', line => {
@@ -119,6 +110,9 @@ function stop() {
   return withTaskControlLock(task, async () => {
     await writeFile(flag('revoked'), '', { mode: 0o600 });
     await quiesceModel();
+    if (isWindows) {
+      await cleanupTaskIdentity(task, home);
+    }
   });
 }
 function close() {

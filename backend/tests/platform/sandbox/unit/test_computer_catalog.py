@@ -161,10 +161,10 @@ def test_catalog_validation_rejects_invalid_prefer_rule_and_missing_family_layer
     cat_dir2 = _copy_catalog(tmp_path / "missing_layers")
     versions_path = cat_dir2 / "os_versions.json"
     versions = json.loads(versions_path.read_text(encoding="utf-8"))
-    versions["windows-11-24h2"] = {
-        "family": "windows",
-        "display_name": "Windows 11 24H2",
-        "arch": ["x86_64"],
+    versions["macos-15"] = {
+        "family": "macos",
+        "display_name": "macOS 15",
+        "arch": ["arm64"],
         "status": "available",
         "supported_until": None,
         "agent_runtime": True,

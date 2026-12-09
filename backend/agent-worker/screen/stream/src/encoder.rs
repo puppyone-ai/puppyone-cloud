@@ -96,6 +96,8 @@ pub struct H264Encoder {
     planes: I420Planes,
     #[cfg(target_os = "linux")]
     native: LinuxX264,
+    #[cfg(target_os = "windows")]
+    native: WindowsOpenH264,
 }
 
 impl H264Encoder {
@@ -114,6 +116,8 @@ impl H264Encoder {
             planes: I420Planes::new(width, height),
             #[cfg(target_os = "linux")]
             native: LinuxX264::open(width, height, fps, bitrate_kbps)?,
+            #[cfg(target_os = "windows")]
+            native: WindowsOpenH264::open(fps, bitrate_kbps)?,
         })
     }
 
@@ -139,7 +143,15 @@ impl H264Encoder {
             }
             return false;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            if self.native.set_bitrate(self.fps, target) {
+                self.bitrate_kbps = target;
+                return true;
+            }
+            return false;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             self.bitrate_kbps = target;
             true
@@ -173,16 +185,21 @@ impl H264Encoder {
             self.native
                 .encode(&self.planes, force_idr || resized, high_clarity)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = high_clarity;
+            self.native.encode(&self.planes, force_idr || resized)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = (force_idr, resized, high_clarity);
-            // Minimal valid Annex-B SPS/PPS/IDR stub for non-Linux unit testing.
+            // Minimal valid Annex-B SPS/PPS/IDR stub for non-Linux/non-Windows unit testing.
             Ok(synthetic_annex_b_idr())
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn synthetic_annex_b_idr() -> Vec<u8> {
     // Baseline 16x16 SPS + PPS + tiny IDR NAL unit for loopback transport tests on macOS.
     let mut out = Vec::new();
@@ -190,6 +207,62 @@ fn synthetic_annex_b_idr() -> Vec<u8> {
     out.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80]);
     out.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]);
     out
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsOpenH264 {
+    encoder: openh264::encoder::Encoder,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsOpenH264 {
+    fn build_config(fps: u32, bitrate_kbps: u32) -> openh264::encoder::EncoderConfig {
+        use openh264::encoder::{
+            BitRate, EncoderConfig, FrameRate, RateControlMode, UsageType, VuiConfig,
+        };
+        EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
+            .max_frame_rate(FrameRate::from_hz(fps.clamp(5, 60) as f32))
+            .rate_control_mode(RateControlMode::Bitrate)
+            .skip_frames(false)
+            .vui(VuiConfig::bt601().full_range(true))
+            .debug(false)
+    }
+
+    fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
+        let api = openh264::OpenH264API::from_source();
+        let cfg = Self::build_config(fps, bitrate_kbps);
+        let encoder = openh264::encoder::Encoder::with_api_config(api, cfg)
+            .map_err(|e| anyhow!("OpenH264 encoder init failed: {e:?}"))?;
+        Ok(Self { encoder })
+    }
+
+    fn set_bitrate(&mut self, fps: u32, bitrate_kbps: u32) -> bool {
+        if let Ok(rebuilt) = Self::open(fps, bitrate_kbps) {
+            self.encoder = rebuilt.encoder;
+            return true;
+        }
+        false
+    }
+
+    fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+        if force_idr {
+            self.encoder.force_intra_frame();
+        }
+        let w = planes.width as usize;
+        let h = planes.height as usize;
+        let yuv = openh264::formats::YUVSlices::new(
+            (&planes.y, &planes.u, &planes.v),
+            (w, h),
+            (w, w / 2, w / 2),
+        );
+        let bitstream = self
+            .encoder
+            .encode(&yuv)
+            .map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
+        Ok(bitstream.to_vec())
+    }
 }
 
 #[cfg(target_os = "linux")]

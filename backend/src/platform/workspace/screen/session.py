@@ -16,6 +16,7 @@ from src.platform.sandbox import (
     binding_capabilities,
     binding_profile,
     ensure_desktop_installed_for,
+    platform_family,
     provisioning,
     resolve_features,
     row_capabilities,
@@ -206,15 +207,18 @@ class WorkspaceScreen:
             return
 
         if provisioning.is_layered_resource(resource):
+            family = platform_family(row.get("binding"), resource)
             plan_payload = provisioning.plan(
                 binding_profile(row.get("binding")),
                 entitled=lambda _feature: True,
+                platform=family,
             )
+            desktop_ids = provisioning.feature_layer_ids(family, "desktop", when="background")
             task = provisioning.schedule_background(
                 row,
                 channel_factory,
                 plan_payload,
-                ids=("desktop",),
+                ids=desktop_ids,
                 task_key=computer_id,
             )
             if task is None:

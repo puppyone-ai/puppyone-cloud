@@ -75,6 +75,7 @@ COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-
 COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
 COPY execd/ /opt/puppyone-agent/execd/
+COPY platform/ /opt/puppyone-agent/platform/
 COPY --from=stream-builder /src/target/release/puppyone-stream /usr/local/bin/puppyone-stream
 COPY --from=cua-driver-fetcher /out/cua-driver /usr/local/libexec/cua-driver
 # BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand

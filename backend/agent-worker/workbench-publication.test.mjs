@@ -3,13 +3,66 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import http from 'node:http';
 import { createServer } from 'node:net';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { git, finalize, inspect, push } from './git.mjs';
+import { buildGitEnv, resolveRealGit } from './platform/index.mjs';
+
+async function httpDaemon(directory) {
+  const gitBinary = resolveRealGit();
+  const httpServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const child = spawn(gitBinary, ['http-backend'], {
+        cwd: directory,
+        env: {
+          ...buildGitEnv(),
+          GIT_PROJECT_ROOT: directory,
+          GIT_HTTP_EXPORT_ALL: '1',
+          GIT_PROTOCOL: req.headers['git-protocol'] || '',
+          REQUEST_METHOD: req.method || 'GET',
+          PATH_INFO: u.pathname,
+          QUERY_STRING: u.search.slice(1),
+          REMOTE_USER: 'test',
+          REMOTE_ADDR: '127.0.0.1',
+          CONTENT_TYPE: req.headers['content-type'] || '',
+          CONTENT_LENGTH: String(body.length),
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      const out = [];
+      child.stdout.on('data', d => out.push(d));
+      child.once('exit', code => {
+        if (code) { res.writeHead(500); res.end(); return; }
+        const raw = Buffer.concat(out);
+        const split = raw.indexOf('\r\n\r\n');
+        if (split < 0) { res.writeHead(500); res.end(); return; }
+        const headers = raw.subarray(0, split).toString();
+        const status = Number(headers.match(/^Status:\s*(\d+)/im)?.[1] || 200);
+        const contentType = headers.match(/^Content-Type:\s*(.+)\r?$/im)?.[1]?.trim() || 'application/octet-stream';
+        res.writeHead(status, { 'Content-Type': contentType });
+        res.end(raw.subarray(split + 4));
+      });
+      child.stdin.end(body);
+    });
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  const { port } = httpServer.address();
+  return {
+    url: `http://127.0.0.1:${port}/remote.git`,
+    close: () => new Promise(resolve => httpServer.close(resolve)),
+  };
+}
 
 async function daemon(directory) {
+  if (process.platform === 'win32') return httpDaemon(directory);
   const reservation = createServer(); reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening'); const { port } = reservation.address();
   await new Promise(resolve => reservation.close(resolve));
@@ -23,7 +76,11 @@ async function daemon(directory) {
       child.once('exit', code => { clearTimeout(timer); reject(new Error(`Git daemon exited: ${code}`)); });
       child.stderr.on('data', data => { if (String(data).includes('Ready to rumble')) { clearTimeout(timer); resolve(); } });
     });
-    return { child, url: `git://127.0.0.1:${port}/remote.git` };
+    return {
+      child,
+      url: `git://127.0.0.1:${port}/remote.git`,
+      close: async () => { if (child.exitCode === null) { child.kill(); await once(child, 'exit'); } },
+    };
   } catch (error) { child.kill(); throw error; }
 }
 
@@ -70,7 +127,7 @@ for (const format of ['sha1', 'sha256']) {
       assert.equal(await git(root, ['show', `${local.tip}:note`]), 'local writer');
       assert.equal((await finalize(root, { ...config, base_oid: merged }, 'No changes')).automatic_commit, false);
     } finally {
-      if (server && server.child.exitCode === null) { server.child.kill(); await once(server.child, 'exit'); }
+      if (server) await server.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -105,7 +162,7 @@ for (const format of ['sha1', 'sha256']) {
       await git(root, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
       await assert.rejects(push(root, config, server.url, original.tip), /selected branch/);
     } finally {
-      if (server && server.child.exitCode === null) { server.child.kill(); await once(server.child, 'exit'); }
+      if (server) await server.close();
       await rm(directory, { recursive: true, force: true });
     }
   });

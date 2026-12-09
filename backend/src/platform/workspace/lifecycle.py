@@ -26,6 +26,7 @@ from src.platform.sandbox import (
     host_export_transport_kind,
     host_export_transport_wire,
     is_host_export_row,
+    platform_family,
     profile_artifact,
     provisioning,
     revoke_host_export_grant_for,
@@ -69,11 +70,13 @@ async def schedule_post_ready_provisioning(
     resource = row.get("resource") if isinstance(row, dict) else None
     if not provisioning.is_layered_resource(resource):
         return
+    family = platform_family(row.get("binding"), resource)
     if only_if_missing_desktop:
         layers_summary = resource.get("layers") if isinstance(resource, dict) else None
+        target_desktop_id = provisioning.desktop_layer_id(family)
         desktop_state = (
-            (layers_summary.get("desktop") or {}).get("state")
-            if isinstance(layers_summary, dict)
+            (layers_summary.get(target_desktop_id) or {}).get("state")
+            if isinstance(layers_summary, dict) and target_desktop_id
             else None
         )
         if desktop_state in {"ready", "outdated"}:
@@ -97,8 +100,9 @@ async def schedule_post_ready_provisioning(
     plan_payload = provisioning.plan(
         profile,
         entitled=lambda key: entitled if key == "desktop" else True,
+        platform=family,
     )
-    bg_ids = provisioning.background_layer_ids(plan_payload)
+    bg_ids = provisioning.background_layer_ids(plan_payload, platform=family)
     if bg_ids:
         provisioning.schedule_background(row, channel_factory, plan_payload, ids=bg_ids)
     else:

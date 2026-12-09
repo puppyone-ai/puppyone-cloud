@@ -1,5 +1,7 @@
-//! DataChannel `"input"` command decoding and X11 XTest / XRandR injection.
+//! DataChannel `"input"` command decoding and platform input injection
+//! (X11 XTest / XRandR on Linux, Win32 SendInput / ChangeDisplaySettingsEx on Windows).
 use serde::Deserialize;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -53,12 +55,13 @@ pub fn xrandr_modeline_args(w: u16, h: u16) -> Vec<String> {
 }
 
 pub struct InputInjector {
+    #[allow(dead_code)]
     display: String,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     raw: *mut std::ffi::c_void,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 unsafe impl Send for InputInjector {}
 
 #[cfg(target_os = "linux")]
@@ -74,6 +77,32 @@ extern "C" {
     fn po_x11_input_close(inp: *mut std::ffi::c_void);
 }
 
+#[cfg(target_os = "windows")]
+extern "C" {
+    fn po_win32_input_open() -> *mut std::ffi::c_void;
+    fn po_win32_pointer(
+        inp: *mut std::ffi::c_void,
+        mask: u8,
+        x: std::ffi::c_int,
+        y: std::ffi::c_int,
+    );
+    fn po_win32_key(inp: *mut std::ffi::c_void, keysym: u32, down: std::ffi::c_int);
+    fn po_win32_resize(w: std::ffi::c_int, h: std::ffi::c_int);
+    pub fn po_win32_get_cursor_pos(out_x: *mut std::ffi::c_int, out_y: *mut std::ffi::c_int) -> std::ffi::c_int;
+    fn po_win32_input_close(inp: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    let mut x: std::ffi::c_int = 0;
+    let mut y: std::ffi::c_int = 0;
+    if unsafe { po_win32_get_cursor_pos(&mut x, &mut y) } != 0 {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
 impl InputInjector {
     pub fn open(display: &str, noop: bool) -> Self {
         #[cfg(target_os = "linux")]
@@ -85,15 +114,22 @@ impl InputInjector {
                 .map(|c| unsafe { po_x11_input_open(c.as_ptr()) })
                 .unwrap_or(std::ptr::null_mut())
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        let raw = if noop {
+            std::ptr::null_mut()
+        } else {
+            unsafe { po_win32_input_open() }
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = noop;
         Self {
             display: display.to_owned(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             raw,
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn resize_xrandr(&self, w: u16, h: u16) {
         let w = (w & !1).clamp(320, 4096);
         let h = (h & !1).clamp(240, 4096);
@@ -143,7 +179,11 @@ impl InputInjector {
                 if !self.raw.is_null() {
                     unsafe { po_x11_pointer(self.raw, m, i32::from(x), i32::from(y)) };
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "windows")]
+                if !self.raw.is_null() {
+                    unsafe { po_win32_pointer(self.raw, m, i32::from(x), i32::from(y)) };
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                 let _ = (m, x, y);
             }
             InputMessage::Key { d, s } => {
@@ -151,22 +191,40 @@ impl InputInjector {
                 if !self.raw.is_null() {
                     unsafe { po_x11_key(self.raw, s, if d { 1 } else { 0 }) };
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "windows")]
+                if !self.raw.is_null() {
+                    unsafe { po_win32_key(self.raw, s, if d { 1 } else { 0 }) };
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                 let _ = (d, s);
             }
             InputMessage::Resize { w, h } => {
+                #[cfg(target_os = "linux")]
                 self.resize_xrandr(w, h);
+                #[cfg(target_os = "windows")]
+                if !self.raw.is_null() {
+                    unsafe { po_win32_resize(i32::from(w), i32::from(h)) };
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+                let _ = (w, h);
             }
             InputMessage::Pli => {}
         }
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Drop for InputInjector {
     fn drop(&mut self) {
         if !self.raw.is_null() {
-            unsafe { po_x11_input_close(self.raw) };
+            #[cfg(target_os = "linux")]
+            unsafe {
+                po_x11_input_close(self.raw);
+            }
+            #[cfg(target_os = "windows")]
+            unsafe {
+                po_win32_input_close(self.raw);
+            }
             self.raw = std::ptr::null_mut();
         }
     }

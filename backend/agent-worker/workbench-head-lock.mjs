@@ -17,14 +17,15 @@
  */
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import path, { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
 import { CONTROL_ROOT, STATE } from './workbench-state.mjs';
+import { ensureReadOnlyMetadataLock, isElevated, isWindows } from './platform/index.mjs';
 
 const run = promisify(execFile);
-const HEAD = `${ROOT}/.git/HEAD`;
-const LOCKED_HEAD_BACKING = `${CONTROL_ROOT}/locked-head`;
+const HEAD = path.join(ROOT, '.git', 'HEAD');
+const LOCKED_HEAD_BACKING = path.join(CONTROL_ROOT, 'locked-head');
 
 const CHATTR_UNSUPPORTED_RE =
   /operation not permitted|inappropriate ioctl|operation not supported|not supported|read-only file system|enoent/i;
@@ -37,7 +38,7 @@ export function isChattrUnsupportedError(error) {
 }
 
 async function plainHead(headPath = HEAD) {
-  const gitDir = headPath.replace(/\/HEAD$/, '');
+  const gitDir = dirname(headPath);
   try {
     return (await lstat(gitDir)).isDirectory() && (await lstat(headPath)).isFile();
   } catch (error) {
@@ -86,11 +87,15 @@ export async function lockHead(target, opts = {}) {
   const headPath = opts.headPath || HEAD;
   const backingPath = opts.backingPath || LOCKED_HEAD_BACKING;
   const execFn = opts.execFn || run;
-  if (process.getuid() !== 0 && !opts.allowNonRootForTest) {
+  if (!isElevated() && !opts.allowNonRootForTest) {
     throw new Error('Locking HEAD requires platform control');
   }
   if (!(await plainHead(headPath))) return false;
   if ((await readFile(headPath, 'utf8')).trimEnd() !== `ref: ${target}`) return false;
+
+  if (isWindows && !opts.execFn) {
+    return await ensureReadOnlyMetadataLock(headPath);
+  }
 
   // Already bind-locked on this boot (for example during idempotent initialize retry).
   if (await isMountpoint(headPath, execFn)) return true;
@@ -115,8 +120,8 @@ export async function lockHead(target, opts = {}) {
 export async function relockHead() {
   let intent;
   try {
-    await lstat(`${STATE}/binding.json`);
-    intent = JSON.parse(await readFile(`${STATE}/initialization.json`, 'utf8'));
+    await lstat(path.join(STATE, 'binding.json'));
+    intent = JSON.parse(await readFile(path.join(STATE, 'initialization.json'), 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT') return; // Not initialized yet: initialization locks it.
     throw error;

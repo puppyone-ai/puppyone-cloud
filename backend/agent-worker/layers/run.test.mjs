@@ -36,7 +36,14 @@ test('real layers/versions.lock.json matches current layer files', async () => {
   const locked = JSON.parse(await readFile(join(DEFAULT_LAYERS_DIR, LOCK_FILENAME), 'utf8'));
   const computed = await computeLayerLock(DEFAULT_LAYERS_DIR);
   assert.deepEqual(locked, computed);
-  assert.deepEqual(Object.keys(computed).sort(), ['computer-use', 'desktop', 'system-base']);
+  assert.deepEqual(Object.keys(computed).sort(), [
+    'computer-use',
+    'desktop',
+    'system-base',
+    'windows-computer-use',
+    'windows-desktop',
+    'windows-system-base',
+  ]);
 });
 
 test('resolveOrder sorts dependencies topologically and rejects cycles and unknown layers', () => {
@@ -313,6 +320,63 @@ test('an installing receipt from an earlier boot is treated as interrupted', () 
   // The runner died but install.sh is still running: still installing.
   const orphan = { ...receipt, pid: 999999, child_pid: process.pid };
   assert.equal(normalizeReceipt(orphan, { bootId: 'boot-a' }).state, 'installing');
+});
+
+test('D10 never-reinstall: bumping a completed layer version reports outdated and never re-runs install', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'puppyone-layers-d10-'));
+  const layersDir = join(base, 'layers');
+  const stateDir = join(base, 'state');
+  const logDir = join(base, 'logs');
+  const lockFile = join(base, 'run/install.lock');
+  const countFile = join(base, 'runs.txt');
+
+  try {
+    await makeFixtureLayer(layersDir, 'app', {
+      version: 1,
+      installBody: `echo run >> "${countFile}"`,
+      checkBody: `[ -f "${countFile}" ]`,
+    });
+    const rc1 = await ensureLayers(['app'], { layersDir, stateDir, logDir, lockFile, emit: () => {} });
+    assert.equal(rc1, EXIT_OK);
+    assert.equal((await readFile(countFile, 'utf8')).trim().split('\n').length, 1);
+
+    // Ship version 2 of the layer and plan: already-installed computer must NOT reinstall.
+    await makeFixtureLayer(layersDir, 'app', {
+      version: 2,
+      installBody: `echo run-v2 >> "${countFile}"`,
+      checkBody: `[ -f "${countFile}" ]`,
+    });
+    await writePlan(
+      {
+        written_at: '2026-12-09T00:00:00Z',
+        layers: { app: { version: 2, allowed: true, reason: null } },
+      },
+      { stateDir },
+    );
+
+    const status = await readStatus({ layersDir, stateDir });
+    assert.equal(status.layers.app.state, 'outdated');
+    assert.equal(status.layers.app.outdated, true);
+    assert.equal(status.layers.app.installed, 1);
+    assert.equal(status.layers.app.available, 2);
+
+    const events = [];
+    const rc2 = await ensureLayers(['app'], {
+      respectPlan: true,
+      layersDir,
+      stateDir,
+      logDir,
+      lockFile,
+      emit: (e) => events.push(e),
+    });
+    assert.equal(rc2, EXIT_OK);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].event, 'skip');
+    assert.equal(events[0].reason, 'outdated');
+    assert.equal((await readFile(countFile, 'utf8')).trim().split('\n').length, 1);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 test('run.mjs CLI exits 3 when invoked as non-root', { skip: typeof process.getuid === 'function' && process.getuid() === 0 }, () => {

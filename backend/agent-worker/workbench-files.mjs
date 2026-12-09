@@ -1,7 +1,6 @@
 /** Backend-only native file channel. No Git publication and no VM lifecycle. */
-import { spawn } from 'node:child_process';
 import { watch, lstatSync, readdirSync } from 'node:fs';
-import { readFile, writeFile, rename, chmod } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -9,13 +8,24 @@ import { channel } from './protocol.mjs';
 import { runtimeManifest } from './runtime-contract.mjs';
 import { ROOT } from './git.mjs';
 import { UUID, STATE, initializeControlState, requireWorkspace } from './workbench-state.mjs';
-const SOCKET = '/run/puppyone-workbench/files.sock';
+import {
+  assertElevated,
+  atomicRename,
+  currentBootId,
+  filesIpcEndpoint,
+  finalizeIpcEndpoint,
+  isWindows,
+  spawnFileHelper,
+  terminateChild,
+  windows as windowsPlatform,
+} from './platform/index.mjs';
+const SOCKET = filesIpcEndpoint;
 const MAX_FILE_FRAME = 16 * 1024 * 1024;
 const serviceId = randomUUID();
 const clients = new Set();
 let currentBinding, server, queued = 0, queuedBytes = 0;
-const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
-if (process.getuid() !== 0) throw new Error('File service requires platform control');
+const bootId = await currentBootId();
+assertElevated('File service requires platform control');
 const watchers = new Map();
 let watching = false, directoriesChanged = false, timer, pending = Promise.resolve();
 const changedPaths = new Set();
@@ -26,20 +36,32 @@ function watchFailed() {
   process.exitCode = 1; close();
 }
 function changed(directory, event, name) {
-  if (closing || name === '.git') return;
-  directoriesChanged ||= event === 'rename';
-  if (name && changedPaths.size < 256) changedPaths.add(join(directory, String(name)).slice(ROOT.length + 1));
+  if (closing) return;
+  const relRaw = name ? join(directory, String(name)).slice(ROOT.length + 1) : '';
+  const rel = relRaw.replaceAll('\\', '/');
+  if (rel === '.git' || rel.startsWith('.git/')) return;
+  if (!isWindows) directoriesChanged ||= event === 'rename';
+  if (rel && changedPaths.size < 256) changedPaths.add(rel);
   else changedPaths.add('');
   if (!timer) timer = setTimeout(() => {
     timer = undefined;
     try {
-      if (directoriesChanged) { directoriesChanged = false; watchDirectories(); }
+      if (!isWindows && directoriesChanged) { directoriesChanged = false; watchDirectories(); }
       const paths = [...changedPaths]; changedPaths.clear();
       broadcast(paths.includes('') ? {reset: true} : {paths, reset: false});
     } catch { watchFailed(); }
   }, 100);
 }
 function watchDirectories() {
+  if (isWindows) {
+    // On Windows, opening per-directory watch handles blocks subdirectory rename/delete
+    // with EBUSY/EPERM. Use a single recursive ReadDirectoryChangesW handle on ROOT.
+    if (watchers.has(ROOT)) return;
+    const watcher = watch(ROOT, { recursive: true }, (event, name) => changed(ROOT, event, name));
+    watcher.on('error', watchFailed);
+    watchers.set(ROOT, { watcher, ino: 0, dev: 0 });
+    return;
+  }
   // Node 22 recursive fs.watch retains stale file-inode watches after an
   // atomic save on Linux. Watch directory entries instead: replacing a file
   // cannot detach its parent's watch. Reconcile directories only on rename,
@@ -69,40 +91,48 @@ function watchDirectories() {
     if (!seen.has(directory)) { entry.watcher.close(); watchers.delete(directory); }
   }
 }
-function helperFailed() {
+function helperFailed(reason = '') {
+  if (reason) console.error('workbench-files helper failed:', reason);
   failed = true;
   active?.reject(new Error('Workspace file operation unavailable'));
   active = undefined;
-  helper?.kill('SIGKILL');
+  terminateChild(helper, true);
   if (!closing) { process.exitCode = 1; setImmediate(close); }
 }
-function files(value) {
-  if (failed || closing) return Promise.reject(new Error('Workspace file channel unavailable'));
+let fileAccountReady = false;
+async function files(value) {
+  if (failed || closing) throw new Error('Workspace file channel unavailable');
+  if (isWindows && !fileAccountReady) {
+    await windowsPlatform.ensureWorkspaceFileAccount();
+    fileAccountReady = true;
+  }
   if (!helper) {
     // One unprivileged helper per service; requests still reopen the confined
     // root and use native descriptors. No file bytes or revisions are cached.
-    helper = spawn('python3', ['-u', '/opt/puppyone-agent/workbench-files.py', '--stream'], {
-      uid: 1000, gid: 1000, cwd: ROOT, stdio: ['pipe', 'pipe', 'ignore'],
-      env: {PATH: '/usr/local/bin:/usr/bin:/bin'},
+    helper = spawnFileHelper();
+    let helperStderr = '';
+    helper.stderr?.on('data', chunk => {
+      helperStderr += chunk.toString('utf8');
+      if (helperStderr.length > 4096) helperStderr = helperStderr.slice(-4096);
     });
-    helper.on('error', helperFailed);
-    helper.on('exit', () => { if (!closing) helperFailed(); });
-    helper.stdin.on('error', helperFailed);
+    helper.on('error', err => helperFailed(`error: ${err?.message || err}`));
+    helper.on('exit', code => { if (!closing) helperFailed(`exit(${code}): ${helperStderr.trim()}`); });
+    helper.stdin.on('error', err => helperFailed(`stdin: ${err?.message || err}`));
     helper.stdout.setEncoding('utf8');
     helper.stdout.on('data', chunk => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) return helperFailed();
+      if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) return helperFailed('stdout limit');
       const end = buffer.indexOf('\n');
       if (end < 0) return;
-      if (!active || end !== buffer.length - 1) return helperFailed();
+      if (!active || end !== buffer.length - 1) return helperFailed(`framing(active=${Boolean(active)},end=${end},len=${buffer.length})`);
       try {
         const result = JSON.parse(buffer.slice(0, end)); buffer = '';
         const waiter = active; active = undefined; waiter.resolve(result);
-      } catch { helperFailed(); }
+      } catch (err) { helperFailed(`json: ${err?.message || err}`); }
     });
   }
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(helperFailed, 20000);
+    const timeout = setTimeout(() => helperFailed('timeout'), 20000);
     active = {
       resolve: value => { clearTimeout(timeout); resolve(value); },
       reject: error => { clearTimeout(timeout); reject(error); },
@@ -130,14 +160,16 @@ async function admit(value, admittedClient) {
   // Persist the highest accepted compute epoch across service/backend restarts.
   // Only the authenticated platform transport can reach this socket.
   let saved;
-  try { saved = JSON.parse(await readFile(`${STATE}/file-service.json`, 'utf8')); }
+  const serviceFile = join(STATE, 'file-service.json');
+  const serviceTmp = join(STATE, 'file-service.tmp');
+  try { saved = JSON.parse(await readFile(serviceFile, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (saved && saved.workbench === value.workbench && saved.generation === value.generation && saved.compute_epoch > value.compute_epoch)
     throw new Error('Stale file service epoch');
   const binding = {workbench: value.workbench, generation: value.generation, compute_epoch: value.compute_epoch};
   if (JSON.stringify(saved) !== JSON.stringify(binding)) {
-    await writeFile(`${STATE}/file-service.tmp`, JSON.stringify(binding), {mode: 0o600});
-    await rename(`${STATE}/file-service.tmp`, `${STATE}/file-service.json`);
+    await writeFile(serviceTmp, JSON.stringify(binding), {mode: 0o600});
+    await atomicRename(serviceTmp, serviceFile);
   }
   if (currentBinding && JSON.stringify(currentBinding) !== JSON.stringify(binding)) {
     for (const client of [...clients]) if (client !== admittedClient) client.close();
@@ -189,7 +221,7 @@ function close() {
   if (closing) return;
   closing = true;
   for (const entry of watchers.values()) entry.watcher.close();
-  watchers.clear(); clearTimeout(timer); helper?.kill('SIGKILL');
+  watchers.clear(); clearTimeout(timer); terminateChild(helper, true);
   active?.reject(new Error('Workspace file service closed')); active = undefined;
   for (const client of [...clients]) client.close();
   server?.close();
@@ -203,7 +235,7 @@ if (process.argv[2] === '--serve') {
   // unlink a live socket; stale sockets are removed by the supervisor only.
   server = createServer(socket => attach(socket, socket, () => socket.destroy()));
   server.on('error', error => { console.error(error.message); process.exitCode = 1; close(); });
-  server.listen(SOCKET, async () => { await chmod(SOCKET, 0o600); process.send?.({type: 'ready'}); });
+  server.listen(SOCKET, async () => { await finalizeIpcEndpoint(SOCKET, 0o600); process.send?.({type: 'ready'}); });
 } else {
   // Explicit stdio harness for native regression tests; providers attach to
   // the supervised service rather than invoking this legacy test entry point.
