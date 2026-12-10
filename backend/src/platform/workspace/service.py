@@ -37,6 +37,12 @@ logger = logging.getLogger(__name__)
 MUTATIONS = frozenset({"write", "mkdir", "move", "remove"})
 
 
+def host_enrollment_deployment() -> str | None:
+    """The Cloud API base a cloud computer's Host enrolls with and belongs to."""
+    base = (settings.PUBLIC_URL or "").strip().rstrip("/")
+    return f"{base}/api/v1" if base else None
+
+
 async def _staged(stage, awaitable):
     with workspace_stage(stage):
         return await awaitable
@@ -222,6 +228,18 @@ class WorkbenchService(WorkbenchAdmission):
         if not callable(getter):
             return None
         return await run_blocking(getter, project)
+
+    async def host_enrollment(self, owner: str | None, machine: str | None) -> dict | None:
+        """What a new cloud computer's Host enrolls with (ADR-025 decision A):
+        the Cloud's API base and a fresh one-time code, or ``None`` once the
+        machine has its Host (or where devices are off)."""
+        deployment = host_enrollment_deployment()
+        if not settings.HOST_DEVICES_ENABLED or not deployment or not owner or not machine:
+            return None
+        from src.platform.hosts.enrollment import HostEnrollments
+
+        code = await run_blocking(HostEnrollments().issue, owner, machine)
+        return {"deployment": deployment, "code": code} if code else None
 
     async def desktop_entitled(self, user: str, org_id: str | None) -> tuple[bool, str]:
         return await check_desktop_entitled(user_id=user, org_id=org_id)

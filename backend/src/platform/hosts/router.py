@@ -551,3 +551,8 @@ router.include_router(chat_records_router)
 from .model_token import router as model_token_router  # noqa: E402
 
 router.include_router(model_token_router)
+
+# A new cloud computer's Host enrolls with its one-time code: no person, no device key yet.
+from .enrollment import router as enrollment_router  # noqa: E402
+
+router.include_router(enrollment_router)

@@ -550,7 +550,7 @@ async def test_gateway_restart_auto_reconnect_and_multi_instance_forwarding(monk
 def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_from_device_list(
     monkeypatch,
 ):
-    """D6 security isolation: exhaustively test ALL 27 routes in `/api/v1/hosts`."""
+    """D6 security isolation: exhaustively test ALL 29 routes in `/api/v1/hosts`."""
     monkeypatch.setattr(settings, "SKIP_AUTH", False)
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
@@ -580,6 +580,16 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
     app.dependency_overrides[hosts_router_mod.get_host_service] = lambda: fake_host_service
     app.dependency_overrides[hosts_router_mod.get_connection_auth] = lambda: fake_conn_auth
 
+    # The Cloud knows no enrollment code but the ones it issued.
+    class _Denied(Exception):
+        code = "42501"
+
+    fake_records = Mock()
+    fake_records.command.side_effect = _Denied()
+    from src.platform.hosts import device_requests
+
+    app.dependency_overrides[device_requests.get_repository] = lambda: fake_records
+
     # Dynamically enumerate EVERY route mounted on hosts_router so none can ever be skipped.
     mounted_routes = sorted(
         (
@@ -588,8 +598,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 27, (
-        f"Expected 27 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 29, (
+        f"Expected 29 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -672,6 +682,15 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ("POST", f"{records}/sessions/s1/archive", {"archived_at": "2026-12-10T00:00:00Z"}),
             ("POST", f"{records}/sessions/s1/delete", {"deleted_at": "2026-12-10T00:00:00Z"}),
             ("DELETE", f"{records}/sessions/s1", None),
+            # A cloud computer's Host asks for its model token with its device key only.
+            ("POST", f"/api/v1/hosts/devices/{device_id}/model-token", None),
+            # A new cloud computer's Host enrolls with its one-time code, never a token.
+            (
+                "POST",
+                "/api/v1/hosts/devices/enroll",
+                {"code": "A" * 43, "public_key": "A" * 43 + "=", "name": "evil",
+                 "folder_id": folder_id, "folder_name": "workspace"},
+            ),
         ]
         for method, path, payload in http_cases:
             resp = client.request(method, path, headers=headers, json=payload)
@@ -709,8 +728,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.send_json({"type": "hello", "token": computer_token})
             ws_tun.receive_text()
 
-        # Verify we covered all 27 routes (24 protected HTTP + 1 public CA + 2 WS = 27).
-        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 27
+        # Verify we covered all 29 routes (26 protected HTTP + 1 public CA + 2 WS = 29).
+        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 29
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!

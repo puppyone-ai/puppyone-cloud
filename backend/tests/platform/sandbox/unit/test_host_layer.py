@@ -1,10 +1,12 @@
-"""The PuppyOne Host layer for cloud computers, staged but not yet provisioned.
+"""The PuppyOne Host layer: every new Linux cloud computer carries a Host.
 
-`agent-worker/host/` holds a provisioning layer in the format of
-`agent-worker/layers/*`: it installs the headless `puppyone-host` program from
-the image's assets and a launcher that runs it with device keys in files and
-chat records in the Cloud. It is not in `layers/` yet, so no computer's
-plan.json changes until the rollout is decided (host-migration PLAN §6).
+ADR-025 decision A. `agent-worker/layers/host/` installs the headless
+`puppyone-host` program from the image's assets and a launcher that runs it
+with device keys in files and chat records in the Cloud; the Host enrolls
+itself with the one-time code the Cloud writes beside its state, and shares
+the workspace. Every Linux Profile installs it right after the computer is
+first ready (a background layer: a computer whose image predates the Host,
+or whose install fails, still comes up, and the install is tried again).
 """
 
 from __future__ import annotations
@@ -18,10 +20,14 @@ from pathlib import Path
 import pytest
 
 from src.platform.sandbox import catalog
-from src.platform.sandbox.catalog.loader import SandboxFeature
-from src.platform.sandbox.provisioning.layers import _validate_layer_dict, load_layers
+from src.platform.sandbox.provisioning.layers import (
+    _validate_layer_dict,
+    initial_plan_for_features,
+    load_layers,
+    plan,
+)
 
-STAGED = Path(__file__).resolve().parents[4] / "agent-worker" / "host"
+STAGED = Path(__file__).resolve().parents[4] / "agent-worker" / "layers" / "host"
 
 
 def _shim(directory: Path, name: str, body: str) -> None:
@@ -50,21 +56,36 @@ def _installed(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def test_the_staged_host_layer_is_a_valid_layer_once_its_feature_exists(monkeypatch):
+def test_the_host_layer_is_a_valid_background_layer():
     raw = json.loads((STAGED / "layer.json").read_text(encoding="utf-8"))
-    monkeypatch.setitem(catalog.FEATURES, "puppyone_host",
-                        SandboxFeature("puppyone_host", "puppyone_host"))
     layer = _validate_layer_dict("host", raw)
     assert layer.feature == "puppyone_host"
     assert layer.needs == ("system-base",)
-    assert layer.when == "create"
+    assert layer.when == "background"
     assert layer.platforms == ("linux",)
     assert "registry.npmjs.org" in layer.network
 
 
-def test_no_computer_is_provisioned_with_the_host_yet():
-    assert "host" not in load_layers()
-    assert "puppyone_host" not in catalog.FEATURES
+def test_every_new_linux_computer_installs_the_host_once_it_is_ready():
+    assert "host" in load_layers()
+    for name, profile in catalog.PROFILES.items():
+        planned = plan(profile, entitled=lambda _: True, platform="linux")["layers"]["host"]
+        assert planned == {"version": 1, "allowed": True, "reason": None}, name
+        # Not a plan entitlement decides: a free account's computer carries it too.
+        assert plan(profile, entitled=lambda _: False, platform="linux")["layers"]["host"]["allowed"], name
+    # Allocation never waits for it.
+    created = initial_plan_for_features(catalog.PROFILES["base"].features, platform="linux")
+    assert created["layers"]["host"] == {"version": 1, "allowed": False, "reason": "pending"}
+    # A Windows computer has no Host layer.
+    assert "host" not in plan(catalog.PROFILES["base"], entitled=None, platform="windows")["layers"]
+
+
+def test_a_deployment_can_hold_the_host_back(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DISABLED_FEATURES", "puppyone_host")
+    planned = plan(catalog.PROFILES["base"], entitled=lambda _: True, platform="linux")["layers"]["host"]
+    assert planned == {"version": 1, "allowed": False, "reason": "disabled"}
 
 
 def test_the_scripts_parse():
@@ -81,20 +102,21 @@ def test_install_puts_the_host_and_its_launcher_in_place_and_check_passes(tmp_pa
     assert stat.S_IMODE(data.stat().st_mode) == 0o700
     subprocess.run(["/bin/sh", str(STAGED / "check.sh")], env=env, check=True, timeout=10)
 
-    # The launcher runs the headless Host with Cloud records for the deployment it is given.
-    started = subprocess.run(
-        ["/bin/sh", str(launcher)],
-        env={**env, "PUPPYONE_HOST_DEPLOYMENT": "https://api.puppyone.ai/api/v1"},
-        capture_output=True, text=True, check=True, timeout=10,
-    )
+    # Until the Cloud has written its deployment (with the enrollment code)
+    # there is nothing to start: it says so (75), and the supervisor looks again.
+    waiting = subprocess.run(["/bin/sh", str(launcher)], env=env, capture_output=True, text=True,
+                             timeout=10)
+    assert waiting.returncode == 75
+    # Then it runs the headless Host with Cloud records for that deployment,
+    # enrolling with the code beside its state and sharing the workspace.
+    (data / "deployment").write_text("https://api.puppyone.ai/api/v1")
+    started = subprocess.run(["/bin/sh", str(launcher)], env=env, capture_output=True, text=True,
+                             check=True, timeout=10)
     assert started.stdout.split() == [
         "puppyone-host", "--headless", "--records", "cloud",
         "--data-dir", str(data), "--deployment", "https://api.puppyone.ai/api/v1",
+        "--enroll-code-file", str(data / "enroll-code"), "--share", "/workspace",
     ]
-    # Without a deployment it refuses to start rather than guess one.
-    refused = subprocess.run(["/bin/sh", str(launcher)], env=env, capture_output=True, text=True,
-                             timeout=10)
-    assert refused.returncode != 0
 
 
 def test_install_is_idempotent_and_refuses_without_the_image_assets(tmp_path):

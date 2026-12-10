@@ -807,6 +807,16 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     }
     assert not expected["contract"]["paths"].keys() & model_token["added_paths"].keys()
     expected["contract"]["paths"].update(model_token["added_paths"])
+    # A new cloud computer's Host enrolls itself with the one-time code the Cloud
+    # handed the machine: no person, no device key yet (ADR-025 decision A).
+    enrollment = json.loads(
+        Path(__file__).with_name("host_enrollment_contract_delta.json").read_text()
+    )
+    assert set(enrollment["added_paths"]) == {"/api/v1/hosts/devices/enroll"}
+    assert not expected["contract"]["paths"].keys() & enrollment["added_paths"].keys()
+    assert not expected["contract"]["schemas"].keys() & enrollment["added_schemas"].keys()
+    expected["contract"]["paths"].update(enrollment["added_paths"])
+    expected["contract"]["schemas"].update(enrollment["added_schemas"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

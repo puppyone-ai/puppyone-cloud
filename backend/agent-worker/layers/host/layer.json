@@ -5,7 +5,7 @@
     "system-base"
   ],
   "feature": "puppyone_host",
-  "when": "create",
+  "when": "background",
   "network": [
     "registry.npmjs.org"
   ],

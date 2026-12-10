@@ -46,13 +46,14 @@ def test_real_layers_load_order_and_versions_lock_pass():
         "system-base",
         "computer-use",
         "desktop",
+        "host",
         "windows-system-base",
         "windows-computer-use",
         "windows-desktop",
     }
     linux_layers = layers_for_platform("linux", layers=layers)
     windows_layers = layers_for_platform("windows", layers=layers)
-    assert set(linux_layers) == {"system-base", "computer-use", "desktop"}
+    assert set(linux_layers) == {"system-base", "computer-use", "desktop", "host"}
     assert set(windows_layers) == {
         "windows-system-base",
         "windows-computer-use",
@@ -131,6 +132,7 @@ def test_versions_lock_fails_when_layer_script_changes_without_version_bump(tmp_
         ("system-base", ("layer.json", "install.sh", "check.sh")),
         ("computer-use", ("layer.json", "install.sh", "check.sh")),
         ("desktop", ("layer.json", "install.sh", "check.sh")),
+        ("host", ("layer.json", "install.sh", "check.sh")),
         ("windows-system-base", ("layer.json", "install.ps1", "check.ps1")),
         ("windows-computer-use", ("layer.json", "install.ps1", "check.ps1")),
         ("windows-desktop", ("layer.json", "install.ps1", "check.ps1")),
@@ -305,7 +307,8 @@ def test_plan_generation_across_profiles_entitlements_and_deployment_switches(mo
         "reason": "not_installed",
     }
     assert create_layer_ids(base_plan) == ["system-base"]
-    assert background_layer_ids(base_plan) == []
+    # A headless computer still installs its PuppyOne Host once it is ready.
+    assert background_layer_ids(base_plan) == ["host"]
 
     # 2. Desktop profile, paid org: all layers allowed
     paid_plan = plan(PROFILES["desktop"], entitled=lambda _: True)
@@ -313,7 +316,7 @@ def test_plan_generation_across_profiles_entitlements_and_deployment_switches(mo
     assert paid_plan["layers"]["computer-use"]["allowed"] is True
     assert paid_plan["layers"]["desktop"] == {"version": 1, "allowed": True, "reason": None}
     assert create_layer_ids(paid_plan) == ["system-base", "computer-use"]
-    assert background_layer_ids(paid_plan) == ["desktop"]
+    assert background_layer_ids(paid_plan) == ["desktop", "host"]
 
     # 3. Desktop profile, free org: computer-use STILL allowed at create, desktop not_entitled!
     free_plan = plan(PROFILES["desktop"], entitled=lambda _: False)
@@ -324,7 +327,8 @@ def test_plan_generation_across_profiles_entitlements_and_deployment_switches(mo
         "reason": "not_entitled",
     }
     assert create_layer_ids(free_plan) == ["system-base", "computer-use"]
-    assert background_layer_ids(free_plan) == []
+    # The PuppyOne Host is no plan feature: a free account's computer carries it.
+    assert background_layer_ids(free_plan) == ["host"]
 
     # 4. Desktop profile, entitlement not yet evaluated (provider create time): desktop pending
     pending_plan = plan(PROFILES["desktop"], entitled=None)
@@ -466,18 +470,20 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES", "")
     fixed_now = datetime(2026, 12, 9, 0, 0, 0, tzinfo=UTC)
 
-    # Exact pre-F2 Linux snapshot
+    # Exact Linux snapshot: pre-F2, plus the PuppyOne Host every new cloud
+    # computer carries (ADR-025 decision A).
     linux_paid = plan(PROFILES["desktop"], entitled=lambda _: True, now=fixed_now)
     assert linux_paid == {
         "written_at": "2026-12-09T00:00:00Z",
         "layers": {
             "computer-use": {"version": 1, "allowed": True, "reason": None},
             "desktop": {"version": 1, "allowed": True, "reason": None},
+            "host": {"version": 1, "allowed": True, "reason": None},
             "system-base": {"version": 1, "allowed": True, "reason": None},
         },
     }
     assert create_layer_ids(linux_paid) == ["system-base", "computer-use"]
-    assert background_layer_ids(linux_paid) == ["desktop"]
+    assert background_layer_ids(linux_paid) == ["desktop", "host"]
 
     # Windows plan uses only windows-* layers
     win_paid = plan(PROFILES["desktop"], entitled=lambda _: True, platform="windows", now=fixed_now)

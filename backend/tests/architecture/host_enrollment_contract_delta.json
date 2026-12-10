@@ -1,0 +1,8 @@
+{
+  "added_paths": {
+    "/api/v1/hosts/devices/enroll": "9736655c15e5fd020a9abe01bfdfa42ea9db1c568b3d6f430d4bf08385573c58"
+  },
+  "added_schemas": {
+    "Enrollment": "6e6f113d5c1c19d9adad52c9b1d1529682149a3a0cc4d4670972b82d0fc2b8da"
+  }
+}

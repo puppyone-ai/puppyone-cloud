@@ -1,7 +1,10 @@
 #!/bin/sh
-# Idempotent PuppyOne Host layer: the headless `puppyone-host` program from the
-# image's assets, its private state directory, and a launcher that runs it with
-# device keys in files and chat records in the Cloud (host-migration step 6).
+# Idempotent PuppyOne Host layer (ADR-025 decision A: every new cloud computer
+# carries a Host): the headless `puppyone-host` program from the image's
+# assets, its private state directory, and a launcher that runs it with device
+# keys in files and chat records in the Cloud. The Host enrolls itself with the
+# one-time code the Cloud writes beside its state (`run.mjs host-enrollment`)
+# and shares the workspace. sprites-init.mjs supervises the launcher.
 # The Host's CLI steward installs the pinned Agent CLIs from registry.npmjs.org.
 set -eu
 
@@ -32,12 +35,20 @@ STAGING="${LAUNCHER}.staging"
 cat > "$STAGING" <<LAUNCH
 #!/bin/sh
 # Starts this computer's PuppyOne Host. The deployment is the Cloud this
-# computer was provisioned for; the Host refuses to start without it.
+# computer belongs to (written with its enrollment code); until the Cloud has
+# written it there is nothing to start, and the supervisor looks again.
 set -eu
-: "\${PUPPYONE_HOST_DEPLOYMENT:?PUPPYONE_HOST_DEPLOYMENT is the Cloud API base}"
+DATA="\${PUPPYONE_HOST_DATA_DIR:-${DATA_DIR}}"
+DEPLOYMENT="\${PUPPYONE_HOST_DEPLOYMENT:-\$(cat "\$DATA/deployment" 2>/dev/null || true)}"
+if [ -z "\$DEPLOYMENT" ]; then
+  echo "puppyone-host-start: no Cloud deployment yet" >&2
+  exit 75
+fi
 exec "${BIN_DIR}/puppyone-host" --headless --records cloud \\
-  --data-dir "\${PUPPYONE_HOST_DATA_DIR:-${DATA_DIR}}" \\
-  --deployment "\${PUPPYONE_HOST_DEPLOYMENT}"
+  --data-dir "\$DATA" \\
+  --deployment "\$DEPLOYMENT" \\
+  --enroll-code-file "\$DATA/enroll-code" \\
+  --share "\${PUPPYONE_HOST_SHARE:-/workspace}"
 LAUNCH
 chmod 755 "$STAGING"
 mv -f "$STAGING" "$LAUNCHER"

@@ -109,6 +109,27 @@ async def schedule_post_ready_provisioning(
         provisioning.schedule_background(row, channel_factory, plan_payload, ids=bg_ids)
     else:
         provisioning.schedule_plan_sync(row, channel_factory, plan_payload)
+    await _hand_host_enrollment(service, row, plan_payload, channel_factory)
+
+
+async def _hand_host_enrollment(service, row: dict, plan_payload: dict, channel_factory) -> None:
+    """ADR-025 decision A: a new cloud computer carries a PuppyOne Host, which
+    enrolls itself. Until it has, each time the computer is ready it is handed
+    a fresh one-time code; once it has, the Cloud has none to give."""
+    host_layer = (plan_payload.get("layers") or {}).get("host") or {}
+    issue = getattr(service, "host_enrollment", None)
+    if not host_layer.get("allowed") or not callable(issue):
+        return
+    try:
+        enrollment = await issue(row.get("user_id"), row.get("id"))
+    except Exception as exc:
+        logger.warning(
+            "host_enrollment_not_issued",
+            extra={"workbench_id": row.get("id"), "error": str(exc)[:200]},
+        )
+        return
+    if enrollment:
+        provisioning.schedule_host_enrollment(row, channel_factory, enrollment)
 
 
 def meter_source(row):

@@ -225,6 +225,7 @@ async def test_schedule_background_deduplicates_and_moment2_respects_entitlement
         legacy_service.desktop_entitled.assert_not_awaited()
 
         # Moment 2 on free org syncs not_entitled plan without scheduling desktop install
+        # (the PuppyOne Host, no plan feature, still installs)
         free_rt = FakeLayeredRuntime(open_egress=True)
         free_service = SimpleNamespace(
             channel_factory=lambda r: SimpleNamespace(resource=r["resource"], runtime=free_rt),
@@ -238,7 +239,9 @@ async def test_schedule_background_deduplicates_and_moment2_respects_entitlement
             "allowed": False,
             "reason": "not_entitled",
         }
-        assert not any(cmd == "ensure" for cmd, _ in free_rt.calls)
+        ensured = [argv for cmd, argv in free_rt.calls if cmd == "ensure"]
+        assert ensured and all("desktop" not in argv for argv in ensured)
+        assert all("host" in argv for argv in ensured)
     finally:
         clear_background_tasks()
 
@@ -311,7 +314,7 @@ async def test_runner_moment4_passes_computer_use_and_schedules_background_on_la
         assert cu["reason"] == "not_installed"
         assert rt.written_plan["layers"]["desktop"]["allowed"] is True
         assert len(scheduled_calls) == 1
-        assert scheduled_calls[0]["ids"] == ("desktop",)
+        assert scheduled_calls[0]["ids"] == ("desktop", "host")
         # Writing the plan and reading receipts is one remote exec per Agent run.
         assert [argv for _, argv in rt.calls] == [["plan", "--write", "--status"]]
 
