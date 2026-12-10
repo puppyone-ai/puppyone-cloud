@@ -18,7 +18,6 @@ from src.platform.sandbox.providers.sprites.streams import open_service_stream
     [
         ("screen", "/opt/puppyone-agent/desktop-relay.mjs"),
         ("screen_signal", "/opt/puppyone-agent/desktop-signal-relay.mjs"),
-        ("agent_exec", "/opt/puppyone-agent/exec-relay.mjs"),
     ],
 )
 async def test_byte_channel_streams_raw_non_utf8_bytes_and_kills_session_on_close(

@@ -54,6 +54,6 @@ const shippedCapabilities = [...new Set([
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,
-  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', 'agent_host', ...shippedCapabilities],
+  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', ...shippedCapabilities],
   profile, build_id: hash.digest('hex')
 }) + '\n');

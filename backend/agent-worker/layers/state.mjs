@@ -1,6 +1,5 @@
 /**
- * Shared disk-backed provisioning state reader used by helper.mjs,
- * agent-compute/runs.mjs, execd/daemon.mjs, and loop.mjs.
+ * Shared disk-backed provisioning state reader used by helper.mjs and loop.mjs.
  *
  * Reads `/opt/puppyone/layers/plan.json` and `/opt/puppyone/layers/<id>.json`
  * synchronously so both async and sync callers can determine the truthful
@@ -193,7 +192,7 @@ export function computeComputerUseState({
 }
 
 /**
- * Convenience reader for in-VM callers (`execd`, `runs.mjs`, `helper.mjs`).
+ * Convenience reader for in-VM callers (`helper.mjs`, `loop.mjs`).
  * Returns `null` when `/opt/puppyone/layers/plan.json` does not exist so
  * pre-P1 / Fly / Docker VMs fall back cleanly to legacy behavior.
  */

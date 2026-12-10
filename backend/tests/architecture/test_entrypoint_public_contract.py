@@ -817,6 +817,48 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert not expected["contract"]["schemas"].keys() & enrollment["added_schemas"].keys()
     expected["contract"]["paths"].update(enrollment["added_paths"])
     expected["contract"]["schemas"].update(enrollment["added_schemas"])
+    # Cloud BYO CLIs now run through the computer's PuppyOne Host (ADR-025).
+    # Retire the old control-plane agent/exec/run/session routes while keeping
+    # status, open and catalog intact.
+    byo_retired = json.loads(
+        Path(__file__)
+        .with_name("agent_compute_byo_retirement_contract_delta.json")
+        .read_text()
+    )
+    byo_prefixes = (
+        "/api/v1/projects/{project_id}/agent-compute/",
+        "/api/v1/projects/{project_id}/workbench/personal-agent/",
+    )
+    assert set(byo_retired["paths"]["removed"]) == {
+        *(
+            f"{prefix}{suffix}"
+            for prefix in byo_prefixes
+            for suffix in (
+                "agents",
+                "agents/{agent_id}",
+                "agents/{agent_id}/auth/callback",
+                "agents/{agent_id}/auth/logout",
+                "agents/{agent_id}/auth/start",
+                "agents/{agent_id}/auth/status",
+                "agents/{agent_id}/install",
+                "exec/ticket",
+                "runs",
+                "runs/{run_id}/stop",
+            )
+        ),
+        "/api/v1/projects/{project_id}/agent-compute/sessions",
+        "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}",
+    }
+    assert set(byo_retired["schemas"]["removed"]) == {
+        "PersonalAgentAuthCallbackRequest",
+        "PersonalAgentAuthStartRequest",
+        "PersonalAgentRunRequest",
+        "PersonalAgentSessionUpsert",
+    }
+    for category in ("paths", "schemas"):
+        assert byo_retired[category]["added"] == byo_retired[category]["changed"] == {}
+        for name, digest in byo_retired[category]["removed"].items():
+            assert expected["contract"][category].pop(name) == digest
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

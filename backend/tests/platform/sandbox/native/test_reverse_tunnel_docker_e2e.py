@@ -23,7 +23,7 @@ and Round 4 `REVIEW.md` (P1 + S6):
   4. Shell (`WorkspaceShell` -> `workbench-shell.mjs`): `capabilities`, `start`, receive
      `shell_data` + `shell_exit` (code 0), `stop`
   5. Screen signaling (`open_stream(lifecycle, "screen_signal")` -> `desktop-signal-relay.mjs`)
-     and interactive exec stream (`open_stream(lifecycle, "agent_exec")` -> `exec-relay.mjs`)
+     and screen signaling stream (`open_stream(lifecycle, "screen_signal")`)
   6. Credential file permission isolation (P1): verify `/run/puppyone-workbench/tunnel` is
      `0700` root-only and `reconnect.cred` is `0600` root-only, and BOTH an unprivileged task
      user (`uid=20001`) and `WorkspaceShell` (`uid=1000, gid=20002`) receive `EACCES`.
@@ -543,7 +543,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await shell.close()
         checks["shell"] = {"ok": True, "exit_code": exit_code, "output": shell_out.strip()}
 
-        # 5. Screen signaling (`screen_signal`) & exec (`agent_exec`) streams over ReverseTunnelTransport
+        # 5. Screen signaling (`screen_signal`) stream over ReverseTunnelTransport
         signal_stream = await lifecycle.transport.open_stream(lifecycle, "screen_signal")
         try:
             raw_sig = await asyncio.wait_for(signal_stream.read(4096), 10.0)
@@ -552,19 +552,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             assert sig_frame["code"] == "streamer_unavailable"
         finally:
             await signal_stream.close()
-
-        exec_stream = await lifecycle.transport.open_stream(lifecycle, "agent_exec")
-        try:
-            await exec_stream.write(
-                b'{"type":"fs.stat_non_empty","req_id":"rt-1","relative_paths":[]}\n'
-            )
-            raw_exec = await asyncio.wait_for(exec_stream.read(4096), 10.0)
-            exec_frame = json.loads(raw_exec.decode("utf-8").strip().splitlines()[0])
-            assert exec_frame["type"] == "fs.stat_result"
-            assert exec_frame["req_id"] == "rt-1"
-        finally:
-            await exec_stream.close()
-        checks["screen_signal"] = {"ok": True, "frame": sig_frame, "agent_exec_ok": True}
+        checks["screen_signal"] = {"ok": True, "frame": sig_frame}
 
         await files_ch.close()
         await lifecycle.close()

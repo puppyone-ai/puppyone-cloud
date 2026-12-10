@@ -37,7 +37,6 @@ LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 LEGACY_LINUX_STREAM_COMMANDS = {
     "screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"],
     "screen_signal": ["node", "/opt/puppyone-agent/desktop-signal-relay.mjs"],
-    "agent_exec": ["node", "/opt/puppyone-agent/exec-relay.mjs"],
 }
 
 

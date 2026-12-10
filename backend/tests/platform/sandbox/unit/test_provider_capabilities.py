@@ -115,7 +115,8 @@ def test_sprites_v1_and_v2_capabilities_follow_binding_not_deployment_default(mo
     assert v1_caps.auto_sleep is True
     assert v1_caps.keep_awake == "in_machine"
     assert v1_caps.in_place_upgrade is False
-    assert {"screen", "screen_signal", "agent_exec"} <= v1_caps.streams
+    assert {"screen", "screen_signal"} <= v1_caps.streams
+    assert "agent_exec" not in v1_caps.streams
 
     v2_caps = binding_capabilities(v2_binding)
     assert v2_caps.topology == "host_and_agents"

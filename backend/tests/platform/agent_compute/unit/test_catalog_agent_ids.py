@@ -8,12 +8,10 @@ so adding a CLI is one catalog entry, not a catalog entry plus code.
 from __future__ import annotations
 
 import json
-import typing
 
 import pytest
 
 from src.platform.agent_compute.catalog import catalog_agent_ids, load_cli_catalog
-from src.platform.agent_compute.schemas import AgentId
 
 
 def _write(tmp_path, agents):
@@ -22,8 +20,7 @@ def _write(tmp_path, agents):
     return path
 
 
-def test_the_api_accepts_exactly_the_catalog_ids_in_catalog_order():
-    assert typing.get_args(AgentId) == tuple(load_cli_catalog()["agents"])
+def test_catalog_agent_ids_follow_catalog_order():
     assert catalog_agent_ids() == tuple(load_cli_catalog()["agents"])
 
 

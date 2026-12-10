@@ -2,8 +2,8 @@
 
 Allows providers without usable long-lived exec channels to carry the exact same
 NDJSON control protocol (`WorkbenchChannel`, `PiWorker`, `WorkbenchTask`,
-`WorkspaceShell`), `files` service, and raw byte streams (`screen`, `screen_signal`,
-`agent_exec`) with zero business-layer changes.
+`WorkspaceShell`), `files` service, and raw byte streams (`screen`, `screen_signal`)
+with zero business-layer changes.
 """
 
 from __future__ import annotations

@@ -56,7 +56,6 @@ jobs:
             'agent-worker/git.test.mjs',
             'agent-worker/workspace-merge.test.mjs',
             'agent-worker/workbench-publication.test.mjs',
-            'agent-worker/execd.test.mjs',
             'agent-worker/sprites-mount.test.mjs',
             'agent-worker/layers/state.test.mjs',
             'agent-worker/layers/helper.test.mjs'

@@ -1,4 +1,4 @@
-"""In-machine binary streams (screen, screen_signal, agent_exec) over Sprites 2 exec."""
+"""In-machine binary streams (screen, screen_signal) over Sprites 2 exec."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from src.platform.sandbox.port import STREAM_COMMANDS, RuntimeStream
 from .api.exec import SpritesExecClient
 from .naming import validate_sprite_name
 
-SUPPORTED_STREAMS = frozenset({"screen", "screen_signal", "agent_exec"})
+SUPPORTED_STREAMS = frozenset({"screen", "screen_signal"})
 
 
 async def open_service_stream(

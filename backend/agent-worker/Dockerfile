@@ -103,17 +103,16 @@ COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs reverse-tunnel-client.mjs ./
+COPY desktop-relay.mjs desktop-signal-relay.mjs reverse-tunnel-client.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
-COPY execd/ /opt/puppyone-agent/execd/
 COPY platform/ /opt/puppyone-agent/platform/
 COPY --from=stream-builder /src/target/release/puppyone-stream /usr/local/bin/puppyone-stream
 COPY --from=cua-driver-fetcher /out/cua-driver /usr/local/libexec/cua-driver
 COPY --from=host-fetcher /out/ /opt/puppyone-agent/host/bin/
-# BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand
-# per user into persistent /home/node/.local via agent-compute/install.mjs
-# (`installAgent`) instead of bloating the base image by ~1.27 GB. Keep the
-# optional system bin directory so PATH resolution stays backward-compatible.
+# BYO Agent CLIs (Claude Code, Codex, Copilot) are installed on demand by the
+# PuppyOne Host (`--cli-manifest /opt/puppyone-agent/agent-compute/catalog.json`)
+# into persistent `/home/node/.local` instead of bloating the base image. Keep
+# the optional system bin directory so PATH resolution stays backward-compatible.
 RUN mkdir -p /opt/puppyone/agents/bin
 COPY sprites-init.mjs host-supervisor.mjs sprites-mount.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/

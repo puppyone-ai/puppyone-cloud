@@ -77,7 +77,6 @@ print(json.dumps({
   "controller_b": p.agent_command("workbench-controller", d["uid_b"], d["workbench"], d["generation"], d["exec_b"]),
   "shell": p.agent_command("workbench-shell", d["uid_shell"], d["workbench"], d["generation"], d["exec_shell"]),
   "legacy_controller": p.agent_command("controller"),
-  "exec_relay": p.stream_command("agent_exec"),
 }))
 `;
   const out = execFileSync(py, ['-c', script, JSON.stringify(params)], {
@@ -216,7 +215,6 @@ async function runAcceptance() {
 
   let filesServer = null;
   let filesServerStderr = '';
-  let execdDaemon = null;
   let fixture = null;
   let winPlatform = null;
 
@@ -257,7 +255,6 @@ async function runAcceptance() {
     winPlatform = await import(stagedUrl('platform\\windows.mjs'));
     receipt.git_executable = winPlatform.resolveRealGit();
     const { gitHttpFixture } = await import(stagedUrl('workbench-git-http-fixture.mjs'));
-    const { createExecDaemon } = await import(stagedUrl('execd\\daemon.mjs'));
 
     if (!USE_BOOTSTRAPPED) {
       // Compile and install real LocalSystem Windows Service (PuppyOneTaskHelper).
@@ -569,43 +566,15 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
       homes_removed: true,
     };
 
-    // 6. Legacy controller & exec-relay smoke verification via guest_platform("windows") argv.
+    // 6. Legacy controller smoke verification via guest_platform("windows") argv.
     const legacyCtrl = createNdjsonProcess(commands.legacy_controller);
     const legacyCaps = await legacyCtrl.control('capabilities');
     assert.equal(legacyCaps.workspace_lifecycle, 1);
     await legacyCtrl.close();
 
-    execdDaemon = createExecDaemon({
-      socketPath: winPlatform.execIpcEndpoint,
-      homeDir: path.win32.join(CONTROL_ROOT, 'homes', 'execd-test'),
-      repoRoot: REPO_ROOT,
-    });
-    await execdDaemon.start();
-    const relayProc = spawn(commands.exec_relay[0], commands.exec_relay.slice(1), {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    const pong = await new Promise((resolve, reject) => {
-      const rl = createInterface({ input: relayProc.stdout, crlfDelay: Infinity });
-      const timer = setTimeout(() => reject(new Error('exec-relay ping timed out')), 10000);
-      rl.once('line', (line) => {
-        clearTimeout(timer);
-        resolve(JSON.parse(line));
-      });
-      relayProc.once('error', reject);
-      relayProc.stdin.write(JSON.stringify({ type: 'ping', req_id: 'win-f1-ping' }) + '\n');
-    });
-    assert.equal(pong.type, 'pong');
-    assert.equal(pong.req_id, 'win-f1-ping');
-    relayProc.kill();
-    await execdDaemon.close();
-    execdDaemon = null;
-
-    receipt.checks.controller_and_exec_relay = {
+    receipt.checks.controller = {
       passed: true,
       controller_argv: commands.legacy_controller,
-      exec_relay_argv: commands.exec_relay,
-      exec_relay_pong: pong,
     };
 
     receipt.passed = true;
@@ -631,9 +600,6 @@ sock.once('error', (e) => { out.helper_pipe_err = e.code; console.log(JSON.strin
   } finally {
     if (filesServer) {
       try { filesServer.kill(); } catch {}
-    }
-    if (execdDaemon) {
-      await execdDaemon.close().catch(() => {});
     }
     if (fixture) {
       await fixture.close().catch(() => {});

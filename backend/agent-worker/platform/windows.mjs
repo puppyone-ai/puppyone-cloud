@@ -46,10 +46,6 @@ export const controlRoot =
 export const controlStateDir = path.win32.join(controlRoot, 'control');
 export const filesIpcEndpoint =
   process.env.PUPPYONE_FILES_IPC || '\\\\.\\pipe\\puppyone-workbench-files';
-export const execRunDir = controlRoot;
-export const execIpcEndpoint =
-  process.env.PUPPYONE_EXEC_IPC || '\\\\.\\pipe\\puppyone-workbench-exec';
-export const execPidFile = path.win32.join(execRunDir, 'execd.pid');
 export const layersStateDir =
   process.env.PUPPYONE_LAYERS_STATE_DIR || 'C:\\ProgramData\\PuppyOne\\layers';
 export const layersLogDir =

@@ -362,9 +362,4 @@ PROJECT_ROUTE_AUTHORIZATION.update({
         _human(ProjectAction.AGENT_MANAGE),
     ("DELETE", "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}"):
         _human(ProjectAction.AGENT_MANAGE),
-    # Cloud-synced Personal BYO Agent sessions (user-scoped inside Project).
-    ("GET", "/api/v1/projects/{project_id}/agent-compute/sessions"): _human(ProjectAction.AGENT_READ),
-    ("GET", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_READ),
-    ("PUT", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_RUN),
-    ("DELETE", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_RUN),
 })
