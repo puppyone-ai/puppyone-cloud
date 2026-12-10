@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -12,6 +13,7 @@ from src.exceptions import AppException, ErrorCode, ForbiddenException
 from src.infra.execution.runner import run_blocking
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
+from src.platform.billing.facts import ComputerUsageRepository
 from src.platform.billing.gateway import (
     BillingGatewayError,
     PuppyPayGateway,
@@ -37,6 +39,7 @@ from src.platform.entitlements.service import EntitlementService
 from src.platform.organization.dependencies import get_org_service
 from src.platform.organization.service import OrganizationService
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/billing", tags=["billing"])
 _SAFE_UPSTREAM_DETAIL_KEYS = {
     "available_units",
@@ -226,14 +229,18 @@ async def usage(
         method="GET",
         suffix="usage",
     )
-    storage, raw_limit = await asyncio.gather(
+    now = datetime.now(UTC)
+    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    storage, raw_limit, computers = await asyncio.gather(
         run_blocking(StorageUsageRepository().get, org_id),
         run_blocking(EntitlementService().limit_value, org_id, "storage.max_bytes"),
+        _computer_usage(org_id, since=month_start),
     )
     limit_bytes = int(raw_limit) if raw_limit is not None else None
     percent = _usage_percent(storage.value, limit_bytes)
     return {
         "runtime": runtime,
+        "computers": computers,
         "storage": {
             "logical_bytes": storage.value,
             "limit_bytes": limit_bytes,
@@ -242,6 +249,16 @@ async def usage(
             "version": storage.version,
         },
     }
+
+
+async def _computer_usage(org_id: str, *, since: datetime) -> list[dict[str, Any]]:
+    # Per-computer hours are a convenience view; the balance above stays the
+    # authority, so a failed read never fails the whole usage answer.
+    try:
+        return await run_blocking(ComputerUsageRepository().for_org, org_id, since=since)
+    except Exception:
+        logger.warning("billing_computer_usage_unavailable", extra={"org_id": org_id})
+        return []
 
 
 @router.get("/organizations/{org_id}/operations")

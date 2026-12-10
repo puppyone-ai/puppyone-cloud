@@ -149,6 +149,55 @@ def meter_source(row):
     return "workspace"
 
 
+def meter_kind(row) -> str | None:
+    """The catalog kind a computer's time is billed under, or None for legacy.
+
+    With rolling computer billing every Cloud Computer is billed by the time
+    it is on: a member's own Agent computer as ``computer.personal``, every
+    Project computer (default, automation, external Agent) as
+    ``computer.project``. Which kinds draw hours, and at what rate, is the
+    PuppyPay catalog's decision.
+    """
+    if settings.RUNTIME_COMPUTER_BILLING != "rolling":
+        return None
+    if row.get("workbench_kind") == "personal_agent":
+        return "computer.personal"
+    return "computer.project"
+
+
+def meter_profile(row) -> str:
+    """The PuppyPay compute profile: OS family and machine size, e.g. ``linux-2c2g``."""
+    if settings.RUNTIME_COMPUTER_BILLING != "rolling":
+        return "standard"
+    binding = row.get("binding") if isinstance(row.get("binding"), dict) else None
+    try:
+        guest = binding_profile(binding).guest
+    except ValueError:
+        return "standard"
+    memory_gib = max(1, -(-int(guest.memory_mb) // 1024))
+    return f"{platform_family(binding)}-{int(guest.cpus)}c{memory_gib}g"
+
+
+def meter_context(row, org_id) -> dict:
+    """Billing context for one compute epoch's meter."""
+    context = {
+        "source": meter_source(row),
+        "run_id": meter_id(row),
+        "project_id": row["project_id"],
+        "user_id": row["user_id"],
+        "org_id": org_id,
+        "maximum_runtime_units": meter_max_units(row),
+    }
+    kind = meter_kind(row)
+    if kind is not None:
+        context.update(
+            billing_kind=kind,
+            compute_profile=meter_profile(row),
+            rolling=True,
+        )
+    return context
+
+
 def meter_id(row):
     return f"cloud-workbench:{row['id']}:{row['generation']}:{row['compute_epoch']}"
 
@@ -170,6 +219,9 @@ def failure(exc):
     if isinstance(exc, WorkspaceUnavailable):
         return exc.code, exc.retryable
     if getattr(exc, "status_code", None) == 402:
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict) and details.get("code") == "runtime_credit_insufficient":
+            return "workbench_hours_exhausted", False
         return "workbench_plan_required", False
     if (
         isinstance(exc, (PermissionError, NotFoundException))
@@ -750,16 +802,7 @@ class WorkbenchLifecycle:
 
     async def _start_host(self, row, grant, host):
         # One meter per compute epoch, shared by every Chat and file channel.
-        await self.billing.ensure_session(
-            audit_context={
-                "source": meter_source(row),
-                "run_id": meter_id(row),
-                "project_id": row["project_id"],
-                "user_id": row["user_id"],
-                "org_id": grant.org_id,
-                "maximum_runtime_units": meter_max_units(row),
-            }
-        )
+        await self.billing.ensure_session(audit_context=meter_context(row, grant.org_id))
         await self.billing.check_session(meter_id(row))
         if is_host_export_row(row):
             return await self._start_host_export(row, grant, host)
@@ -1495,6 +1538,32 @@ class WorkbenchLifecycle:
         await run_blocking(self.repository.progress, paused, "paused")
         await self._try_settle_billing(row)
 
+    async def _pause_if_out_of_hours(self, row) -> bool:
+        """Put a computer to sleep once its hours ran out and the grace passed.
+
+        Its work is saved like any pause. It does not start again for an open,
+        a Slack message or a schedule until hours are available: the next
+        start's reservation is refused with ``workbench_hours_exhausted``.
+        """
+        exhausted = getattr(self.billing, "exhausted_past_grace", None)
+        if not callable(exhausted) or not await exhausted(meter_id(row)):
+            return False
+        claimed = await run_blocking(self.repository.lifecycle_claim, row, suspend=True)
+        if not claimed["acquired"]:
+            return False
+        owned = claimed["workbench"]
+        logger.warning(
+            "workbench_paused_out_of_hours",
+            extra={"workbench_id": owned["id"], "project_id": owned["project_id"]},
+        )
+        await self.pause(owned)
+        current = await run_blocking(self.repository.get, owned["id"])
+        if current and current.get("state") == "paused":
+            await run_blocking(
+                self.repository.progress, current, "paused", "workbench_hours_exhausted", False
+            )
+        return True
+
     @staticmethod
     def _pause_expired(row):
         started = row.get("pausing_since")
@@ -1566,6 +1635,8 @@ class WorkbenchLifecycle:
                     if claimed["acquired"]:
                         owned = claimed["workbench"]
                         await self.pause(owned)
+                        continue
+                    if await self._pause_if_out_of_hours(row):
                         continue
                     try:
                         await self.check(row)

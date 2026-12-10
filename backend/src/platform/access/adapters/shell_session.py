@@ -57,6 +57,10 @@ SESSION_MESSAGES = {
         "workspace compute capacity is temporarily full (code: workbench_provider_capacity); "
         "run the command again shortly."
     ),
+    "workbench_hours_exhausted": (
+        "the computer's hours have run out; add hours or change plan to start it again "
+        "(code: workbench_hours_exhausted)."
+    ),
     "workbench_plan_required": (
         "the workspace cannot start under the owner's current plan or runtime balance "
         "(code: workbench_plan_required)."

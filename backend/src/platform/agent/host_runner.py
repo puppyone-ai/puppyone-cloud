@@ -316,6 +316,10 @@ class _RunBinding:
         }
 
 
+# Lifecycle start refusals that mean "no hours left" (rolling computer billing).
+_NO_HOURS_ERRORS = frozenset({"workbench_hours_exhausted"})
+
+
 async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
     from src.infra.execution.runner import run_blocking
@@ -422,6 +426,17 @@ class HostAgentRunner:
                     },
                 )
             state = str(machine.get("state") or "")
+            if wake and state != "running" and machine.get("operation_error") in _NO_HOURS_ERRORS:
+                # The start was refused because the computer's hours ran out: say
+                # so now (chat apps answer "no hours left") instead of waiting out
+                # the Host budget and reporting a timeout.
+                raise HTTPException(
+                    402,
+                    {
+                        "code": "runtime_credit_unavailable",
+                        "message": "The cloud computer's hours have run out.",
+                    },
+                )
             raw_device = machine.get("host_device_id")
             if raw_device:
                 try:

@@ -552,6 +552,56 @@ async def test_slack_message_on_legacy_computer_without_host_replies_clear_notic
     assert "cloud computer" in slack.sent[0].text.lower()
 
 
+@pytest.mark.asyncio
+async def test_slack_message_when_computer_hours_ran_out_replies_no_hours_without_waiting():
+    """A wake refused for exhausted hours answers "no hours left" at once, not a timeout."""
+    calls = []
+
+    def resolver(_owner, _project, wake):
+        calls.append(wake)
+        return {
+            "state": "paused",
+            "host_device_id": str(DEVICE),
+            "open_requested": True,
+            "operation_error": "workbench_hours_exhausted",
+            "operation_retryable": False,
+        }
+
+    runner = HostAgentRunner(machine_resolver=resolver, host_wait_seconds=30.0)
+    chat_repo = FakeChatRepo()
+    slack = FakeSlack()
+    gw = Gateway(chat_repo, runner, {"slack": slack})
+
+    chat_repo.enqueue_inbox(
+        {
+            "id": "in-hours",
+            "message_key": "msg-hours",
+            "fence": "f1",
+            "attempts": 1,
+            "created_at": datetime.now(UTC).isoformat(),
+            "platform": "slack",
+            "external_chat_id": "C123",
+            "external_thread_key": "T1",
+            "kind": "question",
+            "asker_external_id": "U-OWNER",
+            "asker_label": "Alice",
+            "payload": {
+                "text": "Run report",
+                "mentioned": True,
+                "trust": "member",
+                "chat_kind": "group",
+            },
+        }
+    )
+    started = asyncio.get_running_loop().time()
+    assert await gw.inbox_once() is True
+    assert asyncio.get_running_loop().time() - started < 5
+    assert calls == [True]
+    assert chat_repo.finished[-1]["outcome"] == "refused:runtime_credit_unavailable"
+    assert len(slack.sent) == 1
+    assert "hours" in slack.sent[0].text.lower()
+
+
 def test_durable_run_to_snapshot_applies_events_and_extracts_tool_media():
     run = {
         "id": "run-x",

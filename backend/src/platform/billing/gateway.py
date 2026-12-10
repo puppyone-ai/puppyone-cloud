@@ -35,7 +35,7 @@ _ALLOWED_PATHS = (
     re.compile(r"^/internal/v1/billing/runtime/reservations$"),
     re.compile(
         r"^/internal/v1/billing/runtime/reservations/[^/?#]+/"
-        r"(?:heartbeat|settle|cancel)$"
+        r"(?:heartbeat|checkpoint|settle|cancel)$"
     ),
 )
 _MAX_RESPONSE_BYTES = 1024 * 1024
