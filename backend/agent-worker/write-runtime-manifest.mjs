@@ -28,7 +28,7 @@ await visit(root);
 // streamer or Cua Driver updates publish a fresh content-addressed image tag.
 const nativeBins = process.platform === 'win32'
   ? ['C:\\ProgramData\\PuppyOne\\bin\\puppyone-stream.exe', 'C:\\ProgramData\\PuppyOne\\bin\\cua-driver.exe']
-  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver'];
+  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver', join(root, 'host/bin/puppyone-host')];
 for (const binPath of nativeBins) {
   try {
     const bin = await readFile(binPath);
@@ -44,13 +44,16 @@ for (const binPath of nativeBins) {
 // shipped desktop capabilities while `catalog.py` enforces policy per profile.
 const profiles = JSON.parse(await readFile(new URL('./sandbox-profiles.json', import.meta.url), 'utf8'));
 if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile: ${profile}`);
+// The PuppyOne Host is declared only by an image that carries it (the release
+// gate then refuses an image without the Host for a profile that needs one).
+const carriesHost = await readFile(join(root, 'host/bin/puppyone-host')).then(() => true, () => false);
 const shippedCapabilities = [...new Set([
   ...profiles[profile].capabilities,
   ...(profile === 'base' ? (profiles.personal_agent?.capabilities || []) : []),
-])];
+])].filter(capability => capability !== 'puppyone_host' || carriesHost);
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,
-  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', 'agent_host', ...shippedCapabilities],
+  capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', ...shippedCapabilities],
   profile, build_id: hash.digest('hex')
 }) + '\n');

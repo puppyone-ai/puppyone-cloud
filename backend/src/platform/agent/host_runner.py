@@ -1,0 +1,711 @@
+"""Run built-in Agent turns on a cloud computer's PuppyOne Host (step 15b).
+
+Replaces the legacy Cloud Pi ``SubmitRun`` / ``AgentService`` path for
+control-plane callers (scheduled tasks and chat apps such as Slack, Telegram,
+and WeCom). Resolves the owner's cloud computer (``host_device_id``), connects
+over Channel 1 SSH via :class:`~src.platform.hosts.agent_client.HostAgentClient`,
+and projects Host ``DurableRun`` / ``RunEvent`` payloads into the snapshot
+format expected by chat-app relays.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import inspect
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.platform.hosts.agent_client import (
+    DEFAULT_HOST_POLL_INITIAL,
+    DEFAULT_HOST_POLL_MAX,
+    DEFAULT_HOST_WAIT_SECONDS,
+    HostAgentClient,
+    HostAgentError,
+    HostTarget,
+    resolve_host_target,
+)
+from src.platform.hosts.gateway import HostGateway
+from src.platform.hosts.repository import HostRepository
+from src.platform.hosts.ssh_authority import HostSshAuthority
+
+logger = logging.getLogger(__name__)
+
+BUILT_IN_PROVIDER_ID = "puppyone-agent"
+# The Host's terminal ``DurableRunState``s (contract ``run_states.terminal``),
+# plus older spellings a run record may still carry.
+TERMINAL_RUN_STATES = frozenset(
+    {"succeeded", "stopped", "failed", "conflict", "outcome_unknown", "cancelled", "interrupted"}
+)
+ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_ATTACHMENTS_PER_RUN = 4
+
+
+class ImageAttachment(BaseModel):
+    """Inline image attachment carried from a chat app to the cloud computer's Host."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["image"] = "image"
+    name: str = Field(min_length=1, max_length=128)
+    mime_type: str = Field(min_length=1, max_length=64)
+    data_base64: str = Field(min_length=1)
+
+
+class HostTurnRequest(BaseModel):
+    """Control-plane request to execute one built-in Agent turn on a cloud computer Host."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str = Field(min_length=1)
+    request_id: str | UUID
+    prompt: str = ""
+    agent_id: str | None = None
+    session_id: str | None = None
+    session_visibility: Literal["private", "project"] | None = None
+    provider_id: str = BUILT_IN_PROVIDER_ID
+    model_id: str | None = None
+    effort: str | None = None
+    attachments: list[ImageAttachment] = Field(default_factory=list)
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _project_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    projected: dict[str, Any] = {
+        "call_id": str(tool.get("callId") or tool.get("call_id") or ""),
+        "name": str(tool.get("name") or ""),
+        "input": tool.get("input") or {},
+        "state": str(tool.get("state") or "executing"),
+        "output_text": str(tool.get("outputText") or tool.get("output_text") or ""),
+        "is_error": bool(tool.get("isError") or tool.get("is_error") or False),
+    }
+    media = tool.get("media") or []
+    if media:
+        blocks = []
+        for item in media:
+            if not isinstance(item, dict):
+                continue
+            mime = item.get("mimeType") or item.get("mime_type") or ""
+            data = item.get("dataBase64") or item.get("data_base64") or item.get("data") or ""
+            if mime and data:
+                blocks.append({"type": "image", "mimeType": mime, "data": data})
+        if blocks:
+            projected["result"] = {"content": blocks}
+    return projected
+
+
+def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
+    state = copy.deepcopy(run)
+    tools: list[dict[str, Any]] = list(state.get("tools") or [])
+
+    def upsert_tool(raw_tool: dict[str, Any]) -> None:
+        cid = raw_tool.get("callId") or raw_tool.get("call_id")
+        for idx, existing in enumerate(tools):
+            if (existing.get("callId") or existing.get("call_id")) == cid:
+                tools[idx] = raw_tool
+                return
+        tools.append(raw_tool)
+
+    for event in events:
+        kind = event.get("kind") or {}
+        etype = kind.get("type")
+        if etype in ("reset", "terminal") and isinstance(kind.get("run"), dict):
+            state = copy.deepcopy(kind["run"])
+            tools = list(state.get("tools") or [])
+        elif etype == "text_delta":
+            state["assistantText"] = str(state.get("assistantText") or "") + str(
+                kind.get("delta") or ""
+            )
+        elif etype in ("tool_started", "tool_updated", "tool_completed"):
+            if isinstance(kind.get("tool"), dict):
+                upsert_tool(kind["tool"])
+        elif etype == "state_changed":
+            if kind.get("state"):
+                state["state"] = kind["state"]
+            if "error_code" in kind and kind["error_code"] is not None:
+                state["errorCode"] = kind["error_code"]
+            elif "errorCode" in kind and kind["errorCode"] is not None:
+                state["errorCode"] = kind["errorCode"]
+        if event.get("seq") is not None:
+            state["sequence"] = max(int(state.get("sequence") or 0), int(event["seq"]))
+    state["tools"] = tools
+    return state
+
+
+def _project_web_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    raw_state = str(tool.get("state") or "executing")
+    if raw_state not in ("waiting", "approved", "rejected", "executing", "completed"):
+        raw_state = "completed" if raw_state in ("done", "succeeded", "failed", "error") else "executing"
+    content: list[dict[str, Any]] = []
+    output_text = str(tool.get("outputText") or tool.get("output_text") or "")
+    if output_text:
+        content.append({"type": "text", "text": output_text})
+    for item in tool.get("media") or ():
+        if not isinstance(item, dict):
+            continue
+        mime = item.get("mimeType") or item.get("mime_type") or ""
+        data = item.get("dataBase64") or item.get("data_base64") or item.get("data") or ""
+        if mime and data:
+            content.append({"type": "image", "mimeType": mime, "data": data})
+    is_error = bool(tool.get("isError") or tool.get("is_error") or False)
+    result = {"content": content, "isError": is_error} if (content or is_error or raw_state == "completed") else None
+    return {
+        "call_id": str(tool.get("callId") or tool.get("call_id") or ""),
+        "name": str(tool.get("name") or ""),
+        "input": tool.get("input") if isinstance(tool.get("input"), dict) else {},
+        "state": raw_state,
+        "result": result,
+    }
+
+
+def durable_run_to_web_run(
+    run: dict[str, Any],
+    *,
+    project_id: str,
+    owner_user_id: str,
+    agent_id: str | None = None,
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Converts a Host Channel 1 ``DurableRun`` into the web ``AgentRun`` JSON contract."""
+    merged = _apply_events(run, list(events or ()))
+    created = str(merged.get("createdAt") or merged.get("created_at") or _now_iso())
+    updated = str(merged.get("updatedAt") or merged.get("updated_at") or created)
+    provider_id = str(merged.get("providerId") or merged.get("provider_id") or BUILT_IN_PROVIDER_ID)
+    raw_state = str(merged.get("state") or "failed")
+    if raw_state in ("interrupted", "cancelled", "canceled"):
+        raw_state = "stopped"
+    elif raw_state not in (
+        "queued",
+        "running",
+        "waiting_approval",
+        "publishing",
+        "succeeded",
+        "stopped",
+        "failed",
+        "conflict",
+        "outcome_unknown",
+    ):
+        raw_state = "failed"
+    snapshot: dict[str, Any] = {
+        "text": str(merged.get("assistantText") or ""),
+    }
+    reasoning = merged.get("reasoningText") or merged.get("reasoning_text") or merged.get("reasoning")
+    if reasoning:
+        snapshot["reasoning"] = str(reasoning)
+    code = merged.get("errorCode") or merged.get("error_code")
+    if code:
+        snapshot["code"] = str(code)
+    return {
+        "id": str(merged.get("id") or ""),
+        "project_id": project_id,
+        "agent_id": agent_id or provider_id,
+        "provider_id": provider_id,
+        "session_id": str(merged.get("sessionId") or merged.get("session_id") or ""),
+        "request_id": str(merged.get("requestId") or merged.get("request_id") or ""),
+        "user_id": owner_user_id,
+        "sender_name": merged.get("senderName") or merged.get("sender_name"),
+        "session_visibility": "private",
+        "session_owner_user_id": owner_user_id,
+        "prompt": str(merged.get("prompt") or ""),
+        "state": raw_state,
+        "sequence": int(merged.get("sequence") or 0),
+        "stop_requested": bool(merged.get("stopRequested") or merged.get("stop_requested") or False),
+        "snapshot": snapshot,
+        "publication": merged.get("publication"),
+        "tools": [_project_web_tool(t) for t in (merged.get("tools") or ()) if isinstance(t, dict)],
+        "created_at": created,
+        "updated_at": updated,
+    }
+
+
+def session_summary_to_web_session(
+    item: dict[str, Any],
+    *,
+    owner_user_id: str,
+) -> dict[str, Any]:
+    """Converts a Host Channel 1 ``SessionSummary`` into the web ``AgentSession`` contract."""
+    provider_id = str(item.get("providerId") or item.get("provider_id") or BUILT_IN_PROVIDER_ID)
+    now = _now_iso()
+    created = str(item.get("createdAt") or item.get("created_at") or now)
+    updated = str(item.get("updatedAt") or item.get("updated_at") or created)
+    is_builtin = provider_id in (BUILT_IN_PROVIDER_ID, "cloud-pi", "")
+    return {
+        "id": str(item.get("id") or ""),
+        "agent_id": provider_id,
+        "provider_id": provider_id,
+        "title": item.get("title"),
+        "mode": "cloud_pi" if is_builtin else "byo",
+        "visibility": "private",
+        "owner_user_id": owner_user_id,
+        "created_at": created,
+        "updated_at": updated,
+    }
+
+
+def chat_record_session_to_web_session(
+    item: dict[str, Any],
+    *,
+    owner_user_id: str,
+) -> dict[str, Any]:
+    """Converts a ``host_chat_record_sessions`` row into the web ``AgentSession`` contract."""
+    base = session_summary_to_web_session(item, owner_user_id=owner_user_id)
+    archived_at = item.get("archived_at")
+    return {
+        **base,
+        "archived": bool(archived_at or item.get("archived")),
+        "archived_at": archived_at,
+        "last_state": item.get("last_state"),
+        "last_sequence": int(item.get("last_sequence") or 0),
+        "workspace_root": item.get("workspace_root"),
+        "model": item.get("model"),
+        "provider_session_id": item.get("provider_session_id"),
+    }
+
+
+def durable_run_to_snapshot(
+    run: dict[str, Any],
+    *,
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Converts a Host Channel 1 ``DurableRun`` (+ optional ``RunEvent``s) into
+    the snapshot dictionary rendered by ``chat_apps.relay.render``."""
+    merged = _apply_events(run, list(events or ()))
+    created = str(merged.get("createdAt") or merged.get("created_at") or _now_iso())
+    updated = str(merged.get("updatedAt") or merged.get("updated_at") or created)
+    return {
+        "id": str(merged.get("id") or ""),
+        "session_id": str(merged.get("sessionId") or merged.get("session_id") or ""),
+        "request_id": str(merged.get("requestId") or merged.get("request_id") or ""),
+        "provider_id": merged.get("providerId") or merged.get("provider_id") or BUILT_IN_PROVIDER_ID,
+        "state": str(merged.get("state") or "failed"),
+        "sequence": int(merged.get("sequence") or 0),
+        "prompt": str(merged.get("prompt") or ""),
+        "sender_name": merged.get("senderName") or merged.get("sender_name"),
+        "snapshot": {
+            "text": str(merged.get("assistantText") or ""),
+            "code": merged.get("errorCode") or merged.get("error_code"),
+        },
+        "tools": [_project_tool(t) for t in (merged.get("tools") or ()) if isinstance(t, dict)],
+        "created_at": created,
+        "updated_at": updated,
+    }
+
+
+@dataclass
+class _RunBinding:
+    owner: str
+    target: HostTarget
+    session_id: str
+    project_id: str = ""
+    last_seq: int = 0
+    last_run: dict[str, Any] | None = None
+
+    def to_context(self) -> dict[str, Any]:
+        return {
+            "device_id": str(self.target.device_id),
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "last_seq": self.last_seq,
+        }
+
+
+# Lifecycle start refusals that mean "no hours left" (rolling computer billing).
+_NO_HOURS_ERRORS = frozenset({"workbench_hours_exhausted"})
+
+
+async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
+    """Look up (or wake) the owner's cloud computer for ``project_id``."""
+    from src.infra.execution.runner import run_blocking
+    from src.platform.access.composition import build_workbench_service
+
+    service = build_workbench_service()
+    if wake:
+        row = await service.open_personal_agent(owner, project_id)
+    else:
+        row = await run_blocking(service.personal_agent_status, owner, project_id)
+        if inspect.isawaitable(row):
+            row = await row
+    return row or {}
+
+
+# HTTP status for each Channel 1 error code (``contracts/host-agent-session-v2.json``
+# ``error_codes``); anything else, including transport failures, is 503.
+_HOST_ERROR_STATUS = {
+    "unauthorized": 403,
+    "permission_denied": 403,
+    "not_found": 404,
+    "conflict": 409,
+    "invalid_input": 400,
+    "payload_too_large": 413,
+}
+
+
+def _http_error_from_host(exc: HostAgentError) -> HTTPException:
+    status = _HOST_ERROR_STATUS.get(exc.code, 503)
+    return HTTPException(status, {"code": exc.code, "message": exc.message})
+
+
+class HostAgentRunner:
+    """Executes control-plane Agent turns, snapshots, and commands on cloud computer Hosts."""
+
+    def __init__(
+        self,
+        *,
+        machine_resolver: Callable[[str, str, bool], Any] | None = None,
+        host_repository: HostRepository | None = None,
+        gateway: HostGateway | None = None,
+        authority: HostSshAuthority | None = None,
+        host_wait_seconds: float = DEFAULT_HOST_WAIT_SECONDS,
+        poll_initial: float = DEFAULT_HOST_POLL_INITIAL,
+        poll_max: float = DEFAULT_HOST_POLL_MAX,
+    ):
+        self._machine_resolver = machine_resolver or _default_machine_resolver
+        self._host_repository = host_repository
+        self._gateway = gateway
+        self._authority = authority
+        self._host_wait_seconds = max(0.0, host_wait_seconds)
+        self._poll_initial = poll_initial
+        self._poll_max = poll_max
+        self._runs: dict[tuple[str, str], _RunBinding] = {}
+
+    def get_host_repository(self) -> HostRepository:
+        return self._host_repository or HostRepository()
+
+    async def resolve_host_device_readonly(self, owner: str, project_id: str) -> UUID | None:
+        """Read-only lookup of the owner's cloud computer ``host_device_id`` (never wakes)."""
+        machine = self._machine_resolver(owner, project_id, False)
+        if inspect.isawaitable(machine):
+            machine = await machine
+        if not isinstance(machine, dict) or not machine:
+            return None
+        machine_owner = machine.get("user_id")
+        if machine_owner is not None and str(machine_owner) != str(owner):
+            raise HTTPException(
+                403,
+                {
+                    "code": "host_not_owner",
+                    "message": "Only the owner of this cloud computer may access its Host.",
+                },
+            )
+        raw_device = machine.get("host_device_id")
+        if not raw_device:
+            return None
+        try:
+            return raw_device if isinstance(raw_device, UUID) else UUID(str(raw_device))
+        except (ValueError, TypeError):
+            return None
+
+    async def _resolve_target(
+        self,
+        owner: str,
+        project_id: str,
+        *,
+        wake: bool,
+        wait_seconds: float | None = None,
+    ) -> tuple[HostTarget, float]:
+        budget = self._host_wait_seconds if wait_seconds is None else max(0.0, wait_seconds)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget
+        delay = max(0.01, self._poll_initial)
+
+        while True:
+            machine = self._machine_resolver(owner, project_id, wake)
+            if inspect.isawaitable(machine):
+                machine = await machine
+            if not isinstance(machine, dict):
+                raise HTTPException(409, {"code": "cloud_computer_no_host"})
+            machine_owner = machine.get("user_id")
+            if machine_owner is not None and str(machine_owner) != str(owner):
+                raise HTTPException(
+                    403,
+                    {
+                        "code": "host_not_owner",
+                        "message": "Only the owner of this cloud computer may access its Host.",
+                    },
+                )
+            state = str(machine.get("state") or "")
+            if wake and state != "running" and machine.get("operation_error") in _NO_HOURS_ERRORS:
+                # The start was refused because the computer's hours ran out: say
+                # so now (chat apps answer "no hours left") instead of waiting out
+                # the Host budget and reporting a timeout.
+                raise HTTPException(
+                    402,
+                    {
+                        "code": "runtime_credit_unavailable",
+                        "message": "The cloud computer's hours have run out.",
+                    },
+                )
+            raw_device = machine.get("host_device_id")
+            if raw_device:
+                try:
+                    target = resolve_host_target(
+                        owner, raw_device, repository=self._host_repository
+                    )
+                    remaining = max(0.0, deadline - loop.time())
+                    return target, remaining
+                except HTTPException as exc:
+                    detail = exc.detail if isinstance(exc.detail, dict) else {}
+                    if (
+                        budget > 0
+                        and exc.status_code in (404, 503)
+                        and detail.get("code") == "device_unavailable"
+                    ):
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            raise HTTPException(
+                                503,
+                                {
+                                    "code": "cloud_computer_host_timeout",
+                                    "message": "Cloud computer Host did not come online in time.",
+                                },
+                            ) from exc
+                        await asyncio.sleep(min(delay, remaining))
+                        delay = min(delay * 1.5, max(delay, self._poll_max))
+                        continue
+                    raise
+            # A waking/allocating cloud computer may still be enrolling its Host; wait within budget.
+            if wake and budget > 0 and state in ("allocating", "resuming", "paused", "starting"):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise HTTPException(
+                        503,
+                        {
+                            "code": "cloud_computer_host_timeout",
+                            "message": "Cloud computer Host did not come online in time.",
+                        },
+                    )
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 1.5, max(delay, self._poll_max))
+                continue
+            # Decision A: legacy cloud computers without a Host are not upgraded in place.
+            raise HTTPException(409, {"code": "cloud_computer_no_host"})
+
+    async def resolve_target_status(
+        self,
+        owner: str,
+        project_id: str,
+        *,
+        wake: bool = False,
+        wait_seconds: float | None = None,
+    ) -> tuple[HostTarget | None, str, float]:
+        """Resolve the owner's cloud computer Host; when ``wake=False`` and the computer
+        is sleeping or absent, returns ``(None, state, 0.0)`` without waking it."""
+        if wake:
+            target, remaining = await self._resolve_target(
+                owner, project_id, wake=True, wait_seconds=wait_seconds
+            )
+            return target, "running", remaining
+        machine = self._machine_resolver(owner, project_id, False)
+        if inspect.isawaitable(machine):
+            machine = await machine
+        if not isinstance(machine, dict) or not machine:
+            return None, "absent", 0.0
+        machine_owner = machine.get("user_id")
+        if machine_owner is not None and str(machine_owner) != str(owner):
+            raise HTTPException(
+                403,
+                {
+                    "code": "host_not_owner",
+                    "message": "Only the owner of this cloud computer may access its Host.",
+                },
+            )
+        state = str(machine.get("state") or "paused")
+        raw_device = machine.get("host_device_id")
+        if not raw_device:
+            if state == "running":
+                raise HTTPException(409, {"code": "cloud_computer_no_host"})
+            return None, state, 0.0
+        try:
+            target = resolve_host_target(owner, raw_device, repository=self._host_repository)
+            return target, state, 0.0
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if exc.status_code in (404, 503) and detail.get("code") == "device_unavailable":
+                return None, state, 0.0
+            raise
+
+    def _connect(self, target: HostTarget, *, wait_seconds: float = 0.0):
+        return HostAgentClient.connect(
+            target,
+            gateway=self._gateway,
+            authority=self._authority,
+            wait_seconds=wait_seconds,
+            poll_initial=self._poll_initial,
+            poll_max=self._poll_max,
+        )
+
+    async def submit_async(
+        self,
+        owner: str,
+        request: HostTurnRequest,
+        *,
+        interactive: bool = True,
+    ) -> dict[str, Any]:
+        # Step 17b: both interactive (Slack/web) and scheduled tasks wake sleeping
+        # cloud computers and wait up to ``host_wait_seconds`` for the Host to connect.
+        target, remaining = await self._resolve_target(owner, request.project_id, wake=True)
+        attachments = [
+            {
+                "kind": att.kind,
+                "name": att.name,
+                "mimeType": att.mime_type,
+                "dataBase64": att.data_base64,
+            }
+            for att in (request.attachments or ())
+        ]
+        try:
+            async with self._connect(target, wait_seconds=remaining) as client:
+                run = await client.submit(
+                    request_id=str(request.request_id),
+                    prompt=request.prompt,
+                    session_id=request.session_id,
+                    provider_id=request.provider_id or BUILT_IN_PROVIDER_ID,
+                    model_id=request.model_id,
+                    effort=request.effort,
+                    attachments=attachments,
+                )
+        except HostAgentError as exc:
+            raise _http_error_from_host(exc) from exc
+
+        snap = durable_run_to_snapshot(run)
+        binding = _RunBinding(
+            owner=owner,
+            target=target,
+            session_id=snap["session_id"],
+            project_id=request.project_id,
+            last_seq=snap["sequence"],
+            last_run=run,
+        )
+        if snap["state"] in TERMINAL_RUN_STATES:
+            self._runs.pop((owner, snap["id"]), None)
+            snap["host_run"] = None
+        else:
+            self._runs[(owner, snap["id"])] = binding
+            snap["host_run"] = binding.to_context()
+        return snap
+
+    async def _restore_binding(
+        self, owner: str, run_id: str, context: dict[str, Any] | None
+    ) -> _RunBinding | None:
+        binding = self._runs.get((owner, str(run_id)))
+        if binding is not None:
+            return binding
+        if not isinstance(context, dict):
+            return None
+        project_id = str(context.get("project_id") or "")
+        device_id = context.get("device_id")
+        session_id = str(context.get("session_id") or "")
+        last_seq = int(context.get("last_seq") or 0)
+        target: HostTarget | None = None
+        if device_id:
+            try:
+                target = resolve_host_target(
+                    owner, str(device_id), repository=self._host_repository
+                )
+            except HTTPException:
+                if not project_id:
+                    raise
+        if target is None:
+            if not project_id:
+                return None
+            target, _remaining = await self._resolve_target(owner, project_id, wake=True)
+        binding = _RunBinding(
+            owner=owner,
+            target=target,
+            session_id=session_id,
+            project_id=project_id,
+            last_seq=last_seq,
+            last_run=None,
+        )
+        self._runs[(owner, str(run_id))] = binding
+        return binding
+
+    async def snapshot_async(
+        self,
+        owner: str,
+        run_id: str,
+        *,
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        binding = await self._restore_binding(owner, run_id, context)
+        if binding is None:
+            raise HTTPException(404, {"code": "host_run_not_found"})
+        try:
+            async with self._connect(binding.target) as client:
+                runs = await client.get_runs(binding.session_id) if binding.session_id else []
+                match = next((r for r in runs if str(r.get("id")) == str(run_id)), None)
+                events = await client.poll_events(str(run_id), after_seq=binding.last_seq)
+        except HostAgentError as exc:
+            raise _http_error_from_host(exc) from exc
+
+        base = match if match is not None else binding.last_run
+        if base is None:
+            raise HTTPException(404, {"code": "host_run_not_found"})
+        merged = _apply_events(base, events)
+        binding.last_run = merged
+        binding.last_seq = max(binding.last_seq, int(merged.get("sequence") or 0))
+        snap = durable_run_to_snapshot(merged)
+        if snap["state"] in TERMINAL_RUN_STATES:
+            self._runs.pop((owner, str(run_id)), None)
+            snap["host_run"] = None
+        else:
+            snap["host_run"] = binding.to_context()
+        return snap
+
+    async def command_async(
+        self,
+        owner: str,
+        run_id: str,
+        command: str,
+        *,
+        context: dict[str, Any] | None = None,
+        **values: Any,
+    ) -> dict[str, Any]:
+        binding = await self._restore_binding(owner, run_id, context)
+        if binding is None:
+            raise HTTPException(404, {"code": "host_run_not_found"})
+        try:
+            async with self._connect(binding.target) as client:
+                if command == "stop":
+                    run = await client.stop(str(run_id))
+                elif command == "approve":
+                    run = await client.resolve_approval(
+                        str(run_id),
+                        str(values["call"]),
+                        str(values["decision"]),
+                        allow=bool(values["allow"]),
+                    )
+                else:
+                    raise HTTPException(400, {"code": "unsupported_host_command"})
+        except HostAgentError as exc:
+            raise _http_error_from_host(exc) from exc
+
+        binding.last_run = run
+        binding.last_seq = max(binding.last_seq, int(run.get("sequence") or 0))
+        snap = durable_run_to_snapshot(run)
+        if snap["state"] in TERMINAL_RUN_STATES:
+            self._runs.pop((owner, str(run_id)), None)
+            snap["host_run"] = None
+        else:
+            snap["host_run"] = binding.to_context()
+        return snap
+
+_runner: HostAgentRunner | None = None
+
+
+def get_host_agent_runner() -> HostAgentRunner:
+    global _runner
+    if _runner is None:
+        _runner = HostAgentRunner()
+    return _runner

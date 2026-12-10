@@ -76,16 +76,13 @@ jobs:
           uv run pytest tests/agent/runtime tests/repository_hosting/integration/test_read_request_budgets.py \
             tests/repository_hosting/unit/test_workbench_ref_publication.py \
             tests/repository_hosting/unit/test_publication_context_budget.py \
-            --ignore=tests/agent/runtime/test_desktop_integration.py \
             --hosting-live --hosting-s3 \
             -q --junitxml=.agent-test-results/junit.xml --basetemp=.agent-test-results/cases
-          node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs agent-worker/sprites-init.test.mjs agent-worker/sprites-mount.test.mjs agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs agent-worker/tool-execution.test.mjs agent-worker/tools.test.mjs \
+          node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs agent-worker/sprites-init.test.mjs agent-worker/sprites-mount.test.mjs agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs \
             agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs \
             agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs agent-worker/workspace-merge.test.mjs \
-            agent-worker/workbench-state.test.mjs agent-worker/workbench-head-lock.test.mjs agent-worker/execd.test.mjs agent-worker/agent-host.test.mjs \
-            agent-worker/layers/run.test.mjs agent-worker/layers/helper.test.mjs agent-worker/layers/state.test.mjs agent-worker/screen/tests/cua-wrapper.test.mjs
-          PUPPYONE_E2E_SANDBOX_IMAGE=puppyone-cloud-agent:workspace-v3 PUPPYONE_E2E_REQUIRE_DOCKER=1 \
-            uv run pytest -v tests/platform/workspace/native/test_personal_agent_docker_e2e.py agent-worker/screen/tests/profile.test.mjs
+            agent-worker/workbench-state.test.mjs agent-worker/workbench-head-lock.test.mjs \
+            agent-worker/layers/run.test.mjs agent-worker/layers/helper.test.mjs agent-worker/layers/state.test.mjs agent-worker/screen/tests/cua-wrapper.test.mjs agent-worker/screen/tests/profile.test.mjs
           docker build --network=none --no-cache --progress=plain \
             --build-arg WORKBENCH_AGENT_IMAGE=puppyone-cloud-agent:workspace-v3 \
             -t puppyone-workbench-acceptance:local \
@@ -101,10 +98,6 @@ jobs:
           docker run --rm --network=none --entrypoint node \
             -e PUPPYONE_SCREEN_DOCKER_TEST=1 \
             puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/screen/tests/boot.docker.test.mjs
-          # Execute the actual harness with its pinned Node and Pi artifact.
-          docker run --rm --network=none --entrypoint node \
-            --mount "type=bind,src=$PWD/agent-worker/worker.integration.test.mjs,dst=/opt/puppyone-agent/worker.integration.test.mjs,readonly" \
-            puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/worker.integration.test.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

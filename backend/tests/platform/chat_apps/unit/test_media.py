@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 
-from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES
+from src.platform.agent.host_runner import MAX_IMAGE_ATTACHMENT_BYTES
 from src.platform.chat_apps.media import (
     encode_image_attachment,
     extract_last_screenshot,

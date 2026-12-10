@@ -15,6 +15,7 @@ from src.config import settings
 from src.platform.project.write_lease import install_storage_write_admission
 from src.platform.repository_policy import load_repository_policy
 
+from .device_requests import OWNER_HEADER
 from .tunnel import serve_tunnel
 from .gateway import HostGateway
 from .routing import SECRET_HEADER, gateway_secret_matches, listen_for_revocations
@@ -82,3 +83,29 @@ async def folder_tunnel(websocket: WebSocket, folder_id: UUID):
 async def disconnect(device_id: UUID):
     await gateway().disconnect(device_id)
     return {"disconnected": True}
+
+
+@app.websocket("/internal/hosts/folders/{folder_id}/tunnel")
+async def internal_folder_tunnel(websocket: WebSocket, folder_id: UUID):
+    """Internal control-plane byte tunnel authenticated by the shared gateway secret.
+
+    Used by API / scheduler / chat-gateway processes when ``device_gateway`` runs
+    separately. Still requires a valid owner UUID and goes through ``TunnelRelay``
+    folder admission, device lookup, and audit; SSH inside stays end-to-end.
+    """
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    if not gateway_secret_matches(websocket.headers.get(SECRET_HEADER)):
+        await websocket.close(code=4003)
+        return
+    raw_owner = (websocket.headers.get(OWNER_HEADER) or "").strip()
+    try:
+        owner = str(UUID(raw_owner))
+    except (ValueError, TypeError):
+        await websocket.close(code=4003)
+        return
+    await websocket.accept()
+    code = await gateway().tunnels.run(owner, folder_id, websocket)
+    with suppress(Exception):
+        await websocket.close(code=code or 1000)

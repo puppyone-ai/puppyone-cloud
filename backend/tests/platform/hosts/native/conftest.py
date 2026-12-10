@@ -14,6 +14,7 @@ import src.platform.hosts.router as hosts_router
 from src.config import settings
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
+from src.platform.hosts.chat_records import get_repository as get_records_repository
 from src.platform.hosts.connection_auth import (
     HostConnectionAuth,
 )
@@ -67,6 +68,7 @@ def api(repository, monkeypatch):
     app.dependency_overrides[get_host_service] = lambda: HostService(repository)
     app.dependency_overrides[get_connection_auth] = lambda: HostConnectionAuth(repository)
     app.dependency_overrides[get_gateway] = lambda: gateway
+    app.dependency_overrides[get_records_repository] = lambda: repository
     with TestClient(app) as client:
         yield client, actor
 

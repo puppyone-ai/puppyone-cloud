@@ -3,9 +3,6 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildCliRunArgs } from '../agent-compute/runs.mjs';
-import { buildSafeChildEnv, defaultAllowedBinRoots } from '../execd/daemon.mjs';
-import { isWindows } from '../platform/index.mjs';
 import {
   COMPUTER_USE_FAILED_PROMPT,
   COMPUTER_USE_NOT_ENABLED_PROMPT,
@@ -116,19 +113,12 @@ test('computerUsePromptForState produces exact architecture guidance for all fou
   assert.ok(prep.includes(COMPUTER_USE_PROMPT));
   assert.equal(computerUsePromptForState({ state: 'failed' }), COMPUTER_USE_FAILED_PROMPT);
   assert.equal(computerUsePromptForState({ state: 'not_enabled' }), COMPUTER_USE_NOT_ENABLED_PROMPT);
-
-  const claudeArgs = buildCliRunArgs('claude', {
-    prompt: 'take screenshot',
-    computerUsePrompt: COMPUTER_USE_NOT_ENABLED_PROMPT,
-  });
-  assert.ok(claudeArgs.includes('--append-system-prompt'));
-  assert.ok(claudeArgs.includes(COMPUTER_USE_NOT_ENABLED_PROMPT));
 });
 
-test('execd buildSafeChildEnv reads disk-backed layer state even when sudo strips PUPPYONE_SANDBOX_FEATURES', async () => {
+test('readComputerUseState reads disk-backed layer state from plan.json and triggers sprites-init helper', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'puppyone-state-disk-'));
   try {
-    // 1. Entitled preparing -> exports DISPLAY & PUPPYONE_DESKTOP even with stripped env
+    // 1. Entitled preparing -> preparing state from disk even without env vars
     await writeFile(
       join(dir, 'plan.json'),
       JSON.stringify({ written_at: new Date().toISOString(), layers: { desktop: { version: 1, allowed: true, reason: null } } }),
@@ -136,31 +126,13 @@ test('execd buildSafeChildEnv reads disk-backed layer state even when sudo strip
     const st = readComputerUseState({ stateDir: dir });
     assert.equal(st.state, 'preparing');
 
-    const envPreparing = buildSafeChildEnv(
-      { PUPPYONE_LAYERS_STATE_DIR: dir },
-      '/home/node',
-      defaultAllowedBinRoots('/home/node'),
-    );
-    if (isWindows) {
-      assert.equal(envPreparing.DISPLAY, undefined);
-      assert.ok(envPreparing.PUPPYONE_CUA_BIN);
-    } else {
-      assert.equal(envPreparing.DISPLAY, ':1');
-    }
-    assert.equal(envPreparing.PUPPYONE_DESKTOP, '1');
-
-    // 2. Not enabled -> omits DISPLAY & PUPPYONE_DESKTOP
+    // 2. Not enabled -> not_enabled state from disk
     await writeFile(
       join(dir, 'plan.json'),
       JSON.stringify({ written_at: new Date().toISOString(), layers: { desktop: { version: 1, allowed: false, reason: 'not_entitled' } } }),
     );
-    const envDisabled = buildSafeChildEnv(
-      { PUPPYONE_LAYERS_STATE_DIR: dir },
-      '/home/node',
-      defaultAllowedBinRoots('/home/node'),
-    );
-    assert.equal(envDisabled.DISPLAY, undefined);
-    assert.equal(envDisabled.PUPPYONE_DESKTOP, undefined);
+    const stDisabled = readComputerUseState({ stateDir: dir });
+    assert.equal(stDisabled.state, 'not_enabled');
 
     // 3. sprites-init helper trigger predicate
     assert.equal(shouldStartLayersHelper({ PUPPYONE_SPRITES_API_VERSION: 'v1' }, { runScriptExists: true }), true);

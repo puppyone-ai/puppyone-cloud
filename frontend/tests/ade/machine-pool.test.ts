@@ -24,9 +24,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
   it('reads sessions and history on Plane 1 Control Plane with zero sandbox wake', async () => {
     api.raw
       .mockResolvedValueOnce({ code: 0, data: [{ id: 'agent-1' }] })
-      // Personal BYO sessions (/agent-compute/sessions) are read alongside.
-      .mockResolvedValueOnce({ sessions: [] })
-      .mockResolvedValueOnce([{ ...session, visibility: 'project', owner_user_id: 'u1', owner_name: 'Alice' }]);
+      .mockResolvedValueOnce([{ ...session, visibility: 'private', owner_user_id: 'u1', owner_name: 'Alice' }]);
 
     const sessions = await pool.syncMachineSessions('project-1');
     expect(sessions).toHaveLength(1);
@@ -50,7 +48,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
       .mockResolvedValueOnce({
         workspace: { id: 'wb-1', generation: 'g1', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
       })
-      // 2. First POST /agents/runs fails with workbench_not_running
+      // 2. First POST /host/turns fails with workbench_not_running
       .mockRejectedValueOnce(staleError)
       // 3. Re-wake GET /workbench -> paused, POST /workbench -> running wb-2
       .mockResolvedValueOnce({
@@ -59,7 +57,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
       .mockResolvedValueOnce({
         workspace: { id: 'wb-2', generation: 'g2', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
       })
-      // 4. Second POST /agents/runs succeeds with wb-2
+      // 4. Second POST /host/turns succeeds with wb-2
       .mockImplementationOnce(async (_url: string, opts?: RequestInit) => {
         const body = JSON.parse(String(opts?.body ?? '{}'));
         return makeRun({

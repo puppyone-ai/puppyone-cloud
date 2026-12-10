@@ -1,6 +1,8 @@
 {
   "base": {
-    "features": [],
+    "features": [
+      "puppyone_host"
+    ],
     "guest": {
       "cpus": 2,
       "memory_mb": 2048
@@ -16,7 +18,8 @@
     "features": [
       "desktop",
       "screen_stream",
-      "browser"
+      "browser",
+      "puppyone_host"
     ],
     "guest": {
       "cpus": 2,
@@ -35,7 +38,8 @@
     "features": [
       "desktop",
       "screen_stream",
-      "browser"
+      "browser",
+      "puppyone_host"
     ],
     "guest": {
       "cpus": 2,

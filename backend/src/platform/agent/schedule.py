@@ -1,7 +1,8 @@
-"""Scheduled Agents submit the same durable runs as interactive clients.
+"""Scheduled Agents submit built-in Agent turns to the cloud computer's PuppyOne Host.
 
-APScheduler runs this job in its thread pool; every step is a synchronous
-call, so no event loop is created. Automation is not offered, so nothing calls
+APScheduler runs this job as a coroutine on the event loop; blocking database and
+authorization reads go through ``run_blocking``, while Host Channel 1 I/O runs
+natively on the loop. Automation is not offered, so nothing calls
 `load_scheduled_agents` at startup.
 """
 
@@ -9,10 +10,11 @@ import logging
 from uuid import uuid4
 
 from apscheduler.job import Job
+from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
-from src.infra.scheduler.service import THREAD_POOL, get_scheduler_service
-from src.platform.agent.runtime.control.models import SubmitRun
+from src.infra.scheduler.service import get_scheduler_service
+from src.platform.agent.host_runner import HostTurnRequest
 from src.platform.access.surface_repository import AccessSurfaceRepository
 from src.platform.authorization.service import redacted_project_ref
 from src.shared_types.grants import ProjectAction
@@ -21,19 +23,21 @@ from src.utils.logger import log_error, log_info, log_warning
 logger = logging.getLogger(__name__)
 
 
-def execute_agent_task(agent_id: str) -> dict:
+def _load_scheduled_surface(
+    agent_id: str,
+) -> tuple[dict | None, str | None, bool | None, str | None]:
     from src.infra.supabase.client import SupabaseClient
     from src.platform.authorization.factory import build_authorization_service
 
     client = SupabaseClient().client
     surface = AccessSurfaceRepository(client).get_agent_with_project(agent_id)
     if surface is None:
-        return {"status": "failed", "error": "Agent not found"}
+        return None, None, None, "Agent not found"
     if surface.get("status", "active") != "active":
-        return {"status": "skipped", "reason": "agent_paused"}
+        return surface, None, None, "agent_paused"
     user_id = surface.get("created_by") or (surface.get("project") or {}).get("created_by")
     if not user_id:
-        return {"status": "failed", "error": "Agent has no associated user"}
+        return surface, None, None, "Agent has no associated user"
     try:
         authorized = build_authorization_service().allows(
             surface["project_id"],
@@ -45,28 +49,44 @@ def execute_agent_task(agent_id: str) -> dict:
             "scheduled_agent_principal_check_failed",
             extra={"project_ref": redacted_project_ref(surface["project_id"])},
         )
-        return {"status": "failed", "error": "Principal access check failed"}
+        return surface, user_id, None, "Principal access check failed"
+    return surface, user_id, authorized, None
+
+
+async def execute_agent_task(agent_id: str) -> dict:
+    surface, user_id, authorized, error = await run_blocking(_load_scheduled_surface, agent_id)
+    if error == "agent_paused":
+        return {"status": "skipped", "reason": "agent_paused"}
+    if error is not None or surface is None or not user_id:
+        return {"status": "failed", "error": error or "Agent not found"}
     if not authorized:
         return {"status": "failed", "error": "principal_invalid"}
     request_id = str(uuid4())
     config = surface.get("config") or {}
     try:
-        from src.platform.agent.dependencies import get_agent_service
+        from src.platform.agent.host_runner import get_host_agent_runner
 
-        service = get_agent_service()
-        result = service.submit(
-            user_id,
-            SubmitRun(
-                project_id=surface["project_id"],
-                agent_id=agent_id,
-                request_id=request_id,
-                prompt=config.get("task_content") or "",
-            ),
-            interactive=False,
+        runner = get_host_agent_runner()
+        turn = HostTurnRequest(
+            project_id=surface["project_id"],
+            agent_id=agent_id,
+            request_id=request_id,
+            prompt=config.get("task_content") or "",
         )
-        # The run is the durable execution log. A scheduler process may exit
-        # immediately after this receipt without interrupting the Agent.
+        submit_async = getattr(runner, "submit_async", None)
+        if callable(submit_async):
+            result = await submit_async(user_id, turn, interactive=True)
+        else:
+            result = await run_blocking(runner.submit, user_id, turn, interactive=True)
         return {"status": "accepted", "run_id": result["id"], "session_id": result["session_id"]}
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code") or "agent_submission_failed"
+        logger.warning(
+            "scheduled_agent_submission_refused",
+            extra={"agent_id": agent_id, "code": code, "status_code": exc.status_code},
+        )
+        return {"status": "failed", "error": str(code)}
     except Exception:
         logger.exception("scheduled_agent_submission_failed", extra={"agent_id": agent_id})
         return {"status": "failed", "error": "Agent submission failed"}
@@ -99,14 +119,13 @@ def add_agent_job(agent_id: str, trigger_config: dict, agent_name: str = "") -> 
         log_warning(f"Invalid trigger config for agent {agent_id}: {trigger_config}")
         return None
 
-    # Add the job
+    # Add the job on the asyncio executor so Host Channel 1 I/O runs natively on the loop.
     job = scheduler.add_job(
         execute_agent_task,
         trigger,
         job_id=agent_id,
         name=f"Agent: {agent_name or agent_id}",
         args=[agent_id],
-        executor=THREAD_POOL,
     )
 
     next_run = job.next_run_time.strftime("%Y-%m-%d %H:%M:%S") if job.next_run_time else "N/A"

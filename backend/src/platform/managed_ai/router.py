@@ -2,14 +2,16 @@ import hmac
 import re
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 
 from src.config import settings
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
 from src.platform.billing.gateway import BillingGatewayError, PuppyPayGateway, get_billing_gateway
+from src.platform.managed_ai import model_tokens
 from src.platform.managed_ai.contracts import InferenceError
 from src.platform.managed_ai.dependencies import get_inference_service
 from src.platform.managed_ai.protocol import InferenceRoute, log_validation_failure
@@ -27,6 +29,27 @@ def require_person(current: CurrentUser = Depends(get_current_user)):
     if settings.SKIP_AUTH or current.is_anonymous or current.role != "authenticated":
         raise HTTPException(401, "Email sign-in is required for the Agent")
     return current
+
+
+def require_model_tokens():
+    if not model_tokens.enabled():
+        raise HTTPException(404, "Model tokens are not enabled")
+
+
+model_token_bearer = HTTPBearer(auto_error=False)
+
+
+def require_model_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(model_token_bearer),
+) -> str:
+    """The account a PuppyOne Host's model token bills; nothing else is accepted."""
+    try:
+        claims = model_tokens.verify(credentials.credentials if credentials else "")
+    except model_tokens.ModelTokenError:
+        raise HTTPException(401, "A model token is required", headers={"WWW-Authenticate": "Bearer"}) from None
+    if not model_tokens.device_active(claims):
+        raise HTTPException(401, "This computer was removed", headers={"WWW-Authenticate": "Bearer"})
+    return claims.owner
 
 
 def key(value: str | None):
@@ -59,6 +82,15 @@ async def balance(
     user=Depends(require_person), gateway: PuppyPayGateway = Depends(get_billing_gateway)
 ):
     return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=user.user_id)
+
+
+@router.get("/host/balance", dependencies=[Depends(require_model_tokens)])
+async def host_balance(
+    owner: str = Depends(require_model_token),
+    gateway: PuppyPayGateway = Depends(get_billing_gateway),
+):
+    """The balance a PuppyOne Host's model token spends (its owner's)."""
+    return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=owner)
 
 
 @router.post("/trial")
@@ -119,6 +151,13 @@ async def usage_receipt(
     )
 
 
+@router.post("/model-tokens", dependencies=[Depends(require_model_tokens)])
+def issue_model_token(response: Response, user=Depends(require_person)):
+    """A 15-minute model token for this person's own computer's PuppyOne Host."""
+    response.headers["Cache-Control"] = "no-store"
+    return model_tokens.mint(user.user_id)
+
+
 @inference_router.post("/chat/completions")
 async def completion(
     request: Request,
@@ -126,6 +165,21 @@ async def completion(
     user=Depends(require_person),
     service: ManagedAIService = Depends(get_inference_service),
 ):
+    return await _complete(request, idempotency_key, user.user_id, service)
+
+
+@inference_router.post("/host/chat/completions", dependencies=[Depends(require_model_tokens)])
+async def host_completion(
+    request: Request,
+    idempotency_key: str | None = Header(default=None),
+    owner: str = Depends(require_model_token),
+    service: ManagedAIService = Depends(get_inference_service),
+):
+    """A PuppyOne Host's completion, billed to the account its model token names."""
+    return await _complete(request, idempotency_key, owner, service)
+
+
+async def _complete(request: Request, idempotency_key: str | None, owner: str, service: ManagedAIService):
     request_id = key(idempotency_key)
     raw = bytearray()
     async for chunk in request.stream():
@@ -139,7 +193,7 @@ async def completion(
         log_validation_failure(error)
         raise HTTPException(422, "Invalid text/tool inference request") from None
     try:
-        return completion_response(await service.completion(user.user_id, request_id, body))
+        return completion_response(await service.completion(owner, request_id, body))
     except (BillingGatewayError, InferenceError) as error:
         return JSONResponse(error.payload, status_code=error.status_code)
 

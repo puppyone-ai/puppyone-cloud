@@ -134,24 +134,31 @@ def test_host_base_is_headless_and_personal_agent_ships_screen_features():
         "desktop": "not_installed",
         "screen_stream": "not_installed",
         "browser": "not_installed",
+        "puppyone_host": None,
     }
-    assert enabled_features(PROFILES["base"]) == ()
+    # Headless, but it carries the PuppyOne Host (ADR-025 decision A).
+    assert enabled_features(PROFILES["base"]) == ("puppyone_host",)
     assert PROFILES["base"].persist_paths == ()
 
     assert reasons(resolve_features(PROFILES["personal_agent"])) == {
         "desktop": None,
         "screen_stream": None,
         "browser": None,
+        "puppyone_host": None,
     }
-    assert enabled_features(PROFILES["personal_agent"]) == ("desktop", "screen_stream", "browser")
+    assert enabled_features(PROFILES["personal_agent"]) == (
+        "desktop", "screen_stream", "browser", "puppyone_host")
     assert PROFILES["personal_agent"].persist_paths == ("/home/node",)
     denied = resolve_features(PROFILES["personal_agent"], entitled=lambda key: False)
     assert reasons(denied) == {
         "desktop": "not_entitled",
         "screen_stream": "requires",
         "browser": "requires",
+        "puppyone_host": None,
     }
-    assert enabled_features(PROFILES["personal_agent"], entitled=lambda key: False) == ()
+    # The Host is no plan feature: it stays.
+    assert enabled_features(PROFILES["personal_agent"], entitled=lambda key: False) == (
+        "puppyone_host",)
 
     # Project Host VM always pins headless `base`, even if desktop setting is toggled.
     fly_meta = {
@@ -173,10 +180,11 @@ def test_host_base_is_headless_and_personal_agent_ships_screen_features():
 def test_owner_toggle_withdraws_the_stream_but_not_the_machine_service():
     desktop = PROFILES["desktop"]
     resolved = resolve_features(desktop, {"screen_stream": False})
-    assert reasons(resolved) == {"desktop": None, "screen_stream": "user_disabled", "browser": None}
+    assert reasons(resolved) == {"desktop": None, "screen_stream": "user_disabled", "browser": None,
+                                 "puppyone_host": None}
     stream = next(item for item in resolved if item["id"] == "screen_stream")
     assert stream["surface"] == "screen" and stream["transport"] == "vnc"
-    assert enabled_features(desktop) == ("desktop", "screen_stream", "browser")
+    assert enabled_features(desktop) == ("desktop", "screen_stream", "browser", "puppyone_host")
 
 
 def test_deployment_switch_and_dependencies(monkeypatch):
@@ -186,8 +194,9 @@ def test_deployment_switch_and_dependencies(monkeypatch):
         "desktop": "disabled",
         "screen_stream": "requires",
         "browser": "requires",
+        "puppyone_host": None,
     }
-    assert enabled_features(desktop) == ()
+    assert enabled_features(desktop) == ("puppyone_host",)
 
 
 def test_entitlement_policy_is_supplied_by_the_caller(monkeypatch):
@@ -217,6 +226,7 @@ def test_client_view_reports_personal_agent_screen_profile_and_entitlement(monke
         "desktop": None,
         "screen_stream": None,
         "browser": None,
+        "puppyone_host": None,
     }
     bound = public_sandbox(
         {
@@ -241,6 +251,7 @@ def test_client_view_reports_personal_agent_screen_profile_and_entitlement(monke
         "desktop": "not_entitled",
         "screen_stream": "requires",
         "browser": "requires",
+        "puppyone_host": None,
     }
     unknown = public_sandbox({"state": "running", "binding": {"profile": "from-newer-release"}})
     assert unknown["profile"] == "from-newer-release" and unknown["features"] == []

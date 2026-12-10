@@ -125,7 +125,7 @@ def test_registry_selection_and_streams_capability(configured, monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     provider = runtime_provider()
     assert provider.name == "sprites"
-    assert provider.capabilities.streams == frozenset({"screen", "screen_signal", "agent_exec"})
+    assert provider.capabilities.streams == frozenset({"screen", "screen_signal"})
     assert provider.artifact("unused") == TEST_IMAGE
     assert runtime_provider("fly").name == "fly"
     assert runtime_provider("e2b").name == "e2b"

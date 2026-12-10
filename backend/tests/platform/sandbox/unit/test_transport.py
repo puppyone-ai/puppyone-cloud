@@ -58,7 +58,7 @@ async def test_provider_exec_transport_implements_protocol_and_forwards_calls():
     prov.open_stream.assert_awaited_once_with(host, "screen")
 
     # A second open_stream reuses the already-resolved host.connection.
-    await transport.open_stream(host, "agent_exec")
+    await transport.open_stream(host, "screen_signal")
     prov.running_connection.assert_awaited_once()
     assert prov.open_stream.await_count == 2
 

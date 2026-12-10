@@ -29,7 +29,7 @@ def _stub_supabase_with_agent_row(row: dict):
     return sb
 
 
-def test_principal_no_longer_member_aborts_with_principal_invalid():
+async def test_principal_no_longer_member_aborts_with_principal_invalid():
     """Stale created_by who lost project access ⇒ refuse to run."""
     agent_row = {
         "id": "agent-1",
@@ -52,13 +52,13 @@ def test_principal_no_longer_member_aborts_with_principal_invalid():
         return_value=authorization_for(),
     ):
 
-        result = execute_agent_task("agent-1")
+        result = await execute_agent_task("agent-1")
 
     assert result["status"] == "failed"
     assert "principal_invalid" in result.get("error", "")
 
 
-def test_principal_access_check_error_aborts():
+async def test_principal_access_check_error_aborts():
     """If the verify call itself errors, fail closed — never silently run
     on a potentially-stale principal."""
     agent_row = {
@@ -83,13 +83,13 @@ def test_principal_access_check_error_aborts():
         "src.platform.authorization.factory.build_authorization_service",
         return_value=authorization,
     ):
-        result = execute_agent_task("agent-1")
+        result = await execute_agent_task("agent-1")
 
     assert result["status"] == "failed"
     assert "Principal access check failed" in result.get("error", "")
 
 
-def test_no_user_id_at_all_aborts():
+async def test_no_user_id_at_all_aborts():
     """Empty access_surface.created_by AND empty project.created_by ⇒ refuse."""
     agent_row = {
         "id": "agent-1",
@@ -106,13 +106,13 @@ def test_no_user_id_at_all_aborts():
     sb = _stub_supabase_with_agent_row(agent_row)
 
     with patch("src.infra.supabase.client.SupabaseClient", return_value=sb):
-        result = execute_agent_task("agent-1")
+        result = await execute_agent_task("agent-1")
 
     assert result["status"] == "failed"
     assert "no associated user" in result.get("error", "").lower()
 
 
-def test_agent_owner_preferred_over_project_creator():
+async def test_agent_owner_preferred_over_project_creator():
     """Agent access-surface created_by wins over project.created_by —
     that's the natural impersonation principal for the agent."""
     agent_row = {
@@ -144,7 +144,7 @@ def test_agent_owner_preferred_over_project_creator():
         "src.platform.authorization.factory.build_authorization_service",
         return_value=authorization,
     ):
-        execute_agent_task("agent-1")
+        await execute_agent_task("agent-1")
 
     assert captured_user["uid"] == "agent-owner", (
         "Scheduler must use the agent's own owner, not the project creator,"

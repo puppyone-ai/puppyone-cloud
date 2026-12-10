@@ -23,7 +23,7 @@ and Round 4 `REVIEW.md` (P1 + S6):
   4. Shell (`WorkspaceShell` -> `workbench-shell.mjs`): `capabilities`, `start`, receive
      `shell_data` + `shell_exit` (code 0), `stop`
   5. Screen signaling (`open_stream(lifecycle, "screen_signal")` -> `desktop-signal-relay.mjs`)
-     and interactive exec stream (`open_stream(lifecycle, "agent_exec")` -> `exec-relay.mjs`)
+     and screen signaling stream (`open_stream(lifecycle, "screen_signal")`)
   6. Credential file permission isolation (P1): verify `/run/puppyone-workbench/tunnel` is
      `0700` root-only and `reconnect.cred` is `0600` root-only, and BOTH an unprivileged task
      user (`uid=20001`) and `WorkspaceShell` (`uid=1000, gid=20002`) receive `EACCES`.
@@ -91,7 +91,6 @@ from src.platform.sandbox.transport.tunnel_gateway import (
 )
 from src.platform.workspace.execution.shell import WorkspaceShell
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
-from src.platform.workspace.execution.workbench_task import WorkbenchTask
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 DOCKER_IMAGE = os.environ.get(
@@ -455,55 +454,21 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             "entries_seen": entry_names,
         }
 
-        # 3. Agent run: WorkbenchTask -> workbench-controller over ReverseTunnelTransport
-        task_exec_id = str(uuid4())
-        task_uid = 20001
-        task = WorkbenchTask(
-            task_exec_id,
-            project_id,
-            workbench_id=wid,
-            generation=gen,
-            task_uid=task_uid,
-            provider="docker",
-            image=DOCKER_IMAGE,
-            artifact=DOCKER_IMAGE,
-            adapter=provider,
-            platform="linux",
-        )
-        assert isinstance(task.transport, ReverseTunnelTransport)
-        task_resource = {
-            **row["resource"],
-            "task_execution_id": task_exec_id,
-            "task_uid": task_uid,
-        }
-        await task.connect(task_resource, sandbox=container_name)
-        await task.prepare(
-            {
-                "workspace": {
-                    "object_format": "sha1",
-                    "target_ref": "refs/heads/main",
-                    "base_oid": None,
-                    "readonly": False,
-                }
-            }
-        )
-        agent_payload = base64.b64encode(b"agent task output over reverse tunnel\n").decode("ascii")
-        await files_ch.control(
+        # A file the later restart, reconnect and rotation steps read back over the
+        # recovered tunnel (Agents now run in the computer's Host, not a WorkbenchTask).
+        persisted_payload = base64.b64encode(b"agent task output over reverse tunnel\n").decode("ascii")
+        persisted_res = await files_ch.control(
             "files",
             {
                 "action": "write",
                 "path": "agent-output.txt",
-                "content_base64": agent_payload,
+                "content_base64": persisted_payload,
                 "expected_revision": None,
             },
         )
-        fin_res = await task.control("finalize", "Reverse tunnel agent run commit")
-        assert fin_res["automatic_commit"] is True
-        assert fin_res["tip"]
-        await task.stop()
-        checks["agent_run"] = {"ok": True, "automatic_commit": True, "tip": fin_res["tip"]}
+        assert persisted_res["result"]["size"] == len(b"agent task output over reverse tunnel\n")
 
-        # 4. Shell: WorkspaceShell -> workbench-shell over ReverseTunnelTransport
+        # 3. Shell: WorkspaceShell -> workbench-shell over ReverseTunnelTransport
         shell_exec_id = str(uuid4())
         shell_uid = 20002
         shell_conn = {
@@ -543,7 +508,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
         await shell.close()
         checks["shell"] = {"ok": True, "exit_code": exit_code, "output": shell_out.strip()}
 
-        # 5. Screen signaling (`screen_signal`) & exec (`agent_exec`) streams over ReverseTunnelTransport
+        # 5. Screen signaling (`screen_signal`) stream over ReverseTunnelTransport
         signal_stream = await lifecycle.transport.open_stream(lifecycle, "screen_signal")
         try:
             raw_sig = await asyncio.wait_for(signal_stream.read(4096), 10.0)
@@ -552,19 +517,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             assert sig_frame["code"] == "streamer_unavailable"
         finally:
             await signal_stream.close()
-
-        exec_stream = await lifecycle.transport.open_stream(lifecycle, "agent_exec")
-        try:
-            await exec_stream.write(
-                b'{"type":"fs.stat_non_empty","req_id":"rt-1","relative_paths":[]}\n'
-            )
-            raw_exec = await asyncio.wait_for(exec_stream.read(4096), 10.0)
-            exec_frame = json.loads(raw_exec.decode("utf-8").strip().splitlines()[0])
-            assert exec_frame["type"] == "fs.stat_result"
-            assert exec_frame["req_id"] == "rt-1"
-        finally:
-            await exec_stream.close()
-        checks["screen_signal"] = {"ok": True, "frame": sig_frame, "agent_exec_ok": True}
+        checks["screen_signal"] = {"ok": True, "frame": sig_frame}
 
         await files_ch.close()
         await lifecycle.close()

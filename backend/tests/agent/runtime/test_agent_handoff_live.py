@@ -20,8 +20,8 @@ from tests.agent.runtime.test_hosted_ssh_live import (  # noqa: F401
     read_file,
     until_released,
 )
-from tests.agent.runtime.test_supervisor import native_write
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import native_write
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 prepared = prepared_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

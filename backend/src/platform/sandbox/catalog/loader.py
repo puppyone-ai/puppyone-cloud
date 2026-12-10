@@ -109,6 +109,9 @@ DEFAULT_FEATURES: Mapping[str, SandboxFeature] = {
             user_toggle=True,
         ),
         SandboxFeature("browser", "browser", requires=("desktop",)),
+        # The PuppyOne Host (ADR-025 decision A): every new cloud computer
+        # carries one, enrolled as its owner's device. No client surface.
+        SandboxFeature("puppyone_host", "puppyone_host"),
     )
 }
 

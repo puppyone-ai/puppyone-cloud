@@ -26,7 +26,6 @@ LEGACY_PLATFORM = "linux"
 STREAM_ENTRIES: dict[str, str] = {
     "screen": "desktop-relay",
     "screen_signal": "desktop-signal-relay",
-    "agent_exec": "exec-relay",
 }
 
 

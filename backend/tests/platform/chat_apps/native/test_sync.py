@@ -19,10 +19,7 @@ import pytest
 from fastapi import HTTPException
 
 from src.config import settings
-from src.platform.agent.runtime.control.admission import Admission
-from src.platform.agent.runtime.control.models import SubmitRun
-from src.platform.agent.runtime.persistence.commands import RunRepository
-from src.platform.agent.service import AgentService
+from src.platform.agent.host_runner import HostTurnRequest
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.chat_apps import codes
 from src.platform.chat_apps.gateway import Gateway
@@ -31,7 +28,7 @@ from src.platform.chat_apps.repository import ChatAppRepository
 from src.platform.chat_apps.schemas import SetSessionSync
 from src.platform.chat_apps.service import ChatAppService
 from src.platform.chat_apps.webhook_router import store
-from tests.platform.chat_apps.native.support import member, project
+from tests.platform.chat_apps.native.support import FakeHostAgentRunner, member, project
 from tests.platform.chat_apps.unit.support import FakePlatform
 
 
@@ -66,15 +63,7 @@ def world(db, client, monkeypatch):
     )
     chat = f"-{uuid4().int % 10**9}"
     repository = ChatAppRepository(client)
-    runs = RunRepository(client)
-
-    class Workbenches:
-        def admit(self, context, identity=None):
-            return {"id": None, "target_ref": "refs/heads/main"}
-
-    agents = AgentService(
-        runs, Admission(runs, build_authorization_service(client)), workbenches=Workbenches()
-    )
+    agents = FakeHostAgentRunner(db, client, build_authorization_service(client))
     platform = FakePlatform()
     service = ChatAppService(repository, {"telegram": platform}, agents)
 
@@ -195,10 +184,10 @@ def test_ade_turn_syncs_to_thread_without_echo_and_lists_session_metadata(world)
     world["db"].sql(f"UPDATE public.profiles SET display_name = 'Mia' WHERE user_id = '{teammate}'")
     ade_run = world["agents"].submit(
         teammate,
-        SubmitRun(
+        HostTurnRequest(
             project_id=world["project_id"],
             session_id=session_id,
-            request_id=uuid4(),
+            request_id=str(uuid4()),
             prompt="Also check the annual tier",
         ),
         interactive=True,
@@ -266,10 +255,10 @@ def test_unsync_stops_forwarding_and_resync_never_backfills_history(world):
     # An ADE turn while unsynced MUST NOT be forwarded.
     hidden_run = world["agents"].submit(
         world["owner"],
-        SubmitRun(
+        HostTurnRequest(
             project_id=world["project_id"],
             session_id=session_id,
-            request_id=uuid4(),
+            request_id=str(uuid4()),
             prompt="Secret draft while unsynced",
         ),
         interactive=True,
@@ -290,10 +279,10 @@ def test_unsync_stops_forwarding_and_resync_never_backfills_history(world):
     # A NEW ADE turn after re-enabling sync IS forwarded.
     after_run = world["agents"].submit(
         world["owner"],
-        SubmitRun(
+        HostTurnRequest(
             project_id=world["project_id"],
             session_id=session_id,
-            request_id=uuid4(),
+            request_id=str(uuid4()),
             prompt="Final check after re-enabling sync",
         ),
         interactive=True,

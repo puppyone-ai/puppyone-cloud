@@ -104,7 +104,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
       if (endpoint.includes('/api/v1/agent-config/')) {
         return { code: 0, data: [{ id: 'agent-default', is_default: true }] };
       }
-      if (endpoint.includes('/api/v1/agents/sessions')) {
+      if (endpoint.includes('/host/sessions')) {
         return [];
       }
       if (endpoint.endsWith('/workbench/files?generation=gen-err&path=')) {

@@ -152,3 +152,5 @@ aa22c9e556004e01af57356719b65cccd7a44aba:backend/tests/platform/sandbox_endpoint
 83534699032ac3a7ef76b4abc708c25acc16c568:backend/tests/architecture/analytics_chat_retirement_contract_delta.json:generic-api-key:5
 # The name of a localStorage entry for BYO model choices, not a secret.
 f5303922e14f1f497a6ff39a9ee3d7e47e76c1c7:frontend/features/ade/store/machinePoolHelpers.ts:generic-api-key:24
+36c1dafd94da52374a5a4bbb0c6817efeffc16dc:backend/tests/architecture/host_model_tokens_contract_delta.json:generic-api-key:4
+36c1dafd94da52374a5a4bbb0c6817efeffc16dc:backend/tests/architecture/host_model_tokens_contract_delta.json:generic-api-key:5

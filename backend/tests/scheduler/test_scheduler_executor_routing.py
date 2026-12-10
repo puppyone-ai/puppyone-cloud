@@ -94,6 +94,8 @@ async def test_scheduler_routes_async_jobs_to_asyncio_default(monkeypatch):
 
     # Scheduled pulls enqueue through arq's async client on the API loop.
     assert "executor" not in jobs_by_id["sync:conn-1"][1]
+    # Scheduled agents invoke Host Channel 1 asynchronously on the API loop.
+    assert "executor" not in jobs_by_id["agent-1"][1]
 
     # Synchronous jobs (database reapers included) never run on the API loop.
     for job_id in [
@@ -102,7 +104,6 @@ async def test_scheduler_routes_async_jobs_to_asyncio_default(monkeypatch):
         "sync-run-reaper",
         "import-job-reaper",
         "upload-job-reaper",
-        "agent-1",
     ]:
         assert jobs_by_id[job_id][1]["executor"] == "threadpool"
 

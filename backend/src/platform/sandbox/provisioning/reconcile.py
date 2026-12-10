@@ -264,3 +264,37 @@ def schedule_plan_sync(
                 await host.runtime.aclose()
 
     return asyncio.create_task(_sync())
+
+
+async def deliver_host_enrollment(host: Any, runtime: Any, enrollment: Mapping[str, Any]) -> None:
+    """Hands a new cloud computer's Host its one-time enrollment code
+    (``run.mjs host-enrollment`` as root, the code on stdin, never in argv)."""
+    payload = json.dumps(dict(enrollment), separators=(",", ":"), sort_keys=True)
+    await runtime.run_layers(host, ["host-enrollment"], stdin=payload, timeout=30.0)
+
+
+def schedule_host_enrollment(
+    row: Mapping[str, Any],
+    channel_factory: Callable[[Any], Any],
+    enrollment: Mapping[str, Any],
+) -> asyncio.Task[None] | None:
+    """Best-effort fire-and-forget :func:`deliver_host_enrollment`; a computer
+    that misses it gets a fresh code the next time it is ready."""
+    key = _task_key(row)
+    if not key:
+        return None
+
+    async def _deliver() -> None:
+        host = channel_factory(row)
+        try:
+            await deliver_host_enrollment(host, host.runtime, enrollment)
+        except Exception as exc:
+            logger.warning(
+                "provisioning_host_enrollment_not_delivered",
+                extra={"task_key": key, "error": str(exc)[:200]},
+            )
+        finally:
+            with suppress(Exception):
+                await host.runtime.aclose()
+
+    return asyncio.create_task(_deliver())

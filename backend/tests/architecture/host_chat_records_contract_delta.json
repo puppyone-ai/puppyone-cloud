@@ -1,0 +1,18 @@
+{
+  "added_paths": {
+    "/api/v1/hosts/devices/{device_id}/chat-records/provider-sessions/{provider_id}/{provider_session_id}": "e020abb39c3865b435d052fd7052a854a150c2658fd742e42cc5fb81a51f691e",
+    "/api/v1/hosts/devices/{device_id}/chat-records/sessions": "258f7cdfe9fd8325057c0e3ae095e2f5201f5a979130da1eed44d33faf894c10",
+    "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}": "ab8ae7db0776609c38b20857a9ba29a95565941ed06f09f9f0a8222d47fc2fdb",
+    "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/archive": "45d75d0a11e37ce1fa45b2b450180884587867309b6910711318176a79f91b09",
+    "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/delete": "2ab93c4d4f24c8438094e1fb8ad72ff252716f1d071e35eb51fcbb42dc803fe1",
+    "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/events": "4caa2c8377443790f79f25487140389cc6c18b38991d7aea8910648717758e8a"
+  },
+  "added_schemas": {
+    "ChatRecordAppend": "f7a8e7bbb6ea6b696aef61bdded5bc92ea50e25a020d8859d1fbd48ce31a2d06",
+    "ChatRecordArchive": "2d77718031082a964707b348b09bd2938ed4579468c8286bc3fba344a0478a10",
+    "ChatRecordDelete": "5086ca0ec990c2e5dee8dede05bfbcbf4ddfbaff131aed858a49e6bea8e18dba",
+    "ChatRecordEvent": "5e37a0207ec3d3e3cbfb36dadf4fbd8f1b1cb9735299a34f675bfda9695f7396",
+    "ChatRecordPatch": "c1bb02e9dfeea644c391cc0d19fb439c016dea3e4dd473e5f9bf392f8faa4a61",
+    "ChatRecordSession": "e8c656b1160f91ea70895cfd42eeeb5496570450d7e98aeea2b6b80c92ae22d3"
+  }
+}

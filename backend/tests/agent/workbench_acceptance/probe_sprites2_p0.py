@@ -148,7 +148,7 @@ async def test_sprites2_p0_live_capabilities():
 
         # 3. Verify keep-awake lease + binary exec stream open/close cleanup.
         await v2.keep_awake(agent_name, duration_ms=60_000)
-        stream = await open_service_stream(exec_client, agent_res, "agent_exec")
+        stream = await open_service_stream(exec_client, agent_res, "screen_signal")
         await stream.close()
         await v2.release_keep_awake(agent_name)
         await v2.stop_sprite(agent_name)

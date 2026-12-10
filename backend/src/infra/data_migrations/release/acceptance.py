@@ -208,21 +208,22 @@ def accept(config: dict) -> dict:
             started = time.monotonic()
             run = call(
                 "POST",
-                "/agents/runs",
+                f"/projects/{project_id}/host/turns",
                 json={
-                    "project_id": project_id,
                     "request_id": str(uuid4()),
                     "prompt": "Read release-check.md and reply with its exact content. Do not modify any files.",
                 },
             )
             run_id = run["id"]
+            session_id = run.get("session_id")
             while time.monotonic() - started < 300:
-                snapshot = call("GET", "/agents/runs/" + run_id)
+                params = {"session_id": session_id} if session_id else None
+                snapshot = call("GET", f"/projects/{project_id}/host/runs/{run_id}", params=params)
                 for tool in snapshot.get("tools", []):
                     if tool["state"] == "waiting":
                         call(
                             "POST",
-                            f"/agents/runs/{run_id}/approvals/{tool['call_id']}",
+                            f"/projects/{project_id}/host/runs/{run_id}/approvals/{tool['call_id']}",
                             json={"decision_id": str(uuid4()), "allow": False},
                         )
                         raise RuntimeError("Read-only Agent acceptance requested a mutation")
@@ -254,6 +255,6 @@ def accept(config: dict) -> dict:
         finally:
             try:
                 if run_id and not terminal:
-                    call("POST", "/agents/runs/" + run_id + "/stop")
+                    call("POST", f"/projects/{project_id}/host/runs/{run_id}/stop")
             finally:
                 call("DELETE", "/projects/" + project_id)

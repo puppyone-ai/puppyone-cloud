@@ -29,7 +29,7 @@ export type AgentTool = {
 };
 
 export type AgentRun = {
-  id: string; project_id: string; agent_id: string; session_id: string; request_id: string;
+  id: string; project_id: string; agent_id: string; provider_id?: string; session_id: string; request_id: string;
   workbench_id?: string | null;
   user_id?: string | null;
   sender_name?: string | null;
@@ -45,17 +45,60 @@ export type AgentRun = {
 };
 
 export type AgentSession = {
-  id: string; agent_id: string; title: string | null; mode: string;
+  id: string; agent_id: string; provider_id?: string; title: string | null; mode: string;
   visibility?: SessionVisibility | null;
   owner_user_id?: string | null;
   owner_name?: string | null;
+  archived?: boolean;
+  archived_at?: string | null;
+  last_state?: string | null;
+  last_sequence?: number;
+  workspace_root?: string | null;
+  model?: string | null;
+  provider_session_id?: string | null;
   created_at: string; updated_at: string;
+};
+
+export type HostChatRecordSession = {
+  id: string;
+  workspace_root: string;
+  provider_id: string;
+  provider_session_id?: string | null;
+  title: string;
+  title_source?: string;
+  model?: string | null;
+  selection?: Record<string, unknown>;
+  sandboxed?: boolean;
+  source_scope_id?: string | null;
+  last_state?: string;
+  last_sequence: number;
+  created_at: string;
+  updated_at: string;
+  archived_at?: string | null;
+  deleted_at?: string | null;
+};
+
+export type HostChatRecordEvent = {
+  sequence: number;
+  schema_version?: number;
+  kind: string;
+  turn_id?: string | null;
+  item_id?: string | null;
+  emitted_at: string;
+  envelope?: Record<string, unknown> | null;
+};
+
+export type HostChatHistoryEventsResponse = {
+  session: HostChatRecordSession;
+  events: HostChatRecordEvent[];
+  last_sequence: number;
 };
 
 export type Submission = {
   request_id: string;
   prompt: string;
   session_id?: string;
+  provider_id?: string;
   agent_id?: string;
   workbench_id?: string | null;
   session_visibility?: SessionVisibility;

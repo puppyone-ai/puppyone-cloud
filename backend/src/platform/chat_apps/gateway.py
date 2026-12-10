@@ -15,6 +15,7 @@ the database and edits the same messages. Blocking calls go through run_blocking
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import signal
@@ -28,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
-from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES, SubmitRun
+from src.platform.agent.host_runner import MAX_IMAGE_ATTACHMENT_BYTES, HostTurnRequest
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.words import word
 from src.platform.chat_apps.dispatch import decide, thread_key
@@ -142,6 +143,36 @@ class Gateway:
     # --- database -------------------------------------------------------
     async def _db(self, action: str, **payload):
         return await run_blocking(self.repository.gateway, action, self.worker, **payload)
+
+    async def _call_agent(self, method: str, *args, **kwargs):
+        async_fn = getattr(self.agents, f"{method}_async", None)
+        target_fn = async_fn if callable(async_fn) else getattr(self.agents, method)
+        if "context" in kwargs:
+            try:
+                sig = inspect.signature(target_fn)
+                accepts_context = "context" in sig.parameters
+            except (TypeError, ValueError):
+                accepts_context = False
+            if not accepts_context:
+                kwargs = {k: v for k, v in kwargs.items() if k != "context"}
+        if callable(async_fn):
+            return await async_fn(*args, **kwargs)
+        return await run_blocking(target_fn, *args, **kwargs)
+
+    @staticmethod
+    def _host_run_context(
+        payload: dict | None,
+        *,
+        project_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict | None:
+        raw = (payload or {}).get("host_run")
+        ctx = dict(raw) if isinstance(raw, dict) else {}
+        if project_id and not ctx.get("project_id"):
+            ctx["project_id"] = project_id
+        if session_id and not ctx.get("session_id"):
+            ctx["session_id"] = session_id
+        return ctx or None
 
     async def _target(
         self, conversation: dict | None, inbox: dict | None, thread: dict | None = None
@@ -490,8 +521,15 @@ class Gateway:
             with suppress(PlatformError):
                 await platform.notify(target, text)
             return
+        host_ctx = self._host_run_context(
+            info.get("payload"),
+            project_id=info.get("project_id"),
+            session_id=info.get("agent_session_id"),
+        )
         try:
-            await run_blocking(self.agents.command, info["owner_user_id"], info["run_id"], "stop")
+            await self._call_agent(
+                "command", info["owner_user_id"], info["run_id"], "stop", context=host_ctx
+            )
         except HTTPException:
             logger.info("chat_app_stop_refused", extra={"chat_app": {"reply": reply_id}})
             if settle is not None:
@@ -522,15 +560,21 @@ class Gateway:
                 await platform.notify(target, notice_text("not_your_approval", locale, name=owner))
             return "approval_not_owner"
         decision = uuid.uuid5(APPROVAL_NAMESPACE, f"{info['run_id']}:{values['call_id']}")
+        host_ctx = self._host_run_context(
+            info.get("payload"),
+            project_id=info.get("project_id"),
+            session_id=info.get("agent_session_id"),
+        )
         try:
-            await run_blocking(
-                self.agents.command,
+            await self._call_agent(
+                "command",
                 info["owner_user_id"],
                 info["run_id"],
                 "approve",
                 call=values["call_id"],
                 decision=str(decision),
                 allow=bool(values["allow"]),
+                context=host_ctx,
             )
         except HTTPException:
             # Decided already (here or in PuppyOne), or the Run moved on.
@@ -621,7 +665,7 @@ class Gateway:
             )
             if skip_notice:
                 await self._say(platform, target, skip_notice)
-        request = SubmitRun(
+        request = HostTurnRequest(
             project_id=conversation["project_id"],
             session_id=existing_session,
             session_visibility=values.get("session_visibility") if not existing_session else None,
@@ -630,14 +674,18 @@ class Gateway:
             attachments=encoded_images,
         )
         try:
-            run = await run_blocking(
-                self.agents.submit, conversation["owner_user_id"], request, interactive=True
+            run = await self._call_agent(
+                "submit", conversation["owner_user_id"], request, interactive=True
             )
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             code = detail.get("code")
             notice = (
-                "unconfigured"
+                "no_host"
+                if code == "cloud_computer_no_host"
+                else "host_timeout"
+                if code == "cloud_computer_host_timeout"
+                else "unconfigured"
                 if code in ("agent_model_unconfigured", "managed_agent_inference_disabled")
                 else "no_hours"
                 if code == "runtime_credit_unavailable"
@@ -662,6 +710,9 @@ class Gateway:
                 external_thread_key=values["thread_key"],
                 agent_session_id=run["session_id"],
             )
+        reply_spec: dict = {"run_id": run["id"]}
+        if run.get("host_run"):
+            reply_spec["payload"] = {"host_run": run["host_run"]}
         await self._finish(
             row,
             "done",
@@ -670,7 +721,7 @@ class Gateway:
             thread_id=thread["id"],
             request_id=values["request_id"],
             run_id=run["id"],
-            reply={"run_id": run["id"]},
+            reply=reply_spec,
         )
         self.stats["submitted"] += 1
 
@@ -730,9 +781,15 @@ class Gateway:
         if not reply.get("run_id"):
             await self._notice(platform, target, reply, conversation, names)
             return
+        payload = reply.get("payload") or {}
+        host_ctx = self._host_run_context(
+            payload,
+            project_id=conversation.get("project_id"),
+            session_id=(thread or {}).get("agent_session_id"),
+        )
         try:
-            run = await run_blocking(
-                self.agents.snapshot, conversation["owner_user_id"], reply["run_id"]
+            run = await self._call_agent(
+                "snapshot", conversation["owner_user_id"], reply["run_id"], context=host_ctx
             )
         except HTTPException:
             # The owner can no longer read the Run: nothing more to show here.
@@ -766,7 +823,12 @@ class Gateway:
             approvals=conversation["platform"] == "slack"
             and bool(conversation.get("owner_external_id")),
         )
-        payload = reply.get("payload") or {}
+        next_host_run = None if rendered.finished else run.get("host_run")
+        host_run_patch = (
+            {"host_run": next_host_run}
+            if ("host_run" in run or (rendered.finished and "host_run" in payload))
+            else {}
+        )
         sent_json = payload.get("sent")
         last_edit = _parse(payload.get("edited_at"))
         fingerprint = digest(rendered.message)
@@ -777,10 +839,16 @@ class Gateway:
             and (now - last_edit).total_seconds() >= pacing.keepalive_seconds
         )
         if fingerprint == reply.get("rendered_digest") and not rendered.finished and not stale:
-            await self._save(reply, release=True, next_attempt_at=later)
+            save_kwargs: dict = {"release": True, "next_attempt_at": later}
+            if host_run_patch and host_run_patch.get("host_run") != payload.get("host_run"):
+                save_kwargs["payload"] = {**payload, **host_run_patch}
+            await self._save(reply, **save_kwargs)
             return
         if not due(last_edit, pacing, now, rendered.finished):
-            await self._save(reply, release=True, next_attempt_at=later)
+            save_kwargs = {"release": True, "next_attempt_at": later}
+            if host_run_patch and host_run_patch.get("host_run") != payload.get("host_run"):
+                save_kwargs["payload"] = {**payload, **host_run_patch}
+            await self._save(reply, **save_kwargs)
             return
         try:
             sent = (
@@ -826,7 +894,12 @@ class Gateway:
             )
             return
         values = {
-            "payload": {**payload, "sent": self._sent_json(sent), "edited_at": now.isoformat()},
+            "payload": {
+                **payload,
+                **host_run_patch,
+                "sent": self._sent_json(sent),
+                "edited_at": now.isoformat(),
+            },
             "rendered_digest": fingerprint,
             "external_message_id": sent.message_id,
             "attempts": 0,
@@ -1036,13 +1109,12 @@ def workbench_waker():
 
 async def main() -> None:
     from src.config import settings
-    from src.platform.agent.dependencies import get_agent_service
+    from src.platform.agent.host_runner import get_host_agent_runner
     from src.platform.chat_apps.dependencies import get_platforms, mentions
     from src.platform.entitlements.service import EntitlementService
     from src.platform.project.write_lease import install_storage_write_admission
     from src.platform.repository_policy import load_repository_policy
 
-    # Same startup contract as every deployed process, though Runs are written by agent_worker.
     install_storage_write_admission()
     load_repository_policy()
     repository = ChatAppRepository()
@@ -1050,7 +1122,7 @@ async def main() -> None:
     platforms = get_platforms()
     gateway = Gateway(
         repository,
-        get_agent_service(),
+        get_host_agent_runner(),
         platforms,
         EntitlementService(),
         web_origin=settings.FRONTEND_URL,

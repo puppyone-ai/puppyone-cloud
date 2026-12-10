@@ -36,6 +36,37 @@ RUN set -eu; \
     chmod 755 /out/cua-driver; \
     rm -f "/tmp/${asset}"
 
+# The headless PuppyOne Host every new cloud computer carries (ADR-025 decision A),
+# built for Linux by puppyone-ai/puppyone (.github/workflows/host-linux.yml) and
+# pinned here by version and sha256. Without a version the image carries no Host:
+# the `host` layer then fails without harming the computer (it is a background
+# layer), so a deployment holds the feature back
+# (CLOUD_AGENT_SANDBOX_DISABLED_FEATURES=puppyone_host) until the pins are set.
+FROM debian:bookworm-slim AS host-fetcher
+ARG TARGETARCH
+ARG PUPPYONE_HOST_VERSION=
+ARG PUPPYONE_HOST_SHA256_AMD64=
+ARG PUPPYONE_HOST_SHA256_ARM64=
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    mkdir -p /out; \
+    if [ -z "${PUPPYONE_HOST_VERSION}" ]; then echo "This image carries no PuppyOne Host."; exit 0; fi; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64|x86_64) host_arch="x86_64"; host_sha256="${PUPPYONE_HOST_SHA256_AMD64}" ;; \
+      arm64|aarch64) host_arch="aarch64"; host_sha256="${PUPPYONE_HOST_SHA256_ARM64}" ;; \
+      *) echo "Unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
+    esac; \
+    [ -n "$host_sha256" ] || { echo "PUPPYONE_HOST_SHA256 for $arch is required" >&2; exit 1; }; \
+    asset="puppyone-host-linux-${host_arch}.tar.gz"; \
+    url="https://github.com/puppyone-ai/puppyone/releases/download/host-v${PUPPYONE_HOST_VERSION}/${asset}"; \
+    curl -fsSL "$url" -o "/tmp/${asset}"; \
+    echo "${host_sha256}  /tmp/${asset}" | sha256sum -c -; \
+    tar -xzf "/tmp/${asset}" -C /out puppyone-host; \
+    chmod 755 /out/puppyone-host; \
+    rm -f "/tmp/${asset}"
+
 # Unified Cloud Computer sandbox image (backend/src/platform/sandbox/catalog.py).
 # Every workspace ships the same Debian 12 + Node 22 + TigerVNC + PuppyOne dark
 # minimal XFCE4 (Grokbot-style single bottom panel, Arc-Dark + Papirus-Dark,
@@ -67,23 +98,23 @@ COPY package.json ./
 COPY package-lock.json ./
 COPY patch-dependencies.mjs ./
 RUN npm ci --omit=dev --ignore-scripts && node patch-dependencies.mjs && npm cache clean --force
-COPY controller.mjs protocol.mjs git.mjs git-relay.mjs worker.mjs loop.mjs attachments.mjs tool-execution.mjs tools.mjs filesystem.mjs execution.mjs ./
+COPY controller.mjs protocol.mjs git.mjs git-relay.mjs ./
 COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
 COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
-COPY desktop-relay.mjs desktop-signal-relay.mjs exec-relay.mjs reverse-tunnel-client.mjs ./
+COPY desktop-relay.mjs desktop-signal-relay.mjs reverse-tunnel-client.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
-COPY execd/ /opt/puppyone-agent/execd/
 COPY platform/ /opt/puppyone-agent/platform/
 COPY --from=stream-builder /src/target/release/puppyone-stream /usr/local/bin/puppyone-stream
 COPY --from=cua-driver-fetcher /out/cua-driver /usr/local/libexec/cua-driver
-# BYO Agent CLIs (Claude Code, Codex, OpenCode, Pi) are installed on demand
-# per user into persistent /home/node/.local via agent-compute/install.mjs
-# (`installAgent`) instead of bloating the base image by ~1.27 GB. Keep the
-# optional system bin directory so PATH resolution stays backward-compatible.
+COPY --from=host-fetcher /out/ /opt/puppyone-agent/host/bin/
+# BYO Agent CLIs (Claude Code, Codex, Copilot) are installed on demand by the
+# PuppyOne Host (`--cli-manifest /opt/puppyone-agent/agent-compute/catalog.json`)
+# into persistent `/home/node/.local` instead of bloating the base image. Keep
+# the optional system bin directory so PATH resolution stays backward-compatible.
 RUN mkdir -p /opt/puppyone/agents/bin
-COPY sprites-init.mjs sprites-mount.mjs sprites-control.py ./
+COPY sprites-init.mjs host-supervisor.mjs sprites-mount.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/install-runtime-v1.sh screen/verify.mjs /opt/puppyone-agent/screen/

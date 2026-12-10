@@ -1,5 +1,5 @@
-"""The whole path on real PostgreSQL and PostgREST: a fake chat platform, the
-real AgentService, and a fake executor that moves Runs as agent_worker would.
+"""The whole path on real PostgreSQL and PostgREST: a fake chat platform,
+FakeHostAgentRunner, and a fake executor that advances Runs as a Host would.
 
 One question -> one message (starting -> working -> answer); redelivery and
 Telegram's two event kinds -> one Run; a restarted gateway edits the same
@@ -14,15 +14,12 @@ import httpx
 import pytest
 
 from src.config import settings
-from src.platform.agent.runtime.control.admission import Admission
-from src.platform.agent.runtime.persistence.commands import RunRepository
-from src.platform.agent.service import AgentService
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.chat_apps.gateway import Gateway
 from src.platform.chat_apps.ports import Inbound
 from src.platform.chat_apps.repository import ChatAppRepository
 from src.platform.chat_apps.webhook_router import store
-from tests.platform.chat_apps.native.support import member, project
+from tests.platform.chat_apps.native.support import FakeHostAgentRunner, member, project
 from tests.platform.chat_apps.unit.support import FakePlatform
 
 
@@ -55,15 +52,7 @@ def world(db, client, monkeypatch):
                VALUES ('{uuid4()}','{project_id}','{org}','agent','Agent','{owner}')""")
     chat = f"-{uuid4().int % 10**9}"
     repository = ChatAppRepository(client)
-    runs = RunRepository(client)
-
-    class Workbenches:  # the interactive workspace exists; machines are the executor's
-        def admit(self, context, identity=None):
-            return {"id": None, "target_ref": "refs/heads/main"}
-
-    agents = AgentService(
-        runs, Admission(runs, build_authorization_service(client)), workbenches=Workbenches()
-    )
+    agents = FakeHostAgentRunner(db, client, build_authorization_service(client))
     platform = FakePlatform()
     from src.platform.chat_apps import codes
 

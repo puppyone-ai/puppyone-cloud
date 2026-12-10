@@ -131,10 +131,10 @@ def take_over(
 
 
 @router.delete("/conversations/{conversation_id}", dependencies=[MANAGE])
-def remove(
+async def remove(
     project_id: str,
     conversation_id: UUID,
     user=Depends(get_current_user),
     service=Depends(get_chat_app_service),
 ):
-    return service.remove(user.user_id, project_id, str(conversation_id))
+    return await service.remove(user.user_id, project_id, str(conversation_id))

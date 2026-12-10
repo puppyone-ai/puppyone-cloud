@@ -9,7 +9,7 @@ import pytest
 from src.shared_types.grants import ProjectAction
 from src.platform.authorization.repository import AuthorizationRepository
 from src.platform.authorization.service import AuthorizationService
-from tests.agent.runtime.test_data_access import measured
+from tests.agent.runtime.support import measured
 from tests.platform.organization.permission_matrix import ACTION_MINIMUM_ROLE, expected_allowed
 
 pytestmark = pytest.mark.integration

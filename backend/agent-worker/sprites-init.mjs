@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egressRules } from './fly-egress.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
+import { superviseHost } from './host-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 
 export const LAYERS_RUN_SCRIPT = fileURLToPath(new URL('./layers/run.mjs', import.meta.url));
@@ -188,6 +189,9 @@ export async function bootSpritesInit(env = process.env) {
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });
+  // Every new cloud computer carries a PuppyOne Host (ADR-025 decision A):
+  // kept running once its layer is installed, enrolled with the Cloud's code.
+  superviseHost();
 
   // Project Host Sprites never start GUI; Personal Agent Sprites lazy-start Screen on demand.
   if (screenAutostart()) await superviseScreen();

@@ -771,6 +771,176 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in sync_delta["schemas"].items():
         assert expected["contract"]["schemas"][name] == change["before"]
         expected["contract"]["schemas"][name] = change["after"]
+    # A cloud computer's chat records (ADR-026): its headless Host keeps them in
+    # the Cloud under its own device, every request device-signed. Additive only.
+    chat_records = json.loads(
+        Path(__file__).with_name("host_chat_records_contract_delta.json").read_text()
+    )
+    base = "/api/v1/hosts/devices/{device_id}/chat-records"
+    assert set(chat_records["added_paths"]) == {
+        f"{base}/sessions",
+        f"{base}/sessions/{{session_id}}",
+        f"{base}/sessions/{{session_id}}/events",
+        f"{base}/sessions/{{session_id}}/archive",
+        f"{base}/sessions/{{session_id}}/delete",
+        f"{base}/provider-sessions/{{provider_id}}/{{provider_session_id}}",
+    }
+    assert set(chat_records["added_schemas"]) == {
+        "ChatRecordSession", "ChatRecordPatch", "ChatRecordEvent",
+        "ChatRecordAppend", "ChatRecordArchive", "ChatRecordDelete",
+    }
+    assert not expected["contract"]["paths"].keys() & chat_records["added_paths"].keys()
+    expected["contract"]["paths"].update(chat_records["added_paths"])
+    assert not expected["contract"]["schemas"].keys() & chat_records["added_schemas"].keys()
+    expected["contract"]["schemas"].update(chat_records["added_schemas"])
+    # A PuppyOne Host spends its owner's managed AI credit with a 15-minute model
+    # token: issued to the signed-in person (for their own computer's Host) or to a
+    # cloud computer's device, accepted only by the Host's own completions route.
+    model_token = json.loads(
+        Path(__file__).with_name("host_model_tokens_contract_delta.json").read_text()
+    )
+    assert set(model_token["added_paths"]) == {
+        "/api/v1/ai/model-tokens",
+        "/api/v1/ai/host/chat/completions",
+        "/api/v1/ai/host/balance",
+        "/api/v1/hosts/devices/{device_id}/model-token",
+    }
+    assert not expected["contract"]["paths"].keys() & model_token["added_paths"].keys()
+    expected["contract"]["paths"].update(model_token["added_paths"])
+    # A new cloud computer's Host enrolls itself with the one-time code the Cloud
+    # handed the machine: no person, no device key yet (ADR-025 decision A).
+    enrollment = json.loads(
+        Path(__file__).with_name("host_enrollment_contract_delta.json").read_text()
+    )
+    assert set(enrollment["added_paths"]) == {"/api/v1/hosts/devices/enroll"}
+    assert not expected["contract"]["paths"].keys() & enrollment["added_paths"].keys()
+    assert not expected["contract"]["schemas"].keys() & enrollment["added_schemas"].keys()
+    expected["contract"]["paths"].update(enrollment["added_paths"])
+    expected["contract"]["schemas"].update(enrollment["added_schemas"])
+    # A cloud computer's Host publishes workspace changes to Git via a device-signed
+    # route after user approval on Channel 1 (ADR-025 decision E, step 15c).
+    device_publish = json.loads(
+        Path(__file__).with_name("host_device_publish_contract_delta.json").read_text()
+    )
+    assert set(device_publish["added_paths"]) == {"/api/v1/hosts/devices/{device_id}/publish"}
+    assert set(device_publish["added_schemas"]) == {"DevicePublishRequest"}
+    assert not expected["contract"]["paths"].keys() & device_publish["added_paths"].keys()
+    assert not expected["contract"]["schemas"].keys() & device_publish["added_schemas"].keys()
+    expected["contract"]["paths"].update(device_publish["added_paths"])
+    expected["contract"]["schemas"].update(device_publish["added_schemas"])
+    # Cloud BYO CLIs now run through the computer's PuppyOne Host (ADR-025).
+    # Retire the old control-plane agent/exec/run/session routes while keeping
+    # status, open and catalog intact.
+    byo_retired = json.loads(
+        Path(__file__)
+        .with_name("agent_compute_byo_retirement_contract_delta.json")
+        .read_text()
+    )
+    byo_prefixes = (
+        "/api/v1/projects/{project_id}/agent-compute/",
+        "/api/v1/projects/{project_id}/workbench/personal-agent/",
+    )
+    assert set(byo_retired["paths"]["removed"]) == {
+        *(
+            f"{prefix}{suffix}"
+            for prefix in byo_prefixes
+            for suffix in (
+                "agents",
+                "agents/{agent_id}",
+                "agents/{agent_id}/auth/callback",
+                "agents/{agent_id}/auth/logout",
+                "agents/{agent_id}/auth/start",
+                "agents/{agent_id}/auth/status",
+                "agents/{agent_id}/install",
+                "exec/ticket",
+                "runs",
+                "runs/{run_id}/stop",
+            )
+        ),
+        "/api/v1/projects/{project_id}/agent-compute/sessions",
+        "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}",
+    }
+    assert set(byo_retired["schemas"]["removed"]) == {
+        "PersonalAgentAuthCallbackRequest",
+        "PersonalAgentAuthStartRequest",
+        "PersonalAgentRunRequest",
+        "PersonalAgentSessionUpsert",
+    }
+    for category in ("paths", "schemas"):
+        assert byo_retired[category]["added"] == byo_retired[category]["changed"] == {}
+        for name, digest in byo_retired[category]["removed"].items():
+            assert expected["contract"][category].pop(name) == digest
+    # Cloud Pi Run HTTP routes & schemas are retired (Step 15e): built-in
+    # PuppyOne Agent runs now execute inside each cloud computer's PuppyOne Host.
+    cloud_pi_retired = json.loads(
+        Path(__file__)
+        .with_name("cloud_pi_retirement_contract_delta.json")
+        .read_text()
+    )
+    assert set(cloud_pi_retired["paths"]["removed"]) == {
+        "/api/v1/agents/requests/{project_id}/{request_id}",
+        "/api/v1/agents/runs",
+        "/api/v1/agents/runs/{run_id}",
+        "/api/v1/agents/runs/{run_id}/approvals/{call_id}",
+        "/api/v1/agents/runs/{run_id}/events",
+        "/api/v1/agents/runs/{run_id}/stop",
+        "/api/v1/agents/sessions",
+        "/api/v1/agents/sessions/{session_id}/runs",
+        "/api/v1/agents/sessions/{session_id}/takeover",
+        "/api/v1/agents/sessions/{session_id}/visibility",
+    }
+    assert set(cloud_pi_retired["schemas"]["removed"]) == {
+        "Approval",
+        "ImageAttachment",
+        "SubmitRun",
+        "UpdateSessionVisibility",
+    }
+    for category in ("paths", "schemas"):
+        assert cloud_pi_retired[category]["added"] == cloud_pi_retired[category]["changed"] == {}
+        for name, digest in cloud_pi_retired[category]["removed"].items():
+            assert expected["contract"][category].pop(name) == digest
+    # Step 17c: owner-only web HTTP/SSE proxy to the caller's cloud computer Host.
+    web_host = json.loads(
+        Path(__file__).with_name("web_cloud_host_proxy_contract_delta.json").read_text()
+    )
+    assert set(web_host["paths"]) == {
+        "/api/v1/projects/{project_id}/host/capabilities",
+        "/api/v1/projects/{project_id}/host/sessions",
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs",
+        "/api/v1/projects/{project_id}/host/turns",
+        "/api/v1/projects/{project_id}/host/requests/{request_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/events",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/stop",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}",
+    }
+    assert set(web_host["schemas"]) == {
+        "ImageAttachment",
+        "WebHostApprovalRequest",
+        "WebHostQuestionAnswer",
+        "WebHostTurnSubmit",
+    }
+    for category in ("paths", "schemas"):
+        assert not expected["contract"][category].keys() & web_host[category].keys()
+        expected["contract"][category].update(web_host[category])
+    # Step 17g: owner-only non-waking chat history read endpoints (device-level + project-level).
+    chat_history = json.loads(
+        Path(__file__).with_name("host_chat_history_contract_delta.json").read_text()
+    )
+    assert set(chat_history["added_paths"]) == {
+        "/api/v1/hosts/devices/{device_id}/chat-history/sessions",
+        "/api/v1/hosts/devices/{device_id}/chat-history/sessions/{session_id}/events",
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/events",
+    }
+    assert set(chat_history["changed_paths"]) == {
+        "/api/v1/projects/{project_id}/host/sessions",
+    }
+    assert not expected["contract"]["paths"].keys() & chat_history["added_paths"].keys()
+    expected["contract"]["paths"].update(chat_history["added_paths"])
+    for name, change in chat_history["changed_paths"].items():
+        assert expected["contract"]["paths"][name] == change["before"]
+        expected["contract"]["paths"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

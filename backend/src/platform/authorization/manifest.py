@@ -82,6 +82,39 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
     # The owner's own Cloud Computer: same authority as opening it.
     ("PUT", "/api/v1/projects/{project_id}/workbench/sandbox"): _human(ProjectAction.AGENT_RUN),
     ("POST", "/api/v1/projects/{project_id}/workbench/screen/session"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/agent-compute"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/agent-compute/open"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/agent-compute/catalog"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/workbench/personal-agent"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/workbench/personal-agent/open"): _human(ProjectAction.AGENT_RUN),
+
+    # Owner-only web HTTP/SSE proxy to the caller's cloud computer Host (step 17c, 17g).
+    ("GET", "/api/v1/projects/{project_id}/host/capabilities"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/sessions"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/sessions/{session_id}/events"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs"): _human(ProjectAction.AGENT_READ),
+    ("POST", "/api/v1/projects/{project_id}/host/turns"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/host/requests/{request_id}"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}/events"): _human(ProjectAction.AGENT_READ),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/stop"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}"): _human(ProjectAction.AGENT_RUN),
+
+    # PuppyOne Host status reporting + read-only chat history (device owner) and cloud computer
+    # chat-record persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
+    ("POST", "/api/v1/hosts/devices/{device_id}/sessions/status"): _owner("host.device_owner"),
+    ("PUT", "/api/v1/hosts/devices/{device_id}/sessions/snapshot"): _owner("host.device_owner"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-history/sessions"): _owner("host.device_owner"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-history/sessions/{session_id}/events"): _owner("host.device_owner"),
+    ("PUT", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("PATCH", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("DELETE", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/archive"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/delete"): _runtime("host.device_chat_records"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/events"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/events"): _runtime("host.device_chat_records"),
 
     # Content and History surfaces.
     # Managed Office sessions are resource-owner operations, not project grants.
@@ -177,15 +210,7 @@ PROJECT_ROUTE_AUTHORIZATION.update({
     ("PUT", "/api/v1/tools/{tool_id}"): _human(ProjectAction.AGENT_MANAGE),
     ("DELETE", "/api/v1/tools/{tool_id}"): _human(ProjectAction.AGENT_MANAGE),
 
-    # Agent control plane and chat sessions.
-    ("POST", "/api/v1/agents/runs"): _human(ProjectAction.AGENT_RUN),
-    ("GET", "/api/v1/agents/requests/{project_id}/{request_id}"): _human(ProjectAction.AGENT_RUN),
-    ("GET", "/api/v1/agents/runs/{run_id}"): _human(ProjectAction.AGENT_READ),
-    ("GET", "/api/v1/agents/sessions/{session_id}/runs"): _human(ProjectAction.AGENT_READ),
-    ("GET", "/api/v1/agents/sessions"): _human(ProjectAction.AGENT_READ),
-    ("GET", "/api/v1/agents/runs/{run_id}/events"): _human(ProjectAction.AGENT_READ),
-    ("POST", "/api/v1/agents/runs/{run_id}/stop"): _human(ProjectAction.AGENT_RUN),
-    ("POST", "/api/v1/agents/runs/{run_id}/approvals/{call_id}"): _human(ProjectAction.AGENT_RUN),
+    # Agent configuration & MCP surfaces (Cloud Pi Run routes retired in Step 15e).
     ("GET", "/api/v1/agent-config/"): _human(ProjectAction.AGENT_READ),
     ("GET", "/api/v1/agent-config/default"): _human(ProjectAction.AGENT_READ),
     ("GET", "/api/v1/agent-config/{agent_id}"): _human(ProjectAction.AGENT_READ),
@@ -362,9 +387,4 @@ PROJECT_ROUTE_AUTHORIZATION.update({
         _human(ProjectAction.AGENT_MANAGE),
     ("DELETE", "/api/v1/projects/{project_id}/chat-apps/conversations/{conversation_id}"):
         _human(ProjectAction.AGENT_MANAGE),
-    # Cloud-synced Personal BYO Agent sessions (user-scoped inside Project).
-    ("GET", "/api/v1/projects/{project_id}/agent-compute/sessions"): _human(ProjectAction.AGENT_READ),
-    ("GET", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_READ),
-    ("PUT", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_RUN),
-    ("DELETE", "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}"): _human(ProjectAction.AGENT_RUN),
 })

@@ -1,18 +1,10 @@
 # Agent Compute CLI Catalog (`catalog.json`)
 
-`catalog.json` is the **single source of truth** for on-demand BYO CLI installations inside Personal Agent VMs: Claude Code, Codex and GitHub Copilot. Each user signs in once per Cloud Computer; the key stays in that VM's `/home/node`.
+`catalog.json` is the **single source of truth** for pinned BYO CLI packages on Cloud Computers (Claude Code, Codex, and GitHub Copilot).
 
-## How each CLI signs in
+Each Cloud Computer runs its own `puppyone-host` started with `--cli-manifest /opt/puppyone-agent/agent-compute/catalog.json` (see `layers/host/install.sh`). The Host installs the pinned `<package>@<version>` tarball, verifies its `sha512` SRI digest against `integrity`, installs into `/home/node/.local`, and drives sign-in and turns directly over the Host protocol (ADR-025). Credentials stay inside `/home/node` on that computer.
 
-| CLI | Shape | How |
-| --- | --- | --- |
-| Codex | device code (or browser loopback) | `codex login --device-auth` prints a URL and a one-time code. |
-| Claude Code | browser loopback | `claude auth login` prints only a manual link and hands the link that returns on its own to `$BROWSER`. `loginOpensBrowser: true` points `$BROWSER` at a capture script (`login.mjs`); the desktop opens that link and relays the `localhost:<port>` redirect back. |
-| GitHub Copilot | device code | `copilot login --device-code`. Its token lands in `~/.copilot/config.json` (no keychain in the VM). Sign-in state comes from its ACP server: `session/new` answers -32000 "Authentication required" until signed in (`acp-probe.mjs`). |
-
-Every CLI process (control actions and `execd`) gets `agent-env.mjs`'s environment, which among other things sets `COPILOT_AUTO_UPDATE=false` so Copilot runs the pinned version instead of builds it downloads itself.
-
-CLIs are **never** preinstalled in the container image (`backend/agent-worker/Dockerfile`). Instead, each user's Personal Agent VM downloads the exact pinned `<package>@<version>` tarball, verifies its `sha512` SRI digest against `integrity`, installs into `/home/node/.local`, and writes an installation receipt to `/home/node/.local/share/puppyone/agents/<cli>.json`.
+CLIs are **never** preinstalled in the container image (`backend/agent-worker/Dockerfile`).
 
 ## How to Upgrade a CLI Version
 
@@ -29,17 +21,14 @@ CLIs are **never** preinstalled in the container image (`backend/agent-worker/Do
 2. Update `version`, `integrity`, and `updatedAt` for that agent in `backend/agent-worker/agent-compute/catalog.json`.
    - Do **not** hardcode the version anywhere else in code or tests.
    - Do **not** add configuration files (such as `.claude.json` or `settings.json`) to `credentialPaths`. Copilot's `config.json` is listed because its token lives there.
-3. Run the verification suites:
+3. Run the verification suite:
    ```bash
-   cd backend/agent-worker && node --test agent-host.test.mjs execd.test.mjs agent-compute/tests/*.test.mjs
-   cd backend && pytest tests/platform/agent_compute tests/platform/workspace/unit/test_personal_byo_agent_vm.py tests/platform/workspace/unit/test_personal_agent_exec.py
+   cd backend && pytest tests/platform/agent_compute
    ```
-4. Merge the PR and release the updated worker image/bundle.
-   - The next time a user selects that CLI on an existing Cloud Computer, the status check sees `installed_version !== wanted_version` (`needs_update: true`) and reinstalls the new pinned version in the background.
-   - User credentials in `/home/node/.claude`, `/home/node/.codex` and `/home/node/.copilot` are **never touched** during upgrades, so users do **not** need to sign in again.
+4. Merge and release the updated worker image/bundle.
+   - The Host reads the updated manifest on the computer and upgrades the CLI into `/home/node/.local` without touching user credentials in `/home/node/.claude`, `/home/node/.codex`, or `/home/node/.copilot`.
 
 ## How to Roll Back a CLI Version
 
 1. Revert `version` and `integrity` in `backend/agent-worker/agent-compute/catalog.json` to the previous known-good commit (e.g., `git checkout <prev-sha> -- backend/agent-worker/agent-compute/catalog.json`).
-2. Re-run the tests above and deploy.
-3. Existing Personal Agent VMs with the newer version will detect `installed_version !== wanted_version` and automatically downgrade back to the catalog-pinned version without touching any credential files.
+2. Re-run `pytest tests/platform/agent_compute` and release.

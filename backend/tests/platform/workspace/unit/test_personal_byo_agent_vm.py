@@ -138,9 +138,7 @@ async def test_fly_provider_opens_internet_for_personal_agent_but_keeps_external
 
 
 @pytest.mark.asyncio
-async def test_personal_agent_service_strictly_blocks_cross_user_access_and_routes_control(
-    monkeypatch,
-):
+async def test_personal_agent_service_strictly_blocks_cross_user_access():
     alice_row = _personal_row(user_id="user-alice", state="running")
     repo = SimpleNamespace(
         personal_agent_get=Mock(return_value=alice_row),
@@ -149,34 +147,11 @@ async def test_personal_agent_service_strictly_blocks_cross_user_access_and_rout
     svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo)
     svc.context = Mock(return_value=({}, SimpleNamespace(org_id="org-1")))
 
-    # Bob (even if Project Admin) cannot read or invoke Alice's Personal Agent VM.
+    # Bob (even if Project Admin) cannot read Alice's Personal Agent VM.
     with pytest.raises(WorkspaceError) as denied_status:
         svc.personal_agent_status("user-bob", "proj-1")
     assert denied_status.value.status_code == 403
     assert denied_status.value.detail["code"] == "personal_agent_ownership_mismatch"
-
-    with pytest.raises(WorkspaceError) as denied_control:
-        await svc.personal_agent_control("user-bob", "proj-1", "agent-discover")
-    assert denied_control.value.status_code == 403
-
-    # Alice can discover agents on her own running Personal Agent VM.
-    fake_channel = SimpleNamespace(
-        connect=AsyncMock(),
-        control=AsyncMock(
-            side_effect=[
-                {"workbench_lifecycle": 1, "agent_host": 1},
-                {"agents": [{"id": "claude", "installed": True, "auth_state": "logged_in"}]},
-            ]
-        ),
-        close=AsyncMock(),
-    )
-    monkeypatch.setattr(
-        "src.platform.workspace.service.WorkbenchChannel",
-        lambda row, purpose="lifecycle": fake_channel,
-    )
-    discovered = await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
-    assert discovered["agents"][0]["id"] == "claude"
-    fake_channel.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -221,17 +196,8 @@ async def test_member_offboarding_revokes_all_personal_agent_nfs_tunnels():
 async def test_personal_agent_router_endpoints_bind_caller_identity():
     from fastapi import Response
     from src.platform.agent_compute.router import (
-        complete_personal_agent_auth,
-        discover_personal_agents,
         open_personal_agent,
         personal_agent_status,
-        run_personal_agent_turn,
-        start_personal_agent_auth,
-        stop_personal_agent_run,
-    )
-    from src.platform.agent_compute.schemas import (
-        PersonalAgentAuthCallbackRequest,
-        PersonalAgentRunRequest,
     )
 
     alice = SimpleNamespace(user_id="user-alice")
@@ -239,20 +205,6 @@ async def test_personal_agent_router_endpoints_bind_caller_identity():
     svc = SimpleNamespace(
         personal_agent_status=Mock(return_value=alice_row),
         open_personal_agent=AsyncMock(return_value=alice_row),
-        personal_agent_control=AsyncMock(
-            side_effect=[
-                {"agents": [{"id": "claude", "installed": True, "auth_state": "logged_out"}]},
-                {
-                    "session_id": "auth-1",
-                    "auth_url": "https://claude.ai/oauth/authorize?state=xyz",
-                    "callback_port": 54545,
-                    "callback_mode": "loopback_relay",
-                },
-                {"auth_state": "logged_in", "agent_id": "claude"},
-                {"run_id": "run-1", "status": "completed", "output": "done"},
-                {"run_id": "run-1", "stopped": True},
-            ]
-        ),
     )
 
     # 1. Zero-allocation status
@@ -269,96 +221,6 @@ async def test_personal_agent_router_endpoints_bind_caller_identity():
     opened = await open_personal_agent("proj-1", open_resp, user=alice, service=svc)
     assert open_resp.status_code == 200
     assert opened["personal_agent"]["state"] == "running"
-
-    # 3. Discover, OAuth start, OAuth callback, Run, Stop all route to caller's VM
-    agents = await discover_personal_agents("proj-1", Response(), user=alice, service=svc)
-    assert agents["agents"][0]["id"] == "claude"
-
-    auth_start = await start_personal_agent_auth("proj-1", "claude", Response(), user=alice, service=svc)
-    assert auth_start["callback_port"] == 54545
-
-    auth_done = await complete_personal_agent_auth(
-        "proj-1",
-        "claude",
-        PersonalAgentAuthCallbackRequest(
-            session_id="auth-1",
-            callback_url="http://localhost:54545/callback?code=abc&state=xyz",
-        ),
-        Response(),
-        user=alice,
-        service=svc,
-    )
-    assert auth_done["auth_state"] == "logged_in"
-
-    run_res = await run_personal_agent_turn(
-        "proj-1",
-        PersonalAgentRunRequest(
-            agent_id="claude",
-            prompt="Refactor auth middleware",
-            model="claude-sonnet-4-6",
-            session_id="shared-thread-42",
-        ),
-        user=alice,
-        service=svc,
-    )
-    assert run_res["sender_user_id"] == "user-alice"
-    assert run_res["status"] == "completed"
-
-    stop_res = await stop_personal_agent_run("proj-1", "run-1", user=alice, service=svc)
-    assert stop_res["stopped"] is True
-
-
-@pytest.mark.asyncio
-async def test_personal_agent_control_refreshes_activity_and_maps_runtime_errors_to_502(monkeypatch):
-    alice_vm = _personal_row(user_id="user-alice", state="running")
-    revision = {"project": "proj-1", "version": 7}
-    repo = SimpleNamespace(
-        personal_agent_get=Mock(return_value=alice_vm),
-        activity=Mock(return_value=alice_vm),
-    )
-    svc = WorkbenchService(
-        Mock(),
-        Mock(),
-        Mock(),
-        repository=repo,
-        authorization=Mock(),
-    )
-    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": revision}, object()))
-
-    fake_channel = SimpleNamespace(
-        connect=AsyncMock(),
-        control=AsyncMock(
-            side_effect=[
-                {"workbench_lifecycle": 1, "agent_host": 1},
-                RuntimeError("Failed to install @openai/codex: EACCES"),
-            ]
-        ),
-        close=AsyncMock(),
-    )
-    monkeypatch.setattr(
-        "src.platform.workspace.service.WorkbenchChannel",
-        lambda row, purpose="lifecycle": fake_channel,
-    )
-
-    with pytest.raises(WorkspaceError) as exc_info:
-        await svc.personal_agent_control(
-            "user-alice",
-            "proj-1",
-            "agent-install",
-            {"agent_id": "codex"},
-            timeout_seconds=360.0,
-        )
-
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.detail["code"] == "personal_agent_control_failed"
-    assert "EACCES" in exc_info.value.detail["message"]
-    repo.activity.assert_called_once_with(
-        alice_vm, revision, write=False, user="user-alice"
-    )
-    fake_channel.control.assert_any_await(
-        "agent-install", {"agent_id": "codex"}, timeout=360.0
-    )
-    fake_channel.close.assert_awaited_once()
 
 
 
@@ -417,41 +279,6 @@ async def test_open_personal_agent_never_replaces_running_vm():
     assert second is running_vm
     svc.lifecycle.apply_profile.assert_not_awaited()
     svc.request_open.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_personal_agent_control_never_replaces_existing_running_vm(monkeypatch):
-    old_vm = {
-        **_personal_row(user_id="user-alice", state="running"),
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
-    }
-    revision = {"project": "proj-1", "version": 8}
-    repo = SimpleNamespace(
-        personal_agent_get=Mock(return_value=old_vm),
-        activity=Mock(return_value=old_vm),
-    )
-    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
-    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": revision}, object()))
-    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
-
-    old_channel = SimpleNamespace(
-        connect=AsyncMock(),
-        control=AsyncMock(
-            side_effect=[
-                {"workbench_lifecycle": 1, "agent_host": 1},
-                {"session_id": "sess-99", "auth_url": "https://auth.openai.com/oauth/authorize", "callback_port": 1455},
-            ]
-        ),
-        close=AsyncMock(),
-    )
-    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", lambda row, purpose="lifecycle": old_channel)
-
-    res = await svc.personal_agent_control("user-alice", "proj-1", "agent-auth-start", {"agent_id": "codex"})
-
-    assert res["session_id"] == "sess-99"
-    svc.lifecycle.apply_profile.assert_not_awaited()
-    old_channel.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -522,43 +349,6 @@ async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(m
         replaced_vm, host_row={"id": "wb-host", "state": "running"}
     )
     lc.ready.assert_awaited_once_with(remounted_vm)
-
-
-@pytest.mark.asyncio
-async def test_personal_agent_control_never_replaces_vm_mid_auth_callback(monkeypatch):
-    old_vm = {
-        **_personal_row(user_id="user-alice", state="running"),
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
-    }
-    repo = SimpleNamespace(
-        personal_agent_get=Mock(return_value=old_vm),
-        activity=Mock(return_value=old_vm),
-    )
-    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
-    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {"version": 1}}, object()))
-    svc.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
-
-    fake_channel = SimpleNamespace(
-        connect=AsyncMock(),
-        control=AsyncMock(
-            side_effect=[
-                {"workbench_lifecycle": 1, "agent_host": 1},
-                {"status": "logged_in", "agent_id": "codex", "auth_state": "logged_in"},
-            ]
-        ),
-        close=AsyncMock(),
-    )
-    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", lambda row, purpose="lifecycle": fake_channel)
-
-    res = await svc.personal_agent_control(
-        "user-alice",
-        "proj-1",
-        "agent-auth-callback",
-        {"agent_id": "codex", "session_id": "sess-1", "callback_url": "http://127.0.0.1:1455/auth/callback?code=a"},
-    )
-    assert res["auth_state"] == "logged_in"
-    svc.lifecycle.apply_profile.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -699,75 +489,6 @@ async def test_apply_profile_retries_transient_remount_errors_after_replace_comp
     assert updated["resource"]["host_export"] == mount_receipt
     assert lc.ensure_host_export_mounted.await_count == 2
     lc.ready.assert_awaited_once_with(remounted_vm)
-
-
-@pytest.mark.asyncio
-async def test_personal_agent_control_retries_connect_and_maps_worker_lost_to_409(monkeypatch):
-    from src.platform.workspace.execution.worker_port import WorkerLost
-
-    vm = {
-        **_personal_row(user_id="user-alice", state="running"),
-        "resource": {"provider": "fly", "resource_id": "m-1", "image_id": "img@sha256:new"},
-    }
-    repo = SimpleNamespace(personal_agent_get=Mock(return_value=vm), activity=Mock(return_value=vm))
-    svc = WorkbenchService(Mock(), Mock(), Mock(), repository=repo, authorization=Mock())
-    svc.context = Mock(return_value=({"workbench": None, "facts": {}, "revision": {"version": 1}}, object()))
-    monkeypatch.setattr("src.platform.workspace.service.asyncio.sleep", AsyncMock())
-
-    # 1. Transient ConnectionRefusedError on first connect recovers on retry.
-    connect_calls = {"n": 0}
-
-    def make_flaky_channel(row, purpose="lifecycle"):
-        connect_calls["n"] += 1
-        if connect_calls["n"] == 1:
-            return SimpleNamespace(connect=AsyncMock(side_effect=ConnectionRefusedError("booting")), close=AsyncMock())
-        return SimpleNamespace(
-            connect=AsyncMock(),
-            control=AsyncMock(
-                side_effect=[
-                    {"workbench_lifecycle": 1, "agent_host": 1, "agent_host_version": 2},
-                    {"agents": [{"id": "codex", "installed": True}]},
-                ]
-            ),
-            close=AsyncMock(),
-        )
-
-    monkeypatch.setattr("src.platform.workspace.service.WorkbenchChannel", make_flaky_channel)
-    res = await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
-    assert res["agents"][0]["id"] == "codex"
-    assert connect_calls["n"] == 2
-
-    # 2. WorkerLost pauses the lost row and maps cleanly to 409 personal_agent_not_running so client auto-wakes.
-    repo.lifecycle_claim = Mock(return_value={"acquired": True, "workbench": vm})
-    svc.lifecycle.pause = AsyncMock()
-    monkeypatch.setattr(
-        "src.platform.workspace.service.WorkbenchChannel",
-        lambda row, purpose="lifecycle": SimpleNamespace(
-            connect=AsyncMock(side_effect=WorkerLost("destroyed")), close=AsyncMock()
-        ),
-    )
-    with pytest.raises(WorkspaceError) as exc:
-        await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
-    assert exc.value.status_code == 409
-    assert exc.value.detail["code"] == "personal_agent_not_running"
-    assert exc.value.detail["stage"] == "connect_worker_lost"
-    assert exc.value.detail["retryable"] is True
-    repo.lifecycle_claim.assert_called_once_with(vm, suspend=True)
-    svc.lifecycle.pause.assert_awaited_once_with(vm)
-
-    # 3. Exhausted transient connect errors surface structured 503 code + stage + retryable.
-    monkeypatch.setattr(
-        "src.platform.workspace.service.WorkbenchChannel",
-        lambda row, purpose="lifecycle": SimpleNamespace(
-            connect=AsyncMock(side_effect=ConnectionRefusedError("sshd booting")), close=AsyncMock()
-        ),
-    )
-    with pytest.raises(WorkspaceError) as exc503:
-        await svc.personal_agent_control("user-alice", "proj-1", "agent-discover")
-    assert exc503.value.status_code == 503
-    assert exc503.value.detail["code"] == "personal_agent_connection_unavailable"
-    assert exc503.value.detail["stage"] == "connect"
-    assert exc503.value.detail["retryable"] is True
 
 
 @pytest.mark.asyncio
@@ -933,97 +654,3 @@ async def test_fly_replace_compute_refuses_to_delete_machine_on_suspended_app(mo
         await provider.replace_compute(host)
     assert exc.value.code == "workbench_provider_app_suspended"
     assert calls == [("GET", "")]
-
-
-@pytest.mark.asyncio
-async def test_personal_agent_device_code_poll_and_logout_endpoints_bind_caller():
-    from fastapi import Response
-    from src.platform.agent_compute.router import (
-        logout_personal_agent_auth,
-        poll_personal_agent_auth,
-        start_personal_agent_auth,
-    )
-    from src.platform.agent_compute.schemas import PersonalAgentAuthStartRequest
-
-    alice = SimpleNamespace(user_id="user-alice")
-    svc = SimpleNamespace(
-        personal_agent_control=AsyncMock(
-            side_effect=[
-                {
-                    "session_id": "sess-dev-1",
-                    "agent_id": "codex",
-                    "mode": "device_code",
-                    "auth_url": "https://auth.openai.com/codex/device",
-                    "user_code": "N0MH-PGNC8",
-                    "callback_port": None,
-                },
-                {
-                    "status": "logged_in",
-                    "agent_id": "codex",
-                    "mode": "device_code",
-                    "auth_state": "logged_in",
-                    "account": {"label": "alice@puppyone.dev (Plus)", "email": "alice@puppyone.dev"},
-                },
-                {
-                    "status": "logged_out",
-                    "agent_id": "codex",
-                    "auth_state": "needs_auth",
-                },
-            ]
-        )
-    )
-
-    resp1 = Response()
-    started = await start_personal_agent_auth(
-        "proj-1",
-        "codex",
-        resp1,
-        body=PersonalAgentAuthStartRequest(method="device_code"),
-        user=alice,
-        service=svc,
-    )
-    assert resp1.headers["Cache-Control"] == "no-store"
-    assert started["mode"] == "device_code"
-    assert started["user_code"] == "N0MH-PGNC8"
-
-    resp2 = Response()
-    polled = await poll_personal_agent_auth(
-        "proj-1",
-        "codex",
-        resp2,
-        session_id="sess-dev-1",
-        user=alice,
-        service=svc,
-    )
-    assert resp2.headers["Cache-Control"] == "no-store"
-    assert polled["status"] == "logged_in"
-
-    resp3 = Response()
-    logged_out = await logout_personal_agent_auth(
-        "proj-1",
-        "codex",
-        resp3,
-        user=alice,
-        service=svc,
-    )
-    assert resp3.headers["Cache-Control"] == "no-store"
-    assert logged_out["status"] == "logged_out"
-
-    assert svc.personal_agent_control.await_args_list[0].args == (
-        "user-alice",
-        "proj-1",
-        "agent-auth-start",
-        {"agent_id": "codex", "method": "device_code"},
-    )
-    assert svc.personal_agent_control.await_args_list[1].args == (
-        "user-alice",
-        "proj-1",
-        "agent-auth-status",
-        {"agent_id": "codex", "session_id": "sess-dev-1"},
-    )
-    assert svc.personal_agent_control.await_args_list[2].args == (
-        "user-alice",
-        "proj-1",
-        "agent-auth-logout",
-        {"agent_id": "codex"},
-    )

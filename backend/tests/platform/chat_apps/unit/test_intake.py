@@ -250,14 +250,14 @@ def test_changes_send_only_what_was_set_and_null_means_no_limit(secrets):
         svc.change("u", "p", "c", ChangeChat(enabled=None))
 
 
-def test_removing_stops_running_runs_as_their_owner(secrets):
+async def test_removing_stops_running_runs_as_their_owner(secrets):
     svc, repository = service()
     repository.human.side_effect = lambda action, user, **payload: {
         "owner_user_id": "owner",
         "stop_runs": ["r1"],
         "state": "removed",
     }
-    assert svc.remove("manager", "p", "c") == {"owner_user_id": "owner", "state": "removed"}
+    assert await svc.remove("manager", "p", "c") == {"owner_user_id": "owner", "state": "removed"}
     svc.agents.command.assert_called_once_with("owner", "r1", "stop")
 
 

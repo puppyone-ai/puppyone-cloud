@@ -46,10 +46,6 @@ export const controlRoot =
 export const controlStateDir = path.win32.join(controlRoot, 'control');
 export const filesIpcEndpoint =
   process.env.PUPPYONE_FILES_IPC || '\\\\.\\pipe\\puppyone-workbench-files';
-export const execRunDir = controlRoot;
-export const execIpcEndpoint =
-  process.env.PUPPYONE_EXEC_IPC || '\\\\.\\pipe\\puppyone-workbench-exec';
-export const execPidFile = path.win32.join(execRunDir, 'execd.pid');
 export const layersStateDir =
   process.env.PUPPYONE_LAYERS_STATE_DIR || 'C:\\ProgramData\\PuppyOne\\layers';
 export const layersLogDir =
@@ -734,29 +730,12 @@ export function buildShellEnv({ home, term, extra = {}, username = '' }) {
   };
 }
 
-export function spawnTaskWorker(task, { home, env }) {
-  // Ensure task temp directory exists inside its isolated home.
-  void mkdir(path.win32.join(home, 'tmp'), { recursive: true }).catch(() => {});
-  const username = taskAccountName(task.uid);
-  return spawnViaHelper({
-    taskKey: taskKeyFor(task.uid),
-    username,
-    executable: process.execPath,
-    args: [agentPath('worker.mjs')],
-    cwd: repoRoot,
-    env: { USERNAME: username, ...env },
-  });
+export function spawnTaskWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
-export function spawnLegacyWorker({ env }) {
-  return spawnViaHelper({
-    taskKey: LEGACY_WORKER_TASK_KEY,
-    username: LEGACY_WORKER_ACCOUNT,
-    executable: process.execPath,
-    args: [agentPath('worker.mjs')],
-    cwd: repoRoot,
-    env: { USERNAME: LEGACY_WORKER_ACCOUNT, ...env },
-  });
+export function spawnLegacyWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
 export function spawnTaskShell(task, value, { home, env }) {
