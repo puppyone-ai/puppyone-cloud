@@ -644,9 +644,6 @@ def create_app() -> FastAPI:
     from src.platform.access.adapters.ssh.hosted_router import router as hosted_ssh_router
 
     app.include_router(hosted_ssh_router)
-    from src.platform.access.lifecycle_router import router as access_lifecycle_router
-
-    app.include_router(access_lifecycle_router)
     from src.platform.access.agent_link_router import (
         instructions_router as agent_instructions_router,
     )
@@ -713,6 +710,11 @@ def create_app() -> FastAPI:
 
     app.include_router(public_access_router, prefix="/api/v1")
     app.include_router(public_project_access_router, prefix="/api/v1")
+    # After the Access surface routers: its `/projects/{project_id}/access/{collection}`
+    # catch-all would otherwise take `/access/surfaces` and answer 422.
+    from src.platform.access.lifecycle_router import router as access_lifecycle_router
+
+    app.include_router(access_lifecycle_router)
     from src.platform.provider_accounts.accounts_router import router as gateway_router
 
     app.include_router(gateway_router, prefix="/api/v1", tags=["gateways"])
