@@ -817,6 +817,17 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert not expected["contract"]["schemas"].keys() & enrollment["added_schemas"].keys()
     expected["contract"]["paths"].update(enrollment["added_paths"])
     expected["contract"]["schemas"].update(enrollment["added_schemas"])
+    # A cloud computer's Host publishes workspace changes to Git via a device-signed
+    # route after user approval on Channel 1 (ADR-025 decision E, step 15c).
+    device_publish = json.loads(
+        Path(__file__).with_name("host_device_publish_contract_delta.json").read_text()
+    )
+    assert set(device_publish["added_paths"]) == {"/api/v1/hosts/devices/{device_id}/publish"}
+    assert set(device_publish["added_schemas"]) == {"DevicePublishRequest"}
+    assert not expected["contract"]["paths"].keys() & device_publish["added_paths"].keys()
+    assert not expected["contract"]["schemas"].keys() & device_publish["added_schemas"].keys()
+    expected["contract"]["paths"].update(device_publish["added_paths"])
+    expected["contract"]["schemas"].update(device_publish["added_schemas"])
     # Cloud BYO CLIs now run through the computer's PuppyOne Host (ADR-025).
     # Retire the old control-plane agent/exec/run/session routes while keeping
     # status, open and catalog intact.

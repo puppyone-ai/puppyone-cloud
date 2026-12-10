@@ -130,6 +130,7 @@ database_import_router_duration = time.time() - database_import_router_start
 # Scheduler service import
 scheduler_start = time.time()
 from src.composition.agent import install_agent
+from src.composition.host_publish import install_host_device_publisher
 from src.composition.project import install_project_entry_points
 from src.composition.scheduled_jobs import scheduled_jobs
 from src.infra.scheduler.config import scheduler_settings
@@ -666,6 +667,7 @@ def create_app() -> FastAPI:
     app.include_router(agent_compute_legacy_router)
     from src.platform.hosts.router import router as hosts_router
 
+    install_host_device_publisher()
     app.include_router(hosts_router)
     from src.composition.computer_tunnel_router import api_router as computer_tunnel_router
 

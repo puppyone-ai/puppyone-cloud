@@ -556,3 +556,8 @@ router.include_router(model_token_router)
 from .enrollment import router as enrollment_router  # noqa: E402
 
 router.include_router(enrollment_router)
+
+# A cloud computer's Host publishes workspace changes to Git: device-signed.
+from .publish import router as publish_router  # noqa: E402
+
+router.include_router(publish_router)
