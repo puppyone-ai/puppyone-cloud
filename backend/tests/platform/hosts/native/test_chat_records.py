@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -27,6 +28,11 @@ from src.platform.hosts.connection_auth import (
     caller_request_message,
 )
 from tests.platform.hosts.native.support import users
+
+# One Built-in Agent turn exactly as a headless Host sent it (captured from
+# puppyone `host/app/src/host/serve_agent_tests.rs` with
+# PUPPYONE_HOST_RECORDS_WIRE set; the temporary workspace path normalised).
+HOST_TURN_WIRE = Path(__file__).parent / "fixtures" / "puppyone_agent_turn_wire.json"
 
 T1 = "2026-12-10T01:00:00.000Z"
 T2 = "2026-12-10T01:01:00.000Z"
@@ -308,3 +314,45 @@ def test_the_signed_target_covers_method_path_query_and_body():
     assert target == ("POST /api/v1/hosts/devices/d/chat-records/sessions/s1/events sha256:"
                       + hashlib.sha256(body).hexdigest())
     assert records_target("GET", "/x?limit=1", b"").endswith(hashlib.sha256(b"").hexdigest())
+
+
+def test_a_built_in_agent_turn_from_a_host_lands_in_both_tables(api, database):
+    """The requests a headless Host sent for one `puppyone-agent` turn, replayed
+    as that Host's device: every one is accepted, the session row and all its
+    events are in the two tables, the reply among them."""
+    client, actor = api
+    owner = str(uuid4())
+    users(database, owner)
+    device, key = _register(client, actor, owner)
+    host = Computer(client, owner, device, key)
+    wire = json.loads(HOST_TURN_WIRE.read_text())
+    session_id = wire[0]["body"]["id"]
+    for request in wire:
+        answered = host.call(request["method"], request["route"], request["body"])
+        assert answered.status_code == 200, (request["method"], request["route"], answered.text)
+
+    sent = [event for request in wire for event in (request["body"] or {}).get("events", [])]
+    final = wire[-1]["body"]["session_patch"]
+    row = json.loads(database.sql(
+        "SELECT row_to_json(s) FROM public.host_chat_record_sessions s "
+        f"WHERE device_id='{device}' AND id='{session_id}';"))
+    assert row["provider_id"] == "puppyone-agent"
+    assert row["workspace_root"] == "/workspace"
+    assert row["last_sequence"] == len(sent)
+    assert (row["last_state"], row["title"], row["model"]) == (
+        final["last_state"], final["title"], final["model"])
+    stored = database.sql(
+        "SELECT string_agg(kind, ',' ORDER BY sequence) FROM public.host_chat_record_events "
+        f"WHERE device_id='{device}' AND session_id='{session_id}';")
+    assert stored.split(",") == [event["kind"] for event in sent]
+    assert "turn.completed" in stored
+    reply = database.sql(
+        "SELECT count(*) FROM public.host_chat_record_events "
+        f"WHERE device_id='{device}' AND session_id='{session_id}' "
+        "AND envelope::text LIKE '%Hello from the cloud computer.%';")
+    assert int(reply) >= 1
+
+    # Read back through the API, as the Host does after a restart.
+    loaded = host.call("GET", f"/sessions/{session_id}/events").json()
+    assert [event["kind"] for event in loaded["events"]] == [event["kind"] for event in sent]
+
