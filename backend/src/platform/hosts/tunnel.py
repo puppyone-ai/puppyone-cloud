@@ -17,7 +17,7 @@ import asyncio
 import base64
 import binascii
 import logging
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
@@ -225,6 +225,78 @@ class TunnelRelay:
                 task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await task
+
+    @asynccontextmanager
+    async def open_stream(self, owner: str, folder: UUID):
+        """In-process byte tunnel to an admitted folder on the owner's device.
+
+        Uses the exact same admission, device-socket lookup, tunnel limit,
+        framing, and connection audit as :meth:`run`, without a WebSocket hop.
+        """
+        admitted = await self.gateway._admit(owner, folder, "read")
+        connection = self.gateway._connection(admitted)
+        device = connection.device
+        if len(connection.tunnels) >= MAX_TUNNELS_PER_DEVICE:
+            raise HTTPException(503, {"code": "tunnel_limit"})
+        tunnel = Tunnel(str(uuid4()), folder, asyncio.get_running_loop().create_future())
+        connection.tunnels[tunnel.id] = tunnel
+        outcome = "failed"
+        try:
+            await self.gateway._audit(owner, device, folder, "tunnel", "intended")
+            await connection.send({"type": "tunnel_open", "stream": tunnel.id, "folder_id": str(folder)})
+            try:
+                refused = await asyncio.wait_for(tunnel.opened, OPEN_TIMEOUT)
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                raise HTTPException(503, {"code": "tunnel_unavailable"}) from exc
+            if refused:
+                status = 403 if refused == "not_allowed" else 503
+                raise HTTPException(status, {"code": refused})
+            logger.info("host_tunnel_opened", extra={"device": str(device)})
+            stream = TunnelStream(connection, tunnel)
+            yield stream
+            outcome = "succeeded"
+        finally:
+            connection.tunnels.pop(tunnel.id, None)
+
+            async def finish():
+                if not connection.closed and not tunnel.ended_by_device:
+                    with suppress(Exception):
+                        await connection.send({"type": "tunnel_close", "stream": tunnel.id})
+                with suppress(Exception):
+                    await self.gateway._audit(owner, device, folder, "tunnel", outcome)
+                logger.info("host_tunnel_closed", extra={"device": str(device), "outcome": outcome})
+
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(asyncio.ensure_future(finish()))
+
+
+class TunnelStream:
+    """Async byte read/write handle over an open in-process :class:`Tunnel`."""
+
+    def __init__(self, connection, tunnel: Tunnel):
+        self._connection = connection
+        self._tunnel = tunnel
+
+    async def read(self) -> bytes:
+        data = await self._tunnel.queue.get()
+        if data is None:
+            return b""
+        self._tunnel.queued -= len(data)
+        return data
+
+    async def write(self, data: bytes) -> None:
+        if not data:
+            return
+        for start in range(0, len(data), MAX_CHUNK):
+            if self._connection.closed or self._tunnel.closed:
+                raise ConnectionResetError("Host tunnel closed")
+            await self._connection.send(
+                {
+                    "type": "tunnel_data",
+                    "stream": self._tunnel.id,
+                    "data": base64.b64encode(data[start : start + MAX_CHUNK]).decode("ascii"),
+                }
+            )
 
 
 async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate):
