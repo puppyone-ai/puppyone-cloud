@@ -39,7 +39,11 @@ from src.platform.hosts.ssh_authority import HostSshAuthority
 logger = logging.getLogger(__name__)
 
 BUILT_IN_PROVIDER_ID = "puppyone-agent"
-TERMINAL_RUN_STATES = frozenset({"succeeded", "failed", "stopped", "cancelled", "interrupted"})
+# The Host's terminal ``DurableRunState``s (contract ``run_states.terminal``),
+# plus older spellings a run record may still carry.
+TERMINAL_RUN_STATES = frozenset(
+    {"succeeded", "stopped", "failed", "conflict", "outcome_unknown", "cancelled", "interrupted"}
+)
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_RUN = 4
@@ -335,16 +339,21 @@ async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> 
     return row or {}
 
 
+# HTTP status for each Channel 1 error code (``contracts/host-agent-session-v2.json``
+# ``error_codes``); anything else, including transport failures, is 503.
+_HOST_ERROR_STATUS = {
+    "unauthorized": 403,
+    "permission_denied": 403,
+    "not_found": 404,
+    "conflict": 409,
+    "invalid_input": 400,
+    "payload_too_large": 413,
+}
+
+
 def _http_error_from_host(exc: HostAgentError) -> HTTPException:
-    if exc.code in ("Unauthorized", "PermissionDenied"):
-        return HTTPException(403, {"code": exc.code, "message": exc.message})
-    if exc.code in ("NotFound",):
-        return HTTPException(404, {"code": exc.code, "message": exc.message})
-    if exc.code in ("Conflict", "AlreadyResolved"):
-        return HTTPException(409, {"code": exc.code, "message": exc.message})
-    if exc.code in ("InvalidInput",):
-        return HTTPException(400, {"code": exc.code, "message": exc.message})
-    return HTTPException(503, {"code": exc.code, "message": exc.message})
+    status = _HOST_ERROR_STATUS.get(exc.code, 503)
+    return HTTPException(status, {"code": exc.code, "message": exc.message})
 
 
 class HostAgentRunner:

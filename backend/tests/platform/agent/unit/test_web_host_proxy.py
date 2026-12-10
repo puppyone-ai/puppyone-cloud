@@ -243,7 +243,7 @@ class _WebHostChannel1Session(asyncssh.SSHServerSession):
                 run["state"] = "running"
                 run["sequence"] += 1
             return {"id": req_id, "result": {"kind": "run", "run": run}}
-        return {"id": req_id, "error": {"code": "Unsupported", "message": op, "retryable": False}}
+        return {"id": req_id, "error": {"code": "unsupported", "message": op, "retryable": False}}
 
 
 class _SshServer(asyncssh.SSHServer):

@@ -198,7 +198,7 @@ class FakeChannel1Session(asyncssh.SSHServerSession):
             return {"id": req_id, "result": {"kind": "run", "run": run}}
         return {
             "id": req_id,
-            "error": {"code": "Unsupported", "message": f"unknown op {op}", "retryable": False},
+            "error": {"code": "unsupported", "message": f"unknown op {op}", "retryable": False},
         }
 
 

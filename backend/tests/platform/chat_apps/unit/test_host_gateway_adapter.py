@@ -144,7 +144,7 @@ class _Channel1Session(asyncssh.SSHServerSession):
                 run["stopRequested"] = True
                 run["updatedAt"] = "2026-12-10T12:00:06+00:00"
             return {"id": req_id, "result": {"kind": "run", "run": run}}
-        return {"id": req_id, "error": {"code": "Unsupported", "message": op, "retryable": False}}
+        return {"id": req_id, "error": {"code": "unsupported", "message": op, "retryable": False}}
 
 
 class _HostSshServer(asyncssh.SSHServer):

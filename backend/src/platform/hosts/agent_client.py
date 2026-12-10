@@ -390,7 +390,7 @@ class HostAgentClient:
             req_id = self._next_id
             payload = json.dumps({"id": req_id, "request": request}, ensure_ascii=False) + "\n"
             if len(payload.encode("utf-8")) > MAX_AGENT_SESSION_LINE_BYTES:
-                raise HostAgentError("InvalidInput", "Channel 1 request exceeds frame limit.")
+                raise HostAgentError("payload_too_large", "Channel 1 request exceeds frame limit.")
             self._process.stdin.write(payload)
             await self._process.stdin.drain()
             try:
@@ -407,7 +407,7 @@ class HostAgentClient:
             if wire.get("error"):
                 err = wire["error"]
                 raise HostAgentError(
-                    str(err.get("code") or "Internal"),
+                    str(err.get("code") or "internal"),
                     str(err.get("message") or "Host Channel 1 error"),
                     retryable=bool(err.get("retryable")),
                 )
