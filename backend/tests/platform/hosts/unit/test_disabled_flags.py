@@ -24,14 +24,32 @@ from src.platform.hosts.router import get_connection_auth, get_host_service, rou
 OWNER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 DEVICE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 FOLDER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+SESSION = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+PROVIDER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+PROVIDER_SESSION = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+
+KNOWN_PATH_PARAMS = {
+    "device_id": DEVICE,
+    "folder_id": FOLDER,
+    "id": DEVICE,
+    "session_id": SESSION,
+    "provider_id": PROVIDER,
+    "provider_session_id": PROVIDER_SESSION,
+}
 
 
 def _fill_path_params(path: str) -> str:
-    return (
-        path.replace("{device_id}", DEVICE)
-        .replace("{folder_id}", FOLDER)
-        .replace("{id}", DEVICE)
-    )
+    def _replace(match: re.Match[str]) -> str:
+        name, converter = match.group(1), match.group(2)
+        if converter == "int":
+            return "1"
+        if name in KNOWN_PATH_PARAMS:
+            return KNOWN_PATH_PARAMS[name]
+        if name.endswith("_id"):
+            return SESSION
+        return "sample-param"
+
+    return re.sub(r"\{([^{}:]+)(?::([^{}]+))?\}", _replace, path)
 
 
 def _all_hosts_http_routes() -> list[tuple[str, str]]:
@@ -105,3 +123,28 @@ def test_device_gateway_websockets_close_with_4003_when_disabled(
         with client.websocket_connect(ws_path) as ws:
             ws.receive_text()
     assert exc_info.value.code == 4003
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        (
+            "/api/v1/hosts/devices/{device_id}/chat-history/sessions/{session_id}/events",
+            f"/api/v1/hosts/devices/{DEVICE}/chat-history/sessions/{SESSION}/events",
+        ),
+        (
+            "/api/v1/hosts/devices/{device_id}/chat-records/provider-sessions/{provider_id}/{provider_session_id}",
+            f"/api/v1/hosts/devices/{DEVICE}/chat-records/provider-sessions/{PROVIDER}/{PROVIDER_SESSION}",
+        ),
+        (
+            "/api/v1/hosts/devices/{device_id}/future/{other_id}/{slug}/{seq:int}",
+            f"/api/v1/hosts/devices/{DEVICE}/future/{SESSION}/sample-param/1",
+        ),
+    ],
+)
+def test_fill_path_params_expands_chat_records_and_generic_placeholders(
+    template: str, expected: str
+):
+    expanded = _fill_path_params(template)
+    assert expanded == expected
+    assert not re.search(r"\{[^}]+\}", expanded)
