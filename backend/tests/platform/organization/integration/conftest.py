@@ -137,7 +137,6 @@ async def team(prepared, services, postgres, monkeypatch):
     app.dependency_overrides[get_version_write_command_service] = lambda: (
         VersionWriteCommandService(product_operations(container))
     )
-    app.dependency_overrides[get_agent_service] = lambda: c.service
 
     def token(name, **overrides):
         now = int(time.time())

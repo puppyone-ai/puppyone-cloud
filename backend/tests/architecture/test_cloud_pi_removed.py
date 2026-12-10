@@ -30,6 +30,7 @@ RETIRED_SYMBOLS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("platform.agent.dependencies", re.compile(r"\bplatform\.agent\.dependencies\b")),
     ("loop.mjs", re.compile(r"\bloop\.mjs\b")),
     ("worker.mjs", re.compile(r"\bworker\.mjs\b")),
+    ("@earendil-works/pi-coding-agent", re.compile(r"@earendil-works/pi-coding-agent")),
 )
 
 RETIRED_PATHS = (
@@ -45,6 +46,7 @@ RETIRED_PATHS = (
     "agent-worker/worker.mjs",
     "agent-worker/tools.mjs",
     "agent-worker/tool-execution.mjs",
+    "agent-worker/patch-dependencies.mjs",
 )
 
 RETIRED_OPENAPI_PREFIXES = (
@@ -80,8 +82,19 @@ def test_no_retired_cloud_pi_symbols_in_backend_or_worker():
     assert hits == [], "Retired Cloud Pi symbols must not exist:\n" + "\n".join(hits[:40])
 
 
+def _path_has_live_files(path: Path) -> bool:
+    if path.is_file():
+        return True
+    if not path.is_dir():
+        return False
+    return any(
+        child.is_file() and "__pycache__" not in child.relative_to(path).parts
+        for child in path.rglob("*")
+    )
+
+
 def test_retired_cloud_pi_files_are_deleted():
-    present = [rel for rel in RETIRED_PATHS if (BACKEND_ROOT / rel).exists()]
+    present = [rel for rel in RETIRED_PATHS if _path_has_live_files(BACKEND_ROOT / rel)]
     assert present == [], f"Retired Cloud Pi files still exist: {present}"
 
 
