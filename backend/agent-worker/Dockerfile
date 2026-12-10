@@ -38,15 +38,15 @@ RUN set -eu; \
 
 # The headless PuppyOne Host every new cloud computer carries (ADR-025 decision A),
 # built for Linux by puppyone-ai/puppyone (.github/workflows/host-linux.yml) and
-# pinned here by version and sha256. Without a version the image carries no Host:
-# the `host` layer then fails without harming the computer (it is a background
-# layer), so a deployment holds the feature back
-# (CLOUD_AGENT_SANDBOX_DISABLED_FEATURES=puppyone_host) until the pins are set.
+# pinned here by version and sha256 (the GitHub release must be published, not a
+# draft, so this stage can download it). An image built without a version
+# carries no Host, and the release gate (scripts/sandbox_image_release.py)
+# refuses to pin it for any profile that declares `puppyone_host`.
 FROM debian:bookworm-slim AS host-fetcher
 ARG TARGETARCH
-ARG PUPPYONE_HOST_VERSION=
-ARG PUPPYONE_HOST_SHA256_AMD64=
-ARG PUPPYONE_HOST_SHA256_ARM64=
+ARG PUPPYONE_HOST_VERSION=0.1.0
+ARG PUPPYONE_HOST_SHA256_AMD64=9911de2922f1d67046ef85be23dd12f5dee90d4d0c7abdf491a80ae044c8737e
+ARG PUPPYONE_HOST_SHA256_ARM64=f7851c73dbb9896d730860ea2de95f198da2a1c3e5552b537e960035fdf60366
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
