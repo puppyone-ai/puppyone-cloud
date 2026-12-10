@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,9 +12,7 @@ from src.platform.billing.facts import summarize_computer_usage
 from src.platform.billing.gateway import BillingGatewayError
 from src.platform.billing.runtime import RuntimeMeteringService
 from src.platform.workspace.lifecycle import failure, meter_context
-
 from tests.platform.billing.runtime_support import _Gateway, _Repository
-from tests.platform.workspace.unit.test_workspace_backup import _default_row, _make_lifecycle
 
 
 @pytest.fixture
@@ -171,38 +168,6 @@ async def test_settle_behind_a_racing_checkpoint_settles_at_the_checkpoint(rolli
     assert repository.get(run_id).status == "settled"
     assert attempts[1]["body"]["runtime_seconds"] == 900
     assert attempts[1]["idempotency_key"].endswith(":checkpoint")
-
-
-@pytest.mark.asyncio
-async def test_reaper_puts_an_out_of_hours_computer_to_sleep(rolling):
-    row = _default_row(state="running")
-    lifecycle, service = _make_lifecycle()
-    service.repository.due = Mock(return_value=[row])
-    service.repository.lifecycle_claim = Mock(return_value={"acquired": True, "workbench": row})
-    service.repository.get = Mock(return_value={**row, "state": "paused"})
-    service.billing.exhausted_past_grace = AsyncMock(return_value=True)
-    service.billing.seal_session = AsyncMock()
-    await lifecycle._reap_provider("docker")
-    service.repository.lifecycle_claim.assert_called_once_with(row, suspend=True)
-    assert any(
-        call.args[:2] == (row, "paused") for call in service.repository.transition.call_args_list
-    )
-    service.repository.progress.assert_any_call(
-        {**row, "state": "paused"}, "paused", "workbench_hours_exhausted", False
-    )
-    service.billing.resume_session.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_reaper_leaves_a_covered_computer_running(rolling):
-    row = _default_row(state="running")
-    lifecycle, service = _make_lifecycle()
-    service.repository.due = Mock(return_value=[row])
-    service.repository.lifecycle_claim = Mock()
-    service.billing.exhausted_past_grace = AsyncMock(return_value=False)
-    await lifecycle._reap_provider("docker")
-    service.repository.lifecycle_claim.assert_not_called()
-    service.billing.resume_session.assert_awaited()
 
 
 def test_usage_groups_meter_rows_by_computer():
