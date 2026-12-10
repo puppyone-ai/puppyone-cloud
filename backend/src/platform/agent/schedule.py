@@ -1,18 +1,18 @@
-"""Scheduled Agents submit the same durable runs as interactive clients.
+"""Scheduled Agents submit built-in Agent turns to the cloud computer's PuppyOne Host.
 
 APScheduler runs this job in its thread pool; every step is a synchronous
-call, so no event loop is created. Automation is not offered, so nothing calls
-`load_scheduled_agents` at startup.
+call. Automation is not offered, so nothing calls `load_scheduled_agents` at startup.
 """
 
 import logging
 from uuid import uuid4
 
 from apscheduler.job import Job
+from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
 from src.infra.scheduler.service import THREAD_POOL, get_scheduler_service
-from src.platform.agent.runtime.control.models import SubmitRun
+from src.platform.agent.host_runner import HostTurnRequest
 from src.platform.access.surface_repository import AccessSurfaceRepository
 from src.platform.authorization.service import redacted_project_ref
 from src.shared_types.grants import ProjectAction
@@ -51,12 +51,12 @@ def execute_agent_task(agent_id: str) -> dict:
     request_id = str(uuid4())
     config = surface.get("config") or {}
     try:
-        from src.platform.agent.dependencies import get_agent_service
+        from src.platform.agent.host_runner import get_host_agent_runner
 
-        service = get_agent_service()
-        result = service.submit(
+        runner = get_host_agent_runner()
+        result = runner.submit(
             user_id,
-            SubmitRun(
+            HostTurnRequest(
                 project_id=surface["project_id"],
                 agent_id=agent_id,
                 request_id=request_id,
@@ -64,9 +64,15 @@ def execute_agent_task(agent_id: str) -> dict:
             ),
             interactive=False,
         )
-        # The run is the durable execution log. A scheduler process may exit
-        # immediately after this receipt without interrupting the Agent.
         return {"status": "accepted", "run_id": result["id"], "session_id": result["session_id"]}
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code") or "agent_submission_failed"
+        logger.warning(
+            "scheduled_agent_submission_refused",
+            extra={"agent_id": agent_id, "code": code, "status_code": exc.status_code},
+        )
+        return {"status": "failed", "error": str(code)}
     except Exception:
         logger.exception("scheduled_agent_submission_failed", extra={"agent_id": agent_id})
         return {"status": "failed", "error": "Agent submission failed"}

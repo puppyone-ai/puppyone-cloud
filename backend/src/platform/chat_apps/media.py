@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from src.platform.agent.runtime.control.models import (
+from src.platform.agent.host_runner import (
     ALLOWED_IMAGE_MIMES,
     MAX_ATTACHMENTS_PER_RUN,
     MAX_IMAGE_ATTACHMENT_BYTES,

@@ -3,7 +3,7 @@
 from functools import cache
 
 from src.config import settings
-from src.platform.agent.dependencies import get_agent_service
+from src.platform.agent.host_runner import get_host_agent_runner
 from src.platform.chat_apps.platforms import build_platforms
 from src.platform.chat_apps.repository import ChatAppRepository
 from src.platform.chat_apps.service import ChatAppService
@@ -25,5 +25,5 @@ def mentions() -> dict[str, str]:
 
 def get_chat_app_service() -> ChatAppService:
     return ChatAppService(
-        get_chat_app_repository(), get_platforms(), get_agent_service(), mentions=mentions()
+        get_chat_app_repository(), get_platforms(), get_host_agent_runner(), mentions=mentions()
     )

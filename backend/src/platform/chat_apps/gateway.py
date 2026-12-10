@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 
 from src.infra.execution.runner import run_blocking
-from src.platform.agent.runtime.control.models import MAX_IMAGE_ATTACHMENT_BYTES, SubmitRun
+from src.platform.agent.host_runner import MAX_IMAGE_ATTACHMENT_BYTES, HostTurnRequest
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.words import word
 from src.platform.chat_apps.dispatch import decide, thread_key
@@ -142,6 +142,12 @@ class Gateway:
     # --- database -------------------------------------------------------
     async def _db(self, action: str, **payload):
         return await run_blocking(self.repository.gateway, action, self.worker, **payload)
+
+    async def _call_agent(self, method: str, *args, **kwargs):
+        async_fn = getattr(self.agents, f"{method}_async", None)
+        if callable(async_fn):
+            return await async_fn(*args, **kwargs)
+        return await run_blocking(getattr(self.agents, method), *args, **kwargs)
 
     async def _target(
         self, conversation: dict | None, inbox: dict | None, thread: dict | None = None
@@ -491,7 +497,7 @@ class Gateway:
                 await platform.notify(target, text)
             return
         try:
-            await run_blocking(self.agents.command, info["owner_user_id"], info["run_id"], "stop")
+            await self._call_agent("command", info["owner_user_id"], info["run_id"], "stop")
         except HTTPException:
             logger.info("chat_app_stop_refused", extra={"chat_app": {"reply": reply_id}})
             if settle is not None:
@@ -523,8 +529,8 @@ class Gateway:
             return "approval_not_owner"
         decision = uuid.uuid5(APPROVAL_NAMESPACE, f"{info['run_id']}:{values['call_id']}")
         try:
-            await run_blocking(
-                self.agents.command,
+            await self._call_agent(
+                "command",
                 info["owner_user_id"],
                 info["run_id"],
                 "approve",
@@ -621,7 +627,7 @@ class Gateway:
             )
             if skip_notice:
                 await self._say(platform, target, skip_notice)
-        request = SubmitRun(
+        request = HostTurnRequest(
             project_id=conversation["project_id"],
             session_id=existing_session,
             session_visibility=values.get("session_visibility") if not existing_session else None,
@@ -630,14 +636,16 @@ class Gateway:
             attachments=encoded_images,
         )
         try:
-            run = await run_blocking(
-                self.agents.submit, conversation["owner_user_id"], request, interactive=True
+            run = await self._call_agent(
+                "submit", conversation["owner_user_id"], request, interactive=True
             )
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             code = detail.get("code")
             notice = (
-                "unconfigured"
+                "no_host"
+                if code == "cloud_computer_no_host"
+                else "unconfigured"
                 if code in ("agent_model_unconfigured", "managed_agent_inference_disabled")
                 else "no_hours"
                 if code == "runtime_credit_unavailable"
@@ -731,8 +739,8 @@ class Gateway:
             await self._notice(platform, target, reply, conversation, names)
             return
         try:
-            run = await run_blocking(
-                self.agents.snapshot, conversation["owner_user_id"], reply["run_id"]
+            run = await self._call_agent(
+                "snapshot", conversation["owner_user_id"], reply["run_id"]
             )
         except HTTPException:
             # The owner can no longer read the Run: nothing more to show here.
@@ -1036,13 +1044,12 @@ def workbench_waker():
 
 async def main() -> None:
     from src.config import settings
-    from src.platform.agent.dependencies import get_agent_service
+    from src.platform.agent.host_runner import get_host_agent_runner
     from src.platform.chat_apps.dependencies import get_platforms, mentions
     from src.platform.entitlements.service import EntitlementService
     from src.platform.project.write_lease import install_storage_write_admission
     from src.platform.repository_policy import load_repository_policy
 
-    # Same startup contract as every deployed process, though Runs are written by agent_worker.
     install_storage_write_admission()
     load_repository_policy()
     repository = ChatAppRepository()
@@ -1050,7 +1057,7 @@ async def main() -> None:
     platforms = get_platforms()
     gateway = Gateway(
         repository,
-        get_agent_service(),
+        get_host_agent_runner(),
         platforms,
         EntitlementService(),
         web_origin=settings.FRONTEND_URL,

@@ -61,6 +61,8 @@ NOTICES: dict[str, dict[str, str]] = {
         "stale": "Something went wrong on our side. Nothing was changed. Ask again.",
         "unconfigured": "The agent isn't set up for this project yet. "
         "{name} can set it up in PuppyOne.",
+        "no_host": "This cloud computer was created before PuppyOne Host. "
+        "{name} can open a new cloud computer in PuppyOne.",
         "link_expired": "This link has expired or was already used. "
         "Open PuppyOne → Agents → Add to chat for a new one.",
         "code_expired": "This code has expired or was already used. "
@@ -115,6 +117,7 @@ NOTICES: dict[str, dict[str, str]] = {
         "not_connected": "这个聊天还没连到项目。打开 PuppyOne → Agents → 放进聊天。",
         "stale": "我们这边出了问题，什么都没改。请再问一次。",
         "unconfigured": "这个项目的 Agent 还没设置好。{name} 可以在 PuppyOne 里设置。",
+        "no_host": "这台云电脑没有安装 PuppyOne Host。{name} 可以在 PuppyOne 里新建一台云电脑。",
         "link_expired": "这个链接已过期或已用过。在 PuppyOne → Agents → 放进聊天 里重新拿一个。",
         "code_expired": "这个码已过期或已用过。在 PuppyOne → Agents → 放进聊天 里重新拿一个。",
         "already_added": "这个聊天已经加到 PuppyOne 了。",
