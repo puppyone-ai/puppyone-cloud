@@ -1,0 +1,269 @@
+name: Web auth E2E
+
+# Browser-level Web sign-up, sign-in, password reset, invite deep-link, and
+# session-expiry verification against ephemeral local Supabase + Mailpit.
+# Needs no secrets or external email providers.
+
+on:
+  pull_request:
+    branches: [qubits, main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'frontend/app/login/**'
+      - 'frontend/features/auth/**'
+      - 'frontend/app/auth/**'
+      - 'frontend/app/reset-password/**'
+      - 'frontend/app/invite/**'
+      - 'frontend/contexts/SupabaseAuthProvider.tsx'
+      - 'frontend/lib/apiClient.ts'
+      - 'frontend/lib/auth-urls.ts'
+      - 'frontend/middleware.ts'
+      - 'backend/src/**/auth*'
+      - 'e2e/auth/**'
+      - 'e2e/package*.json'
+      - '.github/workflows/web-auth-e2e.yml'
+  push:
+    branches: [qubits, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-auth-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web-auth-flows:
+    name: Web auth flows (signup, sign-in, reset, invites)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      WEB_ORIGIN: http://localhost:3491
+      STUB_API_PORT: "3499"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+
+      - uses: supabase/setup-cli@ab058987d8d6c725971f6cf9d0b5c98467e30bd1 # v1.7.1
+        with:
+          version: "2.107.0"
+
+      - name: Use Supabase's Docker Hub mirror
+        run: echo "SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io" >> "$GITHUB_ENV"
+
+      - name: Start local Supabase with Mailpit
+        shell: bash
+        run: |
+          set -euo pipefail
+          supabase start --workdir e2e/auth
+          # Restart GoTrue after Kong is listening on :8088 so custom email
+          # templates (`confirmation.html`, `magic_link.html`, `recovery.html`)
+          # load deterministically instead of racing Kong startup.
+          docker restart supabase_auth_web-auth-e2e
+          for _ in $(seq 1 30); do
+            curl --noproxy '*' --max-time 5 --fail --silent --output /dev/null "http://127.0.0.1:54521/auth/v1/health" && exit 0
+            sleep 1
+          done
+          docker logs supabase_auth_web-auth-e2e 2>&1 | tail -n 50
+          exit 1
+
+      - name: Export local Supabase endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(supabase status --workdir e2e/auth -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY|MAILPIT_URL|INBUCKET_URL)=')"
+          mail_url="${MAILPIT_URL:-${INBUCKET_URL:-http://127.0.0.1:54524}}"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          {
+            echo "SUPABASE_URL=$API_URL"
+            echo "SUPABASE_ANON_KEY=$ANON_KEY"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY"
+            echo "MAIL_URL=$mail_url"
+            echo "STUB_API_URL=http://127.0.0.1:${STUB_API_PORT}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install frontend and Playwright dependencies
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix e2e ci --no-audit --no-fund
+          cd e2e && npx playwright install --with-deps chromium
+
+      - name: Build production frontend
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:3499
+          API_INTERNAL_URL: http://127.0.0.1:3499
+          NEXT_PUBLIC_APP_URL: ${{ env.WEB_ORIGIN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ env.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ env.SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_AUTH_EMAIL_ONLY: 'true'
+          NEXT_PUBLIC_DEV_MODE: 'false'
+          PUPPYONE_NEXT_DIST_DIR: .next-web-auth
+        run: npm run build
+
+      - name: Run Web auth E2E specs (3.1-3.5)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node e2e/auth/stub-api.mjs > /tmp/stub-api.log 2>&1 &
+          STUB_PID=$!
+          cp -r frontend/public frontend/.next-web-auth/standalone/public
+          cp -r frontend/.next-web-auth/static frontend/.next-web-auth/standalone/.next-web-auth/static
+          HOSTNAME=0.0.0.0 PORT=3491 \
+            API_INTERNAL_URL="$STUB_API_URL" \
+            NEXT_PUBLIC_APP_URL="$WEB_ORIGIN" \
+            NEXT_PUBLIC_SUPABASE_URL="$SUPABASE_URL" \
+            NEXT_PUBLIC_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            node frontend/.next-web-auth/standalone/server.js > /tmp/web-auth-server.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill "$WEB_PID" "$STUB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for _ in $(seq 1 60); do
+            curl --fail --silent --output /dev/null "$STUB_API_URL/health" && \
+            curl --fail --silent --output /dev/null "$WEB_ORIGIN/api/health" && break
+            sleep 1
+          done
+          curl --fail --silent --output /dev/null "$WEB_ORIGIN/api/health"
+
+          npx --prefix e2e playwright test -c e2e/auth/playwright.config.mjs \
+            signup-code.spec.mjs \
+            signup-password.spec.mjs \
+            sign-in.spec.mjs \
+            reset-password.spec.mjs \
+            invite-and-deeplinks.spec.mjs
+
+      - name: Dump server logs on failure
+        if: failure()
+        run: |
+          echo "=== stub-api.log ==="
+          tail -n 100 /tmp/stub-api.log || true
+          echo "=== web-auth-server.log ==="
+          tail -n 100 /tmp/web-auth-server.log || true
+
+      - name: Retain Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-auth-e2e-flows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e/auth/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  web-auth-session-expiry:
+    name: Web auth session expiry (short JWT)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      WEB_ORIGIN: http://localhost:3492
+      STUB_API_PORT: "3500"
+      SHORT_JWT_EXPIRY_SECONDS: "5"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+
+      - uses: supabase/setup-cli@ab058987d8d6c725971f6cf9d0b5c98467e30bd1 # v1.7.1
+        with:
+          version: "2.107.0"
+
+      - name: Use Supabase's Docker Hub mirror
+        run: echo "SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io" >> "$GITHUB_ENV"
+
+      - name: Start short-JWT local Supabase (jwt_expiry=5s)
+        run: supabase start --workdir e2e/auth/short-jwt
+
+      - name: Export local Supabase endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(supabase status --workdir e2e/auth/short-jwt -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          {
+            echo "SUPABASE_URL=$API_URL"
+            echo "SUPABASE_ANON_KEY=$ANON_KEY"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY"
+            echo "STUB_API_URL=http://127.0.0.1:${STUB_API_PORT}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install frontend and Playwright dependencies
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix e2e ci --no-audit --no-fund
+          cd e2e && npx playwright install --with-deps chromium
+
+      - name: Build production frontend
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:3500
+          API_INTERNAL_URL: http://127.0.0.1:3500
+          NEXT_PUBLIC_APP_URL: ${{ env.WEB_ORIGIN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ env.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ env.SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_AUTH_EMAIL_ONLY: 'true'
+          NEXT_PUBLIC_DEV_MODE: 'false'
+          PUPPYONE_NEXT_DIST_DIR: .next-web-auth-short-jwt
+        run: npm run build
+
+      - name: Run session expiry E2E spec (3.6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node e2e/auth/stub-api.mjs > /tmp/stub-api-short-jwt.log 2>&1 &
+          STUB_PID=$!
+          cp -r frontend/public frontend/.next-web-auth-short-jwt/standalone/public
+          cp -r frontend/.next-web-auth-short-jwt/static frontend/.next-web-auth-short-jwt/standalone/.next-web-auth-short-jwt/static
+          HOSTNAME=0.0.0.0 PORT=3492 \
+            API_INTERNAL_URL="$STUB_API_URL" \
+            NEXT_PUBLIC_APP_URL="$WEB_ORIGIN" \
+            NEXT_PUBLIC_SUPABASE_URL="$SUPABASE_URL" \
+            NEXT_PUBLIC_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            node frontend/.next-web-auth-short-jwt/standalone/server.js > /tmp/web-auth-short-jwt.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill "$WEB_PID" "$STUB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for _ in $(seq 1 60); do
+            curl --fail --silent --output /dev/null "$STUB_API_URL/health" && \
+            curl --fail --silent --output /dev/null "$WEB_ORIGIN/api/health" && break
+            sleep 1
+          done
+          curl --fail --silent --output /dev/null "$WEB_ORIGIN/api/health"
+
+          npx --prefix e2e playwright test -c e2e/auth/playwright.config.mjs \
+            session-expiry.spec.mjs
+
+      - name: Dump server logs on failure
+        if: failure()
+        run: |
+          echo "=== stub-api-short-jwt.log ==="
+          tail -n 100 /tmp/stub-api-short-jwt.log || true
+          echo "=== web-auth-short-jwt.log ==="
+          tail -n 100 /tmp/web-auth-short-jwt.log || true
+
+      - name: Retain Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-auth-e2e-expiry-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e/auth/test-results/
+          retention-days: 14
+          if-no-files-found: ignore

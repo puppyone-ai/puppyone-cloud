@@ -55,3 +55,7 @@ minimum_password_length = 6
 [auth.email]
 enable_signup = true
 enable_confirmations = false
+
+[auth.rate_limit]
+sign_in_sign_ups = 100
+token_refresh = 300
