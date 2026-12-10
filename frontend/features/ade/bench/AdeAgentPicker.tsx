@@ -9,8 +9,8 @@
  * one step the person takes — signing in — in the strip; installing and
  * waking the cloud computer happen on their own.
  */
-import React, { useState } from 'react';
-import { Check, ChevronDown, Copy, ExternalLink, RefreshCw, X } from 'lucide-react';
+import React from 'react';
+import { Check, ChevronDown, RefreshCw, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
 import { useAdeI18n } from '../i18n';
 import { CLI_CATALOG, cliEntry, type CliAgentId, type CloudCliModel, type DiscoveredCli } from '../byo/api';
@@ -18,7 +18,6 @@ import { byoStore, useByoProject } from '../byo/byoStore';
 import { byoErrorText } from '../byo/errors';
 import { cliReadiness, type ByoProjectState, type CliReadiness } from '../byo/readiness';
 import { HOSTED_MODELS, HOSTED_REASONING_EFFORTS, type ProjectAgentConfig } from './hostedAgents';
-import { preopenedPage } from '../browserTab';
 
 type Translate = ReturnType<typeof useAdeI18n>['t'];
 
@@ -438,114 +437,11 @@ export function ComposerSessionMenu({
   );
 }
 
-/**
- * Opens a blank tab inside the click (so the browser doesn't block it) and
- * points it at the sign-in page once the cloud computer hands one back.
- */
-export function startCliSignIn(projectId: string, cli: CliAgentId) {
-  const page = preopenedPage();
-  void byoStore.signIn(projectId, cli, url => page.open(url)).finally(() => page.closeIfUnused());
-}
-
 function StripLine({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
   return (
     <div className="ade-byo-strip-line">
       {busy && <AdeSpinner size={11} ariaLabel="" />}
       <span>{children}</span>
-    </div>
-  );
-}
-
-function DeviceCodeBox({ code, url, onCancel }: { code: string; url: string | null; onCancel: () => void }) {
-  const { t } = useAdeI18n();
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="ade-byo-auth-box">
-      <p className="ade-byo-auth-note">{t('byo.status.pasteCode')}</p>
-      <div className="ade-byo-code-row">
-        <code className="ade-byo-user-code">{code}</code>
-        <button
-          type="button"
-          className="ade-btn ade-btn-secondary"
-          onClick={() => {
-            void navigator.clipboard?.writeText(code);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          }}
-        >
-          <Copy size={12} />
-          <span>{copied ? t('copied') : t('copy')}</span>
-        </button>
-        {url && (
-          <a href={url} target="_blank" rel="noopener noreferrer" className="ade-byo-auth-link">
-            <ExternalLink size={12} />
-            <span>{t('byo.status.reopen')}</span>
-          </a>
-        )}
-        <span className="ade-byo-strip-spacer" />
-        <button type="button" className="ade-btn ade-btn-quiet" onClick={onCancel}>
-          {t('cancel')}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function RedirectPasteBox({
-  url,
-  onSubmit,
-  onCancel,
-}: {
-  url: string | null;
-  onSubmit: (value: string) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const { t } = useAdeI18n();
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="ade-byo-auth-box">
-      <p className="ade-byo-auth-note">
-        {t('byo.status.authorize')} {t('byo.status.pasteRedirect')}
-      </p>
-      <div className="ade-byo-callback-row">
-        <input
-          type="text"
-          className="ade-collab-email-input"
-          aria-label={t('byo.status.pasteRedirectPlaceholder')}
-          placeholder={t('byo.status.pasteRedirectPlaceholder')}
-          value={value}
-          onChange={e => setValue(e.target.value)}
-        />
-        <button
-          type="button"
-          className="ade-btn ade-btn-primary"
-          disabled={busy || !value.trim()}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await onSubmit(value);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? <AdeSpinner size={11} ariaLabel="" /> : null}
-          <span>{t('byo.status.finish')}</span>
-        </button>
-      </div>
-      <div className="ade-byo-code-row">
-        {url && (
-          <a href={url} target="_blank" rel="noopener noreferrer" className="ade-byo-auth-link">
-            <ExternalLink size={12} />
-            <span>{t('byo.status.reopen')}</span>
-          </a>
-        )}
-        <span className="ade-byo-strip-spacer" />
-        <button type="button" className="ade-btn ade-btn-quiet" onClick={onCancel}>
-          {t('cancel')}
-        </button>
-      </div>
     </div>
   );
 }
@@ -571,41 +467,19 @@ function RetryButton({ label, onClick }: { label: string; onClick: () => void })
 
 function SignInCard({ ctx, expired }: { ctx: StripContext; expired: boolean }) {
   const { t, params, cli, projectId } = ctx;
-  let body = t('byo.firstUseBody', params);
-  if (expired) body = t('byo.signedOutBody', params);
-  else if (ctx.project.clis[cli]?.installed) body = t('byo.anotherComputerBody', params);
   return (
     <>
       <div className="ade-byo-setup-title">
         <CliMark cli={cli} dark={false} size={14} />
         <span>{expired ? t('byo.signedOutTitle', params) : t('byo.firstUseTitle', params)}</span>
       </div>
-      <p className="ade-byo-auth-note">{body}</p>
+      <p className="ade-byo-auth-note">{t('byo.signInDesktopTerminal', params)}</p>
       <div className="ade-byo-code-row">
-        <button type="button" className="ade-btn ade-btn-primary" onClick={() => startCliSignIn(projectId, cli)}>
-          <span>{expired ? t('byo.signInAgain', params) : t('byo.signIn', params)}</span>
-        </button>
+        <RetryButton label={t('picker.refresh')} onClick={() => void byoStore.refresh(projectId, { force: true })} />
         {ctx.queued && <span className="ade-byo-auth-note">{t('byo.status.thenSend')}</span>}
       </div>
     </>
   );
-}
-
-function SigningIn({ ctx, readiness }: { ctx: StripContext; readiness: Extract<CliReadiness, { kind: 'signing_in' }> }) {
-  const { t, params, projectId } = ctx;
-  const cancel = () => byoStore.cancelSignIn(projectId);
-  if (!readiness.url && !readiness.code) return <StripLine busy>{t('byo.status.openingSignIn', params)}</StripLine>;
-  if (readiness.mode !== 'device_code') {
-    return (
-      <RedirectPasteBox
-        url={readiness.url}
-        onSubmit={value => byoStore.submitCallback(projectId, value)}
-        onCancel={cancel}
-      />
-    );
-  }
-  if (!readiness.code) return <StripLine busy>{t('byo.status.authorize')}</StripLine>;
-  return <DeviceCodeBox code={readiness.code} url={readiness.url} onCancel={cancel} />;
 }
 
 function StripBody({ ctx, readiness }: { ctx: StripContext; readiness: CliReadiness }) {
@@ -643,9 +517,8 @@ function StripBody({ ctx, readiness }: { ctx: StripContext; readiness: CliReadin
         </div>
       );
     case 'needs_sign_in':
-      return <SignInCard ctx={ctx} expired={readiness.expired} />;
     case 'signing_in':
-      return <SigningIn ctx={ctx} readiness={readiness} />;
+      return <SignInCard ctx={ctx} expired={readiness.kind === 'needs_sign_in' && readiness.expired} />;
     default:
       return null;
   }

@@ -1,0 +1,21 @@
+{
+  "description": "Step 17c: owner-only web HTTP/SSE proxy to the caller's cloud computer PuppyOne Host over Channel 1.",
+  "paths": {
+    "/api/v1/projects/{project_id}/host/capabilities": "b2a66c0531b655fe850d12e5c9999f14ea6508ed95c927bf14b6c38fe6492d15",
+    "/api/v1/projects/{project_id}/host/requests/{request_id}": "322a406ed683825edb57aab9b2fc9754e7ecb0a06d5fbaa2baed9f2bc1e1e534",
+    "/api/v1/projects/{project_id}/host/runs/{run_id}": "f252a3f323ee83d1e2ae4b5a15be6eaf16e567d2feb9f21e71a1e918ef67727b",
+    "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}": "ef029dd2561fdc5bf687e3f5b79fdd5a701b07bc929fceac6bd7573dac3c7ba3",
+    "/api/v1/projects/{project_id}/host/runs/{run_id}/events": "e12f57dbd65e1db60e649364ccb3cd40a9ef6fb5e1502cb63ea146662225d897",
+    "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}": "bd6ce0476f740a2a8175fa5f819181a128ca42bc7d58bb47b4be27676b0674e4",
+    "/api/v1/projects/{project_id}/host/runs/{run_id}/stop": "28e0349329c6d83ff34db86f487ae73a3570338562c84329307915b4e3d2978c",
+    "/api/v1/projects/{project_id}/host/sessions": "17fae1ed87e822fa871f5aa217a8d742d92aba91c293d7e995ff27df97d6cffa",
+    "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs": "c00a77354ae4b9c0238d5e2c50db6aebc74c64cb40d77f56989fbfa07fd8e510",
+    "/api/v1/projects/{project_id}/host/turns": "0769d2cd227a7bd9c312d13b2724a3e9827a2196e172692eb4a47712da9300b9"
+  },
+  "schemas": {
+    "ImageAttachment": "c516af389076c58c826c626f7ecd32db124d09bc4d45809296af334f7a8cdbce",
+    "WebHostApprovalRequest": "a80baacc039bf1713cfd031e2805987d4f3616cd1948c550da5bdc5d592aa49f",
+    "WebHostQuestionAnswer": "70a72b53f4f86874b86dbc753dec3349fc59d55ee5663fc3deb773bed6a9caa6",
+    "WebHostTurnSubmit": "aa0989f50e5e88128de5c786d8f531aa00a4834535d104c455f57d4421df21b8"
+  }
+}

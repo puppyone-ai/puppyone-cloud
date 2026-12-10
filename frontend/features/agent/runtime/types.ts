@@ -29,7 +29,7 @@ export type AgentTool = {
 };
 
 export type AgentRun = {
-  id: string; project_id: string; agent_id: string; session_id: string; request_id: string;
+  id: string; project_id: string; agent_id: string; provider_id?: string; session_id: string; request_id: string;
   workbench_id?: string | null;
   user_id?: string | null;
   sender_name?: string | null;
@@ -45,7 +45,7 @@ export type AgentRun = {
 };
 
 export type AgentSession = {
-  id: string; agent_id: string; title: string | null; mode: string;
+  id: string; agent_id: string; provider_id?: string; title: string | null; mode: string;
   visibility?: SessionVisibility | null;
   owner_user_id?: string | null;
   owner_name?: string | null;
@@ -56,6 +56,7 @@ export type Submission = {
   request_id: string;
   prompt: string;
   session_id?: string;
+  provider_id?: string;
   agent_id?: string;
   workbench_id?: string | null;
   session_visibility?: SessionVisibility;

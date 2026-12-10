@@ -88,6 +88,18 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
     ("GET", "/api/v1/projects/{project_id}/workbench/personal-agent"): _human(ProjectAction.AGENT_RUN),
     ("POST", "/api/v1/projects/{project_id}/workbench/personal-agent/open"): _human(ProjectAction.AGENT_RUN),
 
+    # Owner-only web HTTP/SSE proxy to the caller's cloud computer Host (step 17c).
+    ("GET", "/api/v1/projects/{project_id}/host/capabilities"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/sessions"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs"): _human(ProjectAction.AGENT_READ),
+    ("POST", "/api/v1/projects/{project_id}/host/turns"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/host/requests/{request_id}"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}/events"): _human(ProjectAction.AGENT_READ),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/stop"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}"): _human(ProjectAction.AGENT_RUN),
+
     # PuppyOne Host status reporting (device owner) and cloud computer chat-record
     # persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
     ("POST", "/api/v1/hosts/devices/{device_id}/sessions/status"): _owner("host.device_owner"),

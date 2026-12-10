@@ -1,21 +1,17 @@
 /**
- * Agent Compute API client — the web twin of the desktop's
- * `workspace/cloud/agent_compute_api.rs`.
+ * Cloud computer & Host capability client for web ADE (step 17c).
  *
- * Each member owns a Personal Agent VM per Project, mounted on the Project's
- * `/workspace/repo`. The member's own CLI sign-ins (`~/.claude`, `~/.codex`,
- * `~/.copilot`) live only inside that VM; this client never sees a token.
+ * Each member owns a cloud computer per Project running a headless PuppyOne Host.
+ * Cloud CLIs (Codex, Claude Code, GitHub Copilot) live inside that computer and
+ * are discovered and run exclusively through the owner-only Host HTTP/SSE proxy
+ * (`/api/v1/projects/{project_id}/host/*`).
  */
 import { apiRawRequest } from '@/lib/apiClient';
+import { projectHostEndpoint, type HostCapabilitiesResponse } from '@/features/agent/runtime/client';
 
-/** The three CLIs the cloud offers (backend `AgentId`). */
+/** The three cloud CLIs offered on cloud computers. */
 export type CliAgentId = 'claude' | 'codex' | 'copilot';
 
-/**
- * Reasoning effort a CLI model lists (desktop `ReasoningEffort`). A streaming
- * turn hands it to the CLI as-is; the blocking `POST /runs` fallback accepts
- * only {@link LEGACY_RUN_EFFORTS}.
- */
 export type CliReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export const CLI_REASONING_EFFORTS: readonly CliReasoningEffort[] = [
@@ -28,17 +24,15 @@ export const CLI_REASONING_EFFORTS: readonly CliReasoningEffort[] = [
   'max',
 ];
 
-export const LEGACY_RUN_EFFORTS: readonly CliReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-
 export interface CliCatalogEntry {
   id: CliAgentId;
   /** Product name: "Claude Code". */
   label: string;
   /** The account the person signs in to: "ChatGPT" for Codex. */
   account: string;
-  /** Installation id shared with the desktop (`cloud_byo_installation_id`). */
+  /** Installation id shared with the desktop. */
   runtimeId: string;
-  /** Binary name inside the VM's allowed bin roots. */
+  /** Binary name inside the cloud computer. */
   binary: string;
 }
 
@@ -78,7 +72,7 @@ export interface PersonalAgentOperation {
   retryable?: boolean;
 }
 
-/** Lifecycle metadata of the caller's Personal Agent VM in one Project. */
+/** Lifecycle metadata of the caller's cloud computer in one Project. */
 export interface PersonalAgentWorkbench {
   id: string;
   state: string;
@@ -128,7 +122,7 @@ export interface CloudCliAccount {
 /** `logged_in | needs_auth | expired | not_installed | unknown`. */
 export type CliAuthState = 'logged_in' | 'needs_auth' | 'expired' | 'not_installed' | 'unknown';
 
-/** Installed / sign-in status of one CLI inside the caller's VM. */
+/** Installed / sign-in status of one CLI reported by the cloud computer's Host. */
 export interface DiscoveredCli {
   id: CliAgentId;
   installed: boolean;
@@ -144,40 +138,6 @@ export function cliIsSignedIn(cli: DiscoveredCli | null | undefined): boolean {
   return Boolean(cli?.installed && cli.authState === 'logged_in');
 }
 
-export interface CliAuthStart {
-  sessionId: string;
-  authUrl: string | null;
-  callbackPort: number | null;
-  userCode: string | null;
-  /** `loopback | device_code | manual`. */
-  mode: string;
-}
-
-export interface CliAuthStatus {
-  /** `pending | logged_in | failed | expired`. */
-  status: string;
-  authState: string;
-  authUrl: string | null;
-  userCode: string | null;
-  account: CloudCliAccount | null;
-  error: string | null;
-}
-
-export interface ExecTicket {
-  ticket: string;
-  protocol: string;
-  ticketProtocolPrefix: string;
-  expiresAt: number;
-}
-
-export interface LegacyRunResult {
-  status: string;
-  exitCode: number | null;
-  text: string;
-  stderr: string | null;
-}
-
-/** Envelope-tolerant: the agent-compute routes answer bare JSON today. */
 function unwrap<T>(raw: unknown): T {
   if (
     raw &&
@@ -234,15 +194,17 @@ function parseModel(raw: unknown): CloudCliModel | null {
   const rec = raw as Record<string, unknown>;
   const id = text(rec.id) ?? text(rec.model);
   if (!id) return null;
-  const reasoning = Array.isArray(rec.reasoning)
-    ? rec.reasoning.map(parseReasoningEffort).filter((e): e is CliReasoningEffort => e !== null)
+  const rawReasoning = rec.reasoning ?? rec.reasoningLevels ?? rec.reasoning_levels;
+  const reasoning = Array.isArray(rawReasoning)
+    ? rawReasoning.map(parseReasoningEffort).filter((e): e is CliReasoningEffort => e !== null)
     : [];
+  const rawDefaultReasoning = rec.default_reasoning ?? rec.defaultReasoning;
   return {
     id,
-    label: text(rec.label) ?? text(rec.display_name) ?? id,
+    label: text(rec.label) ?? text(rec.display_name) ?? text(rec.displayName) ?? id,
     reasoning,
-    defaultReasoning: parseReasoningEffort(rec.default_reasoning),
-    isDefault: rec.is_default === true,
+    defaultReasoning: parseReasoningEffort(rawDefaultReasoning),
+    isDefault: rec.is_default === true || rec.isDefault === true,
   };
 }
 
@@ -251,16 +213,29 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
   const rec = raw as Record<string, unknown>;
   const id = parseCliAgentId(rec.id);
   if (!id) return null;
-  const installed = rec.installed === true;
-  const fallbackState = installed ? 'unknown' : 'not_installed';
-  const state = typeof rec.auth_state === 'string' ? rec.auth_state : fallbackState;
+  const installed = rec.installed === true || rec.available === true;
+  const rawAuthState = rec.auth_state ?? rec.authState;
+  let state: string;
+  if (typeof rawAuthState === 'string') {
+    state = rawAuthState;
+  } else if (rec.authenticated === true) {
+    state = 'logged_in';
+  } else if (rec.authenticated === false) {
+    state = installed ? 'needs_auth' : 'not_installed';
+  } else {
+    state = installed ? 'unknown' : 'not_installed';
+  }
   const authState: CliAuthState = (
     ['logged_in', 'needs_auth', 'expired', 'not_installed', 'unknown'] as const
   ).includes(state as CliAuthState)
     ? (state as CliAuthState)
     : 'unknown';
-  const methods = Array.isArray(rec.auth_methods)
-    ? rec.auth_methods.filter((m): m is 'loopback' | 'device_code' => m === 'loopback' || m === 'device_code')
+  const rawMethods = rec.auth_methods ?? rec.authMethods;
+  const methods = Array.isArray(rawMethods)
+    ? rawMethods.filter((m): m is 'loopback' | 'device_code' => m === 'loopback' || m === 'device_code')
+    : [];
+  const models = Array.isArray(rec.models)
+    ? rec.models.map(parseModel).filter((m): m is CloudCliModel => m !== null)
     : [];
   return {
     id,
@@ -270,37 +245,8 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
     authState,
     authMethods: methods,
     account: parseAccount(rec.account),
-    models: Array.isArray(rec.models)
-      ? rec.models.map(parseModel).filter((m): m is CloudCliModel => m !== null)
-      : [],
+    models,
   };
-}
-
-function parseAuthStart(raw: unknown): CliAuthStart {
-  const rec = unwrap<Record<string, unknown>>(raw) ?? {};
-  return {
-    sessionId: text(rec.session_id) ?? '',
-    authUrl: text(rec.auth_url) ?? text(rec.verification_uri),
-    callbackPort: typeof rec.callback_port === 'number' ? rec.callback_port : null,
-    userCode: text(rec.user_code),
-    mode: text(rec.mode) ?? (rec.user_code ? 'device_code' : 'loopback'),
-  };
-}
-
-function parseAuthStatus(raw: unknown): CliAuthStatus {
-  const rec = unwrap<Record<string, unknown>>(raw) ?? {};
-  return {
-    status: text(rec.status) ?? '',
-    authState: text(rec.auth_state) ?? '',
-    authUrl: text(rec.auth_url),
-    userCode: text(rec.user_code),
-    account: parseAccount(rec.account),
-    error: text(rec.error),
-  };
-}
-
-export function authFinished(status: { status: string; authState: string }): boolean {
-  return status.status === 'logged_in' || status.authState === 'logged_in';
 }
 
 export async function getAgentComputeStatus(projectId: string): Promise<PersonalAgentWorkbench | null> {
@@ -316,125 +262,19 @@ export async function openAgentCompute(projectId: string): Promise<PersonalAgent
   );
 }
 
+/** Discovers installed/signed-in CLIs by asking the cloud computer's Host over Channel 1. */
 export async function discoverClis(projectId: string): Promise<DiscoveredCli[]> {
-  const raw = unwrap<Record<string, unknown>>(
-    await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/agents`, { timeoutMs: 90_000 }),
+  const raw = unwrap<HostCapabilitiesResponse>(
+    await apiRawRequest<HostCapabilitiesResponse>(
+      `${projectHostEndpoint(projectId)}/capabilities?wake=true`,
+      { timeoutMs: 120_000 },
+    ),
   );
-  const list = Array.isArray(raw?.agents) ? raw.agents : [];
-  return list.map(parseDiscoveredCli).filter((cli): cli is DiscoveredCli => cli !== null);
+  const providers = Array.isArray(raw?.capabilities?.providers) ? raw.capabilities.providers : [];
+  return providers.map(parseDiscoveredCli).filter((cli): cli is DiscoveredCli => cli !== null);
 }
 
 export async function inspectCli(projectId: string, cli: CliAgentId): Promise<DiscoveredCli | null> {
-  return parseDiscoveredCli(
-    unwrap(
-      await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/agents/${cli}`, {
-        timeoutMs: 90_000,
-      }),
-    ),
-  );
-}
-
-export async function installCli(projectId: string, cli: CliAgentId): Promise<void> {
-  await apiRawRequest(`${agentComputeEndpoint(projectId)}/agents/${cli}/install`, {
-    method: 'POST',
-    timeoutMs: 360_000,
-  });
-}
-
-export async function startCliAuth(
-  projectId: string,
-  cli: CliAgentId,
-  method?: 'loopback' | 'device_code',
-): Promise<CliAuthStart> {
-  return parseAuthStart(
-    await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/agents/${cli}/auth/start`, {
-      method: 'POST',
-      body: JSON.stringify(method ? { method } : {}),
-      timeoutMs: 60_000,
-    }),
-  );
-}
-
-export async function pollCliAuth(projectId: string, cli: CliAgentId, sessionId: string): Promise<CliAuthStatus> {
-  return parseAuthStatus(
-    await apiRawRequest<unknown>(
-      `${agentComputeEndpoint(projectId)}/agents/${cli}/auth/status?session_id=${encodeURIComponent(sessionId)}`,
-      { timeoutMs: 30_000 },
-    ),
-  );
-}
-
-/** Finishes a loopback sign-in with the redirect the person copied back. */
-export async function completeCliAuth(
-  projectId: string,
-  cli: CliAgentId,
-  sessionId: string,
-  callbackUrl: string,
-): Promise<CliAuthStatus> {
-  return parseAuthStatus(
-    await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/agents/${cli}/auth/callback`, {
-      method: 'POST',
-      body: JSON.stringify({ session_id: sessionId, callback_url: callbackUrl }),
-      timeoutMs: 60_000,
-    }),
-  );
-}
-
-export async function logoutCli(projectId: string, cli: CliAgentId): Promise<void> {
-  await apiRawRequest(`${agentComputeEndpoint(projectId)}/agents/${cli}/auth/logout`, {
-    method: 'POST',
-    timeoutMs: 60_000,
-  });
-}
-
-export async function issueExecTicket(projectId: string): Promise<ExecTicket> {
-  const rec = unwrap<Record<string, unknown>>(
-    await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/exec/ticket`, {
-      method: 'POST',
-      timeoutMs: 60_000,
-    }),
-  );
-  return {
-    ticket: text(rec?.ticket) ?? '',
-    protocol: text(rec?.protocol) ?? 'puppyone.agent-exec.v1',
-    ticketProtocolPrefix: text(rec?.ticket_protocol_prefix) ?? 'puppyone.agent-exec.ticket.',
-    expiresAt: typeof rec?.expires_at === 'number' ? rec.expires_at : 0,
-  };
-}
-
-/** Blocking one-shot turn: used only when the VM cannot stream (`thin_executor`). */
-export async function runLegacyTurn(
-  projectId: string,
-  body: {
-    agent_id: CliAgentId;
-    prompt: string;
-    model?: string | null;
-    reasoning_effort?: CliReasoningEffort | null;
-    session_id?: string | null;
-    run_id?: string | null;
-  },
-  signal?: AbortSignal,
-): Promise<LegacyRunResult> {
-  const effort =
-    body.reasoning_effort && LEGACY_RUN_EFFORTS.includes(body.reasoning_effort) ? body.reasoning_effort : null;
-  const rec = unwrap<Record<string, unknown>>(
-    await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/runs`, {
-      method: 'POST',
-      body: JSON.stringify({ ...body, reasoning_effort: effort }),
-      timeoutMs: 1_800_000,
-      signal,
-    }),
-  );
-  return {
-    status: text(rec?.status) ?? '',
-    exitCode: typeof rec?.exit_code === 'number' ? rec.exit_code : null,
-    text: typeof rec?.text === 'string' ? rec.text : '',
-    stderr: text(rec?.stderr),
-  };
-}
-
-export async function stopLegacyRun(projectId: string, runId: string): Promise<void> {
-  await apiRawRequest(`${agentComputeEndpoint(projectId)}/runs/${encodeURIComponent(runId)}/stop`, {
-    method: 'POST',
-  });
+  const found = await discoverClis(projectId);
+  return found.find(entry => entry.id === cli) ?? null;
 }

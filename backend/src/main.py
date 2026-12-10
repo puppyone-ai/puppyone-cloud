@@ -660,6 +660,9 @@ def create_app() -> FastAPI:
 
     app.include_router(agent_compute_router)
     app.include_router(agent_compute_legacy_router)
+    from src.platform.agent.web_host_router import router as web_host_router
+
+    app.include_router(web_host_router)
     from src.platform.hosts.router import router as hosts_router
 
     install_host_device_publisher()

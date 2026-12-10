@@ -500,3 +500,30 @@ class HostAgentClient:
         if decision is not None:
             action["decision"] = decision
         return await self.control(run_id, action)
+
+    async def steer(self, run_id: str, text: str) -> dict[str, Any]:
+        return await self.control(run_id, {"action": "steer", "text": text})
+
+    async def resolve_question(
+        self,
+        run_id: str,
+        request_id: str,
+        *,
+        answers: list[dict[str, Any]] | None = None,
+        answer: str | None = None,
+        rejected: bool = False,
+    ) -> dict[str, Any]:
+        if answer is not None and answers is None and not rejected:
+            return await self.control(
+                run_id,
+                {"action": "answer_question", "request_id": str(request_id), "answer": answer},
+            )
+        return await self.control(
+            run_id,
+            {
+                "action": "resolve_question",
+                "request_id": str(request_id),
+                "answers": list(answers or ()),
+                "rejected": bool(rejected),
+            },
+        )

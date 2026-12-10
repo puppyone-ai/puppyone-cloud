@@ -899,6 +899,31 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         assert cloud_pi_retired[category]["added"] == cloud_pi_retired[category]["changed"] == {}
         for name, digest in cloud_pi_retired[category]["removed"].items():
             assert expected["contract"][category].pop(name) == digest
+    # Step 17c: owner-only web HTTP/SSE proxy to the caller's cloud computer Host.
+    web_host = json.loads(
+        Path(__file__).with_name("web_cloud_host_proxy_contract_delta.json").read_text()
+    )
+    assert set(web_host["paths"]) == {
+        "/api/v1/projects/{project_id}/host/capabilities",
+        "/api/v1/projects/{project_id}/host/sessions",
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs",
+        "/api/v1/projects/{project_id}/host/turns",
+        "/api/v1/projects/{project_id}/host/requests/{request_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/events",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/stop",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}",
+        "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}",
+    }
+    assert set(web_host["schemas"]) == {
+        "ImageAttachment",
+        "WebHostApprovalRequest",
+        "WebHostQuestionAnswer",
+        "WebHostTurnSubmit",
+    }
+    for category in ("paths", "schemas"):
+        assert not expected["contract"][category].keys() & web_host[category].keys()
+        expected["contract"][category].update(web_host[category])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

@@ -139,6 +139,116 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
     return state
 
 
+def _project_web_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    raw_state = str(tool.get("state") or "executing")
+    if raw_state not in ("waiting", "approved", "rejected", "executing", "completed"):
+        raw_state = "completed" if raw_state in ("done", "succeeded", "failed", "error") else "executing"
+    content: list[dict[str, Any]] = []
+    output_text = str(tool.get("outputText") or tool.get("output_text") or "")
+    if output_text:
+        content.append({"type": "text", "text": output_text})
+    for item in tool.get("media") or ():
+        if not isinstance(item, dict):
+            continue
+        mime = item.get("mimeType") or item.get("mime_type") or ""
+        data = item.get("dataBase64") or item.get("data_base64") or item.get("data") or ""
+        if mime and data:
+            content.append({"type": "image", "mimeType": mime, "data": data})
+    is_error = bool(tool.get("isError") or tool.get("is_error") or False)
+    result = {"content": content, "isError": is_error} if (content or is_error or raw_state == "completed") else None
+    return {
+        "call_id": str(tool.get("callId") or tool.get("call_id") or ""),
+        "name": str(tool.get("name") or ""),
+        "input": tool.get("input") if isinstance(tool.get("input"), dict) else {},
+        "state": raw_state,
+        "result": result,
+    }
+
+
+def durable_run_to_web_run(
+    run: dict[str, Any],
+    *,
+    project_id: str,
+    owner_user_id: str,
+    agent_id: str | None = None,
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Converts a Host Channel 1 ``DurableRun`` into the web ``AgentRun`` JSON contract."""
+    merged = _apply_events(run, list(events or ()))
+    created = str(merged.get("createdAt") or merged.get("created_at") or _now_iso())
+    updated = str(merged.get("updatedAt") or merged.get("updated_at") or created)
+    provider_id = str(merged.get("providerId") or merged.get("provider_id") or BUILT_IN_PROVIDER_ID)
+    raw_state = str(merged.get("state") or "failed")
+    if raw_state in ("interrupted", "cancelled", "canceled"):
+        raw_state = "stopped"
+    elif raw_state not in (
+        "queued",
+        "running",
+        "waiting_approval",
+        "publishing",
+        "succeeded",
+        "stopped",
+        "failed",
+        "conflict",
+        "outcome_unknown",
+    ):
+        raw_state = "failed"
+    snapshot: dict[str, Any] = {
+        "text": str(merged.get("assistantText") or ""),
+    }
+    reasoning = merged.get("reasoningText") or merged.get("reasoning_text") or merged.get("reasoning")
+    if reasoning:
+        snapshot["reasoning"] = str(reasoning)
+    code = merged.get("errorCode") or merged.get("error_code")
+    if code:
+        snapshot["code"] = str(code)
+    return {
+        "id": str(merged.get("id") or ""),
+        "project_id": project_id,
+        "agent_id": agent_id or provider_id,
+        "provider_id": provider_id,
+        "session_id": str(merged.get("sessionId") or merged.get("session_id") or ""),
+        "request_id": str(merged.get("requestId") or merged.get("request_id") or ""),
+        "user_id": owner_user_id,
+        "sender_name": merged.get("senderName") or merged.get("sender_name"),
+        "session_visibility": "private",
+        "session_owner_user_id": owner_user_id,
+        "prompt": str(merged.get("prompt") or ""),
+        "state": raw_state,
+        "sequence": int(merged.get("sequence") or 0),
+        "stop_requested": bool(merged.get("stopRequested") or merged.get("stop_requested") or False),
+        "snapshot": snapshot,
+        "publication": merged.get("publication"),
+        "tools": [_project_web_tool(t) for t in (merged.get("tools") or ()) if isinstance(t, dict)],
+        "created_at": created,
+        "updated_at": updated,
+    }
+
+
+def session_summary_to_web_session(
+    item: dict[str, Any],
+    *,
+    owner_user_id: str,
+) -> dict[str, Any]:
+    """Converts a Host Channel 1 ``SessionSummary`` into the web ``AgentSession`` contract."""
+    provider_id = str(item.get("providerId") or item.get("provider_id") or BUILT_IN_PROVIDER_ID)
+    now = _now_iso()
+    created = str(item.get("createdAt") or item.get("created_at") or now)
+    updated = str(item.get("updatedAt") or item.get("updated_at") or created)
+    is_builtin = provider_id in (BUILT_IN_PROVIDER_ID, "cloud-pi", "")
+    return {
+        "id": str(item.get("id") or ""),
+        "agent_id": provider_id,
+        "provider_id": provider_id,
+        "title": item.get("title"),
+        "mode": "cloud_pi" if is_builtin else "byo",
+        "visibility": "private",
+        "owner_user_id": owner_user_id,
+        "created_at": created,
+        "updated_at": updated,
+    }
+
+
 def durable_run_to_snapshot(
     run: dict[str, Any],
     *,
@@ -195,8 +305,6 @@ async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> 
         row = await service.open_personal_agent(owner, project_id)
     else:
         row = await service.personal_agent_status(owner, project_id)
-        if row is None or row.get("state") != "running" or not row.get("host_device_id"):
-            row = await service.open_personal_agent(owner, project_id)
     return row or {}
 
 
@@ -254,6 +362,15 @@ class HostAgentRunner:
                 machine = await machine
             if not isinstance(machine, dict):
                 raise HTTPException(409, {"code": "cloud_computer_no_host"})
+            machine_owner = machine.get("user_id")
+            if machine_owner is not None and str(machine_owner) != str(owner):
+                raise HTTPException(
+                    403,
+                    {
+                        "code": "host_not_owner",
+                        "message": "Only the owner of this cloud computer may access its Host.",
+                    },
+                )
             state = str(machine.get("state") or "")
             raw_device = machine.get("host_device_id")
             if raw_device:
@@ -299,6 +416,50 @@ class HostAgentRunner:
                 continue
             # Decision A: legacy cloud computers without a Host are not upgraded in place.
             raise HTTPException(409, {"code": "cloud_computer_no_host"})
+
+    async def resolve_target_status(
+        self,
+        owner: str,
+        project_id: str,
+        *,
+        wake: bool = False,
+        wait_seconds: float | None = None,
+    ) -> tuple[HostTarget | None, str, float]:
+        """Resolve the owner's cloud computer Host; when ``wake=False`` and the computer
+        is sleeping or absent, returns ``(None, state, 0.0)`` without waking it."""
+        if wake:
+            target, remaining = await self._resolve_target(
+                owner, project_id, wake=True, wait_seconds=wait_seconds
+            )
+            return target, "running", remaining
+        machine = self._machine_resolver(owner, project_id, False)
+        if inspect.isawaitable(machine):
+            machine = await machine
+        if not isinstance(machine, dict) or not machine:
+            return None, "absent", 0.0
+        machine_owner = machine.get("user_id")
+        if machine_owner is not None and str(machine_owner) != str(owner):
+            raise HTTPException(
+                403,
+                {
+                    "code": "host_not_owner",
+                    "message": "Only the owner of this cloud computer may access its Host.",
+                },
+            )
+        state = str(machine.get("state") or "paused")
+        raw_device = machine.get("host_device_id")
+        if not raw_device:
+            if state == "running":
+                raise HTTPException(409, {"code": "cloud_computer_no_host"})
+            return None, state, 0.0
+        try:
+            target = resolve_host_target(owner, raw_device, repository=self._host_repository)
+            return target, state, 0.0
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if exc.status_code in (404, 503) and detail.get("code") == "device_unavailable":
+                return None, state, 0.0
+            raise
 
     def _connect(self, target: HostTarget, *, wait_seconds: float = 0.0):
         return HostAgentClient.connect(
