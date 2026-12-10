@@ -10,10 +10,11 @@ covers only the backend, frontend or database belongs in `backend/tests/`,
 | [`desktop-login/`](desktop-login/README.md) | Desktop signs in with email through the Cloud `/login` page | Cloud PRs and pushes to `qubits` or `main`, and Desktop PRs |
 | `install/` | A self-hosted install signs in, handles files and survives a restart | PRs and pushes to `main` |
 | `organization/` | Organization roles and invitations hold in a real browser | PRs and pushes to `main` |
+| `ade/` | Web ADE browser flows (computer grid, Markdown edit & auto-save, chat, remote screen + WebRTC→RFB fallback, Chinese IME) against staging | Nightly & manual (`web-ade-staging-e2e.yml`, job `web-ade-e2e`); requires `staging` secrets/vars `WEB_ADE_STAGING_URL`, `WEB_ADE_STAGING_EMAIL`, `WEB_ADE_STAGING_PASSWORD` (optional vars: `WEB_ADE_STAGING_PROJECT_ID`, `WEB_ADE_STAGING_MARKDOWN_PATH`, `WEB_ADE_STAGING_CHAT_AGENT`, `WEB_ADE_STAGING_CHAT_MODEL`) |
 
 ## Setup
 
-`install/` and `organization/` share this directory's dependencies:
+`ade/`, `install/` and `organization/` share this directory's dependencies:
 
 ```bash
 cd e2e
@@ -46,4 +47,17 @@ Then run from `backend/`:
 
 ```bash
 PUPPYONE_TEST_ORG_BROWSER=1 uv run pytest tests/platform/organization/integration/test_browser_acceptance.py
+```
+
+### `ade/`
+
+Targets a staging deployment with a dedicated test account and real Cloud
+Computers (specs skip automatically when required env vars are unset):
+
+```bash
+cd e2e
+WEB_ADE_BASE_URL=https://<staging-web-url> \
+WEB_ADE_TEST_EMAIL=<test-email> \
+WEB_ADE_TEST_PASSWORD=<test-password> \
+npx playwright test --config ade/playwright.config.mjs
 ```
