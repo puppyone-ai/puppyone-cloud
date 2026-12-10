@@ -592,7 +592,14 @@ class RunSupervisor:
         self.mark("prepared")
         if self.shared_tasks:
             await self.check()  # Recheck the Run fence/revision before resource-owner admission.
-            self.worker, self.value = await self.shared_tasks.acquire(self.run, self.value)
+            try:
+                self.worker, self.value = await self.shared_tasks.acquire(self.run, self.value)
+            except WorkspaceUnavailable as exc:
+                # The computer was not started because its hours ran out; say so
+                # (chat apps answer "no hours left") instead of a generic failure.
+                if exc.code == "workbench_hours_exhausted":
+                    raise EndRun("failed", "runtime_credit_unavailable") from exc
+                raise
             self.mark("workspace_acquired")
             self.durable = await self.checkpoints.save(self.run, self.value)
             billing_id = None  # The lifecycle owner reserved/checks the one shared meter.
