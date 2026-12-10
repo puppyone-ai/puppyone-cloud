@@ -54,7 +54,13 @@ def test_the_plaintext_relay_and_execution_frames_are_retired():
         assert not hasattr(gateway, retired), retired
     from src.platform.hosts import router
     paths = {route.path for route in router.router.routes}
-    assert not {path for path in paths if path.endswith(("/files", "/file", "/events", "/git", "/exec"))}
+    # A cloud computer's own chat records (ADR-026) and owner-only read-only chat history
+    # (step 17g) are kept in the Cloud, not relayed: they are the Host's records of Agents
+    # running on the Cloud's machine, never a user computer's files or commands.
+    relayed = {
+        path for path in paths if "/chat-records/" not in path and "/chat-history/" not in path
+    }
+    assert not {path for path in relayed if path.endswith(("/files", "/file", "/events", "/git", "/exec"))}
     assert "/api/v1/hosts/folders/{folder_id}/tunnel" in paths
 
 

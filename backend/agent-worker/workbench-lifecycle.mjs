@@ -13,10 +13,6 @@ import {
   startHostExport,
   unmountHostExport,
 } from './workbench-host-export.mjs';
-import { discoverAgents, inspectAgent } from './agent-compute/status.mjs';
-import { installAgent } from './agent-compute/install.mjs';
-import { completeAgentAuth, logoutAgent, pollAgentAuth, startAgentAuth } from './agent-compute/login.mjs';
-import { runAgentTurn, stopAgentRun } from './agent-compute/runs.mjs';
 import { applyUmask, isElevated } from './platform/index.mjs';
 
 const [workbench, generation] = process.argv.slice(2);
@@ -43,7 +39,7 @@ control.dispatch(frame => {
     try {
       let result;
       if (frame.action === 'capabilities') {
-        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, agent_host: 1, agent_host_version: 2, thin_executor: 1, runtime: runtimeManifest };
+        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, runtime: runtimeManifest };
       } else if (frame.action === 'ready') {
         await requireWorkspace({ workbench, generation });
         result = {};
@@ -66,26 +62,6 @@ control.dispatch(frame => {
         result = await mountHostExport({ ...(frame.value || {}), workbench, generation });
       } else if (frame.action === 'host-export-unmount') {
         result = await unmountHostExport();
-      } else if (frame.action === 'agent-discover') {
-        result = await discoverAgents();
-      } else if (frame.action === 'agent-inspect') {
-        result = await inspectAgent((frame.value || {}).agent_id);
-      } else if (frame.action === 'agent-install') {
-        result = await installAgent((frame.value || {}).agent_id);
-      } else if (frame.action === 'agent-auth-start') {
-        const params = frame.value || {};
-        result = await startAgentAuth(params.agent_id, { method: params.method });
-      } else if (frame.action === 'agent-auth-status') {
-        result = await pollAgentAuth(frame.value || {});
-      } else if (frame.action === 'agent-auth-callback') {
-        result = await completeAgentAuth(frame.value || {});
-      } else if (frame.action === 'agent-auth-logout') {
-        result = await logoutAgent((frame.value || {}).agent_id);
-      } else if (frame.action === 'agent-run') {
-        await requireWorkspace({ workbench, generation });
-        result = await runAgentTurn(frame.value || {});
-      } else if (frame.action === 'agent-stop') {
-        result = await stopAgentRun((frame.value || {}).run_id);
       } else {
         throw new Error('Unsupported workspace lifecycle operation');
       }

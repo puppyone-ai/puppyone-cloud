@@ -41,9 +41,7 @@ import {
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
 import { runSseObservationLoop, runWorkbenchWakeFlow } from './machinePoolNetwork';
-import type { CliAgentId } from '../byo/api';
-import { isByoSessionId, listByoSessions, type ByoSessionSummary } from '../byo/byoRecord';
-import { ByoChats, byoSummaryToSession } from './byoChats';
+import { parseCliAgentId, type CliAgentId } from '../byo/api';
 
 export { byoSummaryToSession } from './byoChats';
 
@@ -80,22 +78,8 @@ export class AdeMachinePool {
   private currentUserId: string | null = null;
   private onCommittedCallbacks = new Set<(projectId: string) => void>();
   private unsubRemovedSessions: () => void;
-  /** The member's own CLI chats (Codex, Claude Code, GitHub Copilot). */
-  private readonly byo: ByoChats;
 
   constructor(private readonly library: AdeLibraryStore) {
-    this.byo = new ByoChats({
-      library: this.library,
-      currentUserId: () => this.currentUserId,
-      getTranscript: id => this.getTranscript(id),
-      patchTranscript: (id, patch) => this.patchTranscript(id, patch),
-      cacheRuns: (sessionId, runs) => this.cacheRuns(sessionId, runs),
-      cachedRuns: sessionId => this.transcriptLru.get(sessionId),
-      clearDraft: id => {
-        delete this.persistedDrafts[id];
-        savePersistedDraft(id, '');
-      },
-    });
     this.unsubRemovedSessions = library.onSessionsRemoved(ids => {
       this.abortSessions(ids);
     });
@@ -109,7 +93,6 @@ export class AdeMachinePool {
     if (sessionLocalIds.length === 0) return;
     let changed = false;
     const nextTranscripts = { ...this.snapshot.transcripts };
-    this.byo.abort(sessionLocalIds);
     for (const id of sessionLocalIds) {
       const ctrl = this.sseControllers.get(id);
       if (ctrl) {
@@ -151,7 +134,6 @@ export class AdeMachinePool {
     this.typingTimers.clear();
     for (const ctrl of this.sseControllers.values()) ctrl.abort();
     this.sseControllers.clear();
-    this.byo.dispose();
   }
 
   private emit(patch: Partial<Omit<MachinePoolSnapshot, 'revision'>>) {
@@ -259,7 +241,8 @@ export class AdeMachinePool {
 
   /** True while a BYO turn of this chat is running in this tab. */
   hasLiveByoTurn(localSessionId: string): boolean {
-    return this.byo.hasLiveTurn(localSessionId);
+    const tr = this.getTranscript(localSessionId);
+    return tr.providerKind === 'byo' && runActive(tr.runs.at(-1));
   }
 
   setDraftVisibility(localSessionId: string, visibility: SessionVisibility) {
@@ -287,7 +270,7 @@ export class AdeMachinePool {
     this.patchTranscript(localSessionId, { error: null });
   }
 
-  /** Plane 1: Control Plane session sync — 0 sandbox wake, never loops on error. */
+  /** Plane 1: Session sync via owner-only Host proxy — 0 sandbox wake, never loops on error. */
   async syncMachineSessions(projectId: string, force = false): Promise<AgentSession[]> {
     if (this.snapshot.sessionsLoading[projectId]) return [];
     if (!force && this.snapshot.sessionsLoaded[projectId]) return [];
@@ -296,23 +279,13 @@ export class AdeMachinePool {
     });
     try {
       const client = new WebAgentClient(projectId);
-      const [agentIds, byoSummaries] = await Promise.all([
-        client.projectAgents(),
-        listByoSessions(projectId).catch(() => [] as ByoSessionSummary[]),
+      const [agentIds, hostSessions] = await Promise.all([
+        client.projectAgents().catch(() => [] as string[]),
+        client.projectSessions().catch(() => [] as AgentSession[]),
       ]);
       const defaultAgentId = agentIds[0] ?? null;
-      const settled = await Promise.all(
-        agentIds.length > 0
-          ? agentIds.map(id => client.sessions(undefined, id).catch(() => [] as AgentSession[]))
-          : [client.projectSessions().catch(() => [] as AgentSession[])],
-      );
       const deduped = new Map<string, AgentSession>();
-      for (const list of settled) {
-        for (const item of list) deduped.set(item.id, item);
-      }
-      for (const summary of byoSummaries) {
-        deduped.set(summary.sessionId, byoSummaryToSession(summary, this.currentUserId));
-      }
+      for (const item of hostSessions) deduped.set(item.id, item);
       const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       this.library.mergeRemoteSessions(projectId, sessions, this.currentUserId);
       this.emit({
@@ -330,12 +303,8 @@ export class AdeMachinePool {
     }
   }
 
-  /** Plane 1: 0ms SWR hydration + remote runs fetch + active SSE observation. */
+  /** Plane 1: 0ms SWR hydration + remote Host runs fetch + active SSE observation. */
   async loadSession(localSessionId: string, projectId: string, remoteSessionId: string) {
-    if (isByoSessionId(remoteSessionId)) {
-      await this.byo.load(localSessionId, projectId, remoteSessionId);
-      return;
-    }
     const cached = this.transcriptLru.get(remoteSessionId);
     if (cached) {
       this.patchTranscript(localSessionId, {
@@ -357,7 +326,7 @@ export class AdeMachinePool {
       const runs = sortRuns(await client.runs(remoteSessionId));
       const latest = runs.at(-1);
       let finalRuns = runs;
-      if (latest) {
+      if (latest && runActive(latest)) {
         try {
           const snap = await client.snapshot(latest.id);
           finalRuns = mergeRun(runs, snap);
@@ -365,6 +334,7 @@ export class AdeMachinePool {
           // Keep list runs if snapshot fails transiently.
         }
       }
+      const detectedCli = parseCliAgentId(finalRuns[0]?.provider_id ?? finalRuns[0]?.agent_id);
       this.cacheRuns(remoteSessionId, finalRuns);
       this.patchTranscript(localSessionId, {
         sessionId: remoteSessionId,
@@ -372,6 +342,7 @@ export class AdeMachinePool {
         loading: false,
         hasEarlier: runs.length === 100,
         error: null,
+        ...(detectedCli ? { providerKind: 'byo' as const, personalAgentId: detectedCli } : {}),
       });
       const tail = finalRuns.at(-1);
       if (tail && runActive(tail)) {
@@ -550,6 +521,45 @@ export class AdeMachinePool {
     }
   }
 
+  private async submitTurn(params: {
+    localSessionId: string;
+    projectId: string;
+    remoteSessionId: string | null;
+    agentId: string | null;
+    requestId: string;
+    prompt: string;
+    state: TranscriptSessionState;
+    attachments: CloudImageAttachment[];
+  }): Promise<AgentRun> {
+    const { state } = params;
+    const isByo = state.providerKind === 'byo' && Boolean(state.personalAgentId);
+    const providerId = isByo && state.personalAgentId ? state.personalAgentId : 'puppyone-agent';
+    const resolvedAgentId = isByo
+      ? state.personalAgentId
+      : (params.agentId ?? this.snapshot.defaultAgentIds[params.projectId] ?? null);
+    const client = new WebAgentClient(params.projectId, isByo ? '' : (resolvedAgentId ?? ''));
+    const buildSubmission = (wbId: string | null) => ({
+      request_id: params.requestId,
+      prompt: params.prompt,
+      provider_id: providerId,
+      ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
+      ...(resolvedAgentId ? { agent_id: resolvedAgentId } : {}),
+      ...(wbId ? { workbench_id: wbId } : {}),
+      ...(state.model ? { model: state.model } : {}),
+      ...(state.reasoningEffort ? { reasoning_effort: state.reasoningEffort } : {}),
+      ...(params.attachments.length > 0 ? { attachments: params.attachments } : {}),
+    });
+    if (isByo) {
+      return client.submit(buildSubmission(null));
+    }
+    return this.submitRunWithStaleRetry(
+      client,
+      params.projectId,
+      params.localSessionId,
+      buildSubmission,
+    );
+  }
+
   /** Submits a prompt with automatic workbench wake + single retry on stale workbench. */
   async sendMessage(params: {
     cardId: string;
@@ -576,31 +586,17 @@ export class AdeMachinePool {
 
     this.patchTranscript(params.localSessionId, { submitting: true, error: null });
 
-    if (state.providerKind === 'byo' && state.personalAgentId) {
-      return this.byo.send(params, effectivePrompt, state);
-    }
-
     try {
-      const resolvedAgentId = params.agentId ?? this.snapshot.defaultAgentIds[params.projectId] ?? null;
-      const client = new WebAgentClient(params.projectId, resolvedAgentId ?? '');
-      const run = await this.submitRunWithStaleRetry(
-        client,
-        params.projectId,
-        params.localSessionId,
-        wbId => ({
-          request_id: requestId,
-          prompt: effectivePrompt,
-          ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
-          ...(resolvedAgentId ? { agent_id: resolvedAgentId } : {}),
-          ...(wbId ? { workbench_id: wbId } : {}),
-          ...(state.model ? { model: state.model } : {}),
-          ...(state.reasoningEffort ? { reasoning_effort: state.reasoningEffort } : {}),
-          ...(!params.remoteSessionId && params.isTeamProject
-            ? { session_visibility: state.draftVisibility }
-            : {}),
-          ...(wireAttachments.length > 0 ? { attachments: wireAttachments } : {}),
-        }),
-      );
+      const run = await this.submitTurn({
+        localSessionId: params.localSessionId,
+        projectId: params.projectId,
+        remoteSessionId: params.remoteSessionId,
+        agentId: params.agentId,
+        requestId,
+        prompt: effectivePrompt,
+        state,
+        attachments: wireAttachments,
+      });
 
       for (const att of state.attachments) {
         if (att.previewUrl.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
@@ -646,16 +642,9 @@ export class AdeMachinePool {
   async stopRun(localSessionId: string, projectId: string, runId: string) {
     this.patchTranscript(localSessionId, { resolving: 'stop', error: null });
     try {
-      if (this.byo.stop(localSessionId) || runId.startsWith('byo-')) {
-        const cur = this.getTranscript(localSessionId);
-        this.patchTranscript(localSessionId, {
-          runs: cur.runs.map(r => (r.id === runId ? { ...r, stop_requested: true } : r)),
-        });
-        return;
-      }
       const client = new WebAgentClient(projectId);
       const run = await client.stop(runId);
-      const snap = await client.snapshot(run.id);
+      const snap = await client.snapshot(run.id, undefined, run.session_id);
       this.acceptObservedRun(localSessionId, snap);
     } catch (error) {
       this.patchTranscript(localSessionId, { error: formatError(error) });
@@ -675,7 +664,7 @@ export class AdeMachinePool {
     try {
       const client = new WebAgentClient(projectId);
       const run = await client.approve(runId, callId, crypto.randomUUID(), allow);
-      const snap = await client.snapshot(run.id);
+      const snap = await client.snapshot(run.id, undefined, run.session_id);
       this.acceptObservedRun(localSessionId, snap);
     } catch (error) {
       this.patchTranscript(localSessionId, { error: formatError(error) });
@@ -684,57 +673,25 @@ export class AdeMachinePool {
     }
   }
 
+  /** Cloud computer sessions are owner-only (ADR-025 Decision D). */
   async updateVisibility(
-    localSessionId: string,
-    projectId: string,
-    remoteSessionId: string,
-    visibility: SessionVisibility,
+    _localSessionId: string,
+    _projectId: string,
+    _remoteSessionId: string,
+    _visibility: SessionVisibility,
   ): Promise<boolean> {
-    try {
-      const client = new WebAgentClient(projectId);
-      const updated = await client.setSessionVisibility(remoteSessionId, visibility);
-      const nextVis: SessionVisibility = updated.visibility === 'project' ? 'project' : 'private';
-      this.library.updateSessionMeta(localSessionId, { visibility: nextVis });
-      const current = this.getTranscript(localSessionId);
-      this.patchTranscript(localSessionId, {
-        runs: current.runs.map(r => ({ ...r, session_visibility: nextVis })),
-      });
-      return true;
-    } catch (error) {
-      this.patchTranscript(localSessionId, { error: formatError(error) });
-      return false;
-    }
+    return false;
   }
 
+  /** Cloud computer sessions are owner-only (ADR-025 Decision D). */
   async takeoverSession(
-    localSessionId: string,
-    projectId: string,
-    remoteSessionId: string,
-    currentUserId: string | null,
-    currentUserName: string | null,
+    _localSessionId: string,
+    _projectId: string,
+    _remoteSessionId: string,
+    _currentUserId: string | null,
+    _currentUserName: string | null,
   ): Promise<boolean> {
-    try {
-      const client = new WebAgentClient(projectId);
-      const updated = await client.takeoverSession(remoteSessionId);
-      const ownerId = updated.owner_user_id ?? currentUserId;
-      const ownerName = updated.owner_name ?? currentUserName;
-      this.library.updateSessionMeta(localSessionId, {
-        ownerUserId: ownerId,
-        ownerName,
-      });
-      const current = this.getTranscript(localSessionId);
-      this.patchTranscript(localSessionId, {
-        runs: current.runs.map(r => ({
-          ...r,
-          session_owner_user_id: ownerId,
-          session_owner_name: ownerName,
-        })),
-      });
-      return true;
-    } catch (error) {
-      this.patchTranscript(localSessionId, { error: formatError(error) });
-      return false;
-    }
+    return false;
   }
 
   private acceptObservedRun(localSessionId: string, run: AgentRun) {

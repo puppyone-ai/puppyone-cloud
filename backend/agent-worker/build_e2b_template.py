@@ -30,7 +30,7 @@ def main():
         .from_dockerfile("\n".join(lines))
         .set_start_cmd(
             "node /opt/puppyone-agent/workbench-files-supervisor.mjs",
-            "test -r /opt/puppyone-agent/worker.mjs && test -w /workspace && test ! -e /recovery && "
+            "test -r /opt/puppyone-agent/host-supervisor.mjs && test -w /workspace && test ! -e /recovery && "
             'node -e \'const s=require("net").connect("/run/puppyone-workbench/files.sock");'
             's.once("connect",()=>s.end());s.once("error",()=>process.exit(1));'
             "setTimeout(()=>process.exit(1),2000).unref();'",

@@ -19,10 +19,14 @@ Keep this managed block so 'openspec update' can refresh the instructions.
 
 # ContextBase Backend — AI Assistant Guide
 
+## Documentation Authority
+
+- Current Cloud architecture, operations, and release documentation lives in `puppy-docs` (`puppyone-ai/puppy-docs`, under `puppyone/architecture-new/cloud/`).
+- This repository has **no `docs/` directory**. Do not create `docs/` or add architecture/runbook documents here; write them in `puppy-docs`.
+
 ## Current Version Engine contract (2026-10-07)
 
-The current implementation is documented in `docs/architecture/01-version-engine.md`
-(from backend, use `../docs/architecture/01-version-engine.md`). PostgreSQL native
+The current implementation is documented in `puppy-docs:puppyone/architecture-new/cloud/version-engine/README.md`. PostgreSQL native
 refs and S3 immutable Git objects are the only runtime version authority.
 `ProductOperationAdapter.for_grant(...)` / `.for_user(...)` opens pinned native
 reads and publishes through `NativeOperationWriter` and `RefTransactionService`.
@@ -79,10 +83,10 @@ derived projection jobs.**
   ProjectGrant 再授权。Cloud 不登记 checkout 或 workspace instance，也不保存本地路径
   和文件内容；Git URL、Scope key 与本地路径都不是 authority。例外：用户明确共享的电脑
   与文件夹（`src/platform/hosts`），只登记设备 ID、公钥、显示名、在线状态，以及文件夹
-  ID、显示名和权限，供该用户的其他电脑找到并访问。hosts 只接受真人登录会话；Agent、
-  Sandbox、MCP、CLI 等运行时凭证与 PuppyOne 云端 Agent 不得访问用户电脑。个人电脑上的
-  文件操作不逐次记录，只保留不含文件信息的连接记录（30 天）；托管工作区按其自身规则记录。新增 Project-scoped route 必须
-  登记在 `src/platform/authorization/manifest.py`。
+  ID、显示名和权限，供该用户的其他电脑找到并访问。
+  - **个人电脑的 Host**：只接受真人登录会话；Agent、Sandbox、MCP、CLI 等运行时凭证不得访问用户个人电脑。个人电脑上的文件操作不逐次记录，只保留不含文件信息的连接记录（30 天）；托管工作区按其自身规则记录。
+  - **云电脑的 Host（ADR-025 / ADR-026）**：云电脑内置的 headless PuppyOne Host 允许走以下受限接口：（1）一次性登记码路由 `POST /api/v1/hosts/devices/enroll` 完成首启登记；（2）设备密钥签名并携带 `X-PuppyOne-Device-Owner` 的受限路由 `chat-records`、`model-token`、`publish`（分别用于云端对话记录持久化、15 分钟短效托管模型令牌、以及经用户审批后的工作区 Git 发布）；（3）云端控制面定时任务与聊天应用（Slack/Telegram/企微）经内部 `device_gateway` 隧道直连云电脑 Host Channel 1 执行一轮内置 Agent。上述能力均绑定到该云电脑设备与项目归属，绝不开放到用户的个人电脑。
+  新增 Project-scoped route 必须登记在 `src/platform/authorization/manifest.py`。
 
 ## 依赖方向
 
@@ -365,7 +369,7 @@ Nixpacks 也会触发 Python 检测并尝试默认安装流程，把上面的 bu
 
 - **分层架构**: Router → Service → ProductOperationAdapter/NativeTreeReader
 - **依赖注入**: FastAPI Depends
-- **同步核心、异步边缘**: repository / Version Engine / 存储 / `S3Service` 只写普通 `def`；路由和依赖默认 `def`，只有 WebSocket、SSE、只有 async 版本的客户端才用 `async def`；async 代码调用阻塞操作只走 `run_blocking` / `run_owned`（`src/infra/execution/runner.py`）；只有进程入口可以创建事件循环。详见 `../docs/architecture/18-concurrency-boundary.md`
+- **同步核心、异步边缘**: repository / Version Engine / 存储 / `S3Service` 只写普通 `def`；路由和依赖默认 `def`，只有 WebSocket、SSE、只有 async 版本的客户端才用 `async def`；async 代码调用阻塞操作只走 `run_blocking` / `run_owned`（`src/infra/execution/runner.py`）；只有进程入口可以创建事件循环。详见 `puppy-docs:puppyone/architecture-new/cloud/concurrency.md`
 - **路径标识**: 文件以 path（如 "docs/readme.md"）标识，不使用 UUID
 - **命名**: 文件 snake_case.py，类 PascalCase，函数/变量 snake_case
 - **路由前缀**: 业务 API 在 /api/v1，内部 API 在 /internal

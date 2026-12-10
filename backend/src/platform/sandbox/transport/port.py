@@ -65,7 +65,7 @@ class ComputerTransport(Protocol):
         ...
 
     async def open_stream(self, host: Any, service: str) -> RuntimeStream:
-        """Open an authenticated raw byte stream (``screen``, ``screen_signal``, ``agent_exec``)."""
+        """Open an authenticated raw byte stream (``screen``, ``screen_signal``)."""
         ...
 
     async def aclose(self) -> None:

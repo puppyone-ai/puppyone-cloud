@@ -55,6 +55,17 @@ export class WebAgentController {
     this.patch({ runs: [...this.state.runs.filter(row => row.id !== run.id), run]
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) });
   }
+  private async loadSessionRuns(sessionId: string, alive: () => boolean, signal?: AbortSignal) {
+    const runs = await this.client.runs(sessionId, signal);
+    if (!alive()) return;
+    this.patch({ hasEarlier: runs.length === 100 });
+    for (const run of runs) this.accept(run);
+    const last = this.state.runs.at(-1);
+    if (last && runActive(last)) {
+      const next = await this.client.snapshot(last.id, signal);
+      if (alive()) this.accept(next);
+    }
+  }
   async load(signal?: AbortSignal) {
     const revision = this.revision;
     const alive = () => revision === this.revision && !signal?.aborted;
@@ -72,14 +83,7 @@ export class WebAgentController {
         this.patch({ sessionId: sessions[0].id }); this.save();
       }
       const sessionId = this.state.sessionId;
-      if (sessionId) {
-        const runs = await this.client.runs(sessionId, signal);
-        if (!alive()) return;
-        this.patch({ hasEarlier: runs.length === 100 });
-        for (const run of runs) this.accept(run);
-        const last = this.state.runs.at(-1);
-        if (last) { const next = await this.client.snapshot(last.id, signal); if (alive()) this.accept(next); }
-      }
+      if (sessionId) await this.loadSessionRuns(sessionId, alive, signal);
     } catch (cause) { if (alive()) this.patch({ error: asError(cause) }); }
     finally { if (alive()) this.patch({ loading: false }); }
   }

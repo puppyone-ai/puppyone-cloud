@@ -144,13 +144,18 @@ it('restores a draft after closing and reopening the pane', async () => {
   const next = new WebAgentController(client, 'test-actor-project-agent');
   expect(next.getSnapshot().draft).toBe('Unsent draft'); expect(client.submit).not.toHaveBeenCalled();
 });
-it('loads a full page of history with one latest snapshot, not one query per historical run', async () => {
+it('loads completed history without waking Host via snapshot, and snapshots only an active latest run', async () => {
   vi.mocked(client.sessions).mockResolvedValue([session]);
   vi.mocked(client.runs).mockResolvedValue(Array.from({ length: 100 }, (_, i) => makeRun({ id: `run-${i}`, state: 'succeeded', created_at: new Date(i * 1000).toISOString() })));
-  vi.mocked(client.snapshot).mockResolvedValue(makeRun({ id: 'run-99', state: 'succeeded', created_at: new Date(99_000).toISOString() }));
   await controller.load(); expect(controller.getSnapshot().runs).toHaveLength(100);
-  expect(client.sessions).toHaveBeenCalledOnce(); expect(client.runs).toHaveBeenCalledOnce(); expect(client.snapshot).toHaveBeenCalledOnce();
+  expect(client.sessions).toHaveBeenCalledOnce(); expect(client.runs).toHaveBeenCalledOnce();
+  expect(client.snapshot).not.toHaveBeenCalled();
   expect(controller.getSnapshot().hasEarlier).toBe(true);
+
+  vi.mocked(client.runs).mockResolvedValue([makeRun({ id: 'run-active', state: 'running', created_at: new Date(100_000).toISOString() })]);
+  vi.mocked(client.snapshot).mockResolvedValue(makeRun({ id: 'run-active', state: 'running', sequence: 2, created_at: new Date(100_000).toISOString() }));
+  await controller.load();
+  expect(client.snapshot).toHaveBeenCalledOnce();
 });
 it('can resume observation after a user retries following permission restoration', async () => {
   observe(); await settled(); await controller.submit('Read');

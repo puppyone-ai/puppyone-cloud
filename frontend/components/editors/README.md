@@ -1,7 +1,6 @@
 # Editors
 
-The active file editor contract lives in
-[`docs/document/editor-save-construct.md`](../../../docs/document/editor-save-construct.md).
+The active file editor contract lives in `puppy-docs` (`puppyone/architecture-new/desktop/editor/documents.md` and `puppyone/architecture-new/cloud/web-frontend.md`).
 
 Default file editing is raw-text/session based:
 

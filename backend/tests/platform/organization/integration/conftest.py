@@ -38,7 +38,7 @@ from src.file_operations.dependencies import (
     get_version_write_command_service,
 )
 from tests.agent.runtime import conftest as owned
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 postgres = owned.postgres
 control_api = owned.control_api
@@ -109,8 +109,6 @@ async def team(prepared, services, postgres, monkeypatch):
         return InviteEmailResult(sent=True)
 
     monkeypatch.setattr(org_service, "send_invite_email", deliver)
-    from src.platform.agent.dependencies import get_agent_service
-    from src.platform.agent.router import router as agent_router
     from src.platform.dashboard.router import router as dashboard_router
     from src.platform.onboarding.router import router as onboarding_router
     from src.platform.organization.router import router as org_router
@@ -125,7 +123,7 @@ async def team(prepared, services, postgres, monkeypatch):
     )
     app.add_exception_handler(AppException, app_exception_handler)
     app.add_middleware(RequestContextMiddleware)
-    for router in (org_router, project_router, agent_router, dashboard_router, onboarding_router):
+    for router in (org_router, project_router, dashboard_router, onboarding_router):
         app.include_router(router, prefix="/api/v1")
     for router in (resource_router, read_router, write_router):
         app.include_router(router, prefix="/api/v1/content")

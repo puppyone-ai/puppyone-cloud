@@ -29,14 +29,14 @@ beforeEach(() => {
   chat.capabilities.clear();
   sessionStorage.clear(); chat.run = null; chat.count = 0;
   chat.request.mockImplementation(async (path: string, options?: RequestInit) => {
-    if (path.includes('/agents/sessions?')) return [];
-    if (path === '/api/v1/agents/runs' && options?.method === 'POST') {
+    if (path.includes('/host/sessions?')) return [];
+    if (path.endsWith('/host/turns') && options?.method === 'POST') {
       const input = JSON.parse(options.body as string);
       chat.count++;
-      chat.run = makeRun({ ...input, id: `run-${chat.count}`, session_id: input.session_id ?? `session-${chat.count}` });
+      chat.run = makeRun({ ...input, project_id: 'project-1', id: `run-${chat.count}`, session_id: input.session_id ?? `session-${chat.count}` });
       return chat.run;
     }
-    if (path.includes('/agents/runs/')) return chat.run;
+    if (path.includes('/host/runs/')) return chat.run;
     if (path.includes('/runs?')) return chat.run ? [chat.run] : [];
     throw new Error(`Unexpected API ${path}`);
   });
@@ -121,14 +121,14 @@ describe('Agent composer', () => {
     expect(chat.count).toBe(0);
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(screen.getByText('Ready to help.')).toBeTruthy());
-    const post = chat.request.mock.calls.find(([path, init]) => path === '/api/v1/agents/runs' && init?.method === 'POST');
-    expect(JSON.parse(post![1].body)).toMatchObject({ project_id: 'project-1', agent_id: 'agent-1', prompt: 'Summarize this project' });
+    const post = chat.request.mock.calls.find(([path, init]) => path === '/api/v1/projects/project-1/host/turns' && init?.method === 'POST');
+    expect(JSON.parse(post![1].body)).toMatchObject({ agent_id: 'agent-1', provider_id: 'puppyone-agent', prompt: 'Summarize this project' });
     expect(JSON.parse(post![1].body).session_id).toBeUndefined();
     expect((input as HTMLTextAreaElement).value).toBe('');
     fireEvent.change(input, { target: { value: 'Continue' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(chat.count).toBe(2));
-    const posts = chat.request.mock.calls.filter(([path, init]) => path === '/api/v1/agents/runs' && init?.method === 'POST');
+    const posts = chat.request.mock.calls.filter(([path, init]) => path === '/api/v1/projects/project-1/host/turns' && init?.method === 'POST');
     expect(JSON.parse(posts[1][1].body).session_id).toBe('session-1');
     expect(chat.request.mock.calls.some(([path]) => path.includes('/chat/'))).toBe(false);
   });

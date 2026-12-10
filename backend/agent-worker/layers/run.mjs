@@ -618,6 +618,52 @@ export async function ensureLayers(
   }
 }
 
+// A new cloud computer's PuppyOne Host enrolls with the one-time code the
+// Cloud hands the machine (ADR-025 decision A). The Host looks for it in its
+// data directory: `deployment` (the Cloud's API base) and `enroll-code`, both
+// private files of the Agent user (UID 1000) the Host runs as.
+export const DEFAULT_HOST_DATA_DIR = '/var/lib/puppyone-host';
+const HOST_USER = 1000;
+const ENROLL_CODE = /^[A-Za-z0-9_-]{32,128}$/;
+
+function hostDeployment(value) {
+  if (typeof value !== 'string' || /\s/.test(value)) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return null;
+  return value.replace(/\/+$/, '');
+}
+
+async function ownByHostUser(path) {
+  const { chown } = await import('node:fs/promises');
+  await chown(path, HOST_USER, HOST_USER);
+}
+
+export async function writeHostEnrollment(payload, { dataDir = DEFAULT_HOST_DATA_DIR, chown = ownByHostUser } = {}) {
+  const keys = payload && typeof payload === 'object' ? Object.keys(payload).sort() : [];
+  if (keys.join(',') !== 'code,deployment') throw new Error('Invalid host enrollment');
+  const deployment = hostDeployment(payload.deployment);
+  if (!deployment || typeof payload.code !== 'string' || !ENROLL_CODE.test(payload.code)) {
+    throw new Error('Invalid host enrollment');
+  }
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  await chmod(dataDir, 0o700);
+  await chown(dataDir);
+  for (const [name, value] of [['deployment', deployment], ['enroll-code', payload.code]]) {
+    const path = join(dataDir, name);
+    const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
+    await writeFile(tmp, value, { mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await chown(tmp);
+    await rename(tmp, path);
+  }
+}
+
 async function readStdinText() {
   const chunks = [];
   for await (const chunk of process.stdin) {
@@ -694,7 +740,21 @@ export async function runCli(argv, { requireRoot = true, layersDir, stateDir, lo
     }
   }
 
-  console.error('Usage: run.mjs <status | plan --write [--status] | ensure [--respect-plan] <id>...>');
+  // `host-enrollment` reads `{deployment, code}` on stdin (never argv: a code
+  // must not show in the process list).
+  if (cmd === 'host-enrollment' && rest.length === 0) {
+    try {
+      await writeHostEnrollment(JSON.parse(await readStdinText()), {
+        dataDir: process.env.PUPPYONE_HOST_DATA_DIR || DEFAULT_HOST_DATA_DIR,
+      });
+      return EXIT_OK;
+    } catch (err) {
+      console.error(err.message);
+      return EXIT_USAGE_OR_AUTH;
+    }
+  }
+
+  console.error('Usage: run.mjs <status | plan --write [--status] | ensure [--respect-plan] <id>... | host-enrollment>');
   return EXIT_USAGE_OR_AUTH;
 }
 

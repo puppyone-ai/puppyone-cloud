@@ -41,7 +41,6 @@ const ALLOWED_ENTRIES = new Set([
   'workbench-shell.mjs',
   'desktop-relay.mjs',
   'desktop-signal-relay.mjs',
-  'exec-relay.mjs',
 ]);
 
 const MAX_CHUNK = 64 * 1024;

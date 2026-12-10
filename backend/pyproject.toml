@@ -66,7 +66,7 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-# ASYNC: blocking calls inside coroutines (docs/architecture/18-concurrency-boundary.md).
+# ASYNC: blocking calls inside coroutines (puppy-docs:puppyone/architecture-new/cloud/concurrency.md).
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "BLE", "ASYNC"]
 ignore = [
     "E501",     # line too long — handled by formatter

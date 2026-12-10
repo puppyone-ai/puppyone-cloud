@@ -26,10 +26,8 @@ from src.platform.sandbox import (
 from src.platform.sandbox.catalog.loader import CATALOG_DIR, OSFamily
 from src.platform.sandbox.platforms import available_families, require_available
 from src.platform.sandbox.provisioning import layers as provisioning_layers
-from src.platform.workspace.execution.pi_worker import PiWorker
 from src.platform.workspace.execution.shell import WorkspaceShell
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
-from src.platform.workspace.execution.workbench_task import WorkbenchTask
 
 LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 
@@ -37,7 +35,6 @@ LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 LEGACY_LINUX_STREAM_COMMANDS = {
     "screen": ["node", "/opt/puppyone-agent/desktop-relay.mjs"],
     "screen_signal": ["node", "/opt/puppyone-agent/desktop-signal-relay.mjs"],
-    "agent_exec": ["node", "/opt/puppyone-agent/exec-relay.mjs"],
 }
 
 
@@ -124,29 +121,8 @@ def test_new_linux_binding_and_legacy_binding_start_identical_commands():
     assert legacy.control_command() == tagged.control_command()
 
 
-def test_pi_worker_task_and_shell_start_the_same_linux_entries():
-    worker = PiWorker(str(uuid4()), "p", adapter=_fake_adapter(), store=Mock())
-    assert worker.control_command() == ["node", "/opt/puppyone-agent/controller.mjs"]
-
-    execution, workbench, generation = (str(uuid4()) for _ in range(3))
-    task = WorkbenchTask(
-        execution,
-        "p",
-        workbench_id=workbench,
-        generation=generation,
-        task_uid=20001,
-        adapter=_fake_adapter(),
-        store=Mock(),
-    )
-    assert task.control_command() == [
-        "node",
-        "/opt/puppyone-agent/workbench-controller.mjs",
-        "20001",
-        workbench,
-        generation,
-        execution,
-    ]
-
+def test_shell_starts_the_same_linux_entries():
+    workbench, generation = str(uuid4()), str(uuid4())
     identity, project = str(uuid4()), str(uuid4())
     connection = dict(
         id=identity,
@@ -181,19 +157,10 @@ def test_hosts_follow_the_binding_platform():
         "node.exe",
         "C:\\ProgramData\\PuppyOne\\agent\\workbench-file-client.mjs",
     ]
-    task = WorkbenchTask(
-        str(uuid4()),
-        "p",
-        workbench_id=str(uuid4()),
-        generation=str(uuid4()),
-        task_uid=20001,
-        adapter=_fake_adapter(),
-        platform="windows",
-        store=Mock(),
-    )
-    assert task.control_command()[:2] == [
+    lifecycle = WorkbenchChannel(_row({"platform": "windows"}), store=Mock())
+    assert lifecycle.control_command()[:2] == [
         "node.exe",
-        "C:\\ProgramData\\PuppyOne\\agent\\workbench-controller.mjs",
+        "C:\\ProgramData\\PuppyOne\\agent\\workbench-lifecycle.mjs",
     ]
 
 

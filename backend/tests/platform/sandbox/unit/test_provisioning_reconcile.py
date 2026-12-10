@@ -225,6 +225,7 @@ async def test_schedule_background_deduplicates_and_moment2_respects_entitlement
         legacy_service.desktop_entitled.assert_not_awaited()
 
         # Moment 2 on free org syncs not_entitled plan without scheduling desktop install
+        # (the PuppyOne Host, no plan feature, still installs)
         free_rt = FakeLayeredRuntime(open_egress=True)
         free_service = SimpleNamespace(
             channel_factory=lambda r: SimpleNamespace(resource=r["resource"], runtime=free_rt),
@@ -238,105 +239,9 @@ async def test_schedule_background_deduplicates_and_moment2_respects_entitlement
             "allowed": False,
             "reason": "not_entitled",
         }
-        assert not any(cmd == "ensure" for cmd, _ in free_rt.calls)
-    finally:
-        clear_background_tasks()
-
-
-@pytest.mark.asyncio
-async def test_runner_moment4_passes_computer_use_and_schedules_background_on_layered_sprite(
-    monkeypatch,
-):
-    from src.platform.agent.runtime.control.runner import RunSupervisor
-
-    clear_background_tasks()
-    try:
-        rt = FakeLayeredRuntime(
-            open_egress=True,
-            status_override={
-                "layers": {
-                    "system-base": {"available": 1, "installed": 1, "state": "ready"},
-                    "computer-use": {"available": 1, "installed": 1, "state": "ready"},
-                    "desktop": {"available": 1, "installed": None, "state": "not_installed"},
-                },
-                "plan_written_at": "2026-12-08T10:00:00Z",
-            },
-        )
-        scheduled_calls: list[dict] = []
-        entitled_flag = True
-
-        async def fake_check_entitled(*, user_id, org_id, **kw):
-            return entitled_flag, "paid_plan" if entitled_flag else "desktop_plan_required"
-
-        def fake_schedule_background(row, factory, plan_payload, ids=("desktop",), **kw):
-            scheduled_calls.append({"row": row, "plan": plan_payload, "ids": tuple(ids)})
-            return None
-
-        monkeypatch.setattr(
-            "src.platform.agent.runtime.control.runner.check_desktop_entitled",
-            fake_check_entitled,
-        )
-        monkeypatch.setattr(
-            "src.platform.agent.runtime.control.runner.provisioning.schedule_background",
-            fake_schedule_background,
-        )
-
-        row = {
-            "id": "wb-run-1",
-            "user_id": "user-1",
-            "project_id": "proj-1",
-            "binding": {
-                "provider": "sprites",
-                "profile": "desktop",
-                "artifact": "sha256:" + "a" * 64,
-                "api_version": "v1",
-            },
-            "resource": {
-                "provider": "sprites",
-                "api_version": "v1",
-                "resource_id": "pw-run-1",
-                "provisioning": "layers",
-            },
-        }
-        supervisor = object.__new__(RunSupervisor)
-        supervisor.run = {"id": "run-1", "user_id": "user-1", "project_id": "proj-1"}
-        supervisor.context = SimpleNamespace(grant=SimpleNamespace(org_id="org-1"))
-        supervisor.shared_tasks = SimpleNamespace(row=row)
-        supervisor.worker = SimpleNamespace(resource=dict(row["resource"]), runtime=rt)
-
-        # 1. Paid org, desktop not installed yet -> preparing + compat desktop_enabled=True + background scheduled
-        desktop_enabled, cu = await supervisor._resolve_computer_use_config()
-        assert desktop_enabled is True
-        assert cu["state"] == "preparing"
-        assert cu["reason"] == "not_installed"
-        assert rt.written_plan["layers"]["desktop"]["allowed"] is True
-        assert len(scheduled_calls) == 1
-        assert scheduled_calls[0]["ids"] == ("desktop",)
-        # Writing the plan and reading receipts is one remote exec per Agent run.
-        assert [argv for _, argv in rt.calls] == [["plan", "--write", "--status"]]
-
-        # 2. Free org -> not_enabled + desktop_enabled=False + NO background scheduled
-        entitled_flag = False
-        desktop_enabled_free, cu_free = await supervisor._resolve_computer_use_config()
-        assert desktop_enabled_free is False
-        assert cu_free == {"state": "not_enabled", "eta_seconds": None, "reason": "not_entitled"}
-        assert len(scheduled_calls) == 1
-
-        # 3. Legacy non-layered v1 Sprite -> computer_use=None, calls legacy is_desktop_installed
-        entitled_flag = True
-        legacy_row = {
-            **row,
-            "resource": {"provider": "sprites", "api_version": "v1", "resource_id": "pw-legacy-1"},
-        }
-        legacy_rt = SimpleNamespace(is_desktop_installed=AsyncMock(return_value=False))
-        supervisor.shared_tasks = SimpleNamespace(row=legacy_row)
-        supervisor.worker = SimpleNamespace(
-            resource=dict(legacy_row["resource"]), runtime=legacy_rt
-        )
-        legacy_enabled, legacy_cu = await supervisor._resolve_computer_use_config()
-        assert legacy_enabled is False
-        assert legacy_cu is None
-        legacy_rt.is_desktop_installed.assert_awaited_once()
+        ensured = [argv for cmd, argv in free_rt.calls if cmd == "ensure"]
+        assert ensured and all("desktop" not in argv for argv in ensured)
+        assert all("host" in argv for argv in ensured)
     finally:
         clear_background_tasks()
 

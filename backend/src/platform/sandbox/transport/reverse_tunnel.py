@@ -1,9 +1,8 @@
 """Reverse-tunnel transport: implements `ComputerTransport` over outbound Cloud Computer sockets.
 
 Allows providers without usable long-lived exec channels to carry the exact same
-NDJSON control protocol (`WorkbenchChannel`, `PiWorker`, `WorkbenchTask`,
-`WorkspaceShell`), `files` service, and raw byte streams (`screen`, `screen_signal`,
-`agent_exec`) with zero business-layer changes.
+NDJSON control protocol (`WorkbenchChannel`, `WorkspaceShell`), `files` service,
+and raw byte streams (`screen`, `screen_signal`) with zero business-layer changes.
 """
 
 from __future__ import annotations

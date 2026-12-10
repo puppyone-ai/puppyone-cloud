@@ -168,7 +168,7 @@ def computer_use_state(
 
 
 def desktop_enabled_compat(state: Mapping[str, Any] | None) -> bool:
-    """Backward-compatible boolean ``desktop_enabled`` for older ``loop.mjs`` workers."""
+    """Backward-compatible boolean ``desktop_enabled`` for older guest workers."""
     return isinstance(state, Mapping) and state.get("state") in {"ready", "preparing"}
 
 

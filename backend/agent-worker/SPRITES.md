@@ -49,7 +49,7 @@ coexist cleanly with zero DB migrations and zero breaking client API changes.
   Network failures are reported as failures (`cua-driver` exit `1`), never as "still
   being prepared".
 - **Truthful Four-State Agent Reporting**: Built-in Agents (`runner.py` -> `loop.mjs`)
-  and Cloud BYO CLIs (`execd/daemon.mjs`, `agent-compute/runs.mjs` via `layers/state.mjs`)
+  and the in-machine PuppyOne Host (reading `layers/state.mjs` / `plan.json`)
   always receive truthful computer-use state (`ready`, `preparing`, `failed`, or
   `not_enabled`) rather than silently dropping computer-use instructions or relying on
   env variables stripped by `sudo -n --`.
@@ -72,8 +72,8 @@ existing `fly` or `sprites v1` Projects:
   and native `POST/DELETE /keep-awake` + `POST /stop`.
 
 ### Shared Across Both `v1` and `v2`
-- **Full Three-Stream Binary Exec**: `open_stream` supports `screen`, `screen_signal`,
-  and `agent_exec` (`execd`) over un-decoded binary WebSocket `/exec` frames
+- **Two-Stream Binary Exec**: `open_stream` supports `screen` and
+  `screen_signal` over un-decoded binary WebSocket `/exec` frames
   (`ByteExecChannel`), explicitly calling `POST /exec/{session_id}/kill` on close.
 
 ## Configuration

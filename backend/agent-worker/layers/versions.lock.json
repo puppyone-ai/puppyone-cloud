@@ -7,6 +7,10 @@
     "version": 1,
     "sha256": "42588eb924710123e9ac82588c7257b718008340241bfe8acea2d57045d41b2e"
   },
+  "host": {
+    "version": 1,
+    "sha256": "251c9acc8e31ad391825517cb48ef163b7434c1bd6f705497009264cc131d972"
+  },
   "system-base": {
     "version": 1,
     "sha256": "2f63b6f4c59893fd5a689dd007b8b93558eb35b25d6a88b05c6c1b8c1056750e"

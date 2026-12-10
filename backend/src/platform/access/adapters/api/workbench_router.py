@@ -575,6 +575,9 @@ def public_personal_agent(row):
         "host_workbench_id": row.get("host_workbench_id"),
         "collaboration_mode": row.get("collaboration_mode"),
         "internet_access": bool(row.get("internet_access", False)),
+        # The PuppyOne Host the computer enrolled as its owner's device: its
+        # Agents are reached through it (ADR-025 decision A).
+        "host_device_id": row.get("host_device_id"),
     }
 
 

@@ -1,19 +1,23 @@
 {
   "base": {
-    "capabilities": []
+    "capabilities": [
+      "puppyone_host"
+    ]
   },
   "desktop": {
     "capabilities": [
       "desktop",
       "screen_stream",
-      "browser"
+      "browser",
+      "puppyone_host"
     ]
   },
   "personal_agent": {
     "capabilities": [
       "desktop",
       "screen_stream",
-      "browser"
+      "browser",
+      "puppyone_host"
     ]
   }
 }

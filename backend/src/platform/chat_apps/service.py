@@ -6,6 +6,7 @@ with its bot token and joins the one picked, so nobody copies ``/invite``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import HTTPException
@@ -204,12 +205,18 @@ class ChatAppService:
     def take_over(self, user: str, project: str, chat: str):
         return self.repository.human("take_over", user, project_id=project, conversation_id=chat)
 
-    def remove(self, user: str, project: str, chat: str):
-        value = self.repository.human("remove", user, project_id=project, conversation_id=chat)
+    async def remove(self, user: str, project: str, chat: str):
+        value = await run_blocking(
+            self.repository.human, "remove", user, project_id=project, conversation_id=chat
+        )
         # Running Runs belong to the owner; only the submitter may stop them.
+        command_async = getattr(self.agents, "command_async", None)
         for run in value.pop("stop_runs", []) or []:
             try:
-                self.agents.command(value["owner_user_id"], run, "stop")
+                if callable(command_async) and asyncio.iscoroutinefunction(command_async):
+                    await command_async(value["owner_user_id"], run, "stop")
+                else:
+                    await run_blocking(self.agents.command, value["owner_user_id"], run, "stop")
             except HTTPException:
                 logger.info("chat_app_remove_stop_skipped", extra={"chat_app": {"run": run}})
         return value

@@ -1,6 +1,6 @@
 """Architecture rules for the async/blocking boundary.
 
-See docs/architecture/18-concurrency-boundary.md. Async code reaches blocking
+See puppy-docs:puppyone/architecture-new/cloud/concurrency.md. Async code reaches blocking
 work only through ``src.infra.execution.runner`` (one owned, capacity-limited
 boundary shared with FastAPI ``def`` routes).
 """

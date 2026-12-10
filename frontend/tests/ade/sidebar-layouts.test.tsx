@@ -77,7 +77,7 @@ describe('ADE sidebar layouts follow the desktop', () => {
     mocks.apiRaw.mockReset();
     mocks.apiRaw.mockImplementation(async (endpoint: string) => {
       if (endpoint.includes('/api/v1/agent-config/')) return { code: 0, data: [] };
-      if (endpoint.includes('/api/v1/agents/sessions')) return [];
+      if (endpoint.includes('/host/sessions')) return [];
       throw Object.assign(new Error('Not Found'), { status: 404 });
     });
     Element.prototype.scrollIntoView = vi.fn();
@@ -171,7 +171,7 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     mocks.apiRaw.mockReset();
     mocks.apiRaw.mockImplementation(async (endpoint: string) => {
       if (endpoint.includes('/api/v1/agent-config/')) return { code: 0, data: [] };
-      if (endpoint.includes('/api/v1/agents/sessions')) return [];
+      if (endpoint.includes('/host/sessions')) return [];
       throw Object.assign(new Error('Not Found'), { status: 404 });
     });
     Element.prototype.scrollIntoView = vi.fn();

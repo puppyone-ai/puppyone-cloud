@@ -3,7 +3,7 @@
 `sandbox/transport/` defines the `ComputerTransport` boundary for talking to processes inside a running Cloud Computer:
 
 - **Control channels** (`open_channel`, `open_service`, `send`, `disconnect`, `close_channel`): newline-delimited JSON frames used by `ControlChannel`, `WorkbenchChannel`, `PiWorker`, `WorkbenchTask`, and `WorkspaceShell`.
-- **Byte streams** (`open_stream`): raw authenticated byte streams used by `workspace/screen/` (`screen`, `screen_signal`) and `agent_compute/exec_bridge.py` (`agent_exec`).
+- **Byte streams** (`open_stream`): raw authenticated byte streams used by `workspace/screen/` (`screen`, `screen_signal`).
 
 ## Current Implementation
 
@@ -29,4 +29,4 @@ Each provider adapter declares `capabilities.transport` (`TransportKind` in `san
 3. During steady state, `heartbeat` checks process-local revocation fences and only re-queries the DB once per 60s cache window (while `renew_token` checks live every renewal). Validation is tri-state: confirmed invalid -> `4004` (`CLOSE_REVOKED`, permanent client stop); transient DB error during heartbeat/renew -> log warning and keep the live socket open (`token_renew_deferred`), while handshake DB errors still close with `4003` so the client backs off and retries.
 4. `reverse-tunnel-client.mjs` atomically persists the `reconnect` credential to `PUPPYONE_TUNNEL_CREDENTIAL_FILE` (write temp file + atomic rename) and verifies OS-enforced permissions before and after rename: POSIX `0700` parent directory and `0600` file (task users UID 20000+ receive `EACCES`); Windows protected NTFS ACL via `icacls.exe` (`/inheritance:r`, granting full control strictly to `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`) verified via `.NET` SIDs. If secure permissions cannot be guaranteed, the client refuses to write the file and logs a warning without logging any token. On startup, corrupted/unparseable credential files are deleted and ignored, and handshake attempts cycle through `session -> reconnect -> boot` on `4003` before `ready` (so a stale credential after key rotation or expiry never blocks a fresh boot token; the gateway also issues a refreshed `reconnect` credential on every `reconnect` handshake). Thus client/service/VM restarts, signing-secret rotations on resume, and gateway outages longer than the 300s session TTL all recover automatically, while deletion, retirement, pause, retain, disk loss, or generation changes immediately invalidate all credentials (`publish_computer_revocation` + live DB whitelist), kick active sockets (`4004`), and delete the persisted credential file.
 5. Idle tunnels disconnect cleanly (`4008`) without mutating provider compute state.
-6. Business callers (`ControlChannel`, `workspace/screen/`, `agent_compute/exec_bridge.py`) require zero code changes because they already speak `ComputerTransport`.
+6. Business callers (`ControlChannel`, `workspace/screen/`) require zero code changes because they already speak `ComputerTransport`.

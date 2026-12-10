@@ -50,26 +50,15 @@ def test_catalog_reads_single_source_of_truth_with_pinned_versions_and_integrity
 
 
 @pytest.mark.asyncio
-async def test_service_delegates_strictly_through_workbench_control():
+async def test_service_delegates_status_open_and_catalog():
     wb = Mock()
     wb.personal_agent_status.return_value = {"state": "running", "kind": "personal_agent"}
     wb.open_personal_agent = AsyncMock(return_value={"state": "running", "kind": "personal_agent"})
-    wb.personal_agent_control = AsyncMock(return_value={"agents": []})
 
     svc = AgentComputeService(wb)
     assert svc.status("u1", "p1")["state"] == "running"
     assert (await svc.open("u1", "p1"))["state"] == "running"
-    await svc.discover_agents("u1", "p1")
-    wb.personal_agent_control.assert_awaited_with("u1", "p1", "agent-discover")
-
-    await svc.install_agent("u1", "p1", "codex")
-    wb.personal_agent_control.assert_awaited_with(
-        "u1", "p1", "agent-install", {"agent_id": "codex"}, timeout_seconds=360.0
-    )
-
-    wb.personal_agent_control.return_value = {"run_id": "r1"}
-    run_res = await svc.run_turn("u1", "p1", {"agent_id": "codex", "prompt": "hi"})
-    assert run_res == {"run_id": "r1", "sender_user_id": "u1"}
+    assert {entry["id"] for entry in svc.catalog()["agents"]} == {"claude", "codex", "copilot"}
 
 
 def test_canonical_and_legacy_routes_share_identical_behavior():
@@ -81,21 +70,9 @@ def test_canonical_and_legacy_routes_share_identical_behavior():
         "target_ref": "refs/heads/main",
         "workbench_kind": "personal_agent",
         "state": "running",
+        "host_device_id": "dev-1",
     }
-    wb.personal_agent_control = AsyncMock(
-        return_value={
-            "agents": [
-                {
-                    "id": "codex",
-                    "installed": True,
-                    "installed_version": "0.174.0",
-                    "wanted_version": "0.174.0",
-                    "needs_update": False,
-                    "auth_state": "logged_in",
-                }
-            ]
-        }
-    )
+    wb.open_personal_agent = AsyncMock(return_value=wb.personal_agent_status.return_value)
 
     client = _build_client(wb)
 
@@ -112,9 +89,10 @@ def test_canonical_and_legacy_routes_share_identical_behavior():
     assert canonical_status.status_code == 200
     assert legacy_status.status_code == 200
     assert canonical_status.json() == legacy_status.json()
+    assert canonical_status.json()["personal_agent"]["host_device_id"] == "dev-1"
 
-    canonical_agents = client.get("/api/v1/projects/proj-1/agent-compute/agents")
-    legacy_agents = client.get("/api/v1/projects/proj-1/workbench/personal-agent/agents")
-    assert canonical_agents.status_code == 200
-    assert legacy_agents.status_code == 200
-    assert canonical_agents.json() == legacy_agents.json()
+    canonical_open = client.post("/api/v1/projects/proj-1/agent-compute/open")
+    legacy_open = client.post("/api/v1/projects/proj-1/workbench/personal-agent/open")
+    assert canonical_open.status_code == 200
+    assert legacy_open.status_code == 200
+    assert canonical_open.json() == legacy_open.json()

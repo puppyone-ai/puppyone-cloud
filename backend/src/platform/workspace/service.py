@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
@@ -12,7 +11,6 @@ from src.platform.authorization.factory import build_authorization_service
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     SINGLE_HOST_COLLAB_ERROR_CODE,
-    ensure_npm_installed_for,
     row_capabilities,
     runtime_provider,
     validate_settings,
@@ -22,7 +20,6 @@ from src.platform.workspace.execution.workbench_host import WorkbenchChannel, Wo
 from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemError, FilesystemPort, GitTransport
 from src.shared_types.grants import ProjectAction
-from src.utils.request_context import request_id_var
 
 from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
@@ -35,6 +32,12 @@ from .sync import WorkspaceGit
 
 logger = logging.getLogger(__name__)
 MUTATIONS = frozenset({"write", "mkdir", "move", "remove"})
+
+
+def host_enrollment_deployment() -> str | None:
+    """The Cloud API base a cloud computer's Host enrolls with and belongs to."""
+    base = (settings.PUBLIC_URL or "").strip().rstrip("/")
+    return f"{base}/api/v1" if base else None
 
 
 async def _staged(stage, awaitable):
@@ -222,6 +225,18 @@ class WorkbenchService(WorkbenchAdmission):
         if not callable(getter):
             return None
         return await run_blocking(getter, project)
+
+    async def host_enrollment(self, owner: str | None, machine: str | None) -> dict | None:
+        """What a new cloud computer's Host enrolls with (ADR-025 decision A):
+        the Cloud's API base and a fresh one-time code, or ``None`` once the
+        machine has its Host (or where devices are off)."""
+        deployment = host_enrollment_deployment()
+        if not settings.HOST_DEVICES_ENABLED or not deployment or not owner or not machine:
+            return None
+        from src.platform.hosts.enrollment import HostEnrollments
+
+        code = await run_blocking(HostEnrollments().issue, owner, machine)
+        return {"deployment": deployment, "code": code} if code else None
 
     async def desktop_entitled(self, user: str, org_id: str | None) -> tuple[bool, str]:
         return await check_desktop_entitled(user_id=user, org_id=org_id)
@@ -663,198 +678,3 @@ class WorkbenchService(WorkbenchAdmission):
                 claimed = await run_blocking(claim_fn, row, suspend=True)
                 if claimed and claimed.get("acquired"):
                     await pause_fn(claimed["workbench"])
-
-    async def personal_agent_control(
-        self,
-        user: str,
-        project: str,
-        action: str,
-        payload: dict | None = None,
-        *,
-        timeout_seconds: float = 120.0,
-    ):
-        """Invoke one AgentHost control action strictly on the caller's own Personal Agent VM."""
-        allowed_actions = {
-            "agent-discover",
-            "agent-inspect",
-            "agent-install",
-            "agent-auth-start",
-            "agent-auth-status",
-            "agent-auth-callback",
-            "agent-auth-logout",
-            "agent-run",
-            "agent-stop",
-        }
-        if action not in allowed_actions:
-            raise WorkspaceError(422, {"code": "personal_agent_action_invalid", "stage": "admit"})
-        context_result = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
-        ctx_dict = (
-            context_result[0]
-            if isinstance(context_result, tuple)
-            and context_result
-            and isinstance(context_result[0], dict)
-            else {}
-        )
-        revision = ctx_dict.get("revision")
-        host_row = ctx_dict.get("workbench")
-        if isinstance(host_row, dict) and row_capabilities(host_row).topology == "single_host":
-            row = host_row
-            if row.get("state") == "retired" or row.get("binding") is None:
-                raise WorkspaceError(409, {"code": "personal_agent_not_provisioned", "stage": "admit"})
-            if row.get("project_id") != project:
-                raise WorkspaceError(
-                    403, {"code": "personal_agent_ownership_mismatch", "stage": "admit"}
-                )
-        else:
-            row = await run_blocking(self.repository.personal_agent_get, user, project)
-            if row is None:
-                raise WorkspaceError(409, {"code": "personal_agent_not_provisioned", "stage": "admit"})
-            if row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
-                raise WorkspaceError(
-                    403, {"code": "personal_agent_ownership_mismatch", "stage": "admit"}
-                )
-        if row.get("state") != "running":
-            raise WorkspaceError(
-                409,
-                {
-                    "code": "personal_agent_not_running",
-                    "state": row.get("state"),
-                    "stage": "admit",
-                },
-            )
-
-        activity_fn = getattr(self.repository, "activity", None)
-
-        async def _touch_activity():
-            if not callable(activity_fn) or revision is None:
-                return
-            await run_blocking(activity_fn, row, revision, write=False, user=user)
-
-        # Refresh last_activity_at before starting so idle maintenance never pauses
-        # the Personal Agent VM while the user is discovering, installing, signing in,
-        # or running a BYO CLI turn.
-        await _touch_activity()
-
-        async def _keepalive():
-            while True:
-                await asyncio.sleep(60)
-                with suppress(Exception):
-                    await _touch_activity()
-
-        async def _connect_channel(target_row: dict, *, stage: str = "connect"):
-            started = time.monotonic()
-            last_exc: Exception | None = None
-            for delay in (0.0, 0.75, 1.5):
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                ch = WorkbenchChannel(target_row, purpose="lifecycle")
-                try:
-                    await ch.connect()
-                    return ch
-                except WorkerLost as exc:
-                    await ch.close()
-                    logger.warning(
-                        "personal_agent_machine_lost",
-                        extra={
-                            "workbench_open": {
-                                "project_id": project,
-                                "workbench_id": target_row["id"],
-                                "action": action,
-                                "stage": f"{stage}_worker_lost",
-                                "request_id": request_id_var.get(),
-                                "elapsed_ms": int((time.monotonic() - started) * 1000),
-                                "error": str(exc)[:200],
-                            }
-                        },
-                    )
-                    # Pause lost compute so the caller's immediate auto-wake
-                    # recreates the machine on the persistent /home/node disk.
-                    await self._pause_lost_personal_agent(target_row)
-                    raise WorkspaceError(
-                        409,
-                        {
-                            "code": "personal_agent_not_running",
-                            "state": "stopped",
-                            "stage": f"{stage}_worker_lost",
-                            "retryable": True,
-                        },
-                    ) from exc
-                except (WorkerDisconnected, ConnectionError, TimeoutError, OSError) as exc:
-                    await ch.close()
-                    last_exc = exc
-            logger.warning(
-                "personal_agent_connect_failed",
-                extra={
-                    "workbench_open": {
-                        "project_id": project,
-                        "workbench_id": target_row["id"],
-                        "action": action,
-                        "stage": stage,
-                        "request_id": request_id_var.get(),
-                        "elapsed_ms": int((time.monotonic() - started) * 1000),
-                        "error_type": type(last_exc).__name__ if last_exc else None,
-                        "error": str(last_exc)[:300] if last_exc else None,
-                    }
-                },
-            )
-            raise WorkspaceError(
-                503,
-                {
-                    "code": "personal_agent_connection_unavailable",
-                    "stage": stage,
-                    "retryable": True,
-                },
-            ) from last_exc
-
-        keepalive_task = asyncio.create_task(_keepalive())
-        channel = None
-        try:
-            async with asyncio.timeout(timeout_seconds):
-                channel = await _connect_channel(row, stage="connect")
-                cap = await channel.control("capabilities")
-                if cap.get("agent_host") != 1:
-                    raise WorkspaceError(
-                        503,
-                        {
-                            "code": "personal_agent_host_unsupported",
-                            "stage": "capabilities",
-                            "retryable": False,
-                        },
-                    )
-                if action == "agent-install":
-                    await ensure_npm_installed_for(
-                        getattr(channel, "runtime", None),
-                        channel,
-                        binding=row.get("binding"),
-                        resource=row.get("resource"),
-                    )
-                control_started = time.monotonic()
-                try:
-                    return await channel.control(action, payload or {}, timeout=timeout_seconds)
-                except RuntimeError as exc:
-                    logger.warning(
-                        "personal_agent_control_failed",
-                        extra={
-                            "project_id": project,
-                            "workbench_id": row["id"],
-                            "action": action,
-                            "stage": "control",
-                            "request_id": request_id_var.get(),
-                            "elapsed_ms": int((time.monotonic() - control_started) * 1000),
-                            "error": str(exc)[:400],
-                        },
-                    )
-                    raise WorkspaceError(
-                        502,
-                        {
-                            "code": "personal_agent_control_failed",
-                            "stage": "control",
-                            "action": action,
-                            "message": str(exc)[:400],
-                        },
-                    ) from exc
-        finally:
-            keepalive_task.cancel()
-            await asyncio.gather(keepalive_task, return_exceptions=True)
-            if channel is not None:
-                await channel.close()

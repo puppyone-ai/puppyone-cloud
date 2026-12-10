@@ -39,6 +39,7 @@ test('real layers/versions.lock.json matches current layer files', async () => {
   assert.deepEqual(Object.keys(computed).sort(), [
     'computer-use',
     'desktop',
+    'host',
     'system-base',
     'windows-computer-use',
     'windows-desktop',

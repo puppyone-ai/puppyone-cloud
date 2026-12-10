@@ -38,9 +38,6 @@ export const repoRoot = '/workspace/repo';
 export const controlRoot = '/run/puppyone-workbench';
 export const controlStateDir = `${controlRoot}/control`;
 export const filesIpcEndpoint = `${controlRoot}/files.sock`;
-export const execRunDir = controlRoot;
-export const execIpcEndpoint = `${execRunDir}/exec.sock`;
-export const execPidFile = `${execRunDir}/execd.pid`;
 export const layersStateDir = '/opt/puppyone/layers';
 export const layersLogDir = '/var/log/puppyone/layers';
 export const layersLockFile = '/run/puppyone-layers/install.lock';
@@ -229,28 +226,12 @@ export async function withControlLock(name, operation) {
   }
 }
 
-export function spawnTaskWorker(task, { home, env }) {
-  return spawn(
-    'setpriv',
-    ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all', 'node', agentPath('worker.mjs')],
-    {
-      cwd: repoRoot,
-      uid: 1000,
-      gid: task.uid,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env,
-    },
-  );
+export function spawnTaskWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
-export function spawnLegacyWorker({ env }) {
-  return spawn('node', [agentPath('worker.mjs')], {
-    cwd: repoRoot,
-    uid: 1000,
-    gid: 1000,
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+export function spawnLegacyWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
 export function spawnTaskShell(task, value, { home, env }) {

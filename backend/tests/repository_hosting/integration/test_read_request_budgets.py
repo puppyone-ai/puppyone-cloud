@@ -16,8 +16,8 @@ from src.platform.access.adapters.api import read as content_read, resource as c
 from src.version_engine.storage.backends.s3 import S3StorageBackend
 from src.version_engine.write_engine.git_object_format import encode_object
 from tests.agent.runtime import conftest as owned
-from tests.agent.runtime.test_data_access import measured
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import measured
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 postgres = owned.postgres
 control_api = owned.control_api

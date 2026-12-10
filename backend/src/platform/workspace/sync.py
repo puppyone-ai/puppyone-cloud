@@ -140,12 +140,12 @@ class WorkspaceGit:
             raise RuntimeError("Workspace publication outcome unavailable")
         return "pushed" if result["status"] == "committed" else result["status"]
 
-    async def save(self, row):
+    async def save(self, row, *, message: str | None = None):
         """Commit the working files and move the Workspace's own branch to them."""
         grant = await self._grant(row)
         base = await self._describe(row, grant, row["target_ref"])
         saved = await self._operate(
-            row, base, "save", {"message": SAVE_MESSAGE}, self._reader(row, base)
+            row, base, "save", {"message": message or SAVE_MESSAGE}, self._reader(row, base)
         )
         if saved["status"] == "merging":
             return {"status": "merging", "tip": saved.get("tip")}
@@ -268,10 +268,10 @@ class WorkspaceGit:
         base = await self._describe(row, grant, row["target_ref"])
         return await self._operate(row, base, "sync-abort", {}, self._reader(row, base))
 
-    async def publish(self, row):
+    async def publish(self, row, *, message: str | None = None):
         """Save, then move the Project's branch to the Workspace's work."""
         await self._require_quiet(row)
-        saved = await self.save(row)
+        saved = await self.save(row, message=message)
         if saved["status"] != "saved":
             return saved
         grant = await self._grant(row)

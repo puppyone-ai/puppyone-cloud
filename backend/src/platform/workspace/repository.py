@@ -47,6 +47,18 @@ class WorkbenchRepository:
         )
         return rows[0] if rows else None
 
+    def get_by_host_device(self, owner, host_device_id):
+        rows = (
+            self.client.table("cloud_workbenches")
+            .select("*")
+            .eq("user_id", str(owner))
+            .eq("host_device_id", str(host_device_id))
+            .limit(1)
+            .execute()
+            .data
+        )
+        return rows[0] if rows else None
+
     def acquire(self, row, binding):
         return self.command(
             "acquire",

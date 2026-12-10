@@ -1,7 +1,13 @@
 import { apiRawRequest, apiStreamRequest } from '@/lib/apiClient';
+import { projectChatHistoryToRuns } from './chatHistory';
 import { readAgentEvents } from './events';
 import { AgentProtocolError } from './types';
-import type { AgentRun, AgentSession, SessionVisibility, Submission } from './types';
+import type {
+  AgentRun,
+  AgentSession,
+  HostChatHistoryEventsResponse,
+  Submission,
+} from './types';
 
 function unwrapMaybeEnvelope<T>(value: unknown): T {
   if (
@@ -17,9 +23,46 @@ function unwrapMaybeEnvelope<T>(value: unknown): T {
   return value as T;
 }
 
-/** Browser authentication and proxy only. Never creates or controls a sandbox. */
+function unwrapSessions(value: unknown): AgentSession[] {
+  const unwrapped = unwrapMaybeEnvelope<unknown>(value);
+  if (Array.isArray(unwrapped)) return unwrapped as AgentSession[];
+  if (
+    unwrapped &&
+    typeof unwrapped === 'object' &&
+    Array.isArray((unwrapped as { sessions?: unknown }).sessions)
+  ) {
+    return (unwrapped as { sessions: AgentSession[] }).sessions;
+  }
+  return [];
+}
+
+export function projectHostEndpoint(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/host`;
+}
+
+export interface HostCapabilitiesResponse {
+  online: boolean;
+  machine_state: string;
+  capabilities: {
+    machineKind?: string;
+    providers?: Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  } | null;
+}
+
+/**
+ * Browser client for the owner-only cloud-computer Host HTTP/SSE proxy
+ * (`/api/v1/projects/{project_id}/host/*`, step 17c).
+ *
+ * Both the built-in PuppyOne Agent and cloud computer CLIs (Codex, Claude Code,
+ * GitHub Copilot) run on the caller's cloud computer Host over Channel 1.
+ */
 export class WebAgentClient {
   constructor(readonly projectId: string, readonly agentId: string = '') {}
+
+  private get base(): string {
+    return projectHostEndpoint(this.projectId);
+  }
 
   owned(run: AgentRun): AgentRun {
     if (
@@ -50,15 +93,24 @@ export class WebAgentClient {
     return run;
   }
 
+  async capabilities(wake = false, signal?: AbortSignal): Promise<HostCapabilitiesResponse> {
+    const query = wake ? '?wake=true' : '';
+    const raw = await apiRawRequest<HostCapabilitiesResponse>(`${this.base}/capabilities${query}`, {
+      signal,
+      timeoutMs: wake ? 120_000 : 30_000,
+    });
+    return unwrapMaybeEnvelope<HostCapabilitiesResponse>(raw);
+  }
+
   async submit(input: Submission) {
     const payload: Record<string, unknown> = {
       ...input,
-      project_id: this.projectId,
+      provider_id: input.provider_id || 'puppyone-agent',
     };
     if (!payload.agent_id && this.agentId) {
       payload.agent_id = this.agentId;
     }
-    const raw = await apiRawRequest<AgentRun>('/api/v1/agents/runs', {
+    const raw = await apiRawRequest<AgentRun>(`${this.base}/turns`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -70,33 +122,80 @@ export class WebAgentClient {
   }
 
   async receipt(request: string) {
-    const raw = await apiRawRequest<AgentRun>(
-      `/api/v1/agents/requests/${encodeURIComponent(this.projectId)}/${encodeURIComponent(request)}`,
-    );
+    const raw = await apiRawRequest<AgentRun>(`${this.base}/requests/${encodeURIComponent(request)}`);
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
     if (run.request_id !== request) throw new AgentProtocolError('Cloud Agent returned a different request.');
     return run;
   }
 
-  async snapshot(id: string, signal?: AbortSignal) {
-    const raw = await apiRawRequest<AgentRun>(`/api/v1/agents/runs/${encodeURIComponent(id)}`, { signal });
+  async snapshot(id: string, signal?: AbortSignal, sessionId?: string) {
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    const raw = await apiRawRequest<AgentRun>(`${this.base}/runs/${encodeURIComponent(id)}${query}`, { signal });
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
     if (run.id !== id) throw new AgentProtocolError('Cloud Agent returned a different run.');
     return run;
   }
 
-  async runs(session: string, signal?: AbortSignal, before?: string) {
-    const query = new URLSearchParams({ limit: '100', ...(before ? { before } : {}) });
-    const raw = await apiRawRequest<AgentRun[]>(
-      `/api/v1/agents/sessions/${encodeURIComponent(session)}/runs?${query}`,
+  /** Read persisted session chat history events without waking the cloud computer (step 17g). */
+  async sessionEvents(
+    session: string,
+    after = 0,
+    signal?: AbortSignal,
+  ): Promise<HostChatHistoryEventsResponse> {
+    const query = new URLSearchParams({ after: String(Math.max(0, after)) });
+    const raw = await apiRawRequest<HostChatHistoryEventsResponse>(
+      `${this.base}/sessions/${encodeURIComponent(session)}/events?${query}`,
       { signal },
     );
-    const runs = unwrapMaybeEnvelope<AgentRun[]>(raw);
+    const payload = unwrapMaybeEnvelope<HostChatHistoryEventsResponse>(raw);
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      !payload.session ||
+      typeof payload.session.id !== 'string' ||
+      !Array.isArray(payload.events) ||
+      typeof payload.last_sequence !== 'number'
+    ) {
+      throw new AgentProtocolError('Cloud Agent returned an invalid chat history payload.');
+    }
+    if (payload.session.id !== session) {
+      throw new AgentProtocolError('Cloud Agent returned a different session.');
+    }
+    return payload;
+  }
+
+  async runs(session: string, signal?: AbortSignal, before?: string) {
+    const query = new URLSearchParams({ after: '0' });
+    const raw = await apiRawRequest<HostChatHistoryEventsResponse | AgentRun[]>(
+      `${this.base}/sessions/${encodeURIComponent(session)}/events?${query}`,
+      { signal },
+    );
+    const unwrapped = unwrapMaybeEnvelope<HostChatHistoryEventsResponse | AgentRun[]>(raw);
+    if (Array.isArray(unwrapped)) {
+      for (const run of unwrapped) {
+        this.owned(run);
+        if (run.session_id !== session) throw new AgentProtocolError('Cloud Agent returned a different session.');
+      }
+      return before ? unwrapped.filter(run => run.created_at < before) : unwrapped;
+    }
+    if (
+      !unwrapped ||
+      typeof unwrapped !== 'object' ||
+      !unwrapped.session ||
+      typeof unwrapped.session.id !== 'string' ||
+      !Array.isArray(unwrapped.events)
+    ) {
+      throw new AgentProtocolError('Cloud Agent returned an invalid chat history payload.');
+    }
+    if (unwrapped.session.id !== session) {
+      throw new AgentProtocolError('Cloud Agent returned a different session.');
+    }
+    const runs = projectChatHistoryToRuns(this.projectId, this.agentId, unwrapped);
     for (const run of runs) {
       this.owned(run);
       if (run.session_id !== session) throw new AgentProtocolError('Cloud Agent returned a different session.');
     }
-    return runs;
+    return before ? runs.filter(run => run.created_at < before) : runs;
   }
 
   async projectAgents(signal?: AbortSignal): Promise<string[]> {
@@ -118,67 +217,47 @@ export class WebAgentClient {
 
   async sessions(signal?: AbortSignal, explicitAgentId?: string) {
     const targetAgent = explicitAgentId ?? this.agentId;
-    if (!targetAgent) return [];
-    const query = new URLSearchParams({
-      project_id: this.projectId,
-      agent_id: targetAgent,
-      limit: '200',
-    });
-    const raw = await apiRawRequest<AgentSession[]>(`/api/v1/agents/sessions?${query}`, { signal });
-    const rows = unwrapMaybeEnvelope<AgentSession[]>(raw);
-    return rows.filter(row => row.mode === 'cloud_pi' && row.agent_id === targetAgent);
+    const raw = await apiRawRequest<AgentSession[] | { sessions: AgentSession[] }>(
+      `${this.base}/sessions?limit=200`,
+      { signal },
+    );
+    const rows = unwrapSessions(raw);
+    if (!targetAgent) return rows.filter(row => row.mode === 'cloud_pi');
+    return rows.filter(
+      row =>
+        row.mode === 'cloud_pi' &&
+        (row.agent_id === targetAgent || row.agent_id === 'puppyone-agent' || row.provider_id === 'puppyone-agent'),
+    );
   }
 
-  /**
-   * The Project's hosted sessions without pinning an Agent (cloud #1575) —
-   * the desktop's fresh-device fallback when no Agent id is known yet.
-   */
+  /** All sessions on the caller's cloud computer (read-only, never wakes; step 17g). */
   async projectSessions(signal?: AbortSignal): Promise<AgentSession[]> {
-    const query = new URLSearchParams({ project_id: this.projectId, limit: '200' });
-    const raw = await apiRawRequest<AgentSession[]>(`/api/v1/agents/sessions?${query}`, { signal });
-    const rows = unwrapMaybeEnvelope<AgentSession[]>(raw);
-    return Array.isArray(rows) ? rows.filter(row => row.mode === 'cloud_pi') : [];
+    const raw = await apiRawRequest<AgentSession[] | { sessions: AgentSession[] }>(
+      `${this.base}/sessions?limit=200`,
+      { signal },
+    );
+    return unwrapSessions(raw);
   }
 
   async allProjectSessions(signal?: AbortSignal): Promise<AgentSession[]> {
-    const agentIds = this.agentId ? [this.agentId] : await this.projectAgents(signal);
-    if (agentIds.length === 0) return [];
-    const settled = await Promise.all(
-      agentIds.map(id => this.sessions(signal, id).catch(() => [] as AgentSession[])),
-    );
+    const rows = await this.projectSessions(signal);
     const deduped = new Map<string, AgentSession>();
-    for (const list of settled) {
-      for (const item of list) deduped.set(item.id, item);
-    }
+    for (const item of rows) deduped.set(item.id, item);
     return [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
-  async setSessionVisibility(sessionId: string, visibility: SessionVisibility): Promise<AgentSession> {
-    const raw = await apiRawRequest<AgentSession>(
-      `/api/v1/agents/sessions/${encodeURIComponent(sessionId)}/visibility`,
-      { method: 'PATCH', body: JSON.stringify({ visibility }) },
-    );
-    return unwrapMaybeEnvelope<AgentSession>(raw);
-  }
-
-  async takeoverSession(sessionId: string): Promise<AgentSession> {
-    const raw = await apiRawRequest<AgentSession>(
-      `/api/v1/agents/sessions/${encodeURIComponent(sessionId)}/takeover`,
-      { method: 'POST' },
-    );
-    return unwrapMaybeEnvelope<AgentSession>(raw);
-  }
-
-  async *events(run: string, after: number, signal: AbortSignal) {
+  async *events(run: string, after: number, signal: AbortSignal, sessionId?: string) {
+    const query = new URLSearchParams({ after: String(after) });
+    if (sessionId) query.set('session_id', sessionId);
     const response = await apiStreamRequest(
-      `/api/v1/agents/runs/${encodeURIComponent(run)}/events?after=${after}`,
+      `${this.base}/runs/${encodeURIComponent(run)}/events?${query}`,
       { signal, headers: { Accept: 'text/event-stream' }, cache: 'no-store' },
     );
     yield* readAgentEvents(response);
   }
 
   async stop(id: string) {
-    const raw = await apiRawRequest<AgentRun>(`/api/v1/agents/runs/${encodeURIComponent(id)}/stop`, {
+    const raw = await apiRawRequest<AgentRun>(`${this.base}/runs/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
     });
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
@@ -188,8 +267,22 @@ export class WebAgentClient {
 
   async approve(id: string, call: string, decision: string, allow: boolean) {
     const raw = await apiRawRequest<AgentRun>(
-      `/api/v1/agents/runs/${encodeURIComponent(id)}/approvals/${encodeURIComponent(call)}`,
+      `${this.base}/runs/${encodeURIComponent(id)}/approvals/${encodeURIComponent(call)}`,
       { method: 'POST', body: JSON.stringify({ decision_id: decision, allow }) },
+    );
+    const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
+    if (run.id !== id) throw new AgentProtocolError('Cloud Agent returned a different run.');
+    return run;
+  }
+
+  async resolveQuestion(
+    id: string,
+    questionId: string,
+    body: { answers?: Array<Record<string, unknown>>; answer?: string; rejected?: boolean },
+  ) {
+    const raw = await apiRawRequest<AgentRun>(
+      `${this.base}/runs/${encodeURIComponent(id)}/questions/${encodeURIComponent(questionId)}`,
+      { method: 'POST', body: JSON.stringify(body) },
     );
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
     if (run.id !== id) throw new AgentProtocolError('Cloud Agent returned a different run.');

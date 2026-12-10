@@ -21,9 +21,6 @@ import pytest
 from fastapi import HTTPException
 
 from src.config import settings
-from src.platform.agent.runtime.control.admission import Admission
-from src.platform.agent.runtime.persistence.commands import RunRepository
-from src.platform.agent.service import AgentService
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.chat_apps import codes, credentials
 from src.platform.chat_apps.gateway import Gateway
@@ -33,7 +30,7 @@ from src.platform.chat_apps.repository import ChatAppRepository
 from src.platform.chat_apps.schemas import BindChannel, ChangeChat
 from src.platform.chat_apps.service import ChatAppService
 from src.platform.chat_apps.webhook_router import store
-from tests.platform.chat_apps.native.support import member, project
+from tests.platform.chat_apps.native.support import FakeHostAgentRunner, member, project
 from tests.platform.chat_apps.unit.support import FakePlatform
 
 KEY = base64.b64encode(bytes(range(32))).decode()  # a fixed test key, made here
@@ -121,15 +118,7 @@ def world(db, client, monkeypatch):
     channel = f"C{uuid4().hex[:10].upper()}"
     private = f"G{uuid4().hex[:10].upper()}"
     repository = ChatAppRepository(client)
-    runs = RunRepository(client)
-
-    class Workbenches:  # the interactive workspace exists; machines are the executor's
-        def admit(self, context, identity=None):
-            return {"id": None, "target_ref": "refs/heads/main"}
-
-    agents = AgentService(
-        runs, Admission(runs, build_authorization_service(client)), workbenches=Workbenches()
-    )
+    agents = FakeHostAgentRunner(db, client, build_authorization_service(client))
     slack = FakeSlack(emails=emails)
     slack.channels = {
         channel: {"id": channel, "name": "kyoto-trip", "private": False, "member": False},

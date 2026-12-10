@@ -100,7 +100,7 @@ class TextExecChannel:
 
 
 class ByteExecChannel:
-    """Raw un-decoded byte exec channel for VNC (`screen`), WebRTC signaling, and `execd`.
+    """Raw un-decoded byte exec channel for VNC (`screen`) and WebRTC signaling.
 
     Never UTF-8 decodes stdout bytes. Closing this channel always closes the
     WebSocket and invokes ``kill_callback`` to free the Sprites exec slot.

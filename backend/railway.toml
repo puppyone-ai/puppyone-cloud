@@ -13,7 +13,7 @@
 # The environment release coordinator owns application deployment after
 # database verification. Disable independent GitHub deployment triggers when
 # activating it; Wait for CI alone does not coordinate drain/data migrations.
-# See docs/architecture/13-database-release-governance.md for activation.
+# See puppy-docs:puppyone/architecture-new/cloud/operations.md for activation.
 #
 # DO NOT move build phases into this file. railway.toml's schema only knows
 # `[build]` / `[deploy]` — any `[phases.*]` section here is silently ignored
@@ -36,8 +36,8 @@ builder = "NIXPACKS"
 # Environment variables:
 # - SERVICE_ROLE: api | agent_worker | upload_worker | import_worker | synchronize_worker | mcp_server
 # - API service sets MCP_SERVER_URL to the MCP Server service URL
-# - agent_worker: WORKER_ROLES selects its modules (agent, sandbox; default both)
-#   so the same image can run them as separate services
+# - agent_worker: WORKER_ROLES selects its module (default "sandbox"; legacy
+#   "agent,sandbox" maps to "sandbox" after Cloud Pi Run retirement)
 # - MCP Server service sets MAIN_SERVICE_URL to the API service URL
 # - API and MCP Server services share INTERNAL_API_SECRET
 # - Role dispatch lives in scripts/start-service.sh, shared with the hosted
