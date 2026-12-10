@@ -13,6 +13,7 @@ from src.exceptions import AppException, ErrorCode, ForbiddenException
 from src.infra.execution.runner import run_blocking
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
+from src.platform.billing.facts import ComputerUsageRepository
 from src.platform.billing.gateway import (
     BillingGatewayError,
     PuppyPayGateway,
@@ -33,7 +34,6 @@ from src.platform.billing.operations import (
     BillingOperationRepository,
     settled_on_acceptance,
 )
-from src.platform.billing.facts import ComputerUsageRepository
 from src.platform.billing.storage import StorageUsageRepository
 from src.platform.entitlements.service import EntitlementService
 from src.platform.organization.dependencies import get_org_service
