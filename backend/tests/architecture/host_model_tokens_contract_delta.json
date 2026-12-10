@@ -1,5 +1,6 @@
 {
   "added_paths": {
+    "/api/v1/ai/host/balance": "4987f3903c7b34d55b30d869ddbc8ba0c83626596a6141be177b20f56b63bf3f",
     "/api/v1/ai/host/chat/completions": "1cdf1373f26e304273d7e4b200e080fa93469adb5c1e0a07c9064f7601935c0a",
     "/api/v1/ai/model-tokens": "13f93ce2b2c9f317656c0a16ebc42b676e713c9f68a5182ce8399c509f63aea5",
     "/api/v1/hosts/devices/{device_id}/model-token": "7f0e66ef9161a0b31a37201050f33148a0a9cbdb895d4fb4c40930eadf98090b"

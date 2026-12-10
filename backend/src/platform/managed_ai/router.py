@@ -84,6 +84,15 @@ async def balance(
     return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=user.user_id)
 
 
+@router.get("/host/balance", dependencies=[Depends(require_model_tokens)])
+async def host_balance(
+    owner: str = Depends(require_model_token),
+    gateway: PuppyPayGateway = Depends(get_billing_gateway),
+):
+    """The balance a PuppyOne Host's model token spends (its owner's)."""
+    return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=owner)
+
+
 @router.post("/trial")
 async def claim_trial(
     body: TrialClaimRequest,

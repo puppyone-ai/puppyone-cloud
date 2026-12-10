@@ -802,6 +802,7 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert set(model_token["added_paths"]) == {
         "/api/v1/ai/model-tokens",
         "/api/v1/ai/host/chat/completions",
+        "/api/v1/ai/host/balance",
         "/api/v1/hosts/devices/{device_id}/model-token",
     }
     assert not expected["contract"]["paths"].keys() & model_token["added_paths"].keys()

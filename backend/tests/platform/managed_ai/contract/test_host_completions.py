@@ -146,3 +146,33 @@ async def test_without_model_tokens_both_routes_are_absent(app, monkeypatch):
         monkeypatch.setattr(settings, "MANAGED_AI_MODEL_TOKEN_SECRET", "t" * 48)
         monkeypatch.setattr(settings, "MANAGED_AI_ENABLED", False)
         assert (await http.post("/api/v1/ai/model-tokens")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_host_reads_its_owners_balance_with_its_token(app):
+    calls = []
+
+    def payment(request):
+        calls.append(request)
+        return httpx.Response(200, json={"available_micro_usd": 5})
+
+    from src.platform.billing.gateway import PuppyPayGateway
+
+    gateway = PuppyPayGateway(
+        base_url="https://pay.example.test",
+        internal_secret="s" * 32,
+        transport=httpx.MockTransport(payment),
+    )
+    app.dependency_overrides[get_billing_gateway] = lambda: gateway
+    token = model_tokens.mint("owner-1")["token"]
+    async with client(app) as http:
+        assert (await http.get("/api/v1/ai/host/balance")).status_code == 401
+        response = await http.get(
+            "/api/v1/ai/host/balance",
+            headers={"Authorization": f"Bearer {token}", "X-PuppyOne-User-ID": "victim"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"available_micro_usd": 5}
+    assert len(calls) == 1
+    assert calls[0].url.path == "/api/v1/ai/balance"
+    assert calls[0].headers["x-puppyone-user-id"] == "owner-1"
