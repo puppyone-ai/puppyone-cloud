@@ -4,9 +4,11 @@ title = "Puppyone secret scanning"
 useDefault = true
 
 [allowlist]
-description = "Public SHA-256 checksums in migration manifests and OpenAPI contract delta fixtures"
+description = "Public SHA-256 checksums in migration manifests, OpenAPI contract delta fixtures and vendored-file provenance"
 regexTarget = "line"
 regexes = [
   '''^\s*"[0-9]{14}_[a-z0-9_]+\.sql": "[a-f0-9]{64}",?\s*$''',
   '''^\s*"(PersonalAgent[A-Za-z]+|/api/v1/projects/\{project_id\}/workbench/personal-agent[^"]*)": "[a-f0-9]{64}",?\s*$''',
+  # frontend/packages/desktop-ui/PROVENANCE.json: "<vendored path>": "<sha256 of the file>"
+  '''^\s*"(src|shared|locales)/[A-Za-z0-9_./@-]+": "[a-f0-9]{64}",?\s*$''',
 ]

@@ -1,6 +1,11 @@
 module.exports = {
   forbidden: [
-    { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
+    {
+      // The vendored Desktop UI keeps Electron's own import cycles: it is never
+      // edited here (desktop-ui:check), so they are fixed upstream or not at all.
+      name: 'no-circular', severity: 'error',
+      from: { pathNot: '^frontend/packages/desktop-ui/(src|shared|locales)/' }, to: { circular: true },
+    },
     {
       name: 'lib-no-application', severity: 'error',
       from: { path: '^frontend/lib/' },

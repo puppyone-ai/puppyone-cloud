@@ -1,0 +1,48 @@
+/** Computer shape and color names — the desktop's `puppytwo.computer.shape.*` / `.color.*`. */
+export const COMPUTER_EN = {
+  'shape.macbook': 'MacBook',
+  'shape.apple2': 'Green screen',
+  'shape.lisa': 'Lisa',
+  'shape.mac1984': '1984',
+  'shape.nextcube': 'Cube',
+  'shape.imacg3': 'Bondi',
+  'shape.imacg4': 'Lamp',
+  'shape.macpro13': 'Trash can',
+  'shape.thinkpad': 'Red dot',
+  'shape.spectrum': 'Rainbow',
+  'shape.cray1': 'Love seat',
+  'shape.alto': 'Portrait',
+  'color.slate': 'Slate',
+  'color.steel': 'Steel blue',
+  'color.violet': 'Muted violet',
+  'color.sage': 'Sage green',
+  'color.ochre': 'Warm ochre',
+  'color.rose': 'Dusty rose',
+  'color.olive': 'Olive',
+  'color.teal': 'Muted teal',
+} as const;
+
+export type ComputerMessageKey = keyof typeof COMPUTER_EN;
+
+export const COMPUTER_ZH: Record<ComputerMessageKey, string> = {
+  'shape.macbook': 'MacBook',
+  'shape.apple2': '绿屏 Apple II',
+  'shape.lisa': 'Lisa',
+  'shape.mac1984': '1984',
+  'shape.nextcube': 'Cube',
+  'shape.imacg3': 'Bondi',
+  'shape.imacg4': '台灯 iMac',
+  'shape.macpro13': '垃圾桶',
+  'shape.thinkpad': '小红点',
+  'shape.spectrum': '彩虹机',
+  'shape.cray1': 'Cray-1',
+  'shape.alto': '竖屏 Alto',
+  'color.slate': '石板灰',
+  'color.steel': '钢青蓝',
+  'color.violet': '雾紫',
+  'color.sage': '鼠尾草绿',
+  'color.ochre': '暖赭',
+  'color.rose': '干枯玫瑰',
+  'color.olive': '橄榄绿',
+  'color.teal': '青碧',
+};

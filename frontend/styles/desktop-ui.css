@@ -1,0 +1,22 @@
+/*
+ * The vendored Desktop design system on the web (packages/desktop-ui).
+ *
+ * Order mirrors the Desktop renderer entry (`src/styles.css`). Tokens keep their
+ * Desktop cascade layers (fallback below tokens). Component styles are imported
+ * unlayered: the web's Tailwind preflight is unlayered, and an unlayered reset
+ * outranks every layered rule, so layered patterns would lose their borders and
+ * spacing to it. Unlayered, they compete by specificity as they did before.
+ */
+@layer reset, fallback, tokens, primitives, patterns, features;
+
+@import '../packages/desktop-ui/src/shared-ui/styles/control-geometry.css' layer(tokens);
+@import '../packages/desktop-ui/src/styles/typography/foundations.css' layer(tokens);
+@import '../packages/desktop-ui/src/styles/typography/locales.css' layer(tokens);
+@import '../packages/desktop-ui/src/styles/typography/roles.css' layer(tokens);
+@import '../packages/desktop-ui/src/styles/fallback-theme.generated.css' layer(fallback);
+@import '../packages/desktop-ui/src/styles/tokens.css' layer(tokens);
+@import '../packages/desktop-ui/src/shared-ui/styles/shared-ui-patterns.css';
+/* CodeMirror mounts its base theme as unlayered runtime CSS; the editor shares that tier (as on Desktop). */
+@import '../packages/desktop-ui/src/shared-ui/styles/editor.css';
+@import './web-tokens.css';
+@import './editor-host.css';

@@ -45,6 +45,16 @@ const nextConfig: NextConfig = {
   images: {
     formats: ['image/avif', 'image/webp'],
   },
+  // The vendored Desktop UI (packages/desktop-ui) reads Vite's build-time names.
+  webpack(config, { dev, webpack }) {
+    config.plugins.push(
+      new webpack.DefinePlugin({
+        'import.meta.env.BASE_URL': JSON.stringify('/'),
+        'import.meta.env.DEV': JSON.stringify(dev),
+      }),
+    );
+    return config;
+  },
   compiler: {
     removeConsole: process.env.NODE_ENV === 'production'
       ? { exclude: ['error', 'warn'] }

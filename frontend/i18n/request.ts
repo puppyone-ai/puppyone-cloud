@@ -1,29 +1,16 @@
 import { getRequestConfig } from 'next-intl/server';
 
 /**
- * English-only by product policy — see WelcomeModal.tsx for the rationale.
- *
- * The next-intl framework itself stays wired up (middleware locale detection,
- * NextIntlClientProvider, useTranslations in a few components) so adding a
- * second language back is a one-import change. But while the policy is
- * "English only", we hardcode the loaded messages to en.json regardless of
- * what locale the request claims, instead of keeping a misleadingly-named
- * `messages/zh-CN.json` file whose contents are actually English.
- *
- * If multi-language ships again:
- *   1. Recreate `messages/<locale>.json` with translated content.
- *   2. Switch the `messages` line below back to a dynamic import keyed
- *      on the (validated) request locale.
- *   3. Re-add `LocaleSwitcher` to UserMenuPanel.
+ * Aligns `<html lang>` with the loaded message bundle (`en`) so SSR HTML never
+ * declares `lang="zh-CN"` while serving English messages. Runtime ADE bilingual
+ * labels are switched cleanly via `features/ade/i18n.ts`.
  */
 export default getRequestConfig(async ({ requestLocale }) => {
-  // Resolve the locale for `useLocale()` / <html lang> / <Intl.*> formatters
-  // — these still need a valid BCP-47 string even though we don't translate.
-  const raw = await requestLocale;
-  const locale = raw === 'zh-CN' ? 'zh-CN' : 'en';
-
+  // Consume requestLocale so Next.js treats app routes as request-time dynamic
+  // while keeping `<html lang>` aligned with the loaded `en` message bundle.
+  await requestLocale;
   return {
-    locale,
+    locale: 'en',
     messages: (await import('../messages/en.json')).default,
   };
 });

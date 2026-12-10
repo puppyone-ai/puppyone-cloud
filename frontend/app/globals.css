@@ -1,4 +1,4 @@
-@import '../shared-ui/src/styles/tokens.css';
+@import '../styles/desktop-ui.css';
 
 @tailwind base;
 @tailwind components;

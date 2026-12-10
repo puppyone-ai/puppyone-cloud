@@ -2,11 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebAgentClient } from '@/features/agent/runtime/client';
 import { makeRun, session, eventResponse } from './fixtures';
 const api = vi.hoisted(() => ({ request: vi.fn(), stream: vi.fn() }));
-vi.mock('@/lib/apiClient', () => ({ apiRequest: api.request, apiStreamRequest: api.stream }));
+vi.mock('@/lib/apiClient', () => ({ apiRawRequest: api.request, apiStreamRequest: api.stream }));
 let client: WebAgentClient;
-beforeEach(() => { client = new WebAgentClient('project-1', 'agent-1'); });
+beforeEach(() => {
+  api.request.mockReset();
+  api.stream.mockReset();
+  client = new WebAgentClient('project-1', 'agent-1');
+});
 describe('Web Agent public protocol', () => {
-  it('submits once to the new endpoint without separately creating a chat session', async () => {
+  it('submits once to the raw endpoint without separately creating a chat session', async () => {
     api.request.mockResolvedValue(makeRun());
     await client.submit({ request_id: 'request-1', prompt: 'Read the project', agent_id: 'agent-1' });
     expect(api.request).toHaveBeenCalledExactlyOnceWith('/api/v1/agents/runs', {
@@ -22,6 +26,28 @@ describe('Web Agent public protocol', () => {
     expect(await client.sessions()).toEqual([session]);
     api.request.mockResolvedValue([makeRun({ session_id: 'foreign' })]);
     await expect(client.runs('session-1')).rejects.toThrow('different session');
+  });
+  it('supports team-shared visibility updates and explicit ownership takeover', async () => {
+    api.request.mockResolvedValueOnce({ ...session, visibility: 'project' });
+    expect(await client.setSessionVisibility('session-1', 'project')).toEqual({ ...session, visibility: 'project' });
+    expect(api.request).toHaveBeenLastCalledWith('/api/v1/agents/sessions/session-1/visibility', {
+      method: 'PATCH',
+      body: JSON.stringify({ visibility: 'project' }),
+    });
+    api.request.mockResolvedValueOnce({ ...session, visibility: 'project', owner_user_id: 'user-2' });
+    expect(await client.takeoverSession('session-1')).toEqual({ ...session, visibility: 'project', owner_user_id: 'user-2' });
+    expect(api.request).toHaveBeenLastCalledWith('/api/v1/agents/sessions/session-1/takeover', {
+      method: 'POST',
+    });
+  });
+  it('discovers all project agent configs when agentId is omitted, preferring default agent first', async () => {
+    const projectClient = new WebAgentClient('project-1');
+    api.request
+      .mockResolvedValueOnce({ code: 0, data: [{ id: 'agent-2', is_default: false }, { id: 'agent-1', is_default: true }] })
+      .mockResolvedValueOnce([session])
+      .mockResolvedValueOnce([]);
+    expect(await projectClient.allProjectSessions()).toEqual([session]);
+    expect(api.request).toHaveBeenNthCalledWith(1, '/api/v1/agent-config/?project_id=project-1', { signal: undefined });
   });
   it('uses a cursor and caller cancellation for the authenticated event stream', async () => {
     api.stream.mockResolvedValue(eventResponse(['id: 9\nevent: text\ndata: {"delta":"ok"}\n\n']));

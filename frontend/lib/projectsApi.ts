@@ -5,6 +5,26 @@
 import { apiRequest } from './apiClient';
 import { resolveFormat } from './fileFormats';
 
+/**
+ * A Cloud Machine's look, shared by the web and the desktop
+ * (`projects.appearance`). Unknown keys from newer clients are kept.
+ */
+export interface ProjectAppearance {
+  version?: number;
+  /** Desktop `ComputerShape::id`, e.g. `imacg3`. */
+  shape?: string | null;
+  /** `#RRGGBB`. */
+  color?: string | null;
+  banner?: {
+    kind: 'neutral' | 'color' | 'livery' | string;
+    color?: string | null;
+    family?: string | null;
+    seed?: number | null;
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+}
+
 export type ProjectInfo = {
   id: string;
   name: string;
@@ -21,6 +41,7 @@ export type ProjectInfo = {
   effective_role?: 'admin' | 'editor' | 'viewer';
   grant_source?: 'org_owner' | 'project_member' | 'org_visibility';
   capabilities?: string[];
+  appearance?: ProjectAppearance | null;
 };
 
 export function projectAllows(
@@ -35,6 +56,7 @@ export interface UpdateProjectPayload {
   description?: string;
   bound_git_branch?: string;
   visibility?: 'org' | 'private';
+  appearance?: ProjectAppearance;
 }
 
 // 保留 TableInfo 用于兼容性
@@ -75,6 +97,8 @@ export interface CreateProjectInput {
    * uncertain response; generate a new key only for a new create intent.
    */
   idempotencyKey: string;
+  /** The machine's look, saved with it so every device draws it the same. */
+  appearance?: ProjectAppearance;
 }
 
 export async function createProject({
@@ -82,6 +106,7 @@ export async function createProject({
   description,
   orgId,
   idempotencyKey,
+  appearance,
 }: CreateProjectInput): Promise<ProjectInfo> {
   return apiRequest<ProjectInfo>('/api/v1/projects/', {
     method: 'POST',
@@ -92,6 +117,7 @@ export async function createProject({
       name,
       description,
       org_id: orgId,
+      ...(appearance ? { appearance } : {}),
     }),
   });
 }
