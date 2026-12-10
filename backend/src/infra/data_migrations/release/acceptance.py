@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
+from collections.abc import Sequence
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -15,6 +19,253 @@ LEFTOVER_NAME = re.compile(r"Release acceptance [0-9a-f]{8}")
 # Initial allocation budget for a first workspace (machine, volume, checkout).
 WORKBENCH_START_SECONDS = 240
 API_READY_SECONDS = 60
+HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+PATH_PARAM_RE = re.compile(r"\{[^/}]+\}")
+
+# Phases owned by the sandbox provider (VM allocation, package install, boot, control channel).
+PLATFORM_SLOW_PHASES = frozenset({"allocating", "connecting"})
+# Phases owned by our application (queue pickup, Git clone/init, file-service handshake).
+APPLICATION_PHASES = frozenset({"queued", "initializing", "checking_files"})
+# Provider error codes that reflect upstream capacity/slowness rather than an application defect.
+PLATFORM_SLOW_ERRORS = frozenset({"workbench_provider_capacity"})
+
+
+class WorkbenchOpenError(RuntimeError):
+    """Workbench opening failed with sanitized phase & classification diagnostics."""
+
+    def __init__(self, message: str, *, diagnostics: dict):
+        super().__init__(message)
+        self.diagnostics = dict(diagnostics)
+
+
+class WorkbenchOpenTimeoutError(TimeoutError):
+    """Workbench opening exceeded its deadline with sanitized diagnostics."""
+
+    def __init__(self, message: str, *, diagnostics: dict):
+        super().__init__(message)
+        self.diagnostics = dict(diagnostics)
+
+
+class _LoginFormParser(HTMLParser):
+    """Detect whether an HTML document renders a login form with credential input + submit."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._form_depth = 0
+        self._form_has_login_input = False
+        self._form_has_submit = False
+        self.has_login_form = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map = {k.lower(): (v or "").strip().lower() for k, v in attrs}
+        if tag == "form":
+            self._form_depth += 1
+            if self._form_depth == 1:
+                self._form_has_login_input = False
+                self._form_has_submit = False
+            return
+        if self._form_depth == 0:
+            return
+        if tag == "input":
+            input_type = attr_map.get("type", "text")
+            autocomplete = attr_map.get("autocomplete", "")
+            if input_type in {"email", "password"} or autocomplete in {
+                "email",
+                "username",
+                "current-password",
+            }:
+                self._form_has_login_input = True
+            elif input_type == "submit":
+                self._form_has_submit = True
+        elif tag == "button":
+            button_type = attr_map.get("type", "submit")
+            if button_type in {"", "submit"}:
+                self._form_has_submit = True
+        if self._form_has_login_input and self._form_has_submit:
+            self.has_login_form = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "form" and self._form_depth > 0:
+            self._form_depth -= 1
+            if self._form_depth == 0:
+                self._form_has_login_input = False
+                self._form_has_submit = False
+
+
+def _normalize_contract_path(path: str) -> str:
+    clean = path.split("?", 1)[0].split("#", 1)[0].strip()
+    if not clean.startswith("/"):
+        clean = "/" + clean
+    clean = PATH_PARAM_RE.sub("{param}", clean)
+    if len(clean) > 1:
+        clean = clean.rstrip("/")
+    return clean
+
+
+def _expand_openapi_paths(path: str, path_item: dict, operation: dict) -> list[str]:
+    enum_values: dict[str, list[str]] = {}
+    for container in (path_item, operation):
+        for param in container.get("parameters", []) if isinstance(container, dict) else []:
+            if not isinstance(param, dict) or param.get("in") != "path":
+                continue
+            name = param.get("name")
+            schema = param.get("schema")
+            if isinstance(name, str) and isinstance(schema, dict) and isinstance(schema.get("enum"), list):
+                values = [str(v) for v in schema["enum"] if isinstance(v, (str, int))]
+                if values:
+                    enum_values[name] = values
+    variants = [path]
+    for name, values in enum_values.items():
+        placeholder = "{" + name + "}"
+        next_variants: list[str] = []
+        for variant in variants:
+            if placeholder in variant:
+                next_variants.append(variant)
+                for value in values:
+                    next_variants.append(variant.replace(placeholder, value))
+            else:
+                next_variants.append(variant)
+        variants = next_variants
+    return [_normalize_contract_path(v) for v in variants]
+
+
+def default_openapi_contract_paths(root: Path | None = None) -> list[Path]:
+    """Locate checked-in released client manifests (4.3) for deployment verification."""
+    repo_root = root if root is not None else Path(__file__).resolve().parents[5]
+    manifest_dir = repo_root / "backend" / "tests" / "architecture" / "released_clients"
+    if not manifest_dir.is_dir():
+        return []
+    return sorted(manifest_dir.glob("desktop-*.json"))
+
+
+def accept_login_page(
+    web_url: str, *, client: httpx.Client | None = None, timeout: float = 20.0
+) -> dict:
+    """Verify the deployed web app serves /login with HTTP 200 and a rendered login form."""
+    if not isinstance(web_url, str) or not web_url.strip().startswith(("http://", "https://")):
+        raise ValueError("Release web_url must be an http(s) URL")
+    base = web_url.rstrip("/")
+    if client is None:
+        with httpx.Client(
+            base_url=base, timeout=timeout, trust_env=False, follow_redirects=True
+        ) as owned_client:
+            response = owned_client.get("/login")
+    else:
+        response = client.get("/login", timeout=timeout)
+    if response.status_code != 200:
+        raise RuntimeError(f"Release login page HTTP {response.status_code}")
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/html" not in content_type:
+        raise RuntimeError("Release login page did not return HTML")
+    parser = _LoginFormParser()
+    parser.feed(response.text)
+    parser.close()
+    if not parser.has_login_form:
+        raise RuntimeError("Release login page did not render a login form")
+    return {"login_page_ok": True}
+
+
+def accept_openapi_contracts(
+    client: httpx.Client,
+    manifests: Sequence[Path | str | dict],
+    *,
+    timeout: float = 20.0,
+) -> dict:
+    """Verify the deployed API's /openapi.json contains every endpoint in 4.1 / 4.3 manifests."""
+    manifest_list = list(manifests)
+    if not manifest_list:
+        raise RuntimeError("No OpenAPI contract manifests configured for release acceptance")
+    response = client.get("/openapi.json", timeout=timeout)
+    if response.status_code != 200:
+        raise RuntimeError(f"Release OpenAPI HTTP {response.status_code}")
+    try:
+        schema = response.json()
+    except ValueError:
+        raise RuntimeError("Release OpenAPI returned invalid JSON") from None
+    paths = schema.get("paths") if isinstance(schema, dict) else None
+    if not isinstance(paths, dict) or not paths:
+        raise RuntimeError("Release OpenAPI schema contains no paths")
+
+    available: set[tuple[str, str]] = set()
+    for raw_path, path_item in paths.items():
+        if not isinstance(path_item, dict):
+            continue
+        for raw_method, operation in path_item.items():
+            method = raw_method.upper()
+            if method not in HTTP_METHODS or not isinstance(operation, dict):
+                continue
+            for normalized in _expand_openapi_paths(raw_path, path_item, operation):
+                available.add((method, normalized))
+
+    checked: set[tuple[str, str]] = set()
+    missing: list[str] = []
+    for item in manifest_list:
+        if isinstance(item, (Path, str)):
+            path_obj = Path(item)
+            label = path_obj.name
+            try:
+                data = json.loads(path_obj.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"Invalid OpenAPI contract manifest {label}") from exc
+        elif isinstance(item, dict):
+            label = str(item.get("version") or "inline")
+            data = item
+        else:
+            raise TypeError("OpenAPI contract manifest must be a Path, str, or dict")
+        endpoints = data.get("endpoints") if isinstance(data, dict) else None
+        if not isinstance(endpoints, list):
+            raise RuntimeError(f"OpenAPI contract manifest {label} has no endpoints list")
+        for entry in endpoints:
+            if not isinstance(entry, dict):
+                continue
+            method = str(entry.get("method", "")).upper()
+            raw_path = entry.get("path")
+            if method not in HTTP_METHODS or not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            key = (method, _normalize_contract_path(raw_path))
+            checked.add(key)
+            if key not in available:
+                missing.append(f"{label}: {key[0]} {key[1]}")
+
+    if not checked:
+        raise RuntimeError("OpenAPI contract manifests contain no HTTP endpoints")
+    if missing:
+        sample = ", ".join(missing[:10])
+        suffix = f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+        raise RuntimeError(
+            f"Deployed OpenAPI is missing {len(missing)} required client endpoint(s): {sample}{suffix}"
+        )
+    return {
+        "openapi_contracts_verified": True,
+        "openapi_manifests_checked": len(manifest_list),
+        "openapi_endpoints_checked": len(checked),
+    }
+
+
+def classify_workbench_failure(
+    *,
+    timed_out: bool,
+    phase: str | None,
+    last_active_phase: str | None,
+    error: str | None,
+    pending: bool,
+) -> tuple[str, str]:
+    """Identify which step stalled and distinguish platform slowness from application errors."""
+    if isinstance(phase, str) and phase and phase != "failed":
+        stuck_phase = phase
+    elif isinstance(last_active_phase, str) and last_active_phase:
+        stuck_phase = last_active_phase
+    elif isinstance(phase, str) and phase:
+        stuck_phase = phase
+    else:
+        stuck_phase = "unknown"
+
+    if error in PLATFORM_SLOW_ERRORS:
+        return stuck_phase, "platform_slow"
+    if (timed_out or error == "workbench_start_timeout") and stuck_phase in PLATFORM_SLOW_PHASES:
+        return stuck_phase, "platform_slow"
+    return stuck_phase, "application_error"
 
 
 def wait_api_ready(client, *, timeout_seconds=API_READY_SECONDS, clock=time.monotonic, sleep=time.sleep):
@@ -84,26 +335,94 @@ def clear_leftovers(call, org_id: str) -> int:
     return len(leftovers)
 
 
-def open_workbench(call, endpoint: str, *, clock=time.monotonic) -> dict:
+def open_workbench(
+    call,
+    endpoint: str,
+    *,
+    clock=time.monotonic,
+    timeout_seconds: float = WORKBENCH_START_SECONDS,
+) -> dict:
     """Follow the Desktop's opening protocol: request, then long-poll status.
 
     The API only records the open intent (202 with a pending operation); the
     worker's sandbox module starts the machine. A failed or abandoned operation
-    fails acceptance instead of waiting for the deadline.
+    fails acceptance instead of waiting for the deadline, and records which
+    step stalled plus whether the failure is platform slowness or an
+    application error.
     """
     workspace = call("POST", endpoint, timeout=60)
-    deadline = clock() + WORKBENCH_START_SECONDS
-    while (workspace or {}).get("state") != "running":
-        operation = (workspace or {}).get("operation") or {}
-        if operation.get("phase") == "failed" or operation.get("error"):
-            raise RuntimeError("Acceptance workspace failed to start")
-        if not operation.get("pending"):
-            raise RuntimeError("Acceptance workspace open is not progressing")
-        if clock() >= deadline:
-            raise TimeoutError("Acceptance workspace did not start")
-        workspace = call("GET", endpoint, params={"wait_seconds": 20}, timeout=60).get(
-            "workspace"
+    started = clock()
+    deadline = started + timeout_seconds
+    phases_observed: list[str] = []
+    last_active_phase: str | None = None
+
+    def observe(snapshot: dict | None) -> dict:
+        nonlocal last_active_phase
+        operation = (snapshot or {}).get("operation") or {}
+        phase = operation.get("phase")
+        if isinstance(phase, str) and phase:
+            if not phases_observed or phases_observed[-1] != phase:
+                phases_observed.append(phase)
+            if phase != "failed":
+                last_active_phase = phase
+        return operation
+
+    def build_diagnostics(*, timed_out: bool, snapshot: dict | None, operation: dict) -> dict:
+        phase = operation.get("phase")
+        error = operation.get("error")
+        pending = bool(operation.get("pending"))
+        stuck_phase, classification = classify_workbench_failure(
+            timed_out=timed_out,
+            phase=phase,
+            last_active_phase=last_active_phase,
+            error=error,
+            pending=pending,
         )
+        return {
+            "stage": "workbench_open",
+            "stuck_phase": stuck_phase,
+            "failure_classification": classification,
+            "workspace_state": (snapshot or {}).get("state"),
+            "operation_phase": phase,
+            "operation_error": error,
+            "retryable": operation.get("retryable"),
+            "elapsed_seconds": round(max(0.0, clock() - started), 3),
+            "phases_observed": list(phases_observed),
+        }
+
+    while (workspace or {}).get("state") != "running":
+        operation = observe(workspace)
+        if operation.get("phase") == "failed" or operation.get("error"):
+            diagnostics = build_diagnostics(timed_out=False, snapshot=workspace, operation=operation)
+            raise WorkbenchOpenError(
+                "Acceptance workspace failed to start "
+                f"(stuck_phase={diagnostics['stuck_phase']}, "
+                f"classification={diagnostics['failure_classification']}, "
+                f"error={diagnostics['operation_error']})",
+                diagnostics=diagnostics,
+            )
+        if not operation.get("pending"):
+            diagnostics = build_diagnostics(timed_out=False, snapshot=workspace, operation=operation)
+            raise WorkbenchOpenError(
+                "Acceptance workspace open is not progressing "
+                f"(stuck_phase={diagnostics['stuck_phase']}, "
+                f"classification={diagnostics['failure_classification']})",
+                diagnostics=diagnostics,
+            )
+        if clock() >= deadline:
+            diagnostics = build_diagnostics(timed_out=True, snapshot=workspace, operation=operation)
+            raise WorkbenchOpenTimeoutError(
+                "Acceptance workspace did not start "
+                f"(stuck_phase={diagnostics['stuck_phase']}, "
+                f"classification={diagnostics['failure_classification']}, "
+                f"elapsed_seconds={diagnostics['elapsed_seconds']})",
+                diagnostics=diagnostics,
+            )
+        params: dict[str, object] = {"wait_seconds": 20}
+        if last_active_phase:
+            params["since_phase"] = last_active_phase
+        workspace = call("GET", endpoint, params=params, timeout=60).get("workspace")
+    observe(workspace)
     return workspace
 
 
@@ -154,6 +473,13 @@ def accept(config: dict) -> dict:
         base_url=config["api_url"].rstrip("/"), timeout=45, trust_env=False
     ) as client:
         wait_api_ready(client)
+        login_page = accept_login_page(config["web_url"]) if config.get("web_url") else {}
+        openapi_contracts: dict = {}
+        contract_manifests = config.get("openapi_contract_paths")
+        if contract_manifests is not None:
+            openapi_contracts = accept_openapi_contracts(client, contract_manifests)
+        elif config.get("openapi_contracts"):
+            openapi_contracts = accept_openapi_contracts(client, default_openapi_contract_paths())
 
         def call(method, path, **kwargs):
             response = client.request(method, "/api/v1" + path, **kwargs)
@@ -237,6 +563,8 @@ def accept(config: dict) -> dict:
                     ):
                         raise RuntimeError("Agent did not retain the opened workspace")
                     return {
+                        **login_page,
+                        **openapi_contracts,
                         **billing_reads,
                         "leftover_projects_removed": cleared,
                         "authenticated_read_write": True,

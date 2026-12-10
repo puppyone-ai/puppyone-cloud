@@ -118,6 +118,16 @@ def prepare(source: dict[str, str]) -> Path:
         raise ValueError("Billing read acceptance must be true or false")
     if billing_reads == "true":
         config["acceptance"]["billing_reads"] = True
+    web_url = source.get("NEXT_PUBLIC_APP_URL", "").strip()
+    if not web_url:
+        build_args = config.get("frontend_build_args")
+        if isinstance(build_args, dict):
+            web_url = str(build_args.get("NEXT_PUBLIC_APP_URL", "")).strip()
+    if web_url and not config["acceptance"].get("web_url"):
+        if not web_url.startswith(("http://", "https://")):
+            raise ValueError("Release web URL must be an http(s) URL")
+        config["acceptance"]["web_url"] = web_url
+    config["acceptance"].setdefault("openapi_contracts", True)
     for key in ("DATABASE_URL", "SUPABASE_URL", "SUPABASE_PROJECT_ID", "SUPABASE_SERVICE_ROLE_KEY"):
         if not source.get(key):
             raise ValueError("Protected database configuration is missing " + key)

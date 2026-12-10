@@ -1,0 +1,912 @@
+{
+  "schema_version": 1,
+  "client": "puppyone-desktop-and-mobile-rust",
+  "scan_roots": [
+    "puppy-one-rust/src"
+  ],
+  "version": "0.5.0",
+  "commit": "41a4129c329e584019af37ce4aa0f0c28f46c3d3",
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/v1/agent-links/connections/{param}/decision",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:283"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "decision"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/requests/{param}/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:450"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/runs",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:425"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "project_id",
+        "prompt",
+        "request_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/runs/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:458"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/runs/{param}/approvals/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:514"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "allow",
+        "decision_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/runs/{param}/events",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:303"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/runs/{param}/stop",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:505"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/sessions",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:485"
+      ],
+      "required_params": {
+        "query": [
+          "agent_id",
+          "project_id"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/sessions/{param}/runs",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agent.rs:467"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/balance",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/service.rs:810"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/catalog",
+      "sources": [
+        "puppy-one-rust/src/features/cloud/managed_compute.rs:224"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/chat/completions",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/http.rs:565"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/checkouts",
+      "sources": [
+        "puppy-one-rust/src/features/cloud/managed_compute.rs:309"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "pack_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/trial",
+      "sources": [
+        "puppy-one-rust/src/features/cloud/managed_compute.rs:243"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/config",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/http.rs:195"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/default-space",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:416"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/initialize",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/http.rs:390"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/personal-space",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:420"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/catalog",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:558"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/billing/organizations/{param}/add-ons/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:607"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quantity"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/checkout",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:700"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "plan_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/operations",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:635"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/operations/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:643"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/plan/change",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:730"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quote_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/plan/quote",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:651"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "seat_quantity",
+        "target_plan_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/portal",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:740"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/seats/change",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:730"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quote_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/seats/quote",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:675"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "seat_quantity"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/summary",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:584"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/usage",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:593"
+      ],
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/commit-detail",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/history.rs:142"
+      ],
+      "required_params": {
+        "query": [
+          "commit_id"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/commits",
+      "sources": [
+        "puppy-one-rust/src/features/cloud/catalog.rs:357",
+        "puppy-one-rust/src/workspace/cloud/history.rs:131"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/ls",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:394"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/service.rs:718",
+        "puppy-one-rust/src/features/hosts/link.rs:506",
+        "puppy-one-rust/src/workspace/hosts/remote.rs:181"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/service.rs:450"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name",
+        "platform",
+        "public_key"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/remote.rs:211"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/device-challenge",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/connector.rs:590"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "owner",
+        "signature",
+        "timestamp"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/folders",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/service.rs:482"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "folder_id",
+        "name"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}/folders/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/service.rs:533"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/hosts/devices/{param}/folders/{param}",
+      "sources": [
+        "puppy-one-rust/src/features/hosts/link.rs:522"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "expected_revision",
+        "name",
+        "writable"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/ssh-certificate",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/remote.rs:196"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "public_key"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/ssh-authority",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/connector.rs:621"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/",
+      "sources": [
+        "puppy-one-rust/src/cloud/publication/api.rs:335",
+        "puppy-one-rust/src/workspace/cloud/billing.rs:627",
+        "puppy-one-rust/src/workspace/cloud/services.rs:408"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:319"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/organizations/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:335"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/{param}/access",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/billing.rs:572"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/{param}/invite",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:352"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "email"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/{param}/members",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:341"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/organizations/{param}/members/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:377"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/organizations/{param}/members/{param}/role",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:367"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "role"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/{param}/ownership/transfer",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:382"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "user_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/",
+      "sources": [
+        "puppy-one-rust/src/features/cloud/catalog.rs:292"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/",
+      "sources": [
+        "puppy-one-rust/src/cloud/publication/api.rs:220",
+        "puppy-one-rust/src/workspace/cloud/services.rs:272"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name",
+        "org_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:310"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:256"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/services.rs:300"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{param}/access/grants/{param}",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:276"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "state"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/access/sessions",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:267"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/agent-links",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:263"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/agent-links",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:245"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "admission",
+        "id",
+        "secret",
+        "workbench_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/git-credentials",
+      "sources": [
+        "puppy-one-rust/src/cloud/publication/api.rs:238"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "credential",
+        "target"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/{param}/git-credentials/{param}",
+      "sources": [
+        "puppy-one-rust/src/cloud/publication/api.rs:292"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/initialization/abandon",
+      "sources": [
+        "puppy-one-rust/src/cloud/publication/api.rs:311"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/repository-context",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/mod.rs:137"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "target"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/agents.rs:240",
+        "puppy-one-rust/src/workspace/cloud/mod.rs:86",
+        "puppy-one-rust/src/workspace/cloud/opening.rs:401",
+        "puppy-one-rust/src/workspace/cloud/opening.rs:443",
+        "puppy-one-rust/src/workspace/cloud/sandbox.rs:228"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/opening.rs:426"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/events",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/events.rs:189"
+      ],
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/file",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/client.rs:245"
+      ],
+      "required_params": {
+        "query": [
+          "generation",
+          "path"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}/workbench/file",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/client.rs:271"
+      ],
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "content_base64",
+        "expected_revision",
+        "path"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/files",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/client.rs:200",
+        "puppy-one-rust/src/workspace/cloud/client.rs:234"
+      ],
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench/files",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/client.rs:307"
+      ],
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "action",
+        "path"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}/workbench/sandbox",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/sandbox.rs:267",
+        "puppy-one-rust/src/workspace/cloud/services.rs:292"
+      ],
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench/screen/session",
+      "sources": [
+        "puppy-one-rust/src/workspace/cloud/sandbox.rs:356"
+      ],
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    }
+  ],
+  "websockets": [
+    {
+      "path": "/api/v1/hosts/devices/{param}/connect",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/connector.rs:105",
+        "puppy-one-rust/src/workspace/hosts/connector.rs:95"
+      ]
+    },
+    {
+      "path": "/api/v1/hosts/folders/{param}/tunnel",
+      "sources": [
+        "puppy-one-rust/src/workspace/hosts/remote.rs:373"
+      ]
+    },
+    {
+      "path": "/api/v1/projects/{param}/workbench/screen/stream",
+      "sources": [
+        "puppy-one-rust/src/cloud/auth/service.rs:776"
+      ]
+    }
+  ],
+  "baseline_openapi_source": "https://api.puppyone.ai/openapi.json"
+}
