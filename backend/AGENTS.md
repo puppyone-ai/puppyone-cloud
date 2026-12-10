@@ -79,10 +79,10 @@ derived projection jobs.**
   ProjectGrant 再授权。Cloud 不登记 checkout 或 workspace instance，也不保存本地路径
   和文件内容；Git URL、Scope key 与本地路径都不是 authority。例外：用户明确共享的电脑
   与文件夹（`src/platform/hosts`），只登记设备 ID、公钥、显示名、在线状态，以及文件夹
-  ID、显示名和权限，供该用户的其他电脑找到并访问。hosts 只接受真人登录会话；Agent、
-  Sandbox、MCP、CLI 等运行时凭证与 PuppyOne 云端 Agent 不得访问用户电脑。个人电脑上的
-  文件操作不逐次记录，只保留不含文件信息的连接记录（30 天）；托管工作区按其自身规则记录。新增 Project-scoped route 必须
-  登记在 `src/platform/authorization/manifest.py`。
+  ID、显示名和权限，供该用户的其他电脑找到并访问。
+  - **个人电脑的 Host**：只接受真人登录会话；Agent、Sandbox、MCP、CLI 等运行时凭证不得访问用户个人电脑。个人电脑上的文件操作不逐次记录，只保留不含文件信息的连接记录（30 天）；托管工作区按其自身规则记录。
+  - **云电脑的 Host（ADR-025 / ADR-026）**：云电脑内置的 headless PuppyOne Host 允许走以下受限接口：（1）一次性登记码路由 `POST /api/v1/hosts/devices/enroll` 完成首启登记；（2）设备密钥签名并携带 `X-PuppyOne-Device-Owner` 的受限路由 `chat-records`、`model-token`、`publish`（分别用于云端对话记录持久化、15 分钟短效托管模型令牌、以及经用户审批后的工作区 Git 发布）；（3）云端控制面定时任务与聊天应用（Slack/Telegram/企微）经内部 `device_gateway` 隧道直连云电脑 Host Channel 1 执行一轮内置 Agent。上述能力均绑定到该云电脑设备与项目归属，绝不开放到用户的个人电脑。
+  新增 Project-scoped route 必须登记在 `src/platform/authorization/manifest.py`。
 
 ## 依赖方向
 
