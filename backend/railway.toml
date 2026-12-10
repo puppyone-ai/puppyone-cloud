@@ -13,7 +13,7 @@
 # The environment release coordinator owns application deployment after
 # database verification. Disable independent GitHub deployment triggers when
 # activating it; Wait for CI alone does not coordinate drain/data migrations.
-# See docs/architecture/13-database-release-governance.md for activation.
+# See puppy-docs:puppyone/architecture-new/cloud/operations.md for activation.
 #
 # DO NOT move build phases into this file. railway.toml's schema only knows
 # `[build]` / `[deploy]` — any `[phases.*]` section here is silently ignored

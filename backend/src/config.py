@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     DEBUG: bool | None = None
     VERSION: str = "0.0.3"
 
-    # Concurrency boundary (docs/architecture/18-concurrency-boundary.md).
+    # Concurrency boundary (puppy-docs:puppyone/architecture-new/cloud/concurrency.md).
     # Worker threads per Python process for every blocking call made from async
     # code (run_blocking) plus FastAPI def routes/dependencies; shared limit.
     # Replica capacity is roughly this times WEB_CONCURRENCY. Read at start-up.

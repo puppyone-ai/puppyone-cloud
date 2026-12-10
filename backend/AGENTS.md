@@ -19,10 +19,14 @@ Keep this managed block so 'openspec update' can refresh the instructions.
 
 # ContextBase Backend — AI Assistant Guide
 
+## Documentation Authority
+
+- Current Cloud architecture, operations, and release documentation lives in `puppy-docs` (`puppyone-ai/puppy-docs`, under `puppyone/architecture-new/cloud/`).
+- This repository has **no `docs/` directory**. Do not create `docs/` or add architecture/runbook documents here; write them in `puppy-docs`.
+
 ## Current Version Engine contract (2026-10-07)
 
-The current implementation is documented in `docs/architecture/01-version-engine.md`
-(from backend, use `../docs/architecture/01-version-engine.md`). PostgreSQL native
+The current implementation is documented in `puppy-docs:puppyone/architecture-new/cloud/version-engine/README.md`. PostgreSQL native
 refs and S3 immutable Git objects are the only runtime version authority.
 `ProductOperationAdapter.for_grant(...)` / `.for_user(...)` opens pinned native
 reads and publishes through `NativeOperationWriter` and `RefTransactionService`.
@@ -365,7 +369,7 @@ Nixpacks 也会触发 Python 检测并尝试默认安装流程，把上面的 bu
 
 - **分层架构**: Router → Service → ProductOperationAdapter/NativeTreeReader
 - **依赖注入**: FastAPI Depends
-- **同步核心、异步边缘**: repository / Version Engine / 存储 / `S3Service` 只写普通 `def`；路由和依赖默认 `def`，只有 WebSocket、SSE、只有 async 版本的客户端才用 `async def`；async 代码调用阻塞操作只走 `run_blocking` / `run_owned`（`src/infra/execution/runner.py`）；只有进程入口可以创建事件循环。详见 `../docs/architecture/18-concurrency-boundary.md`
+- **同步核心、异步边缘**: repository / Version Engine / 存储 / `S3Service` 只写普通 `def`；路由和依赖默认 `def`，只有 WebSocket、SSE、只有 async 版本的客户端才用 `async def`；async 代码调用阻塞操作只走 `run_blocking` / `run_owned`（`src/infra/execution/runner.py`）；只有进程入口可以创建事件循环。详见 `puppy-docs:puppyone/architecture-new/cloud/concurrency.md`
 - **路径标识**: 文件以 path（如 "docs/readme.md"）标识，不使用 UUID
 - **命名**: 文件 snake_case.py，类 PascalCase，函数/变量 snake_case
 - **路由前缀**: 业务 API 在 /api/v1，内部 API 在 /internal

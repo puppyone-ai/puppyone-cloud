@@ -4,9 +4,8 @@ This file records product and engineering agreements for the Markdown editor.
 Any change to Markdown editing, preview, save behavior, or mode defaults should
 update this contract in the same patch.
 
-See also `docs/document/markdown-editor-architecture.md` for the CodeMirror
-live preview architecture, cursor-coordinate invariants, and the June 2026
-block-widget margin root cause.
+See also `puppy-docs:puppyone/architecture-new/desktop/editor/markdown.md` for the
+live preview architecture and cursor-coordinate invariants.
 
 ## Source Of Truth
 
