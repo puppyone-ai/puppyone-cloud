@@ -454,6 +454,20 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             "entries_seen": entry_names,
         }
 
+        # A file the later restart, reconnect and rotation steps read back over the
+        # recovered tunnel (Agents now run in the computer's Host, not a WorkbenchTask).
+        persisted_payload = base64.b64encode(b"agent task output over reverse tunnel\n").decode("ascii")
+        persisted_res = await files_ch.control(
+            "files",
+            {
+                "action": "write",
+                "path": "agent-output.txt",
+                "content_base64": persisted_payload,
+                "expected_revision": None,
+            },
+        )
+        assert persisted_res["result"]["size"] == len(b"agent task output over reverse tunnel\n")
+
         # 3. Shell: WorkspaceShell -> workbench-shell over ReverseTunnelTransport
         shell_exec_id = str(uuid4())
         shell_uid = 20002
