@@ -19,44 +19,9 @@ import { byoErrorText } from '../byo/errors';
 import { cliReadiness, type ByoProjectState, type CliReadiness } from '../byo/readiness';
 import { HOSTED_MODELS, HOSTED_REASONING_EFFORTS, type ProjectAgentConfig } from './hostedAgents';
 import { preopenedPage } from '../browserTab';
+import { AgentLauncherIcon } from '../agentMarks';
 
 type Translate = ReturnType<typeof useAdeI18n>['t'];
-
-/** Desktop `AgentMark` assets for the three CLIs: [light, dark]. */
-const CLI_MARKS: Record<CliAgentId, readonly [string, string]> = {
-  codex: ['/icons/agents/codex-light.png', '/icons/agents/codex-dark.png'],
-  claude: ['/icons/agents/claude-code.svg', '/icons/agents/claude-code.svg'],
-  copilot: ['/icons/agents/github-copilot.svg', '/icons/agents/github-copilot-dark.svg'],
-};
-
-export function CliMark({ cli, dark, size = 15 }: { cli: CliAgentId; dark: boolean; size?: number }) {
-  const src = CLI_MARKS[cli][dark ? 1 : 0];
-  return (
-    <img
-      src={src}
-      alt=""
-      width={size}
-      height={size}
-      draggable={false}
-      className="ade-agent-brand-icon"
-      style={{ width: size, height: size }}
-    />
-  );
-}
-
-function HostedMark({ dark, size = 17 }: { dark: boolean; size?: number }) {
-  return (
-    <img
-      src={dark ? '/icons/agents/built-in-agent-dark.svg' : '/icons/agents/built-in-agent.svg'}
-      alt=""
-      width={size}
-      height={size}
-      draggable={false}
-      className="ade-agent-brand-icon"
-      style={{ width: size, height: size }}
-    />
-  );
-}
 
 /** The model a CLI runs when the person picked none ("Auto"). */
 export function defaultCliModel(cli: DiscoveredCli | undefined): CloudCliModel | null {
@@ -131,7 +96,7 @@ function MenuCliRows({
             onClick={() => onSelect(entry.id)}
           >
             <span className="ade-session-model-mark">
-              <CliMark cli={entry.id} dark={dark} />
+              <AgentLauncherIcon brand={entry.id} dark={dark} compact={false} lit={active} />
             </span>
             <div className="ade-session-model-info">
               <span className="ade-session-model-name">{entry.label}</span>
@@ -183,7 +148,7 @@ function MenuHostedRows({
             onClick={() => onSelect(row.id)}
           >
             <span className="ade-session-model-mark">
-              <HostedMark dark={dark} size={15} />
+              <AgentLauncherIcon brand="hosted" dark={dark} compact={false} lit={isActive} />
             </span>
             <div className="ade-session-model-info">
               <span className="ade-session-model-name">{row.name}</span>
@@ -388,7 +353,7 @@ export function ComposerSessionMenu({
         data-open={open ? 'true' : 'false'}
         onClick={onToggle}
       >
-        {byo ? <CliMark cli={byo} dark={dark} size={15} /> : <HostedMark dark={dark} />}
+        <AgentLauncherIcon brand={byo ?? 'hosted'} dark={dark} compact lit={open} />
         <span className="ade-session-trigger-label">{triggerLabel}</span>
         {modelHint && <span className="ade-session-trigger-model">{modelHint}</span>}
         <ChevronDown size={12} strokeWidth={2} />
@@ -577,7 +542,7 @@ function SignInCard({ ctx, expired }: { ctx: StripContext; expired: boolean }) {
   return (
     <>
       <div className="ade-byo-setup-title">
-        <CliMark cli={cli} dark={false} size={14} />
+        <AgentLauncherIcon brand={cli} dark={false} compact lit />
         <span>{expired ? t('byo.signedOutTitle', params) : t('byo.firstUseTitle', params)}</span>
       </div>
       <p className="ade-byo-auth-note">{body}</p>

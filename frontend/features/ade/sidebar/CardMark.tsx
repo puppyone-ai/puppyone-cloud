@@ -3,45 +3,14 @@
 import React from 'react';
 import type { AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import type { AdeCard, PaneNode } from '../types';
-import { providerOf, type CardProvider } from './sidebarHelpers';
+import { providerOf } from './sidebarHelpers';
+import { AgentTileGlyph } from '../agentMarks';
 
 export interface CardMarkProps {
   card: AdeCard;
   styleMode: AdeSidebarCardMark;
   dark: boolean;
   selected: boolean;
-}
-
-/** Desktop `AgentMark` assets: [light, dark]. */
-const PROVIDER_MARKS: Record<CardProvider, readonly [string, string]> = {
-  hosted: ['/icons/agents/built-in-agent.svg', '/icons/agents/built-in-agent-dark.svg'],
-  codex: ['/icons/agents/codex-light.png', '/icons/agents/codex-dark.png'],
-  claude: ['/icons/agents/claude-code.svg', '/icons/agents/claude-code.svg'],
-  copilot: ['/icons/agents/github-copilot.svg', '/icons/agents/github-copilot-dark.svg'],
-};
-
-/** One chat's provider logo (`card_mark::inline_agent_glyph`). */
-export function ProviderGlyph({
-  provider,
-  dark,
-  size,
-}: {
-  provider: CardProvider;
-  dark: boolean;
-  size: number;
-}) {
-  return (
-    <img
-      src={PROVIDER_MARKS[provider][dark ? 1 : 0]}
-      alt=""
-      aria-hidden="true"
-      draggable={false}
-      width={size}
-      height={size}
-      className="ade-agent-brand-icon"
-      style={{ width: size, height: size }}
-    />
-  );
 }
 
 /** Exact port of Rust `agent_sidebar/card_mark.rs` recursive equal-split cells. */
@@ -98,7 +67,7 @@ export function CardMark({ card, styleMode, dark, selected }: CardMarkProps) {
     // Every row names its provider: the chat's own Agent logo leads.
     return (
       <span className="ade-card-mark-slot">
-        <ProviderGlyph provider={provider} dark={dark} size={16} />
+        <AgentTileGlyph brand={provider} dark={dark} size={16} />
       </span>
     );
   }
@@ -118,7 +87,7 @@ export function CardMark({ card, styleMode, dark, selected }: CardMarkProps) {
             justifyContent: 'center',
           }}
         >
-          <ProviderGlyph provider={provider} dark={dark} size={15} />
+          <AgentTileGlyph brand={provider} dark={dark} size={15} />
         </span>
         <span
           className="ade-card-badge-cutout"

@@ -4,7 +4,8 @@ import React from 'react';
 import { LockKeyhole, MoreHorizontal, Users } from 'lucide-react';
 import type { AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
-import { CardMark, ProviderGlyph } from './CardMark';
+import { CardMark } from './CardMark';
+import { AgentTileGlyph } from '../agentMarks';
 import { StatusMark } from './StatusMark';
 import {
   cardDisplayTitle,
@@ -413,7 +414,7 @@ function TwoLineBody({
     parts.push(
       <span key="logos" className="ade-two-meta-logos">
         {providers.map((provider, index) => (
-          <ProviderGlyph key={`${provider}-${index}`} provider={provider} dark={dark} size={12} />
+          <AgentTileGlyph key={`${provider}-${index}`} brand={provider} dark={dark} size={12} />
         ))}
       </span>,
     );

@@ -434,8 +434,6 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
           onCreateFile={handleCreateTemplateFile}
           onCreateFolder={() => setCreatingFolder(true)}
           onUploadClick={() => uploadInputRef.current?.click()}
-          onUploadFolderClick={() => uploadFolderInputRef.current?.click()}
-          onConnectAgent={() => library.openDrawerSurface('access')}
         />
       </div>
 

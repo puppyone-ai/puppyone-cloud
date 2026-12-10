@@ -218,15 +218,16 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     expect(screen.getByLabelText('Agent sidebar').getAttribute('aria-hidden')).toBeNull();
   });
 
-  it('the drawer toggle ends the drawer band and moves to the bench band when closed', () => {
+  it('the drawer band leads with the computer chip, as on the desktop; closed, the mark moves to the bench band', () => {
     renderShell('computer_grid');
     const header = document.querySelector('.ade-drawer-header') as HTMLElement;
-    const toggle = header.lastElementChild as HTMLElement;
-    expect(toggle.getAttribute('aria-label')).toBe('Hide right sidebar');
-    // The band names no computer: the path below starts at it.
-    expect(within(header).queryByText('Alpha Machine')).toBeNull();
+    const chip = header.firstElementChild as HTMLElement;
+    expect(chip.getAttribute('aria-label')).toBe('Hide right sidebar');
+    expect(within(chip).getByText('Alpha Machine')).toBeTruthy();
+    const tabs = within(header).getByRole('navigation');
+    expect(within(tabs).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Files', 'Screen']);
 
-    fireEvent.click(toggle);
+    fireEvent.click(chip);
     const bench = document.querySelector('.ade-bench-main .ade-pane-header') as HTMLElement;
     expect(bench.lastElementChild?.getAttribute('aria-label')).toBe('Show right sidebar');
   });

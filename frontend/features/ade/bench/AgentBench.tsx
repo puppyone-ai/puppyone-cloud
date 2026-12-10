@@ -155,7 +155,7 @@ export function AgentBench() {
   // The web has no title bar: the sidebar's rail carries its own show control,
   // so the bench band holds only the drawer's toggle.
   const trailingChrome =
-    !libraryState.drawer.open && activeMachine ? <DrawerToggleChip action="show" /> : null;
+    !libraryState.drawer.open && activeMachine ? <DrawerToggleChip /> : null;
 
   if (!activeCard) {
     return (
