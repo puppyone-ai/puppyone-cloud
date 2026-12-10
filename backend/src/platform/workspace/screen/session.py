@@ -13,11 +13,13 @@ from src.infra.execution.runner import run_blocking
 from src.platform.sandbox import (
     PERSONAL_AGENT_PROFILE,
     PROFILES,
+    binding_capabilities,
     binding_profile,
-    is_sprites_v1_binding,
+    ensure_desktop_installed_for,
+    platform_family,
     provisioning,
     resolve_features,
-    uses_sprites_v1_single_host,
+    row_capabilities,
 )
 from src.shared_types.grants import ProjectAction
 
@@ -38,12 +40,12 @@ SCREEN_WAKE_POLL_SECONDS = 0.4
 _DESKTOP_INSTALL_TASKS: dict[str, asyncio.Task[bool]] = {}
 
 
-def _is_sprites_v1_single_host_row(row: dict | None) -> bool:
+def _is_single_host_row(row: dict | None) -> bool:
     return bool(
         isinstance(row, dict)
         and row.get("is_default")
         and not row.get("agent_registration_id")
-        and is_sprites_v1_binding(row.get("binding"), row.get("resource"))
+        and binding_capabilities(row.get("binding"), row.get("resource")).topology == "single_host"
     )
 
 
@@ -91,7 +93,7 @@ class WorkspaceScreen:
     async def _lookup_personal_agent(
         self, user: str, project: str, *, host_row: dict | None = None
     ) -> dict | None:
-        if host_row is not None and uses_sprites_v1_single_host(host_row):
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
             if host_row.get("state") != "retired" and host_row.get("binding"):
                 return host_row
             return None
@@ -106,7 +108,7 @@ class WorkspaceScreen:
 
     @staticmethod
     def _validate_personal_agent_row(row: dict | None, user: str, project: str) -> dict:
-        if _is_sprites_v1_single_host_row(row):
+        if _is_single_host_row(row):
             if row.get("project_id") != project:
                 raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
             return row
@@ -172,7 +174,7 @@ class WorkspaceScreen:
         if row.get("state") == "running":
             return row
 
-        single_host_id = row["id"] if _is_sprites_v1_single_host_row(row) else None
+        single_host_id = row["id"] if _is_single_host_row(row) else None
         repo = getattr(self.service, "repository", None)
         repo_get = getattr(repo, "get", None)
         deadline = time.monotonic() + max(0.0, self.wake_wait_seconds)
@@ -191,29 +193,33 @@ class WorkspaceScreen:
                 row = self._validate_personal_agent_row(refreshed, user, project)
         return row
 
-    async def _ensure_sprites_v1_desktop_ready(self, row: dict) -> None:
-        """Non-blocking bounded wait for first-time Desktop/Browser installation on Sprites 1.0."""
-        if not is_sprites_v1_binding(row.get("binding"), row.get("resource")):
+    async def _ensure_on_demand_desktop_ready(self, row: dict) -> None:
+        """Non-blocking bounded wait for first-time Desktop/Browser installation on providers without custom images."""
+        caps = binding_capabilities(row.get("binding"), row.get("resource"))
+        if caps.custom_images or not caps.provisioning_hooks:
             return
         resource = row.get("resource") or {}
-        sprite_id = str(resource.get("resource_id") or row.get("id") or "")
-        if not sprite_id:
+        computer_id = str(resource.get("resource_id") or row.get("id") or "")
+        if not computer_id:
             return
         channel_factory = getattr(self.service, "channel_factory", None)
         if not callable(channel_factory):
             return
 
         if provisioning.is_layered_resource(resource):
+            family = platform_family(row.get("binding"), resource)
             plan_payload = provisioning.plan(
                 binding_profile(row.get("binding")),
                 entitled=lambda _feature: True,
+                platform=family,
             )
+            desktop_ids = provisioning.feature_layer_ids(family, "desktop", when="background")
             task = provisioning.schedule_background(
                 row,
                 channel_factory,
                 plan_payload,
-                ids=("desktop",),
-                task_key=sprite_id,
+                ids=desktop_ids,
+                task_key=computer_id,
             )
             if task is None:
                 return
@@ -232,10 +238,10 @@ class WorkspaceScreen:
                 ) from None
             except Exception as exc:
                 logger.warning(
-                    "sprites_v1_desktop_install_failed",
+                    "on_demand_desktop_install_failed",
                     extra={
                         "workbench_id": row.get("id"),
-                        "sprite": sprite_id,
+                        "resource_id": computer_id,
                         "error": str(exc)[:300],
                     },
                 )
@@ -245,10 +251,10 @@ class WorkspaceScreen:
                 ) from exc
             return
 
-        task = _DESKTOP_INSTALL_TASKS.get(sprite_id)
+        task = _DESKTOP_INSTALL_TASKS.get(computer_id)
         if task is None or task.done():
             if task is not None and task.done():
-                _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
+                _DESKTOP_INSTALL_TASKS.pop(computer_id, None)
                 if not task.cancelled() and task.exception() is not None:
                     # Previous attempt failed; start a fresh install attempt below.
                     pass
@@ -256,16 +262,18 @@ class WorkspaceScreen:
             async def _install() -> bool:
                 host = channel_factory(row)
                 try:
-                    ensure_fn = getattr(host.runtime, "ensure_desktop_installed", None)
-                    if callable(ensure_fn):
-                        return bool(await ensure_fn(host))
-                    return False
+                    return await ensure_desktop_installed_for(
+                        host.runtime,
+                        host,
+                        binding=row.get("binding"),
+                        resource=row.get("resource"),
+                    )
                 finally:
                     with suppress(Exception):
                         await host.runtime.aclose()
 
             task = asyncio.create_task(_install())
-            _DESKTOP_INSTALL_TASKS[sprite_id] = task
+            _DESKTOP_INSTALL_TASKS[computer_id] = task
 
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=max(0.5, self.wake_wait_seconds))
@@ -279,17 +287,21 @@ class WorkspaceScreen:
                 },
             ) from None
         except Exception as exc:
-            _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
+            _DESKTOP_INSTALL_TASKS.pop(computer_id, None)
             logger.warning(
-                "sprites_v1_desktop_install_failed",
-                extra={"workbench_id": row.get("id"), "sprite": sprite_id, "error": str(exc)[:300]},
+                "on_demand_desktop_install_failed",
+                extra={
+                    "workbench_id": row.get("id"),
+                    "resource_id": computer_id,
+                    "error": str(exc)[:300],
+                },
             )
             raise WorkspaceError(
                 503,
                 {"code": "screen_install_failed", "retryable": True},
             ) from exc
         else:
-            _DESKTOP_INSTALL_TASKS.pop(sprite_id, None)
+            _DESKTOP_INSTALL_TASKS.pop(computer_id, None)
 
     async def _require_desktop_entitled(self, user: str, grant) -> None:
         checker = getattr(self.service, "desktop_entitled", None)
@@ -350,7 +362,7 @@ class WorkspaceScreen:
         row = await self._ensure_personal_agent_ready(user, project, row, host_row=host_row)
         row = self._validate_personal_agent_row(row, user, project)
         self._require_stream(row)
-        await self._ensure_sprites_v1_desktop_ready(row)
+        await self._ensure_on_demand_desktop_ready(row)
         # Opening Cloud Screen is strictly non-destructive: never delete or
         # forcibly upgrade an existing working VM in place. If compute vanished
         # unexpectedly, pause the lost row and enqueue recovery.

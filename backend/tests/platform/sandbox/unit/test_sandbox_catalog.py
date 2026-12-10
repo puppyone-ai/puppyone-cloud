@@ -22,6 +22,7 @@ from src.platform.sandbox import (
     PROFILES,
     binding_profile,
     enabled_features,
+    get_catalog,
     profile_artifact,
     resolve_features,
     settings_profile,
@@ -90,16 +91,30 @@ def test_settings_are_a_closed_set_of_booleans():
 
 
 def test_new_binding_uses_the_unified_profile(monkeypatch):
-    assert new_binding(provider()) == {"provider": "fly", "profile": "base", "artifact": "base-image"}
+    cat_ver = get_catalog().catalog_version
+    fly_meta = {
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "fly/debian-12/x86_64",
+        "catalog_version": cat_ver,
+    }
+    assert new_binding(provider()) == {
+        "provider": "fly",
+        "profile": "base",
+        "artifact": "base-image",
+        **fly_meta,
+    }
     assert new_binding(provider(), {"sandbox_settings": {"desktop": True}}) == {
         "provider": "fly",
         "profile": "base",
         "artifact": "base-image",
+        **fly_meta,
     }
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
     chosen = new_binding(provider(), {"sandbox_settings": {"desktop": True}})
-    assert chosen == {"provider": "fly", "profile": "desktop", "artifact": DIGEST}
+    assert chosen == {"provider": "fly", "profile": "desktop", "artifact": DIGEST, **fly_meta}
 
 
 def test_desktop_profile_fails_closed_without_its_image(monkeypatch):
@@ -139,12 +154,20 @@ def test_host_base_is_headless_and_personal_agent_ships_screen_features():
     assert enabled_features(PROFILES["personal_agent"], entitled=lambda key: False) == ()
 
     # Project Host VM always pins headless `base`, even if desktop setting is toggled.
+    fly_meta = {
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "fly/debian-12/x86_64",
+        "catalog_version": get_catalog().catalog_version,
+    }
     assert new_binding(
-        provider(), {"is_default": True, "workbench_kind": "project_host", "sandbox_settings": {"desktop": True}}
-    ) == {"provider": "fly", "profile": "base", "artifact": "base-image"}
+        provider(),
+        {"is_default": True, "workbench_kind": "project_host", "sandbox_settings": {"desktop": True}},
+    ) == {"provider": "fly", "profile": "base", "artifact": "base-image", **fly_meta}
     assert new_binding(
         provider(), {"is_default": False, "workbench_kind": "personal_agent"}
-    ) == {"provider": "fly", "profile": "personal_agent", "artifact": "base-image"}
+    ) == {"provider": "fly", "profile": "personal_agent", "artifact": "base-image", **fly_meta}
 
 
 def test_owner_toggle_withdraws_the_stream_but_not_the_machine_service():
@@ -245,14 +268,29 @@ def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
     assert new_binding(sprites)["provider"] == "sprites"
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     # Sprites 2 ships the unified desktop-capable image natively.
+    cat_ver = get_catalog().catalog_version
     desktop = new_binding(sprites, {"sandbox_settings": {"desktop": True}})
-    assert desktop == {"provider": "sprites", "profile": "desktop", "artifact": sprites_digest}
+    assert desktop == {
+        "provider": "sprites",
+        "profile": "desktop",
+        "artifact": sprites_digest,
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "sprites/debian-12/x86_64",
+        "catalog_version": cat_ver,
+    }
     # When sprites image is missing while fly is retained, falls back to fly.
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
     assert new_binding(sprites, {"sandbox_settings": {"desktop": True}}) == {
         "provider": "fly",
         "profile": "desktop",
         "artifact": DIGEST,
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "fly/debian-12/x86_64",
+        "catalog_version": cat_ver,
     }
     # Without any retained provider shipping it, fails closed.
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "")

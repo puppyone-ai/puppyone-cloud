@@ -255,10 +255,17 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
     updated = await service.set_sandbox_settings(
         "user-1", "proj-1", {"desktop": True}, apply_now=True
     )
+    from src.platform.sandbox import get_catalog
+
     assert updated["binding"] == {
         "provider": "fly",
         "profile": "personal_agent",
         "artifact": DESKTOP_DIGEST,
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "fly/debian-12/x86_64",
+        "catalog_version": get_catalog().catalog_version,
     }
     assert updated["resource"]["volume_id"] == "vol-keep"
     assert updated["resource"]["resource_id"] == "machine-desktop-new"

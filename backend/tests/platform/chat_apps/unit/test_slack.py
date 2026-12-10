@@ -990,6 +990,82 @@ async def test_bots_and_deactivated_people_have_no_email():
     assert await make(calls).user_email(target(), "U9") is None
 
 
+async def test_user_name_priority_cache_and_failure_fallback():
+    now = [1000.0]
+    responses = {
+        "U1": {
+            "ok": True,
+            "user": {
+                "name": "lin_handle",
+                "real_name": "Lin Real",
+                "profile": {"display_name": " 小林 ", "real_name": "Lin Real"},
+            },
+        },
+        "U2": {
+            "ok": True,
+            "user": {
+                "name": "jie_handle",
+                "real_name": "阿杰",
+                "profile": {"display_name": "   "},
+            },
+        },
+        "U3": {
+            "ok": True,
+            "user": {
+                "name": "yu_handle",
+                "real_name": "",
+                "profile": {"display_name": ""},
+            },
+        },
+        "U4": {"ok": False, "error": "user_not_found"},
+        "U5": {
+            "ok": True,
+            "user": {
+                "name": "mia",
+                "real_name": "Mia",
+                "profile": {"display_name": "Mia Display", "email": "mia@x.test"},
+            },
+        },
+    }
+    calls = Calls(lambda method, body: responses[body["user"]])
+    platform = make(calls, clock=lambda: now[0])
+
+    # Priority: profile.display_name -> real_name -> name
+    assert await platform.user_name(target(), "U1") == "小林"
+    assert await platform.user_name(target(), "U2") == "阿杰"
+    assert await platform.user_name(target(), "U3") == "yu_handle"
+    assert len(calls.of("users.info")) == 3
+
+    # Cached for ~1 hour per (workspace, user)
+    now[0] += 1800.0
+    assert await platform.user_name(target(), "U1") == "小林"
+    assert len(calls.of("users.info")) == 3
+
+    # Different workspace is cached separately
+    other_team = Target("slack", "C1", account_id="TOTHER", credential="xoxb-1")
+    assert await platform.user_name(other_team, "U1") == "小林"
+    assert len(calls.of("users.info")) == 4
+
+    # Expires after 1 hour and refreshes
+    responses["U1"] = {"ok": True, "user": {"name": "lin_new", "profile": {"display_name": "小林新"}}}
+    now[0] += 2000.0
+    assert await platform.user_name(target(), "U1") == "小林新"
+    assert len(calls.of("users.info")) == 5
+
+    # user_email populates the name cache so user_name makes no second call
+    assert await platform.user_email(target(), "U5") == "mia@x.test"
+    assert len(calls.of("users.info")) == 6
+    assert await platform.user_name(target(), "U5") == "Mia Display"
+    assert len(calls.of("users.info")) == 6
+
+    # Failure returns None without raising and is not cached so recovery works
+    assert await platform.user_name(target(), "U4") is None
+    assert len(calls.of("users.info")) == 7
+    responses["U4"] = {"ok": True, "user": {"real_name": "Recovered"}}
+    assert await platform.user_name(target(), "U4") == "Recovered"
+    assert len(calls.of("users.info")) == 8
+
+
 # -- the step list (Slack's plan) ----------------------------------------------
 
 

@@ -39,8 +39,10 @@ from src.platform.sandbox import (
     PROFILES,
     WorkspaceUnavailable,
     binding_profile,
-    is_sprites_v1_binding,
+    is_desktop_installed_for,
+    platform_family,
     provisioning,
+    supports_provisioning_layers,
 )
 from src.platform.workspace.desktop_access import check_desktop_entitled
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
@@ -684,17 +686,26 @@ class RunSupervisor:
         if self.worker is not None and provisioning.is_layered_resource(worker_resource):
             runtime = getattr(self.worker, "runtime", None)
             row = getattr(self.shared_tasks, "row", None) or {}
+            binding = row.get("binding") if isinstance(row, dict) else None
+            family = getattr(
+                getattr(self.worker, "guest_platform", None), "family", None
+            ) or platform_family(binding, worker_resource)
             profile = (
-                binding_profile(row.get("binding"))
-                if isinstance(row, dict) and row.get("binding")
+                binding_profile(binding)
+                if isinstance(row, dict) and binding
                 else PROFILES["desktop"]
             )
             plan_payload = provisioning.plan(
                 profile,
                 entitled=lambda key: desktop_enabled if key == "desktop" else True,
+                platform=family,
             )
             receipts: dict = {}
-            if runtime is not None and callable(getattr(runtime, "run_layers", None)):
+            if supports_provisioning_layers(
+                runtime,
+                binding=binding,
+                resource=worker_resource,
+            ):
                 try:
                     receipts = await provisioning.sync(self.worker, runtime, plan_payload)
                 except Exception:
@@ -702,12 +713,12 @@ class RunSupervisor:
                         "runner_layered_provisioning_probe_failed",
                         extra={"run_id": self.run.get("id")},
                     )
-            computer_use = provisioning.computer_use_state(plan_payload, receipts)
+            computer_use = provisioning.computer_use_state(plan_payload, receipts, platform=family)
             desktop_enabled = provisioning.desktop_enabled_compat(computer_use)
             if (
                 computer_use["state"] == "preparing"
                 and computer_use.get("reason") != "installing"
-                and (bg_ids := provisioning.background_layer_ids(plan_payload))
+                and (bg_ids := provisioning.background_layer_ids(plan_payload, platform=family))
                 and isinstance(row, dict)
                 and row.get("binding")
                 and row.get("resource")
@@ -716,15 +727,20 @@ class RunSupervisor:
             return desktop_enabled, computer_use
         if desktop_enabled and self.worker is not None:
             runtime = getattr(self.worker, "runtime", None)
-            installed_check = getattr(runtime, "is_desktop_installed", None)
-            if callable(installed_check) and is_sprites_v1_binding(
-                (getattr(self.shared_tasks, "row", None) or {}).get("binding"),
-                worker_resource,
-            ):
-                try:
-                    desktop_enabled = bool(await installed_check(self.worker))
-                except Exception:
-                    desktop_enabled = False
+            row = getattr(self.shared_tasks, "row", None) or {}
+            binding = row.get("binding") if isinstance(row, dict) else None
+            try:
+                installed = await is_desktop_installed_for(
+                    runtime,
+                    self.worker,
+                    binding=binding,
+                    resource=worker_resource,
+                )
+            except Exception:
+                desktop_enabled = False
+            else:
+                if installed is not None:
+                    desktop_enabled = installed
         return desktop_enabled, None
 
     async def start_activity_meter(self):
@@ -912,7 +928,15 @@ class RunSupervisor:
         # endpoint's regex blacklist (even /dev/null used to kill a whole Run).
         # Approval and mutation recovery are separate: ordinary sandbox writes
         # execute automatically and still receive durable receipts/snapshots.
-        approval_required = denial is None and approval_reason(name, frame["input"]) is not None
+        approval_required = (
+            denial is None
+            and approval_reason(
+                name,
+                frame["input"],
+                platform=getattr(self.worker, "guest_platform", None),
+            )
+            is not None
+        )
         value, manifest = await self.conversation_manifest(frame["checkpoint"], "before_tool")
         reply = await self.command(
             self.repo.begin_tool, frame, checkpoint=manifest, approval_required=approval_required

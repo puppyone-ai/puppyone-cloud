@@ -103,14 +103,32 @@ _INSTALL_COPY = {
         "added_line": "PuppyOne is in your Slack. Go back to PuppyOne to invite it to a channel.",
         "failed": "Slack wasn't added",
         "failed_line": "Go back to PuppyOne and try again.",
+        "taken": "{team} is already connected to another team",
+        "taken_line": "One Slack workspace can connect to only one PuppyOne team.",
+        "cancelled": "You cancelled",
+        "cancelled_line": "PuppyOne wasn't added to Slack and didn't receive any permissions.",
+        "expired": "This link expired",
+        "expired_line": "Go back to PuppyOne and open it again.",
+        "slack_error": "Slack didn't respond",
+        "slack_error_line": "Try again in a moment.",
         "close": "You can close this tab.",
+        "close_known": "PuppyOne already knows. You can close this tab.",
     },
     "zh": {
         "added": "已加到 {team}",
         "added_line": "PuppyOne 已经在你的 Slack 里了。回到 PuppyOne，把它请进一个频道。",
         "failed": "没有加到 Slack",
         "failed_line": "回到 PuppyOne 再试一次。",
+        "taken": "{team} 已经连着别的团队",
+        "taken_line": "一个 Slack 工作区只能连一个 PuppyOne 团队。",
+        "cancelled": "你取消了",
+        "cancelled_line": "PuppyOne 没有加进 Slack，也没有拿到任何权限。",
+        "expired": "这个链接过期了",
+        "expired_line": "回到 PuppyOne，重新打开一次。",
+        "slack_error": "Slack 没有响应",
+        "slack_error_line": "过一会儿再试。",
         "close": "你可以关闭这个标签页。",
+        "close_known": "PuppyOne 那边已经知道了。你可以关闭这个标签页。",
     },
 }
 
@@ -144,30 +162,82 @@ def _page(title: str, line: str, note: str, *, ok: bool, status: int = 200) -> H
     return HTMLResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+async def _record_install_failure(repository, state_hash: str, failure: str) -> None:
+    try:
+        await run_blocking(
+            repository.gateway,
+            "slack_install_failed",
+            WORKER,
+            code_hash=state_hash,
+            failure=failure,
+        )
+    except Exception:
+        logger.warning(
+            "chat_app_slack_install_failure_record_failed",
+            extra={"chat_app": {"reason": failure}},
+        )
+
+
 @router.get("/slack/oauth/callback", include_in_schema=False)
 async def slack_installed(request: Request, repository=Depends(get_chat_app_repository)):
     platform = _platform("slack")
-    code, state = request.query_params.get("code"), request.query_params.get("state")
-    if not code or not state:
-        return _failed(request)
+    code = request.query_params.get("code")
+    state = request.query_params.get("state")
+    error = request.query_params.get("error")
     from src.platform.chat_apps.codes import code_hash
 
+    if error and state and not code:
+        await _record_install_failure(repository, code_hash(state), "cancelled")
+        logger.warning(
+            "chat_app_slack_install_failed", extra={"chat_app": {"reason": "cancelled"}}
+        )
+        return _failed(request, "cancelled")
+    if not code or not state:
+        logger.warning(
+            "chat_app_slack_install_failed", extra={"chat_app": {"reason": "missing_params"}}
+        )
+        return _failed(request)
+
+    state_hash = code_hash(state)
     try:
         installed = await platform.exchange(code)
-        await run_blocking(
+    except Exception:
+        await _record_install_failure(repository, state_hash, "slack_error")
+        logger.warning(
+            "chat_app_slack_install_failed", extra={"chat_app": {"reason": "slack_error"}}
+        )
+        return _failed(request, "slack_error")
+
+    try:
+        result = await run_blocking(
             repository.gateway,
             "install_slack",
             WORKER,
-            code_hash=code_hash(state),
+            code_hash=state_hash,
             external_id=installed["team_id"],
             display_name=installed["team_name"],
             secret=credentials.seal(installed["bot_token"]),
             installer_external_id=installed["installer_user_id"],
             scopes=installed.get("scopes") or [],
         )
-    except Exception:
-        logger.warning("chat_app_slack_install_failed")
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        if detail.get("code") == "chat_app_link_expired":
+            logger.warning(
+                "chat_app_slack_install_failed", extra={"chat_app": {"reason": "expired"}}
+            )
+            return _failed(request, "expired")
+        logger.warning("chat_app_slack_install_failed", extra={"chat_app": {"reason": "error"}})
         return _failed(request)
+    except Exception:
+        logger.warning("chat_app_slack_install_failed", extra={"chat_app": {"reason": "error"}})
+        return _failed(request)
+
+    if isinstance(result, dict) and result.get("failed") == "taken":
+        team = result.get("team") or installed.get("team_name") or "Slack"
+        logger.warning("chat_app_slack_install_failed", extra={"chat_app": {"reason": "taken"}})
+        return _failed(request, "taken", team=team)
+
     copy = _copy(request)
     return _page(
         copy["added"].format(team=installed["team_name"]),
@@ -177,6 +247,19 @@ async def slack_installed(request: Request, repository=Depends(get_chat_app_repo
     )
 
 
-def _failed(request: Request) -> HTMLResponse:
+def _failed(
+    request: Request, reason: str | None = None, *, team: str | None = None
+) -> HTMLResponse:
     copy = _copy(request)
+    if reason == "taken":
+        title = copy["taken"].format(team=team or "Slack")
+        return _page(title, copy["taken_line"], copy["close_known"], ok=False, status=400)
+    if reason in ("cancelled", "expired"):
+        return _page(
+            copy[reason], copy[f"{reason}_line"], copy["close_known"], ok=False, status=400
+        )
+    if reason == "slack_error":
+        return _page(
+            copy["slack_error"], copy["slack_error_line"], copy["close"], ok=False, status=400
+        )
     return _page(copy["failed"], copy["failed_line"], copy["close"], ok=False, status=400)

@@ -1,0 +1,11 @@
+{
+  "linux": {
+    "providers": [
+      "sprites",
+      "fly",
+      "docker",
+      "e2b"
+    ],
+    "prefer": "listed_order"
+  }
+}

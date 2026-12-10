@@ -13,5 +13,8 @@
     "*.ubuntu.com",
     "dl.google.com"
   ],
-  "timeout_seconds": 420
+  "timeout_seconds": 420,
+  "platforms": [
+    "linux"
+  ]
 }

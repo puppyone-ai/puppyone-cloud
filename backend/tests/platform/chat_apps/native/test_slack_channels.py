@@ -6,7 +6,8 @@ real AgentService and a fake Slack (artifact ade-slack-connect v1, "best"):
 - a thread continues without a mention, but only a thread it works in;
 - the owner approves a step right in Slack; nobody else can;
 - it speaks the chat's language;
-- removed from the channel, it stops there.
+- removed from the channel, it stops there;
+- picked again after that ("Add again"), it answers there once more.
 """
 
 import asyncio
@@ -49,10 +50,19 @@ class FakeSlack(FakePlatform):
     joined: list = field(default_factory=list)
     #: Slack user id -> the email on their Slack profile.
     emails: dict = field(default_factory=dict)
+    #: Slack user id -> display name returned by users.info (or Exception to simulate failure).
+    names: dict = field(default_factory=dict)
 
     async def user_email(self, target, user):
         assert target.credential == TOKEN
         return self.emails.get(user)
+
+    async def user_name(self, target, user):
+        assert target.credential == TOKEN
+        value = self.names.get(user)
+        if isinstance(value, Exception):
+            raise value
+        return value
 
     async def find_user(self, credential, team, email):
         return next((user for user, known in self.emails.items() if known == email), None)
@@ -168,7 +178,8 @@ def world(db, client, monkeypatch):
 
         asyncio.run(run())
 
-    def say(ts, text, user="U-MIA", thread=None, unaddressed=False):
+    def say(ts, text, user="U-MIA", thread=None, unaddressed=False, label="auto"):
+        asker_label = user[2:].title() if label == "auto" else label
         event = Inbound(
             platform="slack",
             message_key=f"{team}:{channel}:{ts}",
@@ -177,7 +188,7 @@ def world(db, client, monkeypatch):
             external_chat_id=channel,
             account_id=team,
             asker_external_id=user,
-            asker_label=user[2:].title(),
+            asker_label=asker_label,
             text=text,
             message_id=ts,
             external_thread_key=thread or ts,
@@ -256,7 +267,12 @@ def test_picking_a_channel_puts_the_agent_in_at_once(world):
     assert len(w["slack"].sent) == sent and w["slack"].joined == [w["channel"]]
     listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
     bound = {c["name"]: c["bound"] for c in listed["channels"]}
-    assert bound["kyoto-trip"] == {"here": True, "state": "active", "conversation_id": chat["id"]}
+    assert bound["kyoto-trip"] == {
+        "here": True,
+        "state": "active",
+        "removed": False,
+        "conversation_id": chat["id"],
+    }
     assert asyncio.run(
         w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"], "#KYO")
     )["channels"][0]["name"] == "kyoto-trip"
@@ -432,3 +448,102 @@ def test_language_and_who_can_ask_change_later_and_removal_stops_it(world, db):
     assert db.sql(
         f"SELECT stopped_reason FROM chat_app_conversations WHERE id='{chat['id']}'"
     ) == "removed_there"
+
+
+
+def test_removed_from_the_channel_then_picked_again_answers_again(world, db):
+    """Desktop's "Add again" opens the picker; picking the same channel must
+    bring the same chat back, not leave it saying it has paused."""
+    w = world
+    chat = w["bind"]()
+    g = w["gateway"]()
+    w["drain"](g)
+    store(
+        w["repository"],
+        [
+            Inbound(
+                platform="slack",
+                message_key=f"{w['team']}:Ev{uuid4().hex}",
+                via="membership",
+                kind="left",
+                external_chat_id=w["channel"],
+                account_id=w["team"],
+            )
+        ],
+    )
+    w["drain"](g)
+    w["slack"].channels[w["channel"]]["member"] = False  # Slack took it out
+    listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
+    bound = {c["name"]: c["bound"] for c in listed["channels"]}["kyoto-trip"]
+    assert bound["here"] is True and bound["removed"] is True  # Desktop offers it again
+
+    again = w["bind"](locale="zh", who_can_ask="owner")
+    assert again["id"] == chat["id"] and again["state"] == "active"
+    assert again["stopped_reason"] is None
+    assert again["locale"] == "zh" and again["who_can_ask"] == "owner"
+    assert w["slack"].joined == [w["channel"], w["channel"]]  # it joined the channel again
+    w["drain"](g)
+    hello = w["slack"].sent[-1][1]
+    assert hello.text.startswith("大家好，我是 PuppyOne") and hello.final
+
+    # It answers again: the owner's question starts a Run, no "paused" notice.
+    sent = len(w["slack"].sent)
+    w["say"]("1700000009.000100", "what is in Context?", user="U-ALEX")
+    w["drain"](g)
+    assert len(w["runs_of_project"]()) == 1
+    assert all("暂停" not in m.text for _, m in w["slack"].sent[sent:])
+    listed = asyncio.run(w["service"].channels(w["owner"], w["project_id"], w["installed"]["id"]))
+    assert {c["name"]: c["bound"] for c in listed["channels"]}["kyoto-trip"]["removed"] is False
+
+    # Picked once more while it is fine: still nothing changes, nothing said.
+    sent = len(w["slack"].sent)
+    assert w["bind"](locale="zh", who_can_ask="owner")["id"] == chat["id"]
+    w["drain"](g)
+    assert len(w["slack"].sent) == sent
+
+def test_slack_asker_name_is_resolved_and_failure_never_drops_message(world, db):
+    from src.platform.chat_apps.ports import PlatformError
+
+    w = world
+    w["bind"](locale="zh")
+    w["slack"].names = {
+        "U-ALEX": "小林",
+        "U-MIA": PlatformError("slack users.info failed: internal_error"),
+    }
+    g = w["gateway"]()
+    w["drain"](g)
+
+    # Normal Slack message has no asker_label in the webhook event: gateway fills it in.
+    assert w["say"]("1700000010.000100", "把第三天改成岚山", user="U-ALEX", label=None) == 1
+    w["drain"](g)
+    [first] = w["runs_of_project"]()
+    assert first["prompt"] == "[Slack · #kyoto-trip · 小林]\n把第三天改成岚山"
+    listed = w["service"].list_sessions(w["owner"], w["project_id"])
+    assert listed["runs"][0]["asker_label"] == "小林"
+    # Owner with known Slack id can approve in Slack; editor cannot.
+    assert listed["sessions"][0]["can_approve_in_chat"] is True
+    teammate_listed = w["service"].list_sessions(w["mia"], w["project_id"])
+    assert teammate_listed["sessions"][0]["can_approve_in_chat"] is False
+
+    # Name lookup failure leaves asker_label empty and NEVER drops the message.
+    w["move"](first["id"], "succeeded", text="改好了")
+    w["drain"](g)
+    assert (
+        w["say"](
+            "1700000010.000200",
+            "酒店也换到岚山附近",
+            user="U-MIA",
+            thread="1700000010.000100",
+            label=None,
+        )
+        == 1
+    )
+    w["drain"](g)
+    runs = w["runs_of_project"]()
+    assert len(runs) == 2
+    assert runs[1]["prompt"] == "[Slack · #kyoto-trip · someone]\n酒店也换到岚山附近"
+
+    # Clearing owner_external_id disables approving in Slack.
+    db.sql(f"UPDATE chat_app_conversations SET owner_external_id = NULL WHERE project_id='{w['project_id']}'")
+    after = w["service"].list_sessions(w["owner"], w["project_id"])
+    assert after["sessions"][0]["can_approve_in_chat"] is False

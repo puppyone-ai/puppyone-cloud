@@ -667,6 +667,9 @@ def create_app() -> FastAPI:
     from src.platform.hosts.router import router as hosts_router
 
     app.include_router(hosts_router)
+    from src.composition.computer_tunnel_router import api_router as computer_tunnel_router
+
+    app.include_router(computer_tunnel_router)
     from src.platform.access.adapters.api.host_directory_router import (
         router as host_directory_router,
     )

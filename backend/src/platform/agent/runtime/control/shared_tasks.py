@@ -3,7 +3,7 @@
 from typing import Any, Protocol
 
 from src.infra.execution.runner import run_blocking
-from src.platform.sandbox import uses_sprites_v1_single_host
+from src.platform.sandbox import platform_family, row_capabilities
 from src.platform.workspace.execution.workbench_task import WorkbenchTask
 from src.platform.workspace.execution.worker_port import WorkerLost
 
@@ -40,12 +40,12 @@ class SharedTasks:
         is_project_host = bool(
             row and row.get("is_default") and not row.get("agent_registration_id")
         )
-        single_host_v1 = bool(is_project_host and uses_sprites_v1_single_host(row))
+        single_host = bool(is_project_host and row_capabilities(row).topology == "single_host")
         if (
             not row
-            or (is_project_host and not single_host_v1)
+            or (is_project_host and not single_host)
             or row["project_id"] != run["project_id"]
-            or (not single_host_v1 and row["user_id"] != run["user_id"])
+            or (not single_host and row["user_id"] != run["user_id"])
         ):
             raise PermissionError("Shared workbench ownership mismatch")
         return row
@@ -110,6 +110,7 @@ class SharedTasks:
             artifact=resource.get(
                 "template", resource.get("image_id", row["binding"].get("artifact"))
             ),
+            platform=platform_family(row["binding"]),
         )
         worker.restore_point = None
         await worker.connect(resource, sandbox=connection)

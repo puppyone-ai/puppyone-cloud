@@ -12,6 +12,8 @@ import json
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
+from src.platform.sandbox import host_transport
+
 from .vnc_bridge import ENDINGS, HEARTBEAT_SECONDS
 
 MAX_SIGNAL_BYTES = 64 * 1024
@@ -105,10 +107,10 @@ async def bridge_signal(
     endings: tuple = (),
 ) -> None:
     host = service.channel_factory(row)
+    transport = host_transport(host)
     stream = None
     try:
-        host.connection = await host.runtime.running_connection(host)
-        stream = await host.runtime.open_stream(host, "screen_signal")
+        stream = await transport.open_stream(host, "screen_signal")
         await pump_signal_stream(
             websocket,
             stream,
@@ -121,4 +123,4 @@ async def bridge_signal(
             with suppress(Exception):
                 await stream.close()
         with suppress(Exception):
-            await host.runtime.aclose()
+            await transport.aclose()

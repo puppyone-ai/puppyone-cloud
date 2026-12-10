@@ -17,6 +17,7 @@ import {
 import { readComputerUseState } from '../layers/state.mjs';
 import { ensureAuthSessionDir, isPidAlive, terminatePid } from './login.mjs';
 import { AGENT_CATALOG, childIdentity, findBinary, isRoot, resolveAgentEnv } from './status.mjs';
+import { isPathInside, isWindows, prepareSpawnInvocation } from '../platform/index.mjs';
 
 export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_RUN_SESSION_DIR = path.join(os.tmpdir(), 'puppyone-agent-runs');
@@ -28,8 +29,8 @@ export function resolveSafeCwd(requestedCwd, repoRoot = ROOT) {
   const normalizedRoot = path.resolve(repoRoot);
   if (!requestedCwd) return normalizedRoot;
   const resolved = path.resolve(normalizedRoot, requestedCwd);
-  if (resolved !== normalizedRoot && !resolved.startsWith(normalizedRoot + path.sep)) {
-    throw new Error('Agent working directory escapes /workspace/repo');
+  if (!isPathInside(resolved, normalizedRoot)) {
+    throw new Error(`Agent working directory escapes ${repoRoot}`);
   }
   return resolved;
 }
@@ -106,11 +107,13 @@ export async function runAgentTurn(
 
   const runDir = DEFAULT_RUN_SESSION_DIR;
   const runFile = SESSION_ID_RE.test(String(runId || '')) ? path.join(runDir, `${runId}.json`) : null;
-  const child = spawnImpl(binaryPath, args, {
+  const invocation = prepareSpawnInvocation(binaryPath, args);
+  const child = spawnImpl(invocation.command, invocation.args, {
     cwd: safeCwd,
     env: effectiveEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
+    detached: !isWindows,
+    windowsHide: true,
     ...childIdentity(),
   });
   activeRuns.set(runId, child);

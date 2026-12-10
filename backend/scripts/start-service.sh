@@ -41,7 +41,7 @@ case "${SERVICE_ROLE:-api}" in
   # listens on "::". asyncio makes that socket IPv6-only: no public proxy, and
   # no HTTP healthcheck over IPv4.
   device_gateway)
-    exec uvicorn src.platform.hosts.gateway_service:app --host :: \
+    exec uvicorn src.composition.device_gateway:app --host :: \
       --port "${PORT:?PORT must be set for the HTTP role}" --workers 1 --no-access-log
     ;;
   *)

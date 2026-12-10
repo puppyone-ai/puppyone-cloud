@@ -17,10 +17,36 @@ from pathlib import Path
 from typing import Any
 
 from .. import catalog
+from ..platforms import GUEST_PLATFORMS, LEGACY_PLATFORM
 
 DEFAULT_LAYERS_DIR = Path(__file__).resolve().parents[4] / "agent-worker" / "layers"
 VALID_WHEN = frozenset({"create", "background", "on_demand"})
-HASHED_LAYER_FILES = ("layer.json", "install.sh", "check.sh")
+VALID_PLATFORMS = frozenset(GUEST_PLATFORMS)
+DEFAULT_LAYER_PLATFORMS = (LEGACY_PLATFORM,)
+# Hashed files of a Linux-only layer; other layers add their platforms' scripts.
+HASHED_LAYER_FILES = ("layer.json", *GUEST_PLATFORMS[LEGACY_PLATFORM].layer_scripts.files)
+
+
+def layer_script_files(platforms: Iterable[str]) -> tuple[str, ...]:
+    """Script files a layer must ship for ``platforms``, in canonical platform order.
+
+    Each guest platform names its own install/check scripts (``install.sh`` on
+    Linux and macOS, ``install.ps1`` on Windows); shared names are listed once.
+    Must stay identical to ``platformScriptFiles`` in ``agent-worker/layers/lock.mjs``.
+    """
+    declared = set(platforms)
+    files: list[str] = []
+    for family, platform in GUEST_PLATFORMS.items():
+        if family in declared:
+            for name in platform.layer_scripts.files:
+                if name not in files:
+                    files.append(name)
+    return tuple(files)
+
+
+def layer_hashed_files(platforms: Iterable[str]) -> tuple[str, ...]:
+    """Files whose bytes make up a layer's lock hash (``layer.json`` first)."""
+    return ("layer.json", *layer_script_files(platforms))
 
 
 @dataclass(frozen=True)
@@ -32,6 +58,7 @@ class ProvisioningLayer:
     when: str
     network: tuple[str, ...]
     timeout_seconds: int
+    platforms: tuple[str, ...] = DEFAULT_LAYER_PLATFORMS
 
 
 def _validate_positive_int(value: Any, label: str) -> int:
@@ -75,6 +102,23 @@ def _validate_layer_dict(folder_name: str, raw: Any) -> ProvisioningLayer:
         f"Layer {layer_id!r} timeout_seconds",
     )
 
+    platforms_raw = raw.get("platforms")
+    if platforms_raw is None:
+        platforms: tuple[str, ...] = DEFAULT_LAYER_PLATFORMS
+    else:
+        if (
+            not isinstance(platforms_raw, list)
+            or not platforms_raw
+            or any(
+                not isinstance(item, str) or item.strip() not in VALID_PLATFORMS
+                for item in platforms_raw
+            )
+        ):
+            raise ValueError(
+                f"Layer {layer_id!r} platforms must be a non-empty list of {sorted(VALID_PLATFORMS)}"
+            )
+        platforms = tuple(dict.fromkeys(item.strip() for item in platforms_raw))
+
     return ProvisioningLayer(
         id=layer_id,
         version=version,
@@ -83,6 +127,7 @@ def _validate_layer_dict(folder_name: str, raw: Any) -> ProvisioningLayer:
         when=when,
         network=tuple(d.strip() for d in network_raw),
         timeout_seconds=timeout_seconds,
+        platforms=platforms,
     )
 
 
@@ -119,6 +164,68 @@ def load_layers(layers_dir: Path | None = None) -> dict[str, ProvisioningLayer]:
     """Load and validate all ``layer.json`` manifests from ``layers_dir``."""
     target = (layers_dir or DEFAULT_LAYERS_DIR).resolve()
     return dict(_load_layers_cached(str(target)))
+
+
+def layers_for_platform(
+    platform: str,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> dict[str, ProvisioningLayer]:
+    """Return provisioning layers applicable to ``platform``."""
+    registry = layers if layers is not None else load_layers()
+    return {layer_id: layer for layer_id, layer in registry.items() if platform in layer.platforms}
+
+
+def layers_for_feature(
+    platform: str,
+    feature: str,
+    *,
+    when: str | None = None,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> dict[str, ProvisioningLayer]:
+    """Return provisioning layers on ``platform`` providing ``feature`` (optionally filtered by ``when``)."""
+    scoped = layers_for_platform(platform, layers=layers)
+    return {
+        layer_id: layer
+        for layer_id, layer in scoped.items()
+        if layer.feature == feature and (when is None or layer.when == when)
+    }
+
+
+def feature_layer_ids(
+    platform: str,
+    feature: str,
+    *,
+    when: str | None = None,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> tuple[str, ...]:
+    """Return topologically ordered layer IDs on ``platform`` for ``feature``."""
+    scoped = layers_for_platform(platform, layers=layers)
+    matching = [
+        layer_id
+        for layer_id, layer in scoped.items()
+        if layer.feature == feature and (when is None or layer.when == when)
+    ]
+    if not matching:
+        return ()
+    ordered = order(matching, layers=scoped)
+    selected = set(matching)
+    return tuple(layer_id for layer_id in ordered if layer_id in selected)
+
+
+def desktop_layer_id(
+    platform: str = LEGACY_PLATFORM,
+    *,
+    layers: Mapping[str, ProvisioningLayer] | None = None,
+) -> str | None:
+    """Return the background desktop layer ID for ``platform`` (e.g. ``desktop`` or ``windows-desktop``)."""
+    ids = feature_layer_ids(platform, "desktop", when="background", layers=layers)
+    return ids[-1] if ids else None
+
+
+def supported_layer_platforms(layers_dir: Path | None = None) -> frozenset[str]:
+    """Return all OS families covered by at least one validated provisioning layer."""
+    registry = load_layers(layers_dir)
+    return frozenset(platform for layer in registry.values() for platform in layer.platforms)
 
 
 def order(
@@ -159,12 +266,15 @@ def plan(
     profile: catalog.SandboxProfile,
     entitled: Callable[[str], bool] | None = None,
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Generate the per-computer ``plan.json`` payload from ``catalog`` and entitlement callback.
 
     Rules (architecture §5.3):
+    - Only layers targeting ``platform`` are included (default ``"linux"`` preserves
+      byte-for-byte Linux compatibility).
     - ``feature=None`` layers are always allowed.
     - ``when="create"`` layers are allowed whenever the Profile includes the Feature
       (and it is not disabled by deployment switch), regardless of entitlement, so
@@ -173,7 +283,7 @@ def plan(
       (e.g., during provider allocation before workspace entitlement evaluation),
       they are marked ``allowed=False, reason="pending"``.
     """
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     resolved = {item["id"]: item for item in catalog.resolve_features(profile, None, entitled)}
     entries: dict[str, dict[str, Any]] = {}
 
@@ -228,6 +338,7 @@ def plan(
 def initial_plan_for_features(
     features: Collection[str],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -238,7 +349,7 @@ def initial_plan_for_features(
     background / on-demand feature layers are marked ``reason="pending"`` until
     the workspace layer evaluates entitlements after first ready.
     """
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     feature_set = set(features or ())
     entries: dict[str, dict[str, Any]] = {}
 
@@ -267,10 +378,11 @@ def initial_plan_for_features(
 def create_layer_ids(
     plan_payload: Mapping[str, Any],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
 ) -> list[str]:
     """Topologically ordered ``when="create"`` layer IDs allowed by ``plan_payload``."""
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     planned = plan_payload.get("layers") or {}
     selected = [
         layer_id
@@ -283,10 +395,11 @@ def create_layer_ids(
 def background_layer_ids(
     plan_payload: Mapping[str, Any],
     *,
+    platform: str = LEGACY_PLATFORM,
     layers: Mapping[str, ProvisioningLayer] | None = None,
 ) -> list[str]:
     """Topologically ordered ``when="background"`` layer IDs allowed by ``plan_payload``."""
-    registry = layers if layers is not None else load_layers()
+    registry = layers if layers is not None else layers_for_platform(platform)
     planned = plan_payload.get("layers") or {}
     selected = [
         layer_id
@@ -315,10 +428,18 @@ def required_network_domains(
     return tuple(domains)
 
 
-def hash_layer_dir(layer_dir: Path) -> str:
-    """Compute the canonical SHA-256 content hash matching ``layers/lock.mjs``."""
+def hash_layer_dir(layer_dir: Path, platforms: Iterable[str] | None = None) -> str:
+    """Compute the canonical SHA-256 content hash matching ``layers/lock.mjs``.
+
+    ``platforms`` defaults to the layer's own ``layer.json`` declaration, so a
+    Linux-only layer hashes exactly ``layer.json``, ``install.sh``, ``check.sh``.
+    """
+    if platforms is None:
+        raw = json.loads((layer_dir / "layer.json").read_text(encoding="utf-8"))
+        declared = raw.get("platforms") if isinstance(raw, dict) else None
+        platforms = declared if isinstance(declared, list) and declared else DEFAULT_LAYER_PLATFORMS
     digest = hashlib.sha256()
-    for name in HASHED_LAYER_FILES:
+    for name in layer_hashed_files(platforms):
         digest.update(name.encode("utf-8"))
         digest.update(b"\0")
         digest.update((layer_dir / name).read_bytes())
@@ -339,10 +460,17 @@ def verify_versions_lock(layers_dir: Path | None = None) -> None:
             f"versions.lock.json keys {sorted(locked)} differ from layers {sorted(layers)}"
         )
     for layer_id, layer in layers.items():
+        # Scripts are checked here, not in load_layers: the API image ships only
+        # layer.json and versions.lock.json (see backend/.dockerignore).
+        for name in layer_script_files(layer.platforms):
+            if not (root / layer_id / name).is_file():
+                raise ValueError(
+                    f"Layer {layer_id!r} declares platforms {list(layer.platforms)} but lacks {name}"
+                )
         entry = locked.get(layer_id)
         if not isinstance(entry, dict):
             raise ValueError(f"Invalid lock entry for layer {layer_id!r}")
-        actual_sha = hash_layer_dir(root / layer_id)
+        actual_sha = hash_layer_dir(root / layer_id, layer.platforms)
         if entry.get("sha256") != actual_sha:
             raise ValueError(
                 f"Layer {layer_id!r} files changed without bumping version & running `node layers/lock.mjs`"

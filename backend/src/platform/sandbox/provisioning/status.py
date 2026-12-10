@@ -11,6 +11,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from ..platforms import LEGACY_PLATFORM
+from .layers import desktop_layer_id, load_layers
+
 # Calibrated from P0 empirical Sprites 1.0 Ubuntu 26.04.1 measurement (263.9s).
 DEFAULT_DESKTOP_ETA_SECONDS = 265
 FAILED_RETRY_SECONDS = 600  # 10 minutes -> transitions back to retryable
@@ -40,14 +43,38 @@ def _parse_iso_ts(value: Any) -> float | None:
     return dt.timestamp()
 
 
-def _extract_desktop_receipt(receipts: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+def _resolve_desktop_layer_id(
+    plan: Mapping[str, Any] | None,
+    platform: str | None = None,
+) -> str:
+    """Resolve the background desktop layer ID for ``platform`` or infer it from ``plan``."""
+    if platform is not None:
+        resolved = desktop_layer_id(platform)
+        if resolved:
+            return resolved
+    plan_layers = (plan or {}).get("layers") if isinstance(plan, Mapping) else None
+    if isinstance(plan_layers, Mapping):
+        for layer_id, layer in load_layers().items():
+            if (
+                layer.feature == "desktop"
+                and layer.when == "background"
+                and layer_id in plan_layers
+            ):
+                return layer_id
+    return desktop_layer_id(LEGACY_PLATFORM) or "desktop"
+
+
+def _extract_desktop_receipt(
+    receipts: Mapping[str, Any] | None,
+    layer_id: str,
+) -> Mapping[str, Any] | None:
     if not isinstance(receipts, Mapping):
         return None
     layers_map = receipts.get("layers")
     if isinstance(layers_map, Mapping):
-        entry = layers_map.get("desktop")
+        entry = layers_map.get(layer_id)
         return entry if isinstance(entry, Mapping) else None
-    entry = receipts.get("desktop")
+    entry = receipts.get(layer_id)
     return entry if isinstance(entry, Mapping) else None
 
 
@@ -63,14 +90,17 @@ def computer_use_state(
     receipts: Mapping[str, Any] | None,
     now: datetime | float | int | None = None,
     *,
+    platform: str | None = None,
     default_eta_seconds: int = DEFAULT_DESKTOP_ETA_SECONDS,
     retry_after_seconds: int = FAILED_RETRY_SECONDS,
 ) -> dict[str, Any]:
     """Compute ``{"state", "eta_seconds", "reason"}`` in ``{ready, preparing, failed, not_enabled}``."""
+    target_layer_id = _resolve_desktop_layer_id(plan, platform=platform)
     plan_layers = (plan or {}).get("layers") if isinstance(plan, Mapping) else None
     desktop_plan = (
-        plan_layers.get("desktop")
-        if isinstance(plan_layers, Mapping) and isinstance(plan_layers.get("desktop"), Mapping)
+        plan_layers.get(target_layer_id)
+        if isinstance(plan_layers, Mapping)
+        and isinstance(plan_layers.get(target_layer_id), Mapping)
         else None
     )
 
@@ -87,7 +117,7 @@ def computer_use_state(
             "reason": reason or "not_enabled",
         }
 
-    receipt = _extract_desktop_receipt(receipts)
+    receipt = _extract_desktop_receipt(receipts, target_layer_id)
     target_version = (
         desktop_plan["version"]
         if isinstance(desktop_plan.get("version"), int)

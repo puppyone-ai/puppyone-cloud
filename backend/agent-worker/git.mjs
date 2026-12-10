@@ -1,24 +1,32 @@
 /** Stock Git operations. No object codecs, file inventories or cloud credentials. */
 import { execFile } from 'node:child_process';
-import { lstat, writeFile, rename, chown } from 'node:fs/promises';
+import { lstat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-export const ROOT = '/workspace/repo';
+import {
+  atomicRename,
+  buildGitEnv,
+  chownIfElevated,
+  gitConfigCoreLines,
+  gitSafetyArgs,
+  gitSpawnIdentity,
+  repoRoot,
+  resolveRealGit,
+} from './platform/index.mjs';
+export const ROOT = repoRoot;
 export const MAX_GIT_BYTES = 128 * 1024 * 1024;
 // Platform Git never passes through the one-branch gate on the task PATH.
-const GIT = '/usr/bin/git';
+const GIT = resolveRealGit();
 export function git(root, args, transport = {}) {
   return new Promise((resolve, reject) => {
-    execFile(GIT, ['-c',`safe.directory=${root}`,'-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',
-      '-c','commit.gpgSign=false','-c','maintenance.auto=false','-c','gc.auto=0',
-      '-c','protocol.file.allow=never','-c','protocol.ext.allow=never',
-      '-c','http.followRedirects=false','-c','credential.helper=', ...args], {
-      cwd: root, uid: process.getuid() === 0 ? 1000 : undefined,
-      gid: process.getuid() === 0 ? 1000 : undefined,
-      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/home/node',
-        GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_TERMINAL_PROMPT:'0',
-        GIT_NO_REPLACE_OBJECTS:'1', GIT_OPTIONAL_LOCKS:'0', ...transport },
-      encoding:'utf8', maxBuffer:MAX_GIT_BYTES, timeout:120000,
+    execFile(GIT, [...gitSafetyArgs(root), ...args], {
+      cwd: root,
+      ...gitSpawnIdentity(),
+      env: buildGitEnv(transport),
+      encoding: 'utf8',
+      maxBuffer: MAX_GIT_BYTES,
+      timeout: 120000,
+      windowsHide: true,
     }, (error, stdout, stderr) => {
       if (error) { error.output = stdout; error.stderr = stderr; reject(error); }
       else resolve(stdout.trimEnd());
@@ -43,13 +51,10 @@ export async function protectConfig(root, config) {
   for (const name of ['commondir','shallow','objects/info/alternates','objects/info/http-alternates'])
     if (await exists(path.join(root,'.git',name))) throw new Error('External or shallow Git metadata denied');
   // Config is model-writable. Never evaluate includes, helpers, filters or URL rewrites from it.
-  const temporary = path.join(root,'.git',`config-${randomUUID()}`);
-  await writeFile(temporary,
-    `[core]\nrepositoryformatversion = ${config.object_format === 'sha256' ? 1 : 0}\nfilemode = true\nbare = false\n` +
-    (config.object_format === 'sha256' ? '[extensions]\nobjectformat = sha256\n' : '') +
-    '[user]\nname = Puppyone Agent\nemail = agent@puppyone.invalid\n', { flag:'wx', mode:0o600 });
-  if (process.getuid() === 0) await chown(temporary,1000,1000);
-  await rename(temporary,path.join(root,'.git/config'));
+  const temporary = path.join(root, '.git', `config-${randomUUID()}`);
+  await writeFile(temporary, gitConfigCoreLines(config.object_format), { flag: 'wx', mode: 0o600 });
+  await chownIfElevated(temporary);
+  await atomicRename(temporary, path.join(root, '.git', 'config'));
 }
 export async function inspect(root, config) {
   await protectConfig(root, config);
@@ -108,7 +113,7 @@ export async function push(root, config, remote, candidate, transport = {}) {
     return {output:await git(root,['push','--porcelain','--no-verify',remote,`${candidate}:${config.target_ref}`],transport)};
   } catch (error) {
     // Porcelain explicitly proves a rejected ref. Network/ACK errors remain unknown.
-    if (/^!\t[^\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)$/m.test(error.output || ''))
+    if (/^!\t[^\r\n]+\t\[rejected\] \((fetch first|non-fast-forward)\)\r?$/m.test(error.output || ''))
       return {rejected:true};
     throw error;
   }

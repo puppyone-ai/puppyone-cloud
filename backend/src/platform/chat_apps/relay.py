@@ -11,16 +11,22 @@ import posixpath
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
-from src.platform.chat_apps.words import NOTICES as COPY_NOTICES
-from src.platform.chat_apps.words import notice_text, word
 from src.platform.chat_apps.ports import Message, Pacing, Step
 from src.platform.chat_apps.sync import prepend_attribution
+from src.platform.chat_apps.words import NOTICES as COPY_NOTICES
+from src.platform.chat_apps.words import notice_text, word
+from src.platform.sandbox.platforms import (
+    GUEST_PLATFORMS,
+    LINUX,
+    GuestPlatform,
+    guest_platform_for,
+)
 
-__all__ = ["NOTICES", "notice_text", "render", "digest", "due", "welcome_code", "stop_refusal"]
+__all__ = ["NOTICES", "digest", "due", "notice_text", "render", "stop_refusal", "welcome_code"]
 
 ACTIVE = frozenset({"queued", "running", "waiting_approval", "publishing"})
 DONE_NOTICE_AFTER = timedelta(seconds=60)
-WORKSPACE_PREFIX = "/workspace/repo/"
+WORKSPACE_PREFIX = f"{LINUX.repo_root}/"
 FAILED_GIVE_UP = 5
 
 #: The English notices, kept under their old name.
@@ -66,22 +72,69 @@ def stop_refusal(asker: str, owner: str, locale: str | None = "en") -> str:
     return notice_text("not_your_stop", locale, asker=asker, name=owner)
 
 
-def changed_files(run: dict) -> list[str]:
+def _platform_for_run(run: dict, platform: GuestPlatform | None = None) -> GuestPlatform | None:
+    if platform is not None:
+        return platform
+    binding = run.get("binding")
+    if isinstance(binding, dict):
+        return guest_platform_for(binding)
+    return None
+
+
+def _strip_workspace_prefix(raw: str, platform: GuestPlatform | None = None) -> str:
+    if raw.startswith(WORKSPACE_PREFIX):
+        return raw[len(WORKSPACE_PREFIX) :].lstrip("/")
+    normalized = raw.replace("\\", "/")
+    candidates = (platform,) if platform is not None else tuple(GUEST_PLATFORMS.values())
+    for item in candidates:
+        repo = item.repo_root.replace("\\", "/").rstrip("/")
+        prefix = f"{repo}/"
+        if item.path_separator == "\\":
+            if normalized.lower().startswith(prefix.lower()):
+                return normalized[len(prefix) :].lstrip("/")
+        elif normalized.startswith(prefix):
+            return normalized[len(prefix) :].lstrip("/")
+    return normalized.lstrip("/")
+
+
+def _is_workspace_root(raw: str, platform: GuestPlatform | None = None) -> bool:
+    folder = raw.replace("\\", "/").rstrip("/")
+    if folder in _ROOTS:
+        return True
+    candidates = (platform,) if platform is not None else tuple(GUEST_PLATFORMS.values())
+    for item in candidates:
+        repo = item.repo_root.replace("\\", "/").rstrip("/")
+        parent = posixpath.dirname(repo)
+        roots = {repo, parent} if parent else {repo}
+        if item.path_separator == "\\":
+            if folder.lower() in {r.lower() for r in roots}:
+                return True
+        elif folder in roots:
+            return True
+    return False
+
+
+def _basename(raw: str) -> str:
+    return posixpath.basename(raw.replace("\\", "/"))
+
+
+def changed_files(run: dict, *, platform: GuestPlatform | None = None) -> list[str]:
     """Files the Run changed: the publication's list, else write/edit tool paths."""
     published = (run.get("publication") or {}).get("paths")
     if isinstance(published, list):
         return sorted({str(path) for path in published})
+    active = _platform_for_run(run, platform)
     paths = []
     for tool in run.get("tools") or []:
         if tool.get("name") in ("write", "edit") and tool.get("state") not in (
             "rejected",
             "failed",
         ):
-            path = str((tool.get("input") or {}).get("path") or "")
-            if path.startswith(WORKSPACE_PREFIX):
-                path = path[len(WORKSPACE_PREFIX) :]
-            if path:
-                paths.append(path.lstrip("/"))
+            raw = str((tool.get("input") or {}).get("path") or "")
+            if raw:
+                cleaned = _strip_workspace_prefix(raw, active)
+                if cleaned:
+                    paths.append(cleaned)
     return sorted(set(paths))
 
 
@@ -98,9 +151,7 @@ def _what(tool: dict) -> str:
 def _step(tools: list[dict], locale: str = "en") -> str:
     for tool in reversed(tools):
         name = tool.get("name")
-        path = posixpath.basename(str((tool.get("input") or {}).get("path") or "")) or word(
-            "a_file", locale
-        )
+        path = _basename(str((tool.get("input") or {}).get("path") or "")) or word("a_file", locale)
         if name == "read":
             return word("reading", locale, path=path)
         if name in ("write", "edit"):
@@ -128,24 +179,31 @@ def _short(text: str) -> str:
 
 
 #: Where the Agent's tools start: listing it is looking through the whole project.
-_ROOTS = frozenset({"", ".", "/workspace", "/workspace/repo"})
+_ROOTS = frozenset({"", ".", posixpath.dirname(LINUX.repo_root), LINUX.repo_root})
 
 
-def _step_line(tool: dict, locale: str) -> tuple[str, str]:
+def _step_line(
+    tool: dict,
+    locale: str,
+    *,
+    platform: GuestPlatform | None = None,
+) -> tuple[str, str]:
     """A tool call as (title, details), worded the same while it runs and after."""
     name = str(tool.get("name") or "")
     data = tool.get("input") or {}
-    path = posixpath.basename(str(data.get("path") or "")) or word("a_file", locale)
+    path = _basename(str(data.get("path") or "")) or word("a_file", locale)
     if name == "ls":
-        folder = str(data.get("path") or "").rstrip("/")
-        if folder in _ROOTS:
+        raw_folder = str(data.get("path") or "")
+        if _is_workspace_root(raw_folder, platform):
             return word("step_list_all", locale), ""
+        folder = raw_folder.replace("\\", "/").rstrip("/")
         return word("step_list", locale, path=posixpath.basename(folder)), ""
     if name in ("grep", "find"):
         pattern = _short(str(data.get("pattern") or data.get("query") or "")) or "?"
-        where = str(data.get("path") or "").rstrip("/")
+        raw_where = str(data.get("path") or "")
+        where = raw_where.replace("\\", "/").rstrip("/")
         found = word("step_search" if name == "grep" else "step_find", locale, pattern=pattern)
-        return found, ("" if where in _ROOTS else posixpath.basename(where))
+        return found, ("" if _is_workspace_root(raw_where, platform) else posixpath.basename(where))
     if name == "read":
         return word("step_read", locale, path=path), ""
     if name == "write":
@@ -158,7 +216,14 @@ def _step_line(tool: dict, locale: str) -> tuple[str, str]:
     return word("step_tool", locale, name=name or "?"), _short(str(target))
 
 
-def steps(tools: list[dict], state: str, locale: str, notes: dict[str, str]) -> tuple[Step, ...]:
+def steps(
+    tools: list[dict],
+    state: str,
+    locale: str,
+    notes: dict[str, str],
+    *,
+    platform: GuestPlatform | None = None,
+) -> tuple[Step, ...]:
     """The Run's tool calls as a step list. A step the Run left unfinished
     ends complete when it succeeded and as an error otherwise; ``notes`` adds
     a second line to a step by call id (why it waits, who denied it)."""
@@ -168,7 +233,7 @@ def steps(tools: list[dict], state: str, locale: str, notes: dict[str, str]) -> 
         status = _STEP_STATUS.get(str(tool.get("state")), "in_progress")
         if ended and status in ("pending", "in_progress"):
             status = "complete" if state == "succeeded" else "error"
-        title, details = _step_line(tool, locale)
+        title, details = _step_line(tool, locale, platform=platform)
         call = str(tool.get("call_id") or f"step-{index}")
         found.append(Step(call, title, status, notes.get(call) or details))
     return tuple(found)
@@ -215,13 +280,15 @@ def render(
     attribution: str = "",
     locale: str = "en",
     approvals: bool = False,
+    platform: GuestPlatform | None = None,
 ) -> Render:
     """``approvals``: the owner can approve right in this chat (Slack buttons)."""
+    active_platform = _platform_for_run(run, platform)
     state = run["state"]
     snapshot = run.get("snapshot") or {}
     tools = run.get("tools") or []
     text = (snapshot.get("text") or "").strip()
-    files = changed_files(run)
+    files = changed_files(run, platform=active_platform)
     tail = word("open", locale)
     # Why a step waits or failed, said on its own line in a step list.
     notes: dict[str, str] = {}
@@ -259,7 +326,7 @@ def render(
                 stop_reply_id=reply_id,
                 status=status,
                 approval=approval,
-                **_step_list(pacing, tools, state, locale, notes),
+                **_step_list(pacing, tools, state, locale, notes, platform=active_platform),
             ),
             False,
         )
@@ -302,7 +369,7 @@ def render(
             truncate(body, pacing, tail),
             open_url=open_url,
             final=True,
-            **_step_list(pacing, tools, state, locale, notes),
+            **_step_list(pacing, tools, state, locale, notes, platform=active_platform),
         ),
         True,
         units=max(1, -(-int(seconds) // 60)),
@@ -313,12 +380,18 @@ def render(
 
 
 def _step_list(
-    pacing: Pacing, tools: list[dict], state: str, locale: str, notes: dict[str, str]
+    pacing: Pacing,
+    tools: list[dict],
+    state: str,
+    locale: str,
+    notes: dict[str, str],
+    *,
+    platform: GuestPlatform | None = None,
 ) -> dict:
     """The step list, for a platform that shows one."""
     if not pacing.steps:
         return {}
-    found = steps(tools, state, locale, notes)
+    found = steps(tools, state, locale, notes, platform=platform)
     return {"steps": found, "steps_title": steps_title(state, len(found), locale)}
 
 

@@ -15,12 +15,32 @@
 
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, constants as fsConstants, mkdir, realpath, rm, stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from '../git.mjs';
 import { agentCliEnv } from '../agent-compute/agent-env.mjs';
+import {
+  childIdentityForAgent,
+  cleanupIpcEndpoint,
+  defaultAgentHome,
+  defaultAllowedBinRoots as platformAllowedBinRoots,
+  defaultCargoTargetDir,
+  execIpcEndpoint,
+  execPidFile,
+  execRunDir,
+  finalizeIpcEndpoint,
+  isElevated,
+  isPathInside,
+  isWindows,
+  killProcessGroup,
+  pathDelimiter,
+  prepareIpcParent,
+  prepareSpawnInvocation,
+  resolveAllowedBinary as platformResolveAllowedBinary,
+  systemAgentsBin,
+} from '../platform/index.mjs';
 import {
   desktopRuntimeEnv,
   ensureScreenRunning,
@@ -29,13 +49,13 @@ import {
 } from '../screen/supervisor.mjs';
 import { readComputerUseState } from '../layers/state.mjs';
 
-export const EXEC_RUN_DIR = '/run/puppyone-workbench';
-export const EXEC_SOCKET = `${EXEC_RUN_DIR}/exec.sock`;
-export const EXEC_PID_FILE = `${EXEC_RUN_DIR}/execd.pid`;
+export const EXEC_RUN_DIR = execRunDir;
+export const EXEC_SOCKET = execIpcEndpoint;
+export const EXEC_PID_FILE = execPidFile;
 export const AGENT_UID = 1000;
 export const AGENT_GID = 1000;
-export const DEFAULT_AGENT_HOME = '/home/node';
-export const SYSTEM_AGENTS_BIN = '/opt/puppyone/agents/bin';
+export const DEFAULT_AGENT_HOME = defaultAgentHome;
+export const SYSTEM_AGENTS_BIN = systemAgentsBin;
 
 const SEALED_LOOPBACK_PORTS = new Set([2049, 2222, 2223]);
 const PROC_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -61,11 +81,11 @@ const SAFE_ENV_KEYS = new Set([
 ]);
 
 function isRoot() {
-  return typeof process.getuid === 'function' && process.getuid() === 0;
+  return isElevated();
 }
 
 function childIdentity() {
-  return isRoot() ? { uid: AGENT_UID, gid: AGENT_GID } : {};
+  return childIdentityForAgent();
 }
 
 function isPidAlive(pid) {
@@ -78,15 +98,6 @@ function isPidAlive(pid) {
   }
 }
 
-function killProcessGroup(pid, force = false) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  const sig = force ? 'SIGKILL' : 'SIGTERM';
-  let signaled = false;
-  try { process.kill(-pid, sig); signaled = true; } catch {}
-  try { process.kill(pid, sig); signaled = true; } catch {}
-  return signaled;
-}
-
 async function waitPidExit(pid, timeoutMs = 500) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   const deadline = Date.now() + timeoutMs;
@@ -95,37 +106,16 @@ async function waitPidExit(pid, timeoutMs = 500) {
   }
 }
 
-async function isExecutable(filePath) {
-  try {
-    await access(filePath, fsConstants.X_OK);
-    const info = await stat(filePath);
-    return info.isFile();
-  } catch {
-    return false;
-  }
-}
-
 export function defaultAllowedBinRoots(homeDir = DEFAULT_AGENT_HOME) {
-  return [
-    path.join(homeDir, '.local', 'bin'),
-    SYSTEM_AGENTS_BIN,
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ];
+  return platformAllowedBinRoots(homeDir);
 }
 
 export async function resolveAllowedBinary(binary, allowedBinRoots) {
   if (typeof binary !== 'string' || !BINARY_NAME_RE.test(binary) || binary === '.' || binary === '..') {
     throw new Error('Invalid binary name');
   }
-  for (const dir of allowedBinRoots) {
-    if (!dir) continue;
-    const candidate = path.join(dir, binary);
-    if (await isExecutable(candidate)) {
-      return candidate;
-    }
-  }
+  const found = await platformResolveAllowedBinary(binary, allowedBinRoots);
+  if (found) return found;
   throw new Error(`Binary not found in allowed paths: ${binary}`);
 }
 
@@ -136,7 +126,7 @@ export function resolveJailedCwd(requestedCwd, cwdMode, { repoRoot = ROOT, homeD
     throw new Error('Invalid working directory');
   }
   const resolved = path.resolve(baseRoot, requestedCwd);
-  if (resolved !== baseRoot && !resolved.startsWith(baseRoot + path.sep)) {
+  if (!isPathInside(resolved, baseRoot)) {
     throw new Error(`Working directory escapes allowed root (${cwdMode === 'home' ? 'home' : 'workspace'})`);
   }
   return resolved;
@@ -150,7 +140,7 @@ export function buildSafeChildEnv(
   { computerUseState } = {},
 ) {
   const cacheRoot = path.join(homeDir, '.cache');
-  const dedupedPath = [...new Set(allowedBinRoots.filter(Boolean))].join(':');
+  const dedupedPath = [...new Set(allowedBinRoots.filter(Boolean))].join(pathDelimiter);
   const cuState =
     computerUseState !== undefined
       ? computerUseState
@@ -164,14 +154,15 @@ export function buildSafeChildEnv(
   const env = {
     ...baseEnv,
     ...desktopEnv,
-    ...(isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
+    ...(!isWindows && isRoot() ? { USER: 'node', LOGNAME: 'node' } : {}),
+    ...(isWindows ? { USERPROFILE: homeDir, Path: dedupedPath } : {}),
     HOME: homeDir,
     PATH: dedupedPath,
     XDG_CACHE_HOME: cacheRoot,
     npm_config_cache: path.join(cacheRoot, 'npm'),
     PIP_CACHE_DIR: path.join(cacheRoot, 'pip'),
     UV_CACHE_DIR: path.join(cacheRoot, 'uv'),
-    CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || '/tmp/cargo-target',
+    CARGO_TARGET_DIR: baseEnv.CARGO_TARGET_DIR || defaultCargoTargetDir(),
     ...agentCliEnv(baseEnv),
   };
   if (envOverrides !== null && envOverrides !== undefined) {
@@ -209,13 +200,13 @@ export async function statNonEmptyUnderHome(relativePaths, homeDir = DEFAULT_AGE
       continue;
     }
     const candidate = path.resolve(realHome, rel);
-    if (candidate !== realHome && !candidate.startsWith(realHome + path.sep)) {
+    if (!isPathInside(candidate, realHome)) {
       matches[rel] = false;
       continue;
     }
     try {
       const resolvedReal = await realpath(candidate);
-      if (resolvedReal !== realHome && !resolvedReal.startsWith(realHome + path.sep)) {
+      if (!isPathInside(resolvedReal, realHome)) {
         matches[rel] = false;
         continue;
       }
@@ -249,6 +240,8 @@ export function createExecDaemon({
 } = {}) {
   /** @type {Map<string, any>} */
   const procs = new Map();
+  /** @type {Set<net.Socket>} */
+  const clients = new Set();
   let server = null;
   let gcTimer = null;
 
@@ -379,12 +372,14 @@ export function createExecDaemon({
 
       let child;
       try {
-        child = spawnImpl(resolvedBinary, args, {
+        const invocation = prepareSpawnInvocation(resolvedBinary, args);
+        child = spawnImpl(invocation.command, invocation.args, {
           cwd: safeCwd,
           env: childEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
-          detached: true,
+          detached: !isWindows,
           shell: false,
+          windowsHide: true,
           ...childIdentity(),
         });
       } catch (err) {
@@ -597,6 +592,7 @@ export function createExecDaemon({
   }
 
   function attachClientSocket(socket) {
+    clients.add(socket);
     let buffer = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk) => {
@@ -626,6 +622,7 @@ export function createExecDaemon({
       }
     });
     const detach = () => {
+      clients.delete(socket);
       for (const entry of procs.values()) {
         entry.subscribers.delete(socket);
       }
@@ -636,14 +633,14 @@ export function createExecDaemon({
 
   return {
     async start() {
-      await mkdir(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-      await rm(socketPath, { force: true }).catch(() => {});
+      await prepareIpcParent(socketPath, 0o700);
+      await cleanupIpcEndpoint(socketPath).catch(() => {});
       server = net.createServer(attachClientSocket);
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(socketPath, resolve);
       });
-      await chmod(socketPath, 0o600).catch(() => {});
+      await finalizeIpcEndpoint(socketPath, 0o600).catch(() => {});
       gcTimer = setInterval(() => pruneExited(), 30_000);
       gcTimer.unref?.();
     },
@@ -656,11 +653,15 @@ export function createExecDaemon({
         }
       }
       procs.clear();
+      for (const sock of clients) {
+        try { sock.destroy(); } catch {}
+      }
+      clients.clear();
       if (server) {
         await new Promise((resolve) => server.close(() => resolve()));
         server = null;
       }
-      await rm(socketPath, { force: true }).catch(() => {});
+      await cleanupIpcEndpoint(socketPath).catch(() => {});
     },
     get socketPath() {
       return socketPath;

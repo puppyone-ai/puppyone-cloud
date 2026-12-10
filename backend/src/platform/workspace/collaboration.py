@@ -1,18 +1,19 @@
 """Pluggable multi-agent workspace collaboration topology router.
 
 Decouples Access, SSH/HTTPS gateways, Desktop live files, and Git backup from
-how external Agents share a Project's working files on Fly.io:
+how external Agents share a Project's working files:
 
 - ``shared_machine`` (Tier 1, ready):
     Invited external Agents route directly into the Project's single shared
     default Workspace VM. Edits land directly on local ext4 NVMe and trigger
     Desktop's live file watcher immediately with zero merge step.
-- ``fly_host_export`` (Tier 2, pluggable slot):
-    Each external Agent runs in its own isolated Fly MicroVM and mounts
-    ``/workspace/repo`` over Fly's 6pn private network from the Project default
-    Workspace machine (SSHFS or user-space NFS-Ganesha).
+- host-export mode (Tier 2, pluggable slot; persisted DB mode via
+  ``HOST_EXPORT_COLLABORATION_MODE``):
+    Each external Agent runs in its own isolated MicroVM and mounts
+    ``/workspace/repo`` over the provider's private transport from the Project
+    default Workspace machine (SSHFS or user-space NFS-Ganesha).
 - ``juicefs_shared`` (Tier 3, pluggable slot):
-    Each external Agent runs in its own isolated Fly MicroVM and mounts a
+    Each external Agent runs in its own isolated MicroVM and mounts a
     per-Project JuiceFS POSIX volume (isolated Postgres schema + prefix S3).
 - ``isolated_branch`` (Legacy / rollback, ready):
     Each external Agent runs in its own VM on ``refs/heads/agents/<registration>``.
@@ -29,20 +30,24 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.repository_policy import get_repository_policy
+from src.platform.sandbox import (
+    HOST_EXPORT_COLLABORATION_MODE,
+    HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
+    guest_platform,
+    guest_platform_for,
+    is_host_export_mode,
+    is_host_export_row,
+    resolve_host_export_endpoint,
+)
 
 from .errors import WorkspaceError
 
 logger = logging.getLogger(__name__)
 
-AgentCollaborationMode = Literal[
-    "shared_machine",
-    "fly_host_export",
-    "juicefs_shared",
-    "isolated_branch",
-]
+AgentCollaborationMode = str
 
 VALID_COLLABORATION_MODES: frozenset[str] = frozenset(
-    {"shared_machine", "fly_host_export", "juicefs_shared", "isolated_branch"}
+    {"shared_machine", HOST_EXPORT_COLLABORATION_MODE, "juicefs_shared", "isolated_branch"}
 )
 
 PRE_AGENT_BACKUP_MESSAGE = "Backup before external Agent session"
@@ -51,16 +56,16 @@ PRE_AGENT_BACKUP_TIMEOUT_SECONDS = 30
 
 @dataclass(frozen=True)
 class WorkspaceMountSpec:
-    """Declarative mount configuration handed to the worker boot layer (``fly-init.mjs``)."""
+    """Declarative mount configuration handed to the worker boot layer."""
 
-    mode: Literal["local", "fly_host_export", "juicefs_shared"]
-    target_path: str = "/workspace/repo"
+    mode: str
+    target_path: str = guest_platform("linux").repo_root
     protocol: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def worker_env(self) -> dict[str, str]:
-        """Environment variables passed to the Fly Machine init process."""
+        """Environment variables passed to the machine init process."""
         if self.mode == "local":
             return {}
         return {"PUPPYONE_WORKSPACE_MOUNT_MODE": self.mode, **self.env}
@@ -76,7 +81,7 @@ class AgentCollaborationTopology(Protocol):
     shared_live_files: bool
     isolated_compute_vm: bool
     uses_agent_branch: bool
-    mount_mode: Literal["local", "fly_host_export", "juicefs_shared"]
+    mount_mode: str
 
     @property
     def sql_mode(self) -> AgentCollaborationMode: ...
@@ -105,7 +110,7 @@ class _BaseTopology:
     shared_live_files: bool
     isolated_compute_vm: bool
     uses_agent_branch: bool
-    mount_mode: Literal["local", "fly_host_export", "juicefs_shared"]
+    mount_mode: str
 
     @property
     def sql_mode(self) -> AgentCollaborationMode:
@@ -127,7 +132,11 @@ class _BaseTopology:
         compute_row: dict[str, Any],
         storage_row: dict[str, Any] | None = None,
     ) -> WorkspaceMountSpec:
-        return WorkspaceMountSpec(mode="local")
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
+        return WorkspaceMountSpec(mode="local", target_path=target_path)
 
     async def before_agent_session(
         self,
@@ -221,22 +230,22 @@ class SharedMachineTopology(_BaseTopology):
         )
 
 
-class FlyHostExportTopology(_BaseTopology):
-    """Tier 2: Isolated Fly MicroVMs mounting /workspace/repo over Fly 6pn.
+class HostExportTopology(_BaseTopology):
+    """Tier 2: Isolated Agent VMs mounting /workspace/repo over provider private transport.
 
-    The Project's default Workspace Fly Machine owns the real ext4 NVMe disk and
-    exports ``/workspace/repo`` via SSH-tunneled kernel NFSv4.1 (NFS-Ganesha bound
-    strictly to 127.0.0.1:2049 behind per-Agent Ed25519 SSH tunnels on Fly 6pn) or
+    The Project's default Workspace machine owns the real disk and exports
+    ``/workspace/repo`` via SSH-tunneled kernel NFSv4.1 (NFS-Ganesha bound
+    strictly to 127.0.0.1:2049 behind per-Agent Ed25519 SSH tunnels) or
     optional SSHFS.
     """
 
-    mode: AgentCollaborationMode = "fly_host_export"
+    mode: AgentCollaborationMode = HOST_EXPORT_COLLABORATION_MODE
     tier = 2
     implemented = True
     shared_live_files = True
     isolated_compute_vm = True
     uses_agent_branch = False
-    mount_mode: Literal["fly_host_export"] = "fly_host_export"
+    mount_mode: str = HOST_EXPORT_COLLABORATION_MODE
 
     def instructions_footer(self) -> str:
         return (
@@ -276,48 +285,44 @@ class FlyHostExportTopology(_BaseTopology):
                 {"code": "agent_collaboration_host_missing", "mode": self.mode},
             )
         resource = storage_row.get("resource") or {}
-        binding = storage_row.get("binding") or {}
-        host_provider = binding.get("provider") or resource.get("provider") or "fly"
         host_machine = resource.get("resource_id") or ""
         protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
-        if host_provider == "sprites":
-            target = f"workspace--{host_machine}.sprite.internal" if host_machine else ""
-            return WorkspaceMountSpec(
-                mode="fly_host_export",
-                target_path="/workspace/repo",
-                protocol=protocol,
-                env={
-                    "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol,
-                    "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
-                    "PUPPYONE_HOST_EXPORT_TARGET": target,
-                },
-                metadata={
-                    "host_workbench_id": storage_row["id"],
-                    "host_generation": storage_row.get("generation"),
-                    "host_machine_id": host_machine,
-                    "host_cluster": resource.get("cluster"),
-                    "transport": "sprites_internal",
-                    "port": 2222,
-                },
-            )
-        host_app = resource.get("app") or settings.CLOUD_AGENT_FLY_APP
-        target = f"{host_machine}.vm.{host_app}.internal" if host_machine and host_app else ""
+        endpoint = resolve_host_export_endpoint(storage_row)
+        transport = endpoint.get("transport")
+        transport_kind = endpoint.get("transport_kind")
+        target = endpoint.get("host_target") or ""
+        env = {
+            "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol,
+            "PUPPYONE_HOST_EXPORT_TARGET": target,
+        }
+        metadata: dict[str, Any] = {
+            "host_workbench_id": storage_row["id"],
+            "host_generation": storage_row.get("generation"),
+            "host_machine_id": host_machine,
+            "transport": transport,
+        }
+        if transport_kind == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE:
+            if transport:
+                env["PUPPYONE_HOST_EXPORT_TRANSPORT"] = transport
+            metadata["host_cluster"] = endpoint.get("cluster")
+            if endpoint.get("port") is not None:
+                metadata["port"] = endpoint["port"]
+        else:
+            metadata["host_app"] = endpoint.get("app")
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
         return WorkspaceMountSpec(
-            mode="fly_host_export",
-            target_path="/workspace/repo",
+            mode=HOST_EXPORT_COLLABORATION_MODE,
+            target_path=target_path,
             protocol=protocol,
-            env={
-                "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol,
-                "PUPPYONE_HOST_EXPORT_TARGET": target,
-            },
-            metadata={
-                "host_workbench_id": storage_row["id"],
-                "host_generation": storage_row.get("generation"),
-                "host_machine_id": host_machine,
-                "host_app": host_app,
-                "transport": "fly_6pn",
-            },
+            env=env,
+            metadata=metadata,
         )
+
+
+FlyHostExportTopology = HostExportTopology
 
 
 def _juicefs_schema_name(project_id: str, prefix: str = "") -> str:
@@ -353,9 +358,13 @@ class JuiceFsSharedTopology(_BaseTopology):
     ) -> WorkspaceMountSpec:
         project_id = str(compute_row["project_id"])
         schema = _juicefs_schema_name(project_id, settings.CLOUD_AGENT_JUICEFS_META_PREFIX)
+        target_path = guest_platform_for(
+            compute_row.get("binding") if isinstance(compute_row, dict) else None,
+            compute_row.get("resource") if isinstance(compute_row, dict) else None,
+        ).repo_root
         return WorkspaceMountSpec(
             mode="juicefs_shared",
-            target_path="/workspace/repo",
+            target_path=target_path,
             protocol="juicefs",
             env={
                 "PUPPYONE_JUICEFS_SCHEMA": schema,
@@ -443,9 +452,34 @@ class AgentCollaborationRouter:
     def list_modes(self) -> list[dict[str, Any]]:
         return [
             self._registry[name].describe()
-            for name in ("shared_machine", "fly_host_export", "juicefs_shared", "isolated_branch")
+            for name in (
+                "shared_machine",
+                HOST_EXPORT_COLLABORATION_MODE,
+                "juicefs_shared",
+                "isolated_branch",
+            )
             if name in self._registry
         ]
+
+
+__all__ = [
+    "HOST_EXPORT_COLLABORATION_MODE",
+    "PRE_AGENT_BACKUP_MESSAGE",
+    "PRE_AGENT_BACKUP_TIMEOUT_SECONDS",
+    "VALID_COLLABORATION_MODES",
+    "AgentCollaborationMode",
+    "AgentCollaborationRouter",
+    "AgentCollaborationTopology",
+    "FlyHostExportTopology",
+    "HostExportTopology",
+    "IsolatedBranchTopology",
+    "JuiceFsSharedTopology",
+    "SharedMachineTopology",
+    "WorkspaceMountSpec",
+    "get_agent_collaboration_router",
+    "is_host_export_mode",
+    "is_host_export_row",
+]
 
 
 _DEFAULT_ROUTER = AgentCollaborationRouter()

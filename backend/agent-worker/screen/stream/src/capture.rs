@@ -28,6 +28,8 @@ pub fn frame_fingerprint(bgra: &[u8]) -> u64 {
 pub enum FrameSource {
     #[cfg(target_os = "linux")]
     X11(LinuxX11Capture),
+    #[cfg(target_os = "windows")]
+    Windows(WindowsCapture),
     TestPattern {
         width: u32,
         height: u32,
@@ -48,12 +50,27 @@ impl FrameSource {
         {
             Ok(Self::X11(LinuxX11Capture::open(display)?))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Self::Windows(WindowsCapture::open(display)?))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = display;
             Err(anyhow!(
-                "X11 capture is only supported on Linux; pass --test-pattern on this platform"
+                "native screen capture is only supported on Linux and Windows; pass --test-pattern on this platform"
             ))
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn backend_name(&self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(_) => "x11",
+            #[cfg(target_os = "windows")]
+            Self::Windows(cap) => cap.backend_name(),
+            Self::TestPattern { .. } => "test_pattern",
         }
     }
 
@@ -62,16 +79,20 @@ impl FrameSource {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.has_damage_ext(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(cap) => cap.has_damage_ext(),
             Self::TestPattern { .. } => false,
         }
     }
 
-    /// Blocks up to `timeout` waiting for any X11 pixel mutation or resize.
-    /// Returns `true` if damage/resize occurred (or on non-XDamage fallback).
+    /// Blocks up to `timeout` waiting for any pixel mutation or resize.
+    /// Returns `true` if damage/resize occurred (or on non-damage fallback).
     pub fn wait_damage(&mut self, timeout: Duration) -> bool {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.wait_damage(timeout),
+            #[cfg(target_os = "windows")]
+            Self::Windows(cap) => cap.wait_damage(timeout),
             Self::TestPattern { .. } => {
                 if !timeout.is_zero() {
                     std::thread::sleep(timeout);
@@ -85,6 +106,8 @@ impl FrameSource {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.grab(buf),
+            #[cfg(target_os = "windows")]
+            Self::Windows(cap) => cap.grab(buf),
             Self::TestPattern {
                 width,
                 height,
@@ -198,6 +221,108 @@ impl Drop for LinuxX11Capture {
     fn drop(&mut self) {
         if !self.raw.is_null() {
             unsafe { po_x11_close(self.raw) };
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub struct WindowsCapture {
+    raw: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for WindowsCapture {}
+
+#[cfg(target_os = "windows")]
+extern "C" {
+    fn po_win32_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_win32_has_damage_ext(cap: *mut std::ffi::c_void) -> std::ffi::c_int;
+    fn po_win32_wait_damage(
+        cap: *mut std::ffi::c_void,
+        timeout_ms: std::ffi::c_int,
+    ) -> std::ffi::c_int;
+    fn po_win32_capture_backend(cap: *mut std::ffi::c_void) -> *const std::ffi::c_char;
+    fn po_win32_grab_bgra(
+        cap: *mut std::ffi::c_void,
+        dst_bgra: *mut u8,
+        dst_cap: usize,
+        out_width: *mut std::ffi::c_int,
+        out_height: *mut std::ffi::c_int,
+    ) -> std::ffi::c_int;
+    fn po_win32_close(cap: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsCapture {
+    pub fn open(display: &str) -> Result<Self> {
+        let cstr = std::ffi::CString::new(display)?;
+        let raw = unsafe { po_win32_open(cstr.as_ptr()) };
+        if raw.is_null() {
+            return Err(anyhow!(
+                "failed to open Windows desktop capture for display {display}"
+            ));
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        let ptr = unsafe { po_win32_capture_backend(self.raw) };
+        if ptr.is_null() {
+            return "unknown";
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap_or("");
+        match s {
+            "dxgi" => "dxgi",
+            "gdi" => "gdi",
+            _ => "unknown",
+        }
+    }
+
+    pub fn has_damage_ext(&self) -> bool {
+        unsafe { po_win32_has_damage_ext(self.raw) != 0 }
+    }
+
+    pub fn wait_damage(&mut self, timeout: Duration) -> bool {
+        let ms = timeout.as_millis().min(i32::MAX as u128) as std::ffi::c_int;
+        unsafe { po_win32_wait_damage(self.raw, ms) != 0 }
+    }
+
+    pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
+        let mut w: std::ffi::c_int = 0;
+        let mut h: std::ffi::c_int = 0;
+        for _ in 0..2 {
+            let status = unsafe {
+                po_win32_grab_bgra(self.raw, buf.as_mut_ptr(), buf.len(), &mut w, &mut h)
+            };
+            if status == 1 {
+                let width = w as u32;
+                let height = h as u32;
+                let used = (width as usize) * (height as usize) * 4;
+                let bgra = buf[..used].to_vec();
+                let hash = frame_fingerprint(&bgra);
+                return Ok(CapturedFrame {
+                    width,
+                    height,
+                    bgra,
+                    hash,
+                });
+            }
+            if status == 0 && w > 0 && h > 0 {
+                buf.resize((w as usize) * (h as usize) * 4, 0);
+                continue;
+            }
+            return Err(anyhow!("Windows desktop grab failed (status={status})"));
+        }
+        Err(anyhow!("Windows desktop grab failed after resize retry"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsCapture {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { po_win32_close(self.raw) };
             self.raw = std::ptr::null_mut();
         }
     }

@@ -103,7 +103,7 @@ class PiWorker(ControlChannel):
             self.reconnecting = False
 
     def control_command(self):
-        return ["node", "/opt/puppyone-agent/controller.mjs"]
+        return self.guest_platform.agent_command("controller")
 
     def attached_control_command(self):
         # Only the Docker launcher activates providers/docker-recovery.mjs, so the
@@ -111,7 +111,7 @@ class PiWorker(ControlChannel):
         return [*self.control_command(), "--docker-recovery"]
 
     async def _open_control(self):
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
 
     async def prepare(self, config):
         await self._open_control()

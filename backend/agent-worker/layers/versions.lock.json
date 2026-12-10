@@ -1,14 +1,26 @@
 {
   "computer-use": {
     "version": 1,
-    "sha256": "907712b775ae6d780798c850df98220882ee2b19cc4bbe12c18978910c47ef68"
+    "sha256": "b8a9eb9d35647f5ef105854e4fc7e49bd3b0a45fd796a2f8abcc60484fdac0be"
   },
   "desktop": {
     "version": 1,
-    "sha256": "cf8693579e65873992f0327857c74351065b18879feacbc7f5d91f32b11de12f"
+    "sha256": "42588eb924710123e9ac82588c7257b718008340241bfe8acea2d57045d41b2e"
   },
   "system-base": {
     "version": 1,
-    "sha256": "5375e94e993fd9441bb0379939787b13577a6b8d7c0f903df1b5c9911083114c"
+    "sha256": "2f63b6f4c59893fd5a689dd007b8b93558eb35b25d6a88b05c6c1b8c1056750e"
+  },
+  "windows-computer-use": {
+    "version": 1,
+    "sha256": "50c7c5304b00135b9f7e06d80767a452c6a54d9cd8606e811e21532e44c8ebbb"
+  },
+  "windows-desktop": {
+    "version": 1,
+    "sha256": "5fb1b06bdcc9fb17d7027fa7a68eaa61c8c9bff3bfb66ab08468f6566b433b92"
+  },
+  "windows-system-base": {
+    "version": 1,
+    "sha256": "ccb779cecf83f2f91166666b4002eac6882d68740db3982703d95f0652152b9c"
   }
 }

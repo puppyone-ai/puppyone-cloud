@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -21,6 +21,7 @@ from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.sandbox.errors import WorkerDisconnected, WorkspaceDiskLost
 from src.platform.sandbox.port import (
+    HOST_EXPORT_COLLABORATION_MODE,
     RuntimeCapabilities,
     RuntimeConnection,
     RuntimeStream,
@@ -104,12 +105,112 @@ class SpritesRuntimeProvider:
     """Fly Sprites v1/v2 routed implementation of ``RuntimeProvider``."""
 
     name = "sprites"
-    capabilities = RuntimeCapabilities(
+    V1_CAPABILITIES = RuntimeCapabilities(
         recovery_backend=None,
         file_retention="provider-filesystem",
         preserves_processes=False,
         streams=SUPPORTED_STREAMS,
+        platforms=frozenset({"linux"}),
+        topology="single_host",
+        host_export_transport="none",
+        billing_unit="second",
+        pause_keeps_memory=False,
+        auto_sleep=True,
+        keep_awake="in_machine",
+        custom_images=False,
+        provisioning_hooks=True,
+        in_place_upgrade=False,
     )
+    V2_CAPABILITIES = RuntimeCapabilities(
+        recovery_backend=None,
+        file_retention="provider-filesystem",
+        preserves_processes=False,
+        streams=SUPPORTED_STREAMS,
+        platforms=frozenset({"linux"}),
+        topology="host_and_agents",
+        host_export_transport="provider_service",
+        billing_unit="second",
+        pause_keeps_memory=False,
+        auto_sleep=True,
+        keep_awake="api",
+        custom_images=True,
+        provisioning_hooks=False,
+        in_place_upgrade=False,
+    )
+    capabilities = V2_CAPABILITIES
+
+    @classmethod
+    def capabilities_for(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+    ) -> RuntimeCapabilities:
+        version = resolve_api_version(
+            resource=dict(resource) if isinstance(resource, Mapping) else None,
+            binding=dict(binding) if isinstance(binding, Mapping) else None,
+        )
+        return cls.V1_CAPABILITIES if version == "v1" else cls.V2_CAPABILITIES
+
+    @classmethod
+    def binding_extras(
+        cls,
+        *,
+        host_row: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if isinstance(host_row, Mapping):
+            version = resolve_api_version(
+                resource=host_row.get("resource"),
+                binding=host_row.get("binding"),
+            )
+        else:
+            version = sprites_api_mode()
+        return {"api_version": "v1"} if version == "v1" else {}
+
+    @classmethod
+    def workbench_mount_env(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+        host_workbench_id: str | None = None,
+        protocol: str | None = None,
+    ) -> dict[str, str]:
+        version = resolve_api_version(
+            resource=dict(resource) if isinstance(resource, Mapping) else None,
+            binding=dict(binding) if isinstance(binding, Mapping) else None,
+        )
+        if host_workbench_id:
+            env = {
+                "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
+                "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol
+                or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            }
+            if version != "v1":
+                env["PUPPYONE_HOST_EXPORT_TRANSPORT"] = "sprites_internal"
+            return env
+        if version == "v1":
+            return {"PUPPYONE_PERSIST_HOME": "1", "PUPPYONE_SPRITES_API_VERSION": "v1"}
+        return {}
+
+    @classmethod
+    def host_export_endpoint_for_resource(
+        cls,
+        host_resource: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        resource_dict = dict(host_resource) if isinstance(host_resource, Mapping) else {}
+        if resolve_api_version(resource=resource_dict) == "v1":
+            raise ValueError(
+                "Sprites v1 runs in single-host mode; upgrade to Sprites v2 for host-export"
+            )
+        host_machine = str(resource_dict.get("resource_id") or "")
+        target = workspace_internal_host(host_machine) if host_machine else ""
+        return {
+            "transport": "sprites_internal",
+            "host_target": target,
+            "port": WORKSPACE_TCP_PORT,
+            "cluster": resource_dict.get("cluster"),
+        }
 
     def __init__(
         self,

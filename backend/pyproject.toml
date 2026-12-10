@@ -186,6 +186,18 @@ source_modules = ["src.platform.workspace"]
 forbidden_modules = ["src.platform.access", "src.platform.agent"]
 allow_indirect_imports = true
 
+[[tool.importlinter.contracts]]
+name = "Business modules never import sandbox providers directly"
+type = "forbidden"
+source_modules = [
+    "src.platform.workspace",
+    "src.platform.agent",
+    "src.platform.agent_compute",
+    "src.platform.access",
+]
+forbidden_modules = ["src.platform.sandbox.providers"]
+allow_indirect_imports = true
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

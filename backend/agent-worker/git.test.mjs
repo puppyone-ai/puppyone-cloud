@@ -35,7 +35,7 @@ for (const format of ['sha1','sha256']) {
     const second=await finalize(root,config,'second');
     assert.equal(await git(root,['rev-list','--count','HEAD']),'2');
     assert.equal(await git(root,['rev-parse','HEAD^']),first.tip);
-    assert.match(await git(root,['ls-tree','HEAD','run.sh']),/^100755 /);
+    assert.match(await git(root,['ls-tree','HEAD','run.sh']),process.platform==='win32'?/^100644 /:/^100755 /);
     assert.notEqual(second.tip,first.tip);
   }));
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { buildCliRunArgs } from '../agent-compute/runs.mjs';
 import { buildSafeChildEnv, defaultAllowedBinRoots } from '../execd/daemon.mjs';
+import { isWindows } from '../platform/index.mjs';
 import {
   COMPUTER_USE_FAILED_PROMPT,
   COMPUTER_USE_NOT_ENABLED_PROMPT,
@@ -140,7 +141,12 @@ test('execd buildSafeChildEnv reads disk-backed layer state even when sudo strip
       '/home/node',
       defaultAllowedBinRoots('/home/node'),
     );
-    assert.equal(envPreparing.DISPLAY, ':1');
+    if (isWindows) {
+      assert.equal(envPreparing.DISPLAY, undefined);
+      assert.ok(envPreparing.PUPPYONE_CUA_BIN);
+    } else {
+      assert.equal(envPreparing.DISPLAY, ':1');
+    }
     assert.equal(envPreparing.PUPPYONE_DESKTOP, '1');
 
     // 2. Not enabled -> omits DISPLAY & PUPPYONE_DESKTOP

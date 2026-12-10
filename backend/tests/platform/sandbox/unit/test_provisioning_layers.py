@@ -15,7 +15,11 @@ from src.platform.sandbox.provisioning.layers import (
     DEFAULT_LAYERS_DIR,
     background_layer_ids,
     create_layer_ids,
+    desktop_layer_id,
+    feature_layer_ids,
     initial_plan_for_features,
+    layers_for_feature,
+    layers_for_platform,
     load_layers,
     order,
     plan,
@@ -38,26 +42,103 @@ def _write_layer(
 
 def test_real_layers_load_order_and_versions_lock_pass():
     layers = load_layers()
-    assert set(layers) == {"system-base", "computer-use", "desktop"}
+    assert set(layers) == {
+        "system-base",
+        "computer-use",
+        "desktop",
+        "windows-system-base",
+        "windows-computer-use",
+        "windows-desktop",
+    }
+    linux_layers = layers_for_platform("linux", layers=layers)
+    windows_layers = layers_for_platform("windows", layers=layers)
+    assert set(linux_layers) == {"system-base", "computer-use", "desktop"}
+    assert set(windows_layers) == {
+        "windows-system-base",
+        "windows-computer-use",
+        "windows-desktop",
+    }
+    assert all(layer.platforms == ("linux",) for layer in linux_layers.values())
+    assert all(layer.platforms == ("windows",) for layer in windows_layers.values())
+    assert desktop_layer_id("linux", layers=layers) == "desktop"
+    assert desktop_layer_id("windows", layers=layers) == "windows-desktop"
+    assert feature_layer_ids("linux", "desktop", layers=layers) == ("computer-use", "desktop")
+    assert feature_layer_ids("windows", "desktop", layers=layers) == (
+        "windows-computer-use",
+        "windows-desktop",
+    )
+    assert set(layers_for_feature("windows", "desktop", when="create", layers=layers)) == {
+        "windows-computer-use"
+    }
     assert order(["desktop"], layers=layers) == ["system-base", "computer-use", "desktop"]
     assert order(["computer-use"], layers=layers) == ["system-base", "computer-use"]
+    assert order(["windows-desktop"], layers=layers) == [
+        "windows-system-base",
+        "windows-computer-use",
+        "windows-desktop",
+    ]
     assert required_network_domains(["computer-use"], layers=layers) == (
         "archive.ubuntu.com",
         "security.ubuntu.com",
         "*.ubuntu.com",
     )
     assert "dl.google.com" in required_network_domains(["desktop"], layers=layers)
+    assert "github.com" in required_network_domains(["windows-computer-use"], layers=layers)
     verify_versions_lock(DEFAULT_LAYERS_DIR)
+
+
+def test_layer_platforms_defaults_to_linux_and_rejects_invalid(tmp_path):
+    default_dir = tmp_path / "default"
+    _write_layer(
+        default_dir,
+        "a",
+        {
+            "id": "a",
+            "version": 1,
+            "needs": [],
+            "feature": None,
+            "when": "create",
+            "network": [],
+            "timeout_seconds": 10,
+        },
+    )
+    loaded = load_layers(default_dir)
+    assert loaded["a"].platforms == ("linux",)
+
+    bad_dir = tmp_path / "bad_platforms"
+    _write_layer(
+        bad_dir,
+        "a",
+        {
+            "id": "a",
+            "version": 1,
+            "needs": [],
+            "feature": None,
+            "when": "create",
+            "network": [],
+            "timeout_seconds": 10,
+            "platforms": ["plan9"],
+        },
+    )
+    with pytest.raises(ValueError, match="platforms must be a non-empty list"):
+        load_layers(bad_dir)
 
 
 def test_versions_lock_fails_when_layer_script_changes_without_version_bump(tmp_path):
     layers_copy = tmp_path / "layers"
     layers_copy.mkdir()
-    for name in ("system-base", "computer-use", "desktop"):
+    for name, files in (
+        ("system-base", ("layer.json", "install.sh", "check.sh")),
+        ("computer-use", ("layer.json", "install.sh", "check.sh")),
+        ("desktop", ("layer.json", "install.sh", "check.sh")),
+        ("windows-system-base", ("layer.json", "install.ps1", "check.ps1")),
+        ("windows-computer-use", ("layer.json", "install.ps1", "check.ps1")),
+        ("windows-desktop", ("layer.json", "install.ps1", "check.ps1")),
+    ):
         src = DEFAULT_LAYERS_DIR / name
         dst = layers_copy / name
         dst.mkdir()
-        for fname in ("layer.json", "install.sh", "check.sh"):
+        for fname in files:
             (dst / fname).write_bytes((src / fname).read_bytes())
     (layers_copy / "versions.lock.json").write_bytes(
         (DEFAULT_LAYERS_DIR / "versions.lock.json").read_bytes()
@@ -358,6 +439,9 @@ def test_dockerignore_retains_backend_read_manifests_only():
         "agent-worker/layers/system-base/layer.json",
         "agent-worker/layers/computer-use/layer.json",
         "agent-worker/layers/desktop/layer.json",
+        "agent-worker/layers/windows-system-base/layer.json",
+        "agent-worker/layers/windows-computer-use/layer.json",
+        "agent-worker/layers/windows-desktop/layer.json",
         "agent-worker/agent-compute/catalog.json",
     ):
         assert (REPO_BACKEND / must_keep).is_file()
@@ -368,6 +452,72 @@ def test_dockerignore_retains_backend_read_manifests_only():
         "agent-worker/loop.mjs",
         "agent-worker/layers/run.mjs",
         "agent-worker/layers/desktop/install.sh",
+        "agent-worker/layers/windows-desktop/install.ps1",
         "agent-worker/agent-compute/runs.mjs",
     ):
         assert is_ignored(must_exclude), f".dockerignore must exclude {must_exclude}"
+
+
+def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_platform(monkeypatch):
+    """Linux plans must never include windows-* layers; Windows plans must include only windows-* layers."""
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DISABLED_FEATURES", "")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES", "")
+    fixed_now = datetime(2026, 12, 9, 0, 0, 0, tzinfo=UTC)
+
+    # Exact pre-F2 Linux snapshot
+    linux_paid = plan(PROFILES["desktop"], entitled=lambda _: True, now=fixed_now)
+    assert linux_paid == {
+        "written_at": "2026-12-09T00:00:00Z",
+        "layers": {
+            "computer-use": {"version": 1, "allowed": True, "reason": None},
+            "desktop": {"version": 1, "allowed": True, "reason": None},
+            "system-base": {"version": 1, "allowed": True, "reason": None},
+        },
+    }
+    assert create_layer_ids(linux_paid) == ["system-base", "computer-use"]
+    assert background_layer_ids(linux_paid) == ["desktop"]
+
+    # Windows plan uses only windows-* layers
+    win_paid = plan(PROFILES["desktop"], entitled=lambda _: True, platform="windows", now=fixed_now)
+    assert win_paid == {
+        "written_at": "2026-12-09T00:00:00Z",
+        "layers": {
+            "windows-computer-use": {"version": 1, "allowed": True, "reason": None},
+            "windows-desktop": {"version": 1, "allowed": True, "reason": None},
+            "windows-system-base": {"version": 1, "allowed": True, "reason": None},
+        },
+    }
+    assert create_layer_ids(win_paid, platform="windows") == [
+        "windows-system-base",
+        "windows-computer-use",
+    ]
+    assert background_layer_ids(win_paid, platform="windows") == ["windows-desktop"]
+
+    win_free = plan(
+        PROFILES["desktop"], entitled=lambda _: False, platform="windows", now=fixed_now
+    )
+    assert win_free["layers"]["windows-computer-use"] == {
+        "version": 1,
+        "allowed": True,
+        "reason": None,
+    }
+    assert win_free["layers"]["windows-desktop"] == {
+        "version": 1,
+        "allowed": False,
+        "reason": "not_entitled",
+    }
+    assert background_layer_ids(win_free, platform="windows") == []
+
+    win_init = initial_plan_for_features(("desktop",), platform="windows", now=fixed_now)
+    assert set(win_init["layers"]) == {
+        "windows-system-base",
+        "windows-computer-use",
+        "windows-desktop",
+    }
+    assert win_init["layers"]["windows-desktop"] == {
+        "version": 1,
+        "allowed": False,
+        "reason": "pending",
+    }

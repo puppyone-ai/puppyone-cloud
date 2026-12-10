@@ -339,3 +339,149 @@ async def test_runner_moment4_passes_computer_use_and_schedules_background_on_la
         legacy_rt.is_desktop_installed.assert_awaited_once()
     finally:
         clear_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_windows_reconcile_resolves_windows_desktop_and_enforces_d10_never_reinstall():
+    """Windows reconciliation selects windows-* layers by (platform, feature) and NEVER reinstalls outdated layers (D10)."""
+    clear_background_tasks()
+    try:
+        win_plan = plan(PROFILES["desktop"], entitled=lambda _: True, platform="windows")
+        assert set(win_plan["layers"]) == {
+            "windows-system-base",
+            "windows-computer-use",
+            "windows-desktop",
+        }
+
+        win_row = {
+            "id": "wb-win-1",
+            "user_id": "u-win-1",
+            "binding": {
+                "provider": "docker",
+                "profile": "desktop",
+                "platform": "windows",
+                "artifact": "win-image-v1",
+            },
+            "resource": {
+                "provider": "docker",
+                "platform": "windows",
+                "resource_id": "win-d10-1",
+                "provisioning": "layers",
+            },
+        }
+
+        # 1. Default schedule_background (ids omitted) resolves ("windows-desktop",) from platform+feature
+        captured_calls: list[list[str]] = []
+
+        class WinFakeRuntime(FakeLayeredRuntime):
+            async def run_layers(self, host, argv, *, stdin=None, timeout=120.0):
+                captured_calls.append(list(argv))
+                if argv[0] == "status" or (argv[0] == "plan" and "--status" in argv):
+                    if stdin:
+                        self.written_plan = json.loads(stdin)
+                    return json.dumps(self.status_override)
+                return await super().run_layers(host, argv, stdin=stdin, timeout=timeout)
+
+        rt_fresh = WinFakeRuntime(
+            open_egress=True,
+            status_override={
+                "layers": {
+                    "windows-system-base": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-desktop": {
+                        "available": 1,
+                        "installed": None,
+                        "state": "not_installed",
+                    },
+                }
+            },
+        )
+        task = schedule_background(
+            win_row,
+            lambda r: SimpleNamespace(resource=r["resource"], runtime=rt_fresh),
+            win_plan,
+        )
+        assert task is not None
+        await task
+        assert any(
+            argv
+            == [
+                "ensure",
+                "--respect-plan",
+                "windows-system-base",
+                "windows-computer-use",
+                "windows-desktop",
+            ]
+            for argv in captured_calls
+        )
+
+        # 2. D10 Never Reinstall: when an already-installed Windows computer sees a bumped plan version
+        #    and reports state="outdated", check_first=True returns immediately WITHOUT running `ensure`
+        #    and WITHOUT modifying binding["artifact"] / swapping the image.
+        captured_calls.clear()
+        bumped_plan = {
+            "written_at": "2026-12-09T01:00:00Z",
+            "layers": {
+                "windows-system-base": {"version": 1, "allowed": True, "reason": None},
+                "windows-computer-use": {"version": 1, "allowed": True, "reason": None},
+                "windows-desktop": {"version": 2, "allowed": True, "reason": None},
+            },
+        }
+        rt_outdated = WinFakeRuntime(
+            open_egress=False,
+            status_override={
+                "layers": {
+                    "windows-system-base": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-desktop": {
+                        "available": 1,
+                        "installed": 1,
+                        "state": "outdated",
+                        "outdated": True,
+                    },
+                }
+            },
+        )
+        host = SimpleNamespace(resource=dict(win_row["resource"]))
+        res = await ensure(
+            host,
+            rt_outdated,
+            ["windows-desktop"],
+            plan=bumped_plan,
+            respect_plan=True,
+            check_first=True,
+        )
+        assert res["layers"]["windows-desktop"]["state"] == "outdated"
+        assert not any(argv[0] == "ensure" for argv in captured_calls), (
+            f"D10 violated: outdated Windows layer triggered reinstall: {captured_calls}"
+        )
+        assert rt_outdated.network_events == []
+        assert win_row["binding"]["artifact"] == "win-image-v1"
+
+        # 3. Moment 2/3 post-ready hook skips already-outdated Windows computers (never reinstalls)
+        win_row_outdated = {
+            **win_row,
+            "resource": {
+                **win_row["resource"],
+                "layers": {"windows-desktop": {"version": 1, "state": "outdated"}},
+            },
+        }
+        called_factory = False
+
+        def unexpected_factory(_r):
+            nonlocal called_factory
+            called_factory = True
+            raise AssertionError(
+                "Must not schedule background provisioning for outdated Windows layer"
+            )
+
+        svc = SimpleNamespace(
+            channel_factory=unexpected_factory,
+            desktop_entitled=AsyncMock(return_value=(True, None)),
+        )
+        await schedule_post_ready_provisioning(
+            svc, win_row_outdated, org_id="org-1", only_if_missing_desktop=True
+        )
+        assert called_factory is False
+    finally:
+        clear_background_tasks()

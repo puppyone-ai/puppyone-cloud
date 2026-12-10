@@ -207,6 +207,8 @@ class Gateway:
         return True
 
     async def _finish(self, row, state, outcome, **values):
+        if row.get("asker_label") and "asker_label" not in values:
+            values["asker_label"] = row["asker_label"]
         await self._db(
             "finish_inbox", id=row["id"], fence=row["fence"], state=state, outcome=outcome, **values
         )
@@ -226,6 +228,10 @@ class Gateway:
         conversation = situation.get("conversation")
         if self._needs_person(row, conversation, situation):
             situation = {**situation, "asker_person": await self._person(row, conversation)}
+        if self._needs_asker_name(row, conversation):
+            asker_name = await self._asker_name(row, conversation)
+            if asker_name:
+                row = {**row, "asker_label": asker_name}
         decision = decide(row, situation, self.clock())
         platform = self.platforms.get(row["platform"])
         chat = conversation["id"] if conversation else None
@@ -352,6 +358,34 @@ class Gateway:
             external_user_id=row["asker_external_id"],
             email=email,
         )
+
+    @staticmethod
+    def _needs_asker_name(row: dict, conversation: dict | None) -> bool:
+        """A Slack message/mention carries only user id; resolve a display name
+        when the chat is active so the prompt header and ADE show who asked."""
+        return bool(
+            conversation
+            and conversation.get("state") == "active"
+            and conversation.get("enabled", True)
+            and not conversation.get("stopped_reason")
+            and row["kind"] == "question"
+            and not row.get("asker_label")
+            and row.get("asker_external_id")
+            and (row.get("payload") or {}).get("trust", "member") == "member"
+        )
+
+    async def _asker_name(self, row: dict, conversation: dict) -> str | None:
+        lookup = getattr(self.platforms.get(row["platform"]), "user_name", None)
+        if lookup is None:
+            return None
+        try:
+            name = await lookup(await self._target(conversation, row), row["asker_external_id"])
+        except Exception as exc:
+            logger.info(
+                "chat_app_asker_name_failed", extra={"chat_app": {"error": str(exc)[:200]}}
+            )
+            return None
+        return name.strip() if isinstance(name, str) and name.strip() else None
 
     def _wake(self, conversation) -> None:
         """Resume the owner's Personal Agent VM in the background, once a minute per (owner, project)."""

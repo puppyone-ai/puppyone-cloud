@@ -12,7 +12,15 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from src.config import settings
-from src.platform.sandbox import binding_profile, enabled_features, workspace_event, workspace_stage
+from src.platform.sandbox import (
+    binding_profile,
+    enabled_features,
+    platform_family,
+    prepare_reverse_tunnel_boot,
+    workbench_mount_env,
+    workspace_event,
+    workspace_stage,
+)
 
 from .control_channel import ControlChannel
 from .runtime_contract import validate_runtime
@@ -23,26 +31,12 @@ class WorkbenchChannel(ControlChannel):
     def __init__(self, row, *, purpose="lifecycle", store=None):
         resource = row["resource"] or {}
         binding = row["binding"]
-        is_sprites_v1 = binding.get("provider") == "sprites" and (
-            binding.get("api_version") == "v1"
-            or resource.get("api_version") == "v1"
-            or str(binding.get("artifact") or "").startswith("sha256:")
-        )
         # Read by the provider while initializing; a persisted binding then wins.
         host_workbench = row.get("host_workbench_id")
         if host_workbench:
             self.host_workbench_id = str(UUID(host_workbench))
             self.dedicated_workspace = None
             self.shared_network_workspace = self.host_workbench_id
-            self.workspace_mount_env = {
-                "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
-                "PUPPYONE_HOST_EXPORT_PROTOCOL": settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
-                **(
-                    {"PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal"}
-                    if binding.get("provider") == "sprites" and not is_sprites_v1
-                    else {}
-                ),
-            }
         else:
             self.host_workbench_id = None
             self.dedicated_workspace = (
@@ -51,11 +45,12 @@ class WorkbenchChannel(ControlChannel):
                 else None
             )
             self.shared_network_workspace = None
-            self.workspace_mount_env = (
-                {"PUPPYONE_PERSIST_HOME": "1", "PUPPYONE_SPRITES_API_VERSION": "v1"}
-                if is_sprites_v1
-                else {}
-            )
+        self.workspace_mount_env = workbench_mount_env(
+            binding,
+            resource,
+            host_workbench_id=self.host_workbench_id,
+            protocol=settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+        )
         self.internet_access = row.get("internet_access") is True
         self.workbench_kind = row.get("workbench_kind") or (
             "external_agent" if row.get("agent_registration_id") else "project_host"
@@ -74,6 +69,7 @@ class WorkbenchChannel(ControlChannel):
             provider=binding["provider"],
             image=resource.get("image_id", binding["artifact"]),
             artifact=resource.get("template", resource.get("image_id", binding["artifact"])),
+            platform=platform_family(binding),
         )
         if purpose not in {"lifecycle", "files"}:
             raise ValueError("Invalid workspace channel purpose")
@@ -92,24 +88,33 @@ class WorkbenchChannel(ControlChannel):
         self.watch_lock = asyncio.Lock()
         self.watch_started = False
         self.service_receipt = None
+        self.tunnel_boot_env: dict[str, str] = {}
 
     async def create(self):
-        await self.runtime.allocate(self)
+        prepare_reverse_tunnel_boot(
+            self.runtime,
+            self,
+            binding=self.admitted_row.get("binding"),
+            resource=self.resource,
+        )
+        try:
+            await self.runtime.allocate(self)
+        finally:
+            self.tunnel_boot_env = {}
         self.resource["allocation_pending"] = False
         return dict(self.resource)
 
     async def _open_control(self):
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
 
     def control_command(self):
         if self.purpose == "files":
-            return ["node", "/opt/puppyone-agent/workbench-file-client.mjs"]
-        return [
-            "node",
-            f"/opt/puppyone-agent/workbench-{self.purpose}.mjs",
+            return self.guest_platform.agent_command("workbench-file-client")
+        return self.guest_platform.agent_command(
+            f"workbench-{self.purpose}",
             self.workbench_id,
             self.generation,
-        ]
+        )
 
     def attached_control_command(self):
         return self.control_command()
@@ -118,7 +123,7 @@ class WorkbenchChannel(ControlChannel):
         connection = connection or await self.runtime.running_connection(self)
         await self.runtime.connect_task(self, self.resource, connection)
         if self.purpose == "files":
-            await self.runtime.open_service(self, "files")
+            await self.transport.open_service(self, "files")
             with workspace_stage("connection.service_hello"):
                 receipt = await self.control(
                     "hello",
@@ -210,7 +215,7 @@ class WorkbenchChannel(ControlChannel):
             await self._disconnect_output()
         finally:
             try:
-                await self.runtime.close_channel(self)
+                await self.transport.close_channel(self)
             finally:
                 for task in (*self.git_tasks, self.reader, self.stderr_reader):
                     if task:

@@ -11,6 +11,7 @@
  */
 import { spawn } from 'node:child_process';
 import { access } from 'node:fs/promises';
+import { isWindows, terminateChild } from '../platform/index.mjs';
 import {
   DESKTOP_DISPLAY,
   SCREEN_RUN,
@@ -51,6 +52,15 @@ try {
   process.exit(3);
 }
 
+const childEnv = isWindows
+  ? { ...process.env }
+  : {
+      PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      HOME: '/home/node',
+      DISPLAY: DESKTOP_DISPLAY,
+      XDG_RUNTIME_DIR: `${SCREEN_RUN}/xdg`,
+    };
+
 const child = spawn(
   STREAMER_BIN,
   [
@@ -62,13 +72,9 @@ const child = spawn(
     process.env.PUPPYONE_STREAM_BITRATE_KBPS || '2500',
   ],
   {
-    env: {
-      PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-      HOME: '/home/node',
-      DISPLAY: DESKTOP_DISPLAY,
-      XDG_RUNTIME_DIR: `${SCREEN_RUN}/xdg`,
-    },
+    env: childEnv,
     stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
   },
 );
 
@@ -76,9 +82,7 @@ process.stdin.pipe(child.stdin);
 child.stdout.pipe(process.stdout);
 
 const stop = () => {
-  try {
-    child.kill('SIGTERM');
-  } catch {}
+  terminateChild(child, isWindows);
 };
 process.once('SIGTERM', stop);
 process.once('SIGINT', stop);

@@ -114,7 +114,11 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
         "id": "wb-sprites-host",
         "project_id": "proj-alpha-1",
         "generation": "gen-sp",
-        "binding": {"provider": "sprites", "profile": "base", "artifact": "ghcr.io/a/b@sha256:" + "a" * 64},
+        "binding": {
+            "provider": "sprites",
+            "profile": "base",
+            "artifact": "ghcr.io/a/b@sha256:" + "a" * 64,
+        },
         "resource": {
             "provider": "sprites",
             "resource_id": "pw-" + "1" * 32,
@@ -132,11 +136,27 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_JUICEFS_META_PREFIX", "staging")
     jfs_mount = JuiceFsSharedTopology().resolve_mount(compute, storage)
     assert jfs_mount.mode == "juicefs_shared"
+    assert jfs_mount.target_path == "/workspace/repo"
     assert jfs_mount.worker_env() == {
         "PUPPYONE_WORKSPACE_MOUNT_MODE": "juicefs_shared",
         "PUPPYONE_JUICEFS_SCHEMA": "jfs_staging_proj_alpha_1",
         "PUPPYONE_JUICEFS_META_URL_FILE": "/run/puppyone-workbench/juicefs-meta.url",
     }
+
+    # Windows bindings resolve target_path from GuestPlatform.repo_root.
+    win_compute = {
+        **compute,
+        "binding": {"provider": "docker", "profile": "base", "platform": "windows"},
+    }
+    assert SharedMachineTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
+    assert FlyHostExportTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
+    assert JuiceFsSharedTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
 
 
 def test_hosted_settings_validate_tier_prerequisites():
@@ -310,20 +330,39 @@ def test_public_sandbox_reports_isolated_agent_sandboxes_from_project_mode(monke
     from src.platform.access.adapters.api.workbench_router import public_sandbox
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_COLLAB_MODE", "shared_machine")
-    base_row = {"state": "running", "binding": {"provider": "fly", "profile": "base"}, "sandbox_settings": {}}
+    base_row = {
+        "state": "running",
+        "binding": {"provider": "fly", "profile": "base"},
+        "sandbox_settings": {},
+    }
     assert public_sandbox(base_row)["settings"]["isolated_agent_sandboxes"] is False
-    assert public_sandbox(base_row, collab_mode="fly_host_export")["settings"]["isolated_agent_sandboxes"] is True
+    assert (
+        public_sandbox(base_row, collab_mode="fly_host_export")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is True
+    )
     assert (
         public_sandbox({**base_row, "agent_collab_mode": "fly_host_export"})["settings"][
             "isolated_agent_sandboxes"
         ]
         is True
     )
-    assert public_sandbox(base_row, collab_mode="shared_machine")["settings"]["isolated_agent_sandboxes"] is False
+    assert (
+        public_sandbox(base_row, collab_mode="shared_machine")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is False
+    )
     # Global default takes effect when the project has no override.
     monkeypatch.setattr(settings, "CLOUD_AGENT_COLLAB_MODE", "fly_host_export")
     assert public_sandbox(base_row)["settings"]["isolated_agent_sandboxes"] is True
-    assert public_sandbox(base_row, collab_mode="shared_machine")["settings"]["isolated_agent_sandboxes"] is False
+    assert (
+        public_sandbox(base_row, collab_mode="shared_machine")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -333,7 +372,11 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
     from src.platform.access.adapters.api.workbench_router import (
         SandboxSettings,
         public_sandbox,
+    )
+    from src.platform.access.adapters.api.workbench_router import (
         set_sandbox_settings as set_sandbox_route,
+    )
+    from src.platform.access.adapters.api.workbench_router import (
         status as status_route,
     )
     from src.platform.workspace.service import WorkbenchService

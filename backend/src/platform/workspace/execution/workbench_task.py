@@ -24,14 +24,13 @@ class WorkbenchTask(PiWorker):
         self.task_uid = task_uid
 
     def control_command(self):
-        return [
-            "node",
-            "/opt/puppyone-agent/workbench-controller.mjs",
+        return self.guest_platform.agent_command(
+            "workbench-controller",
             str(self.task_uid),
             self.workbench_id,
             self.workbench_generation,
             self.task_execution_id,
-        ]
+        )
 
     def attached_control_command(self):
         # workbench-controller.mjs takes exactly four positional arguments and
@@ -102,7 +101,7 @@ class WorkbenchTask(PiWorker):
                     await self._open_control()
                 await self.control("park")
                 self.parked = True
-            await self.runtime.close_channel(self)
+            await self.transport.close_channel(self)
         finally:
             try:
                 await self._disconnect_output()
