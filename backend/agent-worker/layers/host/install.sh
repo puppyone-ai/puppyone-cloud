@@ -5,7 +5,8 @@
 # keys in files and chat records in the Cloud. The Host enrolls itself with the
 # one-time code the Cloud writes beside its state (`run.mjs host-enrollment`)
 # and shares the workspace. sprites-init.mjs supervises the launcher.
-# The Host's CLI steward installs the pinned Agent CLIs from registry.npmjs.org.
+# The Host's CLI steward installs the Agent CLIs the image's version manifest
+# (agent-compute/catalog.json) pins, from registry.npmjs.org, as the Agent user.
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -48,7 +49,8 @@ exec "${BIN_DIR}/puppyone-host" --headless --records cloud \\
   --data-dir "\$DATA" \\
   --deployment "\$DEPLOYMENT" \\
   --enroll-code-file "\$DATA/enroll-code" \\
-  --share "\${PUPPYONE_HOST_SHARE:-/workspace}"
+  --share "\${PUPPYONE_HOST_SHARE:-/workspace}" \\
+  --cli-manifest "${AGENT_ROOT}/agent-compute/catalog.json"
 LAUNCH
 chmod 755 "$STAGING"
 mv -f "$STAGING" "$LAUNCHER"

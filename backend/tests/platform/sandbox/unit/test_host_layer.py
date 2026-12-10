@@ -108,7 +108,8 @@ def test_install_puts_the_host_and_its_launcher_in_place_and_check_passes(tmp_pa
                              timeout=10)
     assert waiting.returncode == 75
     # Then it runs the headless Host with Cloud records for that deployment,
-    # enrolling with the code beside its state and sharing the workspace.
+    # enrolling with the code beside its state, sharing the workspace and
+    # keeping the Agent CLIs the image's version manifest pins installed.
     (data / "deployment").write_text("https://api.puppyone.ai/api/v1")
     started = subprocess.run(["/bin/sh", str(launcher)], env=env, capture_output=True, text=True,
                              check=True, timeout=10)
@@ -116,6 +117,7 @@ def test_install_puts_the_host_and_its_launcher_in_place_and_check_passes(tmp_pa
         "puppyone-host", "--headless", "--records", "cloud",
         "--data-dir", str(data), "--deployment", "https://api.puppyone.ai/api/v1",
         "--enroll-code-file", str(data / "enroll-code"), "--share", "/workspace",
+        "--cli-manifest", str(tmp_path / "agent" / "agent-compute" / "catalog.json"),
     ]
 
 
