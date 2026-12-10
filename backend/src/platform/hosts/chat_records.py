@@ -13,7 +13,6 @@ The contract is the desktop client's (``RemoteChatRecords`` in puppyone
 session", 409 a conflicting or non-contiguous event.
 """
 
-import hashlib
 from typing import Any
 from uuid import UUID
 
@@ -22,33 +21,25 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.infra.execution.runner import run_blocking
 
-from .connection_auth import (
-    CALLER_DEVICE_HEADER,
-    CALLER_SIGNATURE_HEADER,
-    CALLER_TIMESTAMP_HEADER,
-    HostConnectionAuth,
+from .connection_auth import HostConnectionAuth
+from .device_requests import (
+    OWNER_HEADER,
+    get_device_auth,
+    get_repository,
+    signed_target,
+    verify_device_request,
 )
 from .repository import HostRepository
 
 RECORDS_SCOPE = "chat-records"
-OWNER_HEADER = "X-PuppyOne-Device-Owner"
 # A batch of events in one request; the desktop flushes far fewer.
 MAX_EVENTS_PER_APPEND = 1000
 
 router = APIRouter(prefix="/devices/{device_id}/chat-records", tags=["hosts"])
 
-
-def records_target(method: str, path: str, body: bytes) -> str:
-    """What a records request's signature covers (the desktop's ``records_target``)."""
-    return f"{method} {path} sha256:{hashlib.sha256(body).hexdigest()}"
-
-
-def _signed_path(request: Request) -> str:
-    """The path exactly as the client sent it (percent-encoded), with its query."""
-    raw = request.scope.get("raw_path")
-    path = raw.decode("latin-1").split("?", 1)[0] if raw else request.url.path
-    query = request.scope.get("query_string", b"").decode("latin-1")
-    return f"{path}?{query}" if query else path
+# What a records request's signature covers (the desktop's ``records_target``).
+records_target = signed_target
+__all__ = ["OWNER_HEADER", "RECORDS_SCOPE", "get_repository", "records_target", "router"]
 
 
 class Records:
@@ -61,39 +52,14 @@ class Records:
         return self.repository.command(name, p_owner=self.owner, p_device=self.device, **params)
 
 
-def get_repository() -> HostRepository:
-    return HostRepository()
-
-
-def get_records_auth(repository: HostRepository = Depends(get_repository)) -> HostConnectionAuth:
-    return HostConnectionAuth(repository)
-
-
 async def device_records(
     device_id: UUID,
     request: Request,
     repository: HostRepository = Depends(get_repository),
-    connection: HostConnectionAuth = Depends(get_records_auth),
+    connection: HostConnectionAuth = Depends(get_device_auth),
 ) -> Records:
     """Only the device named in the path, proving itself with its own key."""
-    owner_header = request.headers.get(OWNER_HEADER)
-    if not owner_header:
-        raise HTTPException(401, {"code": "device_proof_required"})
-    try:
-        owner = str(UUID(owner_header.strip()))
-    except ValueError as exc:
-        raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
-    body = await request.body()
-    await run_blocking(
-        connection.verify_caller,
-        owner,
-        request.headers.get(CALLER_DEVICE_HEADER),
-        request.headers.get(CALLER_TIMESTAMP_HEADER),
-        request.headers.get(CALLER_SIGNATURE_HEADER),
-        scope=RECORDS_SCOPE,
-        target=records_target(request.method, _signed_path(request), body),
-        expected_device=device_id,
-    )
+    owner = await verify_device_request(device_id, request, connection, RECORDS_SCOPE)
     return Records(repository, owner, device_id)
 
 

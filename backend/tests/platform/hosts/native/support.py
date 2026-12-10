@@ -42,6 +42,24 @@ class Database:
 def users(database, *identities):
     database.sql("INSERT INTO auth.users(id) VALUES " + ",".join(f"('{value}')" for value in identities) + ";")
 
+def register_device(client, actor, owner, name="Cloud computer"):
+    """Registers a Linux computer for ``owner`` and returns its id and key; afterwards
+    no person is signed in, as on a headless Host that speaks for itself."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    actor["id"] = owner
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(
+        key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ).decode()
+    response = client.post("/api/v1/hosts/devices",
+                           json={"public_key": public, "name": name, "platform": "linux"})
+    assert response.status_code == 201, response.text
+    actor["id"] = None
+    return response.json()["device_id"], key
+
+
 
 BOOT = str(uuid4())
 

@@ -315,6 +315,23 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def enforce_model_token_secret_safety(self):
+        """A PuppyOne Host's model tokens (``managed_ai.model_tokens``) are signed with
+        their own secret: none at all (no tokens), or a dedicated one of 32+ characters."""
+        secret = (self.MANAGED_AI_MODEL_TOKEN_SECRET or "").strip()
+        if secret and (
+            len(secret) < 32
+            or secret in {
+                self.JWT_SECRET, self.INTERNAL_API_SECRET, self.PUPPYPAY_INTERNAL_API_SECRET,
+                self.ACCESS_CREDENTIAL_HASH_SECRET, self.MCP_TOKEN_SECRET,
+            }
+        ):
+            raise ValueError(
+                "MANAGED_AI_MODEL_TOKEN_SECRET must be dedicated and at least 32 characters"
+            )
+        return self
+
+    @model_validator(mode="after")
     def enforce_notification_store_safety(self):
         """Repository notifications, independent of authentication."""
         if self.APP_ENV not in {"development", "test"} and not self.NOTIFICATIONS_REDIS_URL:
@@ -818,6 +835,8 @@ class Settings(BaseSettings):
     BILLING_ENFORCEMENT: Literal["disabled", "shadow", "required"] = "disabled"
     LOCAL_ENTITLEMENTS_FILE: str | None = None
     MANAGED_AI_ENABLED: bool = False
+    # Signs a PuppyOne Host's 15-minute model tokens (no secret: no tokens).
+    MANAGED_AI_MODEL_TOKEN_SECRET: str = ""
     MANAGED_AI_OPENROUTER_KEY: str = ""
     # JSON array of OpenAI-compatible routes; each names its key's environment variable.
     MANAGED_AI_PROVIDERS: Annotated[tuple[ManagedAIProviderProfile, ...], NoDecode] = ()

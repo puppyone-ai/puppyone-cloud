@@ -793,6 +793,19 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     expected["contract"]["paths"].update(chat_records["added_paths"])
     assert not expected["contract"]["schemas"].keys() & chat_records["added_schemas"].keys()
     expected["contract"]["schemas"].update(chat_records["added_schemas"])
+    # A PuppyOne Host spends its owner's managed AI credit with a 15-minute model
+    # token: issued to the signed-in person (for their own computer's Host) or to a
+    # cloud computer's device, accepted only by the Host's own completions route.
+    model_token = json.loads(
+        Path(__file__).with_name("host_model_tokens_contract_delta.json").read_text()
+    )
+    assert set(model_token["added_paths"]) == {
+        "/api/v1/ai/model-tokens",
+        "/api/v1/ai/host/chat/completions",
+        "/api/v1/hosts/devices/{device_id}/model-token",
+    }
+    assert not expected["contract"]["paths"].keys() & model_token["added_paths"].keys()
+    expected["contract"]["paths"].update(model_token["added_paths"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

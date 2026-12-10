@@ -17,9 +17,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from src.platform.hosts.chat_records import OWNER_HEADER, RECORDS_SCOPE, records_target
 from src.platform.hosts.connection_auth import (
     CALLER_DEVICE_HEADER,
@@ -27,6 +24,7 @@ from src.platform.hosts.connection_auth import (
     CALLER_TIMESTAMP_HEADER,
     caller_request_message,
 )
+from tests.platform.hosts.native.support import register_device as _register
 from tests.platform.hosts.native.support import users
 
 # One Built-in Agent turn exactly as a headless Host sent it (captured from
@@ -38,20 +36,6 @@ T1 = "2026-12-10T01:00:00.000Z"
 T2 = "2026-12-10T01:01:00.000Z"
 T3 = "2026-12-10T01:02:00.000Z"
 T4 = "2026-12-10T01:03:00.000Z"
-
-
-def _register(client, actor, owner, name="Cloud computer"):
-    actor["id"] = owner
-    key = Ed25519PrivateKey.generate()
-    public = base64.b64encode(
-        key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    ).decode()
-    response = client.post("/api/v1/hosts/devices",
-                           json={"public_key": public, "name": name, "platform": "linux"})
-    assert response.status_code == 201, response.text
-    # From here on no person is signed in: the Host speaks for itself.
-    actor["id"] = None
-    return response.json()["device_id"], key
 
 
 class Computer:

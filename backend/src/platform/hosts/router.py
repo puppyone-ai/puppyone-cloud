@@ -546,3 +546,8 @@ async def stream_host_events(
 from .chat_records import router as chat_records_router  # noqa: E402
 
 router.include_router(chat_records_router)
+
+# A cloud computer's Host asks for its own model token: device-signed.
+from .model_token import router as model_token_router  # noqa: E402
+
+router.include_router(model_token_router)
