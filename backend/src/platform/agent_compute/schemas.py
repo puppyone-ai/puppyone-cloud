@@ -6,7 +6,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-AgentId = Literal["claude", "codex", "copilot"]
+from .catalog import catalog_agent_ids
+
+# Exactly the catalog's CLIs (agent-worker/agent-compute/catalog.json), in its order.
+AgentId = Literal[catalog_agent_ids()]  # type: ignore[valid-type]
 
 
 class PersonalAgentAuthStartRequest(BaseModel):

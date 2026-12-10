@@ -1,0 +1,16 @@
+{
+  "id": "host",
+  "version": 1,
+  "needs": [
+    "system-base"
+  ],
+  "feature": "puppyone_host",
+  "when": "create",
+  "network": [
+    "registry.npmjs.org"
+  ],
+  "timeout_seconds": 120,
+  "platforms": [
+    "linux"
+  ]
+}

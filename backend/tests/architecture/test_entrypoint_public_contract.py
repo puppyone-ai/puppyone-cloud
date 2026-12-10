@@ -771,6 +771,28 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for name, change in sync_delta["schemas"].items():
         assert expected["contract"]["schemas"][name] == change["before"]
         expected["contract"]["schemas"][name] = change["after"]
+    # A cloud computer's chat records (ADR-026): its headless Host keeps them in
+    # the Cloud under its own device, every request device-signed. Additive only.
+    chat_records = json.loads(
+        Path(__file__).with_name("host_chat_records_contract_delta.json").read_text()
+    )
+    base = "/api/v1/hosts/devices/{device_id}/chat-records"
+    assert set(chat_records["added_paths"]) == {
+        f"{base}/sessions",
+        f"{base}/sessions/{{session_id}}",
+        f"{base}/sessions/{{session_id}}/events",
+        f"{base}/sessions/{{session_id}}/archive",
+        f"{base}/sessions/{{session_id}}/delete",
+        f"{base}/provider-sessions/{{provider_id}}/{{provider_session_id}}",
+    }
+    assert set(chat_records["added_schemas"]) == {
+        "ChatRecordSession", "ChatRecordPatch", "ChatRecordEvent",
+        "ChatRecordAppend", "ChatRecordArchive", "ChatRecordDelete",
+    }
+    assert not expected["contract"]["paths"].keys() & chat_records["added_paths"].keys()
+    expected["contract"]["paths"].update(chat_records["added_paths"])
+    assert not expected["contract"]["schemas"].keys() & chat_records["added_schemas"].keys()
+    expected["contract"]["schemas"].update(chat_records["added_schemas"])
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

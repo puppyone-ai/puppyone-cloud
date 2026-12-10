@@ -13,6 +13,7 @@ The Desktop's host service and SSH client are tested in the Desktop repository
 | Certificates are short-lived and only for the owner's own device; tunnels relay bytes only for the owner and record only that they happened; a client leaving never closes the device socket | `native/test_tunnels.py` |
 | Registration, the catalog, protocol versions, epoch replacement, narrowing a folder, audit shape, revocation, a host online with no one signed in, service-only RPCs, 30-day connection records | `native/test_devices.py` |
 | The device-host migrations upgrade an existing database without touching its data | `native/test_migration_upgrade.py` |
+| A cloud computer's chat records (ADR-026): its headless Host writes and reads them signed by its own device key with no person signed in; upsert, append-only events with idempotent replays, newest-first lists, archive/delete/purge; another computer, account, key, body or clock is refused | `native/test_chat_records.py` |
 | What the certificate authority signs (owner, device, five minutes, only a pty) and refuses | `unit/test_ssh_authority.py` |
 | Tunnel frames: order, end, refusal codes, malformed or oversized data, a slow client, the device going away | `unit/test_tunnel.py` |
 | The gateway carries only tunnels and heartbeats; a device sending relay frames is closed | `unit/test_gateway.py` |

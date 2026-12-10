@@ -540,3 +540,9 @@ async def stream_host_events(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+# A cloud computer's chat records: device-signed, no person signed in.
+from .chat_records import router as chat_records_router  # noqa: E402
+
+router.include_router(chat_records_router)

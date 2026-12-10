@@ -550,7 +550,7 @@ async def test_gateway_restart_auto_reconnect_and_multi_instance_forwarding(monk
 def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_from_device_list(
     monkeypatch,
 ):
-    """D6 security isolation: exhaustively test ALL 17 routes in `/api/v1/hosts`."""
+    """D6 security isolation: exhaustively test ALL 27 routes in `/api/v1/hosts`."""
     monkeypatch.setattr(settings, "SKIP_AUTH", False)
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
@@ -588,8 +588,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 17, (
-        f"Expected 17 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 27, (
+        f"Expected 27 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -610,6 +610,7 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         assert gw.get_connection(wid, gen) is not None
 
         # 2. Test EVERY HTTP route under `/api/v1/hosts` with the Cloud Computer token.
+        records = f"/api/v1/hosts/devices/{device_id}/chat-records"
         http_cases = [
             ("GET", "/api/v1/hosts", None),
             (
@@ -660,9 +661,22 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ("DELETE", f"/api/v1/hosts/devices/{device_id}/window/heartbeat", None),
             ("GET", "/api/v1/hosts/statuses", None),
             ("GET", "/api/v1/hosts/statuses/stream", None),
+            # A cloud computer's chat records answer only its own device key, never a token.
+            ("PUT", f"{records}/sessions/s1", {"id": "s1"}),
+            ("PATCH", f"{records}/sessions/s1", {"title": "t"}),
+            ("POST", f"{records}/sessions/s1/events", {"start_sequence": 1, "events": []}),
+            ("GET", f"{records}/sessions/s1", None),
+            ("GET", f"{records}/sessions/s1/events", None),
+            ("GET", f"{records}/sessions", None),
+            ("GET", f"{records}/provider-sessions/codex/native", None),
+            ("POST", f"{records}/sessions/s1/archive", {"archived_at": "2026-12-10T00:00:00Z"}),
+            ("POST", f"{records}/sessions/s1/delete", {"deleted_at": "2026-12-10T00:00:00Z"}),
+            ("DELETE", f"{records}/sessions/s1", None),
         ]
         for method, path, payload in http_cases:
             resp = client.request(method, path, headers=headers, json=payload)
+            if "/chat-records/" in path:
+                assert resp.status_code in {401, 422}, (method, path, resp.status_code, resp.text)
             assert resp.status_code in {401, 403, 404, 422, 500}, (
                 f"Cloud computer token unexpectedly accepted on {method} {path}: {resp.status_code} {resp.text}"
             )
@@ -695,8 +709,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.send_json({"type": "hello", "token": computer_token})
             ws_tun.receive_text()
 
-        # Verify we covered all 17 routes (14 protected HTTP + 1 public CA + 2 WS = 17).
-        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 17
+        # Verify we covered all 27 routes (24 protected HTTP + 1 public CA + 2 WS = 27).
+        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 27
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!
