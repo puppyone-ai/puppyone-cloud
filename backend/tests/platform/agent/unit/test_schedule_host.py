@@ -35,16 +35,16 @@ def _patch_schedule_deps(monkeypatch, *, surface: dict | None, authorized: bool,
     monkeypatch.setattr("src.platform.agent.host_runner.get_host_agent_runner", lambda: runner)
 
 
-def test_scheduled_task_submits_turn_to_cloud_computer_host(monkeypatch):
+async def test_scheduled_task_submits_turn_to_cloud_computer_host(monkeypatch):
     seen = []
 
     class FakeRunner:
-        def submit(self, user_id, request, *, interactive=True):
+        async def submit_async(self, user_id, request, *, interactive=True):
             seen.append((user_id, request, interactive))
             return {"id": "host-run-1", "session_id": "host-sess-1", "state": "queued"}
 
     _patch_schedule_deps(monkeypatch, surface=_surface(), authorized=True, runner=FakeRunner())
-    result = schedule.execute_agent_task("agent-1")
+    result = await schedule.execute_agent_task("agent-1")
 
     assert result == {
         "status": "accepted",
@@ -61,27 +61,30 @@ def test_scheduled_task_submits_turn_to_cloud_computer_host(monkeypatch):
     assert interactive is False
 
 
-def test_scheduled_task_handles_legacy_cloud_computer_without_host(monkeypatch):
+async def test_scheduled_task_handles_legacy_cloud_computer_without_host(monkeypatch):
     class LegacyRunner:
-        def submit(self, user_id, request, *, interactive=True):
+        async def submit_async(self, user_id, request, *, interactive=True):
             raise HTTPException(409, {"code": "cloud_computer_no_host"})
 
     _patch_schedule_deps(monkeypatch, surface=_surface(), authorized=True, runner=LegacyRunner())
-    result = schedule.execute_agent_task("agent-1")
+    result = await schedule.execute_agent_task("agent-1")
     assert result == {"status": "failed", "error": "cloud_computer_no_host"}
 
 
-def test_scheduled_task_respects_paused_and_unauthorized(monkeypatch):
+async def test_scheduled_task_respects_paused_and_unauthorized(monkeypatch):
     runner = MagicMock()
     _patch_schedule_deps(
         monkeypatch, surface=_surface(status="paused"), authorized=True, runner=runner
     )
-    assert schedule.execute_agent_task("agent-1") == {"status": "skipped", "reason": "agent_paused"}
-    runner.submit.assert_not_called()
+    assert await schedule.execute_agent_task("agent-1") == {
+        "status": "skipped",
+        "reason": "agent_paused",
+    }
+    runner.submit_async.assert_not_called()
 
     _patch_schedule_deps(monkeypatch, surface=_surface(), authorized=False, runner=runner)
-    assert schedule.execute_agent_task("agent-1") == {
+    assert await schedule.execute_agent_task("agent-1") == {
         "status": "failed",
         "error": "principal_invalid",
     }
-    runner.submit.assert_not_called()
+    runner.submit_async.assert_not_called()

@@ -38,7 +38,7 @@ from src.file_operations.dependencies import (
     get_version_write_command_service,
 )
 from tests.agent.runtime import conftest as owned
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 postgres = owned.postgres
 control_api = owned.control_api

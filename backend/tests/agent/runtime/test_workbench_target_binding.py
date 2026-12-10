@@ -2,7 +2,7 @@
 import pytest
 
 from tests.agent.runtime.conftest import literal
-from tests.agent.runtime.test_workbench_attachment import shared_submit
+from tests.agent.runtime.support import shared_submit
 from tests.agent.runtime.test_workbench_ownership import create
 
 pytestmark = pytest.mark.integration

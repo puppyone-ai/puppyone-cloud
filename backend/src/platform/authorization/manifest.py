@@ -82,6 +82,24 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
     # The owner's own Cloud Computer: same authority as opening it.
     ("PUT", "/api/v1/projects/{project_id}/workbench/sandbox"): _human(ProjectAction.AGENT_RUN),
     ("POST", "/api/v1/projects/{project_id}/workbench/screen/session"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/agent-compute"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/agent-compute/open"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/agent-compute/catalog"): _human(ProjectAction.AGENT_READ),
+    ("GET", "/api/v1/projects/{project_id}/workbench/personal-agent"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/workbench/personal-agent/open"): _human(ProjectAction.AGENT_RUN),
+
+    # PuppyOne Host status reporting (device owner) and cloud computer chat-record
+    # persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
+    ("POST", "/api/v1/hosts/devices/{device_id}/sessions/status"): _owner("host.device_owner"),
+    ("PUT", "/api/v1/hosts/devices/{device_id}/sessions/snapshot"): _owner("host.device_owner"),
+    ("PUT", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("PATCH", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("DELETE", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/archive"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/delete"): _runtime("host.device_chat_records"),
+    ("GET", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/events"): _runtime("host.device_chat_records"),
+    ("POST", "/api/v1/hosts/devices/{device_id}/chat-records/sessions/{session_id}/events"): _runtime("host.device_chat_records"),
 
     # Content and History surfaces.
     # Managed Office sessions are resource-owner operations, not project grants.

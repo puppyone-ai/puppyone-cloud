@@ -173,26 +173,18 @@ class _RunBinding:
     last_run: dict[str, Any] | None = None
 
 
-def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
+async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
     from src.platform.access.composition import build_workbench_service
 
     service = build_workbench_service()
-
-    async def _fetch():
-        if wake:
+    if wake:
+        row = await service.open_personal_agent(owner, project_id)
+    else:
+        row = await service.personal_agent_status(owner, project_id)
+        if row is None or not row.get("host_device_id"):
             row = await service.open_personal_agent(owner, project_id)
-        else:
-            row = await service.personal_agent_status(owner, project_id)
-            if row is None or not row.get("host_device_id"):
-                row = await service.open_personal_agent(owner, project_id)
-        return row or {}
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(_fetch())
-    return _fetch()
+    return row or {}
 
 
 def _http_error_from_host(exc: HostAgentError) -> HTTPException:
@@ -333,23 +325,6 @@ class HostAgentRunner:
         binding.last_run = run
         binding.last_seq = max(binding.last_seq, int(run.get("sequence") or 0))
         return durable_run_to_snapshot(run)
-
-    # Synchronous wrappers for thread-pool callers (APScheduler, sync services).
-    def submit(
-        self,
-        owner: str,
-        request: HostTurnRequest,
-        *,
-        interactive: bool = True,
-    ) -> dict[str, Any]:
-        return asyncio.run(self.submit_async(owner, request, interactive=interactive))
-
-    def snapshot(self, owner: str, run_id: str) -> dict[str, Any]:
-        return asyncio.run(self.snapshot_async(owner, run_id))
-
-    def command(self, owner: str, run_id: str, command: str, **values: Any) -> dict[str, Any]:
-        return asyncio.run(self.command_async(owner, run_id, command, **values))
-
 
 _runner: HostAgentRunner | None = None
 

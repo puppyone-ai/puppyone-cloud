@@ -18,8 +18,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.infra.execution.runner import run_blocking
-
 from .device_requests import get_repository
 from .repository import HostRepository
 from .service import HostService
@@ -72,8 +70,8 @@ class Enrollment(BaseModel):
 
 
 @router.post("/enroll", status_code=201)
-async def enroll(body: Enrollment, response: Response,
-                 repository: HostRepository = Depends(get_repository)):
+def enroll(body: Enrollment, response: Response,
+           repository: HostRepository = Depends(get_repository)):
     response.headers["Cache-Control"] = "no-store"
-    return await run_blocking(HostEnrollments(repository).enroll, body.code, body.public_key,
-                              body.name, body.folder_id, body.folder_name)
+    return HostEnrollments(repository).enroll(body.code, body.public_key,
+                                              body.name, body.folder_id, body.folder_name)
