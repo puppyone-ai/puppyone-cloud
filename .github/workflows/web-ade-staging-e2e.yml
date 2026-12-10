@@ -1,0 +1,105 @@
+name: Web ADE staging E2E
+
+# Browser end-to-end tests for Web ADE (shell, files, chat, remote screen, IME)
+# running against a dedicated staging test account and real Cloud Computers.
+# Never hardcode staging URLs or credentials; configure them in the `staging` environment.
+
+on:
+  schedule:
+    # 05:00 UTC daily — low-traffic window, staggered after post-deploy-stress (04:00 UTC)
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      spec:
+        description: 'Spec file to run (default: all)'
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - shell.spec.mjs
+          - files.spec.mjs
+          - chat.spec.mjs
+          - screen.spec.mjs
+          - ime.spec.mjs
+      project_id:
+        description: 'Optional Cloud Computer project ID override'
+        required: false
+        default: ''
+      markdown_path:
+        description: 'Optional Markdown file path override for 7.2'
+        required: false
+        default: ''
+      chat_agent:
+        description: 'Optional Agent override for 7.3 (hosted, codex, claude, copilot)'
+        required: false
+        default: ''
+      chat_model:
+        description: 'Optional cheapest model override for 7.3'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-ade-staging-e2e
+  cancel-in-progress: false
+
+jobs:
+  web-ade-e2e:
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install Playwright dependencies and Chromium
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Web ADE staging browser tests
+        working-directory: e2e
+        env:
+          WEB_ADE_BASE_URL: ${{ vars.WEB_ADE_STAGING_URL || secrets.WEB_ADE_STAGING_URL }}
+          WEB_ADE_TEST_EMAIL: ${{ secrets.WEB_ADE_STAGING_EMAIL }}
+          WEB_ADE_TEST_PASSWORD: ${{ secrets.WEB_ADE_STAGING_PASSWORD }}
+          WEB_ADE_PROJECT_ID: ${{ inputs.project_id || vars.WEB_ADE_STAGING_PROJECT_ID }}
+          WEB_ADE_MARKDOWN_PATH: ${{ inputs.markdown_path || vars.WEB_ADE_STAGING_MARKDOWN_PATH }}
+          WEB_ADE_CHAT_AGENT: ${{ inputs.chat_agent || vars.WEB_ADE_STAGING_CHAT_AGENT }}
+          WEB_ADE_CHAT_MODEL: ${{ inputs.chat_model || vars.WEB_ADE_STAGING_CHAT_MODEL }}
+          ADE_E2E_SPEC: ${{ inputs.spec || 'all' }}
+          ADE_E2E_REPORT: results/ade/report.json
+        run: |
+          set -euo pipefail
+          mkdir -p results/ade
+          if [ "$ADE_E2E_SPEC" = "all" ]; then
+            npx playwright test --config ade/playwright.config.mjs
+          else
+            case "$ADE_E2E_SPEC" in
+              shell.spec.mjs|files.spec.mjs|chat.spec.mjs|screen.spec.mjs|ime.spec.mjs)
+                npx playwright test --config ade/playwright.config.mjs "ade/$ADE_E2E_SPEC"
+                ;;
+              *)
+                echo "Invalid spec input: $ADE_E2E_SPEC" >&2
+                exit 1
+                ;;
+            esac
+          fi
+
+      - name: Upload Playwright results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: web-ade-staging-e2e
+          path: e2e/results/ade/
+          if-no-files-found: ignore
+          retention-days: 14
