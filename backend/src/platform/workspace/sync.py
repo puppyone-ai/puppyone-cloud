@@ -268,10 +268,10 @@ class WorkspaceGit:
         base = await self._describe(row, grant, row["target_ref"])
         return await self._operate(row, base, "sync-abort", {}, self._reader(row, base))
 
-    async def publish(self, row):
+    async def publish(self, row, *, message: str | None = None):
         """Save, then move the Project's branch to the Workspace's work."""
         await self._require_quiet(row)
-        saved = await self.save(row)
+        saved = await self.save(row, message=message)
         if saved["status"] != "saved":
             return saved
         grant = await self._grant(row)

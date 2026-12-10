@@ -19,7 +19,6 @@ async def publish_for_host_device(
     git=None,
 ) -> dict:
     """Resolve the owner's cloud computer bound to ``device_id`` and publish its workspace."""
-    _ = message  # WorkspaceGit.publish commits with the workspace's canonical save flow.
     if repository is None or git is None:
         from src.platform.access.composition import build_workbench_service
         from src.platform.workspace.sync import WorkspaceGit
@@ -31,7 +30,7 @@ async def publish_for_host_device(
     row = await run_blocking(repository.get_by_host_device, owner, str(device_id))
     if row is None or str(row.get("user_id") or "") != str(owner):
         raise HTTPException(404, {"code": "workbench_not_found"})
-    return await git.publish(row)
+    return await git.publish(row, message=message)
 
 
 def install_host_device_publisher() -> None:

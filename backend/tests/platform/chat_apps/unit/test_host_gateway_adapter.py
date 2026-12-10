@@ -320,7 +320,7 @@ class FakeChatRepo:
                     "run_id": reply_spec["run_id"],
                     "state": "open",
                     "attempts": 0,
-                    "payload": {},
+                    "payload": dict(reply_spec.get("payload") or {}),
                     "rendered_digest": None,
                     "done_notice_sent": False,
                 }
@@ -340,9 +340,11 @@ class FakeChatRepo:
             }
         if action == "save_reply":
             reply = self.replies[payload["id"]]
-            for key in ("state", "payload", "rendered_digest", "attempts", "done_notice_sent"):
+            for key in ("state", "rendered_digest", "attempts", "done_notice_sent"):
                 if key in payload and payload[key] is not None:
                     reply[key] = payload[key]
+            if "payload" in payload and payload["payload"] is not None:
+                reply["payload"] = {**(reply.get("payload") or {}), **payload["payload"]}
             if reply["state"] != "done" and reply["state"] != "abandoned":
                 self.reply_queue.append(reply["id"])
             return reply
@@ -354,6 +356,9 @@ class FakeChatRepo:
                 "id": reply["id"],
                 "run_id": reply["run_id"],
                 "state": reply["state"],
+                "project_id": self.conversation["project_id"],
+                "agent_session_id": self.thread.get("agent_session_id"),
+                "payload": dict(reply.get("payload") or {}),
                 "owner_user_id": OWNER,
                 "owner_external_id": "U-OWNER",
                 "owner_name": "Alice",
@@ -621,3 +626,160 @@ async def test_slack_message_on_host_timeout_replies_readable_notice():
     assert len(slack.sent) == 1
     assert "wake" in slack.sent[0].text.lower() or "timed out" in slack.sent[0].text.lower()
     assert "something went wrong" not in slack.sent[0].text.lower()
+
+
+@pytest.mark.asyncio
+async def test_gateway_restart_with_fresh_runner_can_relay_approve_stop_and_cleans_up():
+    """Step 17e.1: a brand-new HostAgentRunner after gateway restart still relays, approves, stops, and frees terminal runs."""
+    ca_key = asyncssh.generate_private_key("ssh-ed25519").export_private_key("openssh").decode()
+    authority = HostSshAuthority(ca_key)
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    pub_hex = base64.b64decode(host_key.export_public_key("openssh").decode().split()[1])[-32:].hex()
+
+    host_repo = _HostRepo(pub_hex)
+    host_gateway = HostGateway(repository=host_repo)
+    state = {"requests": [], "runs": {}}
+    ws = _DeviceWs(host_gateway, host_key, authority.public_key(), state)
+    host_gateway.connections[DEVICE] = DeviceConnection(DEVICE, EPOCH, ws, owner=OWNER)
+
+    def make_runner():
+        return HostAgentRunner(
+            machine_resolver=lambda _owner, _project, _wake: {"host_device_id": str(DEVICE)},
+            host_repository=host_repo,
+            gateway=host_gateway,
+            authority=authority,
+        )
+
+    chat_repo = FakeChatRepo()
+    slack = FakeSlack()
+    now = [datetime(2026, 12, 10, 12, 0, 2, tzinfo=UTC)]
+
+    try:
+        # Process 1 submits a turn that pauses for approval.
+        runner1 = make_runner()
+        gw1 = Gateway(chat_repo, runner1, {"slack": slack}, clock=lambda: now[0])
+        chat_repo.enqueue_inbox(
+            {
+                "id": "in-restart-1",
+                "message_key": "msg-restart-1",
+                "fence": "f1",
+                "attempts": 1,
+                "created_at": now[0].isoformat(),
+                "platform": "slack",
+                "external_chat_id": "C123",
+                "external_thread_key": "T1",
+                "kind": "question",
+                "asker_external_id": "U-OWNER",
+                "asker_label": "Alice",
+                "payload": {
+                    "text": "Edit report.md",
+                    "mentioned": True,
+                    "trust": "member",
+                    "chat_kind": "group",
+                },
+            }
+        )
+        assert await gw1.inbox_once() is True
+        assert chat_repo.finished[-1]["outcome"] == "submitted"
+        reply_id = next(iter(chat_repo.replies))
+        assert chat_repo.replies[reply_id]["payload"].get("host_run") is not None
+
+        # Simulate gateway process restart: brand-new HostAgentRunner with empty _runs!
+        runner2 = make_runner()
+        assert runner2._runs == {}
+        gw2 = Gateway(chat_repo, runner2, {"slack": slack}, clock=lambda: now[0])
+
+        # 1. Relay still polls the Host and sends the approval card.
+        assert await gw2.reply_once() is True
+        assert len(slack.sent) == 1
+        assert slack.sent[0].approval is not None
+
+        # Simulate a second restart before the user clicks Approve!
+        runner3 = make_runner()
+        assert runner3._runs == {}
+        gw3 = Gateway(chat_repo, runner3, {"slack": slack}, clock=lambda: now[0])
+        now[0] += timedelta(seconds=2)
+        chat_repo.enqueue_inbox(
+            {
+                "id": "in-restart-approve",
+                "message_key": "msg-restart-approve",
+                "fence": "f1",
+                "attempts": 1,
+                "created_at": now[0].isoformat(),
+                "platform": "slack",
+                "external_chat_id": "C123",
+                "external_thread_key": "T1",
+                "kind": "approve",
+                "asker_external_id": "U-OWNER",
+                "asker_label": "Alice",
+                "payload": {"action_value": f"allow|{reply_id}|call-write-1"},
+            }
+        )
+        assert await gw3.inbox_once() is True
+        assert chat_repo.finished[-1]["outcome"] == "approved"
+        assert any(
+            r["op"] == "control" and r["action"]["action"] == "resolve_approval"
+            for r in state["requests"]
+        )
+
+        # Relay finishes the run and cleans up in-memory _runs AND persisted host_run!
+        now[0] += timedelta(seconds=5)
+        assert await gw3.reply_once() is True
+        assert chat_repo.replies[reply_id]["state"] == "done"
+        assert runner3._runs == {}
+        assert chat_repo.replies[reply_id]["payload"].get("host_run") is None
+
+        # 2. Submit another turn, then restart before pressing Stop!
+        now[0] += timedelta(seconds=2)
+        chat_repo.enqueue_inbox(
+            {
+                "id": "in-restart-2",
+                "message_key": "msg-restart-2",
+                "fence": "f1",
+                "attempts": 1,
+                "created_at": now[0].isoformat(),
+                "platform": "slack",
+                "external_chat_id": "C123",
+                "external_thread_key": "T1",
+                "kind": "question",
+                "asker_external_id": "U-OWNER",
+                "asker_label": "Alice",
+                "payload": {
+                    "text": "Run long job",
+                    "mentioned": True,
+                    "trust": "member",
+                    "chat_kind": "group",
+                },
+            }
+        )
+        assert await gw3.inbox_once() is True
+        reply_id_2 = sorted(chat_repo.replies.keys())[-1]
+
+        runner4 = make_runner()
+        assert runner4._runs == {}
+        gw4 = Gateway(chat_repo, runner4, {"slack": slack}, clock=lambda: now[0])
+        now[0] += timedelta(seconds=2)
+        chat_repo.enqueue_inbox(
+            {
+                "id": "in-restart-stop",
+                "message_key": "msg-restart-stop",
+                "fence": "f1",
+                "attempts": 1,
+                "created_at": now[0].isoformat(),
+                "platform": "slack",
+                "external_chat_id": "C123",
+                "external_thread_key": "T1",
+                "kind": "stop",
+                "asker_external_id": "U-OWNER",
+                "asker_label": "Alice",
+                "payload": {"action_value": reply_id_2},
+            }
+        )
+        assert await gw4.inbox_once() is True
+        assert any(
+            r["op"] == "control" and r["action"]["action"] == "stop"
+            for r in state["requests"]
+        )
+        assert runner4._runs == {}
+    finally:
+        await ws.close()

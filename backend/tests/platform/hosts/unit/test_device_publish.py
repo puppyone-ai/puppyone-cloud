@@ -154,7 +154,7 @@ async def test_composition_device_publisher_binds_device_to_owners_workbench():
         OWNER, DEVICE, "Commit from host", repository=repo_mock, git=git_mock
     )
     assert result == {"status": "published", "tip": "cafe"}
-    git_mock.publish.assert_awaited_once_with(row)
+    git_mock.publish.assert_awaited_once_with(row, message="Commit from host")
 
     with pytest.raises(HTTPException) as exc:
         await publish_for_host_device(
@@ -162,3 +162,20 @@ async def test_composition_device_publisher_binds_device_to_owners_workbench():
         )
     assert exc.value.status_code == 404
     assert exc.value.detail["code"] == "workbench_not_found"
+
+
+@pytest.mark.asyncio
+async def test_workspace_git_publish_forwards_commit_message_to_save():
+    from src.platform.workspace.sync import WorkspaceGit
+
+    git = WorkspaceGit(service=SimpleNamespace())
+    git._require_quiet = AsyncMock()
+    git.save = AsyncMock(return_value={"status": "saved", "tip": "deadbeef"})
+    git._grant = AsyncMock(return_value={"token": "t"})
+    git._describe = AsyncMock(return_value={"expected_oid": "00000000"})
+    git._push = AsyncMock(return_value="pushed")
+
+    row = {"id": "wb-1", "project_id": "proj-1", "target_ref": "refs/heads/main"}
+    result = await git.publish(row, message="Ship v2 release notes")
+    assert result == {"status": "published", "tip": "deadbeef"}
+    git.save.assert_awaited_once_with(row, message="Ship v2 release notes")
