@@ -730,29 +730,12 @@ export function buildShellEnv({ home, term, extra = {}, username = '' }) {
   };
 }
 
-export function spawnTaskWorker(task, { home, env }) {
-  // Ensure task temp directory exists inside its isolated home.
-  void mkdir(path.win32.join(home, 'tmp'), { recursive: true }).catch(() => {});
-  const username = taskAccountName(task.uid);
-  return spawnViaHelper({
-    taskKey: taskKeyFor(task.uid),
-    username,
-    executable: process.execPath,
-    args: [agentPath('worker.mjs')],
-    cwd: repoRoot,
-    env: { USERNAME: username, ...env },
-  });
+export function spawnTaskWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
-export function spawnLegacyWorker({ env }) {
-  return spawnViaHelper({
-    taskKey: LEGACY_WORKER_TASK_KEY,
-    username: LEGACY_WORKER_ACCOUNT,
-    executable: process.execPath,
-    args: [agentPath('worker.mjs')],
-    cwd: repoRoot,
-    env: { USERNAME: LEGACY_WORKER_ACCOUNT, ...env },
-  });
+export function spawnLegacyWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
 export function spawnTaskShell(task, value, { home, env }) {

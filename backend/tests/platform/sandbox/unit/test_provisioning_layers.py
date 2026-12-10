@@ -453,11 +453,11 @@ def test_dockerignore_retains_backend_read_manifests_only():
 
     for must_exclude in (
         "agent-worker/Dockerfile",
-        "agent-worker/loop.mjs",
+        "agent-worker/host-supervisor.mjs",
         "agent-worker/layers/run.mjs",
         "agent-worker/layers/desktop/install.sh",
         "agent-worker/layers/windows-desktop/install.ps1",
-        "agent-worker/agent-compute/runs.mjs",
+        "agent-worker/sprites-init.mjs",
     ):
         assert is_ignored(must_exclude), f".dockerignore must exclude {must_exclude}"
 

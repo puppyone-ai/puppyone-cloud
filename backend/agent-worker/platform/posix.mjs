@@ -226,28 +226,12 @@ export async function withControlLock(name, operation) {
   }
 }
 
-export function spawnTaskWorker(task, { home, env }) {
-  return spawn(
-    'setpriv',
-    ['--no-new-privs', '--inh-caps=-all', '--ambient-caps=-all', 'node', agentPath('worker.mjs')],
-    {
-      cwd: repoRoot,
-      uid: 1000,
-      gid: task.uid,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env,
-    },
-  );
+export function spawnTaskWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
-export function spawnLegacyWorker({ env }) {
-  return spawn('node', [agentPath('worker.mjs')], {
-    cwd: repoRoot,
-    uid: 1000,
-    gid: 1000,
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+export function spawnLegacyWorker() {
+  throw new Error('Cloud Pi worker has been retired; built-in Agents run inside PuppyOne Host');
 }
 
 export function spawnTaskShell(task, value, { home, env }) {

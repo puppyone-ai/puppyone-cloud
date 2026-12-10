@@ -870,6 +870,35 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         assert byo_retired[category]["added"] == byo_retired[category]["changed"] == {}
         for name, digest in byo_retired[category]["removed"].items():
             assert expected["contract"][category].pop(name) == digest
+    # Cloud Pi Run HTTP routes & schemas are retired (Step 15e): built-in
+    # PuppyOne Agent runs now execute inside each cloud computer's PuppyOne Host.
+    cloud_pi_retired = json.loads(
+        Path(__file__)
+        .with_name("cloud_pi_retirement_contract_delta.json")
+        .read_text()
+    )
+    assert set(cloud_pi_retired["paths"]["removed"]) == {
+        "/api/v1/agents/requests/{project_id}/{request_id}",
+        "/api/v1/agents/runs",
+        "/api/v1/agents/runs/{run_id}",
+        "/api/v1/agents/runs/{run_id}/approvals/{call_id}",
+        "/api/v1/agents/runs/{run_id}/events",
+        "/api/v1/agents/runs/{run_id}/stop",
+        "/api/v1/agents/sessions",
+        "/api/v1/agents/sessions/{session_id}/runs",
+        "/api/v1/agents/sessions/{session_id}/takeover",
+        "/api/v1/agents/sessions/{session_id}/visibility",
+    }
+    assert set(cloud_pi_retired["schemas"]["removed"]) == {
+        "Approval",
+        "ImageAttachment",
+        "SubmitRun",
+        "UpdateSessionVisibility",
+    }
+    for category in ("paths", "schemas"):
+        assert cloud_pi_retired[category]["added"] == cloud_pi_retired[category]["changed"] == {}
+        for name, digest in cloud_pi_retired[category]["removed"].items():
+            assert expected["contract"][category].pop(name) == digest
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

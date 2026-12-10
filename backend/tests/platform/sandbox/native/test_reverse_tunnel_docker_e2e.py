@@ -91,7 +91,6 @@ from src.platform.sandbox.transport.tunnel_gateway import (
 )
 from src.platform.workspace.execution.shell import WorkspaceShell
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
-from src.platform.workspace.execution.workbench_task import WorkbenchTask
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 DOCKER_IMAGE = os.environ.get(
@@ -455,55 +454,7 @@ async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
             "entries_seen": entry_names,
         }
 
-        # 3. Agent run: WorkbenchTask -> workbench-controller over ReverseTunnelTransport
-        task_exec_id = str(uuid4())
-        task_uid = 20001
-        task = WorkbenchTask(
-            task_exec_id,
-            project_id,
-            workbench_id=wid,
-            generation=gen,
-            task_uid=task_uid,
-            provider="docker",
-            image=DOCKER_IMAGE,
-            artifact=DOCKER_IMAGE,
-            adapter=provider,
-            platform="linux",
-        )
-        assert isinstance(task.transport, ReverseTunnelTransport)
-        task_resource = {
-            **row["resource"],
-            "task_execution_id": task_exec_id,
-            "task_uid": task_uid,
-        }
-        await task.connect(task_resource, sandbox=container_name)
-        await task.prepare(
-            {
-                "workspace": {
-                    "object_format": "sha1",
-                    "target_ref": "refs/heads/main",
-                    "base_oid": None,
-                    "readonly": False,
-                }
-            }
-        )
-        agent_payload = base64.b64encode(b"agent task output over reverse tunnel\n").decode("ascii")
-        await files_ch.control(
-            "files",
-            {
-                "action": "write",
-                "path": "agent-output.txt",
-                "content_base64": agent_payload,
-                "expected_revision": None,
-            },
-        )
-        fin_res = await task.control("finalize", "Reverse tunnel agent run commit")
-        assert fin_res["automatic_commit"] is True
-        assert fin_res["tip"]
-        await task.stop()
-        checks["agent_run"] = {"ok": True, "automatic_commit": True, "tip": fin_res["tip"]}
-
-        # 4. Shell: WorkspaceShell -> workbench-shell over ReverseTunnelTransport
+        # 3. Shell: WorkspaceShell -> workbench-shell over ReverseTunnelTransport
         shell_exec_id = str(uuid4())
         shell_uid = 20002
         shell_conn = {

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": { "node": "22.22.3" },
-  "scripts": { "prepare:worker": "node patch-dependencies.mjs", "check": "node --check worker.mjs && node --check loop.mjs && node --check attachments.mjs && node --check execution.mjs && node --check filesystem.mjs && node --check tools.mjs" },
+  "scripts": { "prepare:worker": "node patch-dependencies.mjs", "check": "node --check controller.mjs && node --check workbench-controller.mjs && node --check host-supervisor.mjs && node --check sprites-init.mjs && node --check reverse-tunnel-client.mjs" },
   "dependencies": { "@earendil-works/pi-coding-agent": "0.85.1" },
   "overrides": { "undici": "8.10.2", "brace-expansion": "5.0.12" }
 }

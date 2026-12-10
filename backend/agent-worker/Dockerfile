@@ -98,7 +98,7 @@ COPY package.json ./
 COPY package-lock.json ./
 COPY patch-dependencies.mjs ./
 RUN npm ci --omit=dev --ignore-scripts && node patch-dependencies.mjs && npm cache clean --force
-COPY controller.mjs protocol.mjs git.mjs git-relay.mjs worker.mjs loop.mjs attachments.mjs tool-execution.mjs tools.mjs filesystem.mjs execution.mjs ./
+COPY controller.mjs protocol.mjs git.mjs git-relay.mjs ./
 COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./

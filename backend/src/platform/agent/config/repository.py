@@ -891,5 +891,45 @@ class AgentRepository:
             .limit(limit)
             .execute()
         )
-        from src.platform.agent.runtime.control.models import public_run
-        return [public_run(row) for row in response.data or []]
+        return [_public_run_row(row) for row in response.data or []]
+
+
+def _public_run_row(run: dict) -> dict:
+    """Format a historical ``agent_runs`` row for agent-config execution history."""
+    optional = {}
+    if run.get("workbench_id"):
+        optional["workbench_id"] = run["workbench_id"]
+    for key in (
+        "user_id",
+        "sender_name",
+        "sender_avatar_url",
+        "session_visibility",
+        "session_owner_user_id",
+        "session_owner_name",
+    ):
+        if run.get(key) is not None:
+            optional[key] = run[key]
+    return (
+        {
+            key: run.get(key)
+            for key in (
+                "id",
+                "project_id",
+                "agent_id",
+                "session_id",
+                "request_id",
+                "prompt",
+                "state",
+                "execution_id",
+                "sequence",
+                "stop_requested",
+                "snapshot",
+                "publication",
+                "created_at",
+                "updated_at",
+                "deadline",
+            )
+        }
+        | optional
+        | {"tools": []}
+    )

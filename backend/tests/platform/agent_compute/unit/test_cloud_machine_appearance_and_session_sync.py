@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
 
-from src.platform.agent.service import AgentService
 from src.platform.project.models import Project
 from src.platform.project.presenters import project_to_out
 from src.platform.project.schemas import ProjectAppearance, ProjectCreate, ProjectUpdate
 from src.shared_types.grants import (
     GrantSource,
-    ProjectAction,
     ProjectGrant,
     ProjectRole,
 )
@@ -80,26 +77,3 @@ def test_project_to_out_includes_appearance():
     )
     out = project_to_out(project, grant, access_point_count=0)
     assert out.appearance == project.appearance
-
-
-# ── 2. Project-scoped hosted session history (no agent_id required) ──────────
-
-
-def test_agent_service_history_without_agent_id_queries_project_view():
-    repo = MagicMock()
-    expected_sessions = [
-        {"id": "sess-1", "agent_id": "agent-1", "mode": "cloud_pi", "title": "Hello"},
-    ]
-    repo.load_project_history_view.return_value = {
-        "facts": {"project_id": "proj-1"},
-        "sessions": expected_sessions,
-    }
-    admission = MagicMock()
-    service = AgentService(repo, admission=admission)
-
-    sessions = service.history("user-1", "proj-1", None, 200)
-    assert sessions == expected_sessions
-    repo.load_project_history_view.assert_called_once_with("user-1", "proj-1", 200)
-    admission.authorization.authorize_facts.assert_called_once_with(
-        {"project_id": "proj-1"}, "proj-1", "user-1", ProjectAction.AGENT_READ
-    )

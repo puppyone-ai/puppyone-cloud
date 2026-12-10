@@ -71,11 +71,10 @@ from src.platform.agent.mcp.router import router as mcp_v3_router
 
 mcp_v3_router_duration = time.time() - mcp_v3_router_start
 
-agent_router_start = time.time()
+agent_config_router_start = time.time()
 from src.platform.agent.config.router import router as agent_config_router
-from src.platform.agent.router import router as agent_router
 
-agent_router_duration = time.time() - agent_router_start
+agent_config_router_duration = time.time() - agent_config_router_start
 
 context_publish_router_start = time.time()
 from src.context_publish.router import public_router as context_publish_public_router
@@ -165,7 +164,7 @@ routers_duration = (
     table_router_duration
     + tool_router_duration
     + mcp_v3_router_duration
-    + agent_router_duration
+    + agent_config_router_duration
     + context_publish_router_duration
     + ingest_router_duration
     + project_router_duration
@@ -189,7 +188,7 @@ def _log_import_times() -> None:
     log_info(f"  │  ├─ table_router: {table_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ tool_router: {tool_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ mcp_router(v3): {mcp_v3_router_duration * 1000:.2f}ms")
-    log_info(f"  │  ├─ agent_router: {agent_router_duration * 1000:.2f}ms")
+    log_info(f"  │  ├─ agent_config_router: {agent_config_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ context_publish_router: {context_publish_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ ingest_router: {ingest_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ project_router: {project_router_duration * 1000:.2f}ms")
@@ -561,9 +560,6 @@ def create_app() -> FastAPI:
     from src.utils.middleware import RequestContextMiddleware
 
     app.add_middleware(RequestContextMiddleware)
-    from src.platform.agent.runtime.control.telemetry import AgentDatabaseTelemetry
-
-    app.add_middleware(AgentDatabaseTelemetry)
 
     # Keep lifecycle admission outside Version Engine internals while making
     # every FastAPI Product command hold a renewable Project write lease.
@@ -579,7 +575,6 @@ def create_app() -> FastAPI:
     app.include_router(table_router, prefix="/api/v1", tags=["tables"])
     app.include_router(tool_router, prefix="/api/v1", tags=["tools"])
     app.include_router(mcp_v3_router, prefix="/api/v1", tags=["mcp"])
-    app.include_router(agent_router, prefix="/api/v1", tags=["agents"])
     app.include_router(agent_config_router, prefix="/api/v1", tags=["agent-config"])
     app.include_router(context_publish_router, prefix="/api/v1", tags=["publishes"])
     # public short link: /p/{publish_key}

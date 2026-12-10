@@ -186,7 +186,7 @@ def _decide(event: dict, situation: dict, now: datetime) -> Decision:
     # 4. Enabled?
     if conversation.get("stopped_reason") or not conversation.get("enabled", True):
         return _once("paused", situation)
-    # 5. Plan and Agent hours: checked by AgentService.submit (see gateway).
+    # 5. Plan and Agent hours: checked when forwarding to Host Channel 1 (see gateway).
     # 6. May this person ask? The owner is the chat account that brought the
     # chat in (or picked it in Desktop); "members" are the project's people,
     # matched by email; "anyone" is everyone the chat app lets speak.
