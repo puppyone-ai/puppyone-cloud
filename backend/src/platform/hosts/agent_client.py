@@ -42,6 +42,29 @@ AGENT_SESSION_SUBSYSTEM = "puppyone-agent-session"
 MAX_AGENT_SESSION_LINE_BYTES = 32 * 1024 * 1024
 DEFAULT_CONNECT_TIMEOUT = 20.0
 DEFAULT_RPC_TIMEOUT = 60.0
+DEFAULT_HOST_WAIT_SECONDS = 120.0
+DEFAULT_HOST_POLL_INITIAL = 0.25
+DEFAULT_HOST_POLL_MAX = 2.0
+
+_TRANSIENT_TUNNEL_CODES = frozenset(
+    {
+        "device_unavailable",
+        "device_offline",
+        "tunnel_unavailable",
+        "device_gateway_unavailable",
+        "folder_unavailable",
+    }
+)
+
+
+def _is_transient_connect_error(exc: Exception) -> bool:
+    if isinstance(exc, HostAgentError):
+        return exc.retryable
+    if isinstance(exc, HTTPException) and exc.status_code in (404, 503):
+        detail = exc.detail
+        code = detail.get("code") if isinstance(detail, dict) else str(detail or "")
+        return code in _TRANSIENT_TUNNEL_CODES
+    return False
 
 
 @dataclass(frozen=True)
@@ -197,63 +220,79 @@ class HostAgentClient:
         internal_secret: str | None = None,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         rpc_timeout: float = DEFAULT_RPC_TIMEOUT,
+        wait_seconds: float = 0.0,
+        poll_initial: float = DEFAULT_HOST_POLL_INITIAL,
+        poll_max: float = DEFAULT_HOST_POLL_MAX,
     ) -> AsyncIterator[HostAgentClient]:
         auth = authority or host_ssh_authority()
-        ephemeral = asyncssh.generate_private_key("ssh-ed25519")
-        pub_openssh = ephemeral.export_public_key("openssh").decode().strip()
-        issued = auth.issue(target.owner, target.device_id, pub_openssh)
-        cert = asyncssh.import_certificate(issued["certificate"])
-        known_hosts = asyncssh.import_known_hosts(f"* {target.host_key}\n")
-
         url = settings.HOST_GATEWAY_INTERNAL_URL if internal_url is None else internal_url
         secret = settings.HOST_GATEWAY_INTERNAL_SECRET if internal_secret is None else internal_secret
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, wait_seconds)
+        delay = max(0.01, poll_initial)
 
-        if gateway is not None:
-            tunnel_cm = gateway.tunnels.open_stream(target.owner, target.folder_id)
-        elif url:
-            tunnel_cm = _open_ws_tunnel(url, secret, target.owner, target.folder_id, connect_timeout)
-        else:
-            from .router import get_gateway
+        while True:
+            ephemeral = asyncssh.generate_private_key("ssh-ed25519")
+            pub_openssh = ephemeral.export_public_key("openssh").decode().strip()
+            issued = auth.issue(target.owner, target.device_id, pub_openssh)
+            cert = asyncssh.import_certificate(issued["certificate"])
+            known_hosts = asyncssh.import_known_hosts(f"* {target.host_key}\n")
 
-            tunnel_cm = get_gateway().tunnels.open_stream(target.owner, target.folder_id)
+            if gateway is not None:
+                tunnel_cm = gateway.tunnels.open_stream(target.owner, target.folder_id)
+            elif url:
+                tunnel_cm = _open_ws_tunnel(
+                    url, secret, target.owner, target.folder_id, connect_timeout
+                )
+            else:
+                from .router import get_gateway
 
-        async with tunnel_cm as stream:
-            ssh_sock, bridge_sock = socket.socketpair()
-            ssh_sock.setblocking(False)
-            bridge_sock.setblocking(False)
-            loop = asyncio.get_running_loop()
+                tunnel_cm = get_gateway().tunnels.open_stream(target.owner, target.folder_id)
 
-            async def pump_from_tunnel():
-                try:
-                    while True:
-                        chunk = await stream.read()
-                        if not chunk:
-                            break
-                        await loop.sock_sendall(bridge_sock, chunk)
-                except (OSError, asyncio.CancelledError):
-                    pass
-                finally:
-                    with suppress(OSError):
-                        bridge_sock.shutdown(socket.SHUT_WR)
-
-            async def pump_to_tunnel():
-                try:
-                    while True:
-                        chunk = await loop.sock_recv(bridge_sock, 32768)
-                        if not chunk:
-                            break
-                        await stream.write(chunk)
-                except (OSError, ConnectionResetError, asyncio.CancelledError):
-                    pass
-
-            pumps = [
-                asyncio.create_task(pump_from_tunnel()),
-                asyncio.create_task(pump_to_tunnel()),
-            ]
+            stream = None
             conn: asyncssh.SSHClientConnection | None = None
             process: asyncssh.SSHClientProcess | None = None
+            pumps: list[asyncio.Task] = []
+            ssh_sock: socket.socket | None = None
+            bridge_sock: socket.socket | None = None
+
             try:
+                stream = await tunnel_cm.__aenter__()
+                ssh_sock, bridge_sock = socket.socketpair()
+                ssh_sock.setblocking(False)
+                bridge_sock.setblocking(False)
+
+                async def pump_from_tunnel(st=stream, bs=bridge_sock):
+                    try:
+                        while True:
+                            chunk = await st.read()
+                            if not chunk:
+                                break
+                            await loop.sock_sendall(bs, chunk)
+                    except (OSError, asyncio.CancelledError):
+                        pass
+                    finally:
+                        with suppress(OSError):
+                            bs.shutdown(socket.SHUT_WR)
+
+                async def pump_to_tunnel(st=stream, bs=bridge_sock):
+                    try:
+                        while True:
+                            chunk = await loop.sock_recv(bs, 32768)
+                            if not chunk:
+                                break
+                            await st.write(chunk)
+                    except (OSError, ConnectionResetError, asyncio.CancelledError):
+                        pass
+
+                pumps = [
+                    asyncio.create_task(pump_from_tunnel()),
+                    asyncio.create_task(pump_to_tunnel()),
+                ]
                 try:
+                    remaining_connect = connect_timeout
+                    if wait_seconds > 0:
+                        remaining_connect = min(connect_timeout, max(0.5, deadline - loop.time()))
                     conn = await asyncio.wait_for(
                         asyncssh.connect(
                             host=str(target.device_id),
@@ -266,14 +305,14 @@ class HostAgentClient:
                             agent_path=None,
                             config=None,
                         ),
-                        timeout=connect_timeout,
+                        timeout=remaining_connect,
                     )
                     process = await asyncio.wait_for(
                         conn.create_process(
                             subsystem=AGENT_SESSION_SUBSYSTEM,
                             encoding="utf-8",
                         ),
-                        timeout=connect_timeout,
+                        timeout=remaining_connect,
                     )
                 except HTTPException:
                     raise
@@ -281,9 +320,50 @@ class HostAgentClient:
                     raise HostAgentError(
                         "host_ssh_failed",
                         f"Could not open Host Channel 1 session: {type(exc).__name__}",
-                        retryable=not isinstance(exc, (asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied)),
+                        retryable=not isinstance(
+                            exc, (asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied)
+                        ),
                     ) from exc
+            except Exception as exc:
+                # Tear down any partially opened transport before retrying or raising.
+                if process is not None:
+                    with suppress(Exception):
+                        process.close()
+                if conn is not None:
+                    with suppress(Exception):
+                        conn.close()
+                        await asyncio.wait_for(conn.wait_closed(), timeout=2.0)
+                elif ssh_sock is not None:
+                    with suppress(OSError):
+                        ssh_sock.close()
+                for task in pumps:
+                    task.cancel()
+                if pumps:
+                    await asyncio.gather(*pumps, return_exceptions=True)
+                if bridge_sock is not None:
+                    with suppress(OSError):
+                        bridge_sock.close()
+                if stream is not None:
+                    with suppress(Exception):
+                        await tunnel_cm.__aexit__(type(exc), exc, exc.__traceback__)
 
+                if wait_seconds > 0 and _is_transient_connect_error(exc):
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise HTTPException(
+                            503,
+                            {
+                                "code": "cloud_computer_host_timeout",
+                                "message": "Cloud computer Host did not come online in time.",
+                            },
+                        ) from exc
+                    await asyncio.sleep(min(delay, remaining))
+                    delay = min(delay * 1.5, max(delay, poll_max))
+                    continue
+                raise
+
+            # Connected! Yield the live client and clean up on exit.
+            try:
                 yield cls(process, rpc_timeout=rpc_timeout)
             finally:
                 if process is not None:
@@ -293,14 +373,16 @@ class HostAgentClient:
                     with suppress(Exception):
                         conn.close()
                         await asyncio.wait_for(conn.wait_closed(), timeout=2.0)
-                else:
-                    with suppress(OSError):
-                        ssh_sock.close()
                 for task in pumps:
                     task.cancel()
-                await asyncio.gather(*pumps, return_exceptions=True)
-                with suppress(OSError):
-                    bridge_sock.close()
+                if pumps:
+                    await asyncio.gather(*pumps, return_exceptions=True)
+                if bridge_sock is not None:
+                    with suppress(OSError):
+                        bridge_sock.close()
+                with suppress(Exception):
+                    await tunnel_cm.__aexit__(None, None, None)
+            return
 
     async def _rpc(self, request: dict[str, Any], expected_kind: str) -> dict[str, Any]:
         async with self._lock:

@@ -502,3 +502,51 @@ def test_gateway_internal_tunnel_requires_shared_secret_and_owner(monkeypatch):
     with client.websocket_connect(path, headers={SECRET_HEADER: SECRET, OWNER_HEADER: OWNER}) as sock:
         assert sock.receive_json() == {"type": "ready"}
     assert seen == [(OWNER, FOLDER)]
+
+
+@pytest.mark.asyncio
+async def test_agent_client_waits_for_delayed_host_tunnel_and_succeeds():
+    """Host comes online ~120ms after wake: connect(wait_seconds=...) retries and succeeds."""
+    gateway, authority, _repo, _state, target, sock = _attach_fake_host()
+    saved_conn = gateway.connections.pop(DEVICE)
+    try:
+        async def bring_online():
+            await asyncio.sleep(0.12)
+            gateway.connections[DEVICE] = saved_conn
+
+        waker = asyncio.create_task(bring_online())
+        async with HostAgentClient.connect(
+            target,
+            gateway=gateway,
+            authority=authority,
+            wait_seconds=2.0,
+            poll_initial=0.03,
+            poll_max=0.08,
+        ) as client:
+            caps = await client.capabilities()
+            assert caps["providers"][0]["id"] == "puppyone-agent"
+        await waker
+    finally:
+        await sock.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_client_times_out_when_host_never_comes_online():
+    """If the Host never connects within wait_seconds, connect fails cleanly with host_timeout."""
+    gateway, authority, _repo, _state, target, sock = _attach_fake_host()
+    gateway.connections.pop(DEVICE)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            async with HostAgentClient.connect(
+                target,
+                gateway=gateway,
+                authority=authority,
+                wait_seconds=0.12,
+                poll_initial=0.03,
+                poll_max=0.05,
+            ):
+                pass
+        assert exc.value.status_code == 503
+        assert exc.value.detail["code"] == "cloud_computer_host_timeout"
+    finally:
+        await sock.close()

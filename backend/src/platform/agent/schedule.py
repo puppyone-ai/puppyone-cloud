@@ -75,9 +75,9 @@ async def execute_agent_task(agent_id: str) -> dict:
         )
         submit_async = getattr(runner, "submit_async", None)
         if callable(submit_async):
-            result = await submit_async(user_id, turn, interactive=False)
+            result = await submit_async(user_id, turn, interactive=True)
         else:
-            result = await run_blocking(runner.submit, user_id, turn, interactive=False)
+            result = await run_blocking(runner.submit, user_id, turn, interactive=True)
         return {"status": "accepted", "run_id": result["id"], "session_id": result["session_id"]}
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}

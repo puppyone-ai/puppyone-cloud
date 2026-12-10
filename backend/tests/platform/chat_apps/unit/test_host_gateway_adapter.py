@@ -574,3 +574,50 @@ def test_durable_run_to_snapshot_applies_events_and_extracts_tool_media():
     assert snap["snapshot"]["text"] == "Part 1 Part 2"
     assert snap["tools"][0]["call_id"] == "c1"
     assert snap["tools"][0]["result"]["content"][0]["type"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_slack_message_on_host_timeout_replies_readable_notice():
+    """When waking/waiting for the cloud computer Host times out, Slack gets a clear message."""
+    from fastapi import HTTPException
+
+    class TimingOutRunner:
+        async def submit_async(self, _owner, _request, *, interactive=True):
+            raise HTTPException(
+                503,
+                {
+                    "code": "cloud_computer_host_timeout",
+                    "message": "Cloud computer Host did not come online in time.",
+                },
+            )
+
+    chat_repo = FakeChatRepo()
+    slack = FakeSlack()
+    gw = Gateway(chat_repo, TimingOutRunner(), {"slack": slack})
+
+    chat_repo.enqueue_inbox(
+        {
+            "id": "in-timeout",
+            "message_key": "msg-timeout",
+            "fence": "f1",
+            "attempts": 1,
+            "created_at": datetime.now(UTC).isoformat(),
+            "platform": "slack",
+            "external_chat_id": "C123",
+            "external_thread_key": "T1",
+            "kind": "question",
+            "asker_external_id": "U-OWNER",
+            "asker_label": "Alice",
+            "payload": {
+                "text": "Run report",
+                "mentioned": True,
+                "trust": "member",
+                "chat_kind": "group",
+            },
+        }
+    )
+    assert await gw.inbox_once() is True
+    assert chat_repo.finished[-1]["outcome"] == "refused:cloud_computer_host_timeout"
+    assert len(slack.sent) == 1
+    assert "wake" in slack.sent[0].text.lower() or "timed out" in slack.sent[0].text.lower()
+    assert "something went wrong" not in slack.sent[0].text.lower()

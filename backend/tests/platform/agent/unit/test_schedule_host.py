@@ -58,7 +58,8 @@ async def test_scheduled_task_submits_turn_to_cloud_computer_host(monkeypatch):
     assert req.project_id == "proj-1"
     assert req.agent_id == "agent-1"
     assert req.prompt == "Summarize daily logs"
-    assert interactive is False
+    # Step 17b: scheduled tasks MUST wake a sleeping cloud computer.
+    assert interactive is True
 
 
 async def test_scheduled_task_handles_legacy_cloud_computer_without_host(monkeypatch):
@@ -88,3 +89,53 @@ async def test_scheduled_task_respects_paused_and_unauthorized(monkeypatch):
         "error": "principal_invalid",
     }
     runner.submit_async.assert_not_called()
+
+
+async def test_scheduled_task_wakes_sleeping_cloud_computer_and_waits_for_host(monkeypatch):
+    """Sleeping computer starts paused without tunnel; schedule wakes it, waits for Host, completes turn."""
+    import asyncio
+    from tests.platform.hosts.unit.test_agent_client import DEVICE, OWNER, _attach_fake_host
+    from src.platform.agent.host_runner import HostAgentRunner
+
+    gateway, authority, repo, _state, _target, sock = _attach_fake_host()
+    saved_conn = gateway.connections.pop(DEVICE)
+    calls = {"resolver": 0, "wake_flags": []}
+
+    async def machine_resolver(owner: str, project_id: str, wake: bool):
+        calls["resolver"] += 1
+        calls["wake_flags"].append(wake)
+        if calls["resolver"] == 1:
+            return {"state": "paused", "host_device_id": None}
+        if calls["resolver"] == 2:
+            return {"state": "resuming", "host_device_id": None}
+        return {"state": "running", "host_device_id": str(DEVICE)}
+
+    async def bring_tunnel_online():
+        await asyncio.sleep(0.1)
+        gateway.connections[DEVICE] = saved_conn
+
+    runner = HostAgentRunner(
+        machine_resolver=machine_resolver,
+        host_repository=repo,
+        gateway=gateway,
+        authority=authority,
+        host_wait_seconds=2.0,
+        poll_initial=0.02,
+        poll_max=0.05,
+    )
+    surface = _surface()
+    surface["created_by"] = OWNER
+    surface["project"]["created_by"] = OWNER
+    _patch_schedule_deps(monkeypatch, surface=surface, authorized=True, runner=runner)
+
+    try:
+        waker = asyncio.create_task(bring_tunnel_online())
+        result = await schedule.execute_agent_task("agent-1")
+        await waker
+        assert result["status"] == "accepted"
+        assert result["run_id"] == "run-1"
+        assert result["session_id"] == "sess-1"
+        assert calls["resolver"] >= 3
+        assert all(calls["wake_flags"])
+    finally:
+        await sock.close()

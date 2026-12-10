@@ -645,6 +645,8 @@ class Gateway:
             notice = (
                 "no_host"
                 if code == "cloud_computer_no_host"
+                else "host_timeout"
+                if code == "cloud_computer_host_timeout"
                 else "unconfigured"
                 if code in ("agent_model_unconfigured", "managed_agent_inference_disabled")
                 else "no_hours"

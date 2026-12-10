@@ -24,6 +24,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.platform.hosts.agent_client import (
+    DEFAULT_HOST_POLL_INITIAL,
+    DEFAULT_HOST_POLL_MAX,
+    DEFAULT_HOST_WAIT_SECONDS,
     HostAgentClient,
     HostAgentError,
     HostTarget,
@@ -182,7 +185,7 @@ async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> 
         row = await service.open_personal_agent(owner, project_id)
     else:
         row = await service.personal_agent_status(owner, project_id)
-        if row is None or not row.get("host_device_id"):
+        if row is None or row.get("state") != "running" or not row.get("host_device_id"):
             row = await service.open_personal_agent(owner, project_id)
     return row or {}
 
@@ -209,30 +212,92 @@ class HostAgentRunner:
         host_repository: HostRepository | None = None,
         gateway: HostGateway | None = None,
         authority: HostSshAuthority | None = None,
+        host_wait_seconds: float = DEFAULT_HOST_WAIT_SECONDS,
+        poll_initial: float = DEFAULT_HOST_POLL_INITIAL,
+        poll_max: float = DEFAULT_HOST_POLL_MAX,
     ):
         self._machine_resolver = machine_resolver or _default_machine_resolver
         self._host_repository = host_repository
         self._gateway = gateway
         self._authority = authority
+        self._host_wait_seconds = max(0.0, host_wait_seconds)
+        self._poll_initial = poll_initial
+        self._poll_max = poll_max
         self._runs: dict[tuple[str, str], _RunBinding] = {}
 
-    async def _resolve_target(self, owner: str, project_id: str, *, wake: bool) -> HostTarget:
-        machine = self._machine_resolver(owner, project_id, wake)
-        if inspect.isawaitable(machine):
-            machine = await machine
-        if not isinstance(machine, dict):
-            raise HTTPException(409, {"code": "cloud_computer_no_host"})
-        raw_device = machine.get("host_device_id")
-        if not raw_device:
+    async def _resolve_target(
+        self,
+        owner: str,
+        project_id: str,
+        *,
+        wake: bool,
+        wait_seconds: float | None = None,
+    ) -> tuple[HostTarget, float]:
+        budget = self._host_wait_seconds if wait_seconds is None else max(0.0, wait_seconds)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget
+        delay = max(0.01, self._poll_initial)
+
+        while True:
+            machine = self._machine_resolver(owner, project_id, wake)
+            if inspect.isawaitable(machine):
+                machine = await machine
+            if not isinstance(machine, dict):
+                raise HTTPException(409, {"code": "cloud_computer_no_host"})
+            state = str(machine.get("state") or "")
+            raw_device = machine.get("host_device_id")
+            if raw_device:
+                try:
+                    target = resolve_host_target(
+                        owner, raw_device, repository=self._host_repository
+                    )
+                    remaining = max(0.0, deadline - loop.time())
+                    return target, remaining
+                except HTTPException as exc:
+                    detail = exc.detail if isinstance(exc.detail, dict) else {}
+                    if (
+                        budget > 0
+                        and exc.status_code in (404, 503)
+                        and detail.get("code") == "device_unavailable"
+                    ):
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            raise HTTPException(
+                                503,
+                                {
+                                    "code": "cloud_computer_host_timeout",
+                                    "message": "Cloud computer Host did not come online in time.",
+                                },
+                            ) from exc
+                        await asyncio.sleep(min(delay, remaining))
+                        delay = min(delay * 1.5, max(delay, self._poll_max))
+                        continue
+                    raise
+            # A waking/allocating cloud computer may still be enrolling its Host; wait within budget.
+            if wake and budget > 0 and state in ("allocating", "resuming", "paused", "starting"):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise HTTPException(
+                        503,
+                        {
+                            "code": "cloud_computer_host_timeout",
+                            "message": "Cloud computer Host did not come online in time.",
+                        },
+                    )
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 1.5, max(delay, self._poll_max))
+                continue
             # Decision A: legacy cloud computers without a Host are not upgraded in place.
             raise HTTPException(409, {"code": "cloud_computer_no_host"})
-        return resolve_host_target(owner, raw_device, repository=self._host_repository)
 
-    def _connect(self, target: HostTarget):
+    def _connect(self, target: HostTarget, *, wait_seconds: float = 0.0):
         return HostAgentClient.connect(
             target,
             gateway=self._gateway,
             authority=self._authority,
+            wait_seconds=wait_seconds,
+            poll_initial=self._poll_initial,
+            poll_max=self._poll_max,
         )
 
     async def submit_async(
@@ -242,7 +307,9 @@ class HostAgentRunner:
         *,
         interactive: bool = True,
     ) -> dict[str, Any]:
-        target = await self._resolve_target(owner, request.project_id, wake=interactive)
+        # Step 17b: both interactive (Slack/web) and scheduled tasks wake sleeping
+        # cloud computers and wait up to ``host_wait_seconds`` for the Host to connect.
+        target, remaining = await self._resolve_target(owner, request.project_id, wake=True)
         attachments = [
             {
                 "kind": att.kind,
@@ -253,7 +320,7 @@ class HostAgentRunner:
             for att in (request.attachments or ())
         ]
         try:
-            async with self._connect(target) as client:
+            async with self._connect(target, wait_seconds=remaining) as client:
                 run = await client.submit(
                     request_id=str(request.request_id),
                     prompt=request.prompt,
