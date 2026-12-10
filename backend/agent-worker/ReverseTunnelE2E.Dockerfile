@@ -24,8 +24,8 @@ COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs /opt/puppyone-agent/screen/
 COPY git-gate.sh /usr/local/bin/git
 RUN chmod 755 /usr/local/bin/git \
-    && mkdir -p /opt/puppyone/agents/bin /workspace /home/node/.pi \
-    && chown node:node /workspace /home/node/.pi \
+    && mkdir -p /opt/puppyone/agents/bin /workspace /home/node \
+    && chown node:node /workspace /home/node \
     && node write-runtime-manifest.mjs
 USER root
 WORKDIR /workspace

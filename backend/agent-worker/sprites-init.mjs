@@ -85,7 +85,7 @@ export function resolveSpritesLayout(env = process.env) {
 
 /**
  * Files installed into /home/node before the first boot (the computer-use skills,
- * ~/.cua-driver, ~/.pi) would be hidden by the bind mount of the persistent home.
+ * ~/.cua-driver) would be hidden by the bind mount of the persistent home.
  * Copy them into the mount source once, without overwriting anything there.
  */
 export function seedMountSource(item, { run = execFileSync, exists = existsSync, write = writeFileSync } = {}) {
@@ -181,8 +181,8 @@ export async function bootSpritesInit(env = process.env) {
   if (layout.prepareEmptyRepoMountpoint) {
     await mkdir('/workspace/repo', { recursive: true, mode: 0o755 });
   }
-  await mkdir('/home/node/.pi', { recursive: true });
-  execFileSync('chown', ['1000:1000', '/home/node', '/home/node/.pi']);
+  await mkdir('/home/node', { recursive: true });
+  execFileSync('chown', ['1000:1000', '/home/node']);
 
   await superviseFiles();
   if (shouldStartLayersHelper(env)) await startLayersHelper();
