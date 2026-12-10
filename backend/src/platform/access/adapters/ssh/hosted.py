@@ -384,8 +384,11 @@ class HostedSshAccess:
         # Agent Runtime hours without double-charging Tier 2/0 dedicated Agent VMs
         # (whose compute epochs already bill as "external_agent").
         billing = getattr(self.workspace, "billing", None)
+        # Under rolling computer billing the computer's own time is the bill,
+        # so a delegated command is not metered a second time.
         meter_command = (
-            session.delegated
+            settings.RUNTIME_COMPUTER_BILLING != "rolling"
+            and session.delegated
             and isinstance(wb, dict)
             and not wb.get("agent_registration_id")
             and billing is not None

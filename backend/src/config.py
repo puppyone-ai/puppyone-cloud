@@ -883,6 +883,16 @@ class Settings(BaseSettings):
     RUNTIME_BILLING_HEARTBEAT_SECONDS: int = Field(default=300, ge=30, le=3600)
     RUNTIME_BILLING_RECOVERY_INTERVAL_SECONDS: int = Field(default=60, ge=10, le=3600)
     RUNTIME_BILLING_RECOVERY_RETRY_SECONDS: int = Field(default=180, ge=30, le=3600)
+    # "rolling": a Cloud Computer is billed by the time it is on, in slices held
+    # ahead by PuppyPay and charged at each checkpoint, under the catalog kinds
+    # ``computer.personal`` / ``computer.project``. "legacy": one up-front
+    # reservation per compute epoch under the old source names. Needs a
+    # PuppyPay that knows rolling reservations and a catalog with those kinds.
+    RUNTIME_COMPUTER_BILLING: Literal["legacy", "rolling"] = "legacy"
+    RUNTIME_CHECKPOINT_SECONDS: int = Field(default=600, ge=60, le=3600)
+    # How long a computer keeps running after its hours run out, so the person
+    # can top up or save before it goes to sleep.
+    RUNTIME_EXHAUSTED_GRACE_SECONDS: int = Field(default=600, ge=0, le=86_400)
     STORAGE_RECONCILIATION_INTERVAL_SECONDS: int = Field(
         default=3600,
         ge=60,
