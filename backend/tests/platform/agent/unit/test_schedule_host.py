@@ -93,49 +93,84 @@ async def test_scheduled_task_respects_paused_and_unauthorized(monkeypatch):
 
 async def test_scheduled_task_wakes_sleeping_cloud_computer_and_waits_for_host(monkeypatch):
     """Sleeping computer starts paused without tunnel; schedule wakes it, waits for Host, completes turn."""
-    import asyncio
-    from tests.platform.hosts.unit.test_agent_client import DEVICE, OWNER, _attach_fake_host
+    from contextlib import asynccontextmanager
+    from uuid import UUID
+
     from src.platform.agent.host_runner import HostAgentRunner
+    from src.platform.hosts.agent_client import HostAgentClient
 
-    gateway, authority, repo, _state, _target, sock = _attach_fake_host()
-    saved_conn = gateway.connections.pop(DEVICE)
-    calls = {"resolver": 0, "wake_flags": []}
+    owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    device = UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    folder = UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+    calls = {"resolver": 0, "wake_flags": [], "connect_wait": []}
 
-    async def machine_resolver(owner: str, project_id: str, wake: bool):
+    class _FakeHostRepo:
+        def command(self, name: str, **params):
+            if name == "host_device_catalog":
+                return [
+                    {
+                        "id": str(device),
+                        "name": "Cloud computer",
+                        "online": True,
+                        "folders": [
+                            {
+                                "id": str(folder),
+                                "name": "workspace",
+                                "capabilities": ["folder.read", "folder.write", "folder.agent"],
+                            }
+                        ],
+                    }
+                ]
+            if name == "host_device_key":
+                return {"public_key": "00" * 32}
+            raise AssertionError(f"unexpected {name}: {params}")
+
+    async def machine_resolver(user_id: str, project_id: str, wake: bool):
         calls["resolver"] += 1
         calls["wake_flags"].append(wake)
         if calls["resolver"] == 1:
-            return {"state": "paused", "host_device_id": None}
+            return {"state": "paused", "user_id": user_id, "host_device_id": None}
         if calls["resolver"] == 2:
-            return {"state": "resuming", "host_device_id": None}
-        return {"state": "running", "host_device_id": str(DEVICE)}
+            return {"state": "resuming", "user_id": user_id, "host_device_id": None}
+        return {"state": "running", "user_id": user_id, "host_device_id": str(device)}
 
-    async def bring_tunnel_online():
-        await asyncio.sleep(0.1)
-        gateway.connections[DEVICE] = saved_conn
+    class _FakeClient:
+        async def submit(self, **kwargs):
+            return {
+                "id": "run-1",
+                "sessionId": "sess-1",
+                "requestId": kwargs["request_id"],
+                "providerId": kwargs.get("provider_id") or "puppyone-agent",
+                "prompt": kwargs.get("prompt") or "",
+                "state": "succeeded",
+                "sequence": 1,
+                "assistantText": "Done.",
+                "tools": [],
+            }
+
+    @asynccontextmanager
+    async def fake_connect(_target, **kwargs):
+        calls["connect_wait"].append(kwargs.get("wait_seconds"))
+        yield _FakeClient()
+
+    monkeypatch.setattr(HostAgentClient, "connect", staticmethod(fake_connect))
 
     runner = HostAgentRunner(
         machine_resolver=machine_resolver,
-        host_repository=repo,
-        gateway=gateway,
-        authority=authority,
+        host_repository=_FakeHostRepo(),
         host_wait_seconds=2.0,
         poll_initial=0.02,
         poll_max=0.05,
     )
     surface = _surface()
-    surface["created_by"] = OWNER
-    surface["project"]["created_by"] = OWNER
+    surface["created_by"] = owner
+    surface["project"]["created_by"] = owner
     _patch_schedule_deps(monkeypatch, surface=surface, authorized=True, runner=runner)
 
-    try:
-        waker = asyncio.create_task(bring_tunnel_online())
-        result = await schedule.execute_agent_task("agent-1")
-        await waker
-        assert result["status"] == "accepted"
-        assert result["run_id"] == "run-1"
-        assert result["session_id"] == "sess-1"
-        assert calls["resolver"] >= 3
-        assert all(calls["wake_flags"])
-    finally:
-        await sock.close()
+    result = await schedule.execute_agent_task("agent-1")
+    assert result["status"] == "accepted"
+    assert result["run_id"] == "run-1"
+    assert result["session_id"] == "sess-1"
+    assert calls["resolver"] >= 3
+    assert all(calls["wake_flags"])
+    assert calls["connect_wait"] and calls["connect_wait"][0] > 0

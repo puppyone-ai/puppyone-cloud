@@ -170,12 +170,15 @@ async def test_workspace_git_publish_forwards_commit_message_to_save():
 
     git = WorkspaceGit(service=SimpleNamespace())
     git._require_quiet = AsyncMock()
-    git.save = AsyncMock(return_value={"status": "saved", "tip": "deadbeef"})
     git._grant = AsyncMock(return_value={"token": "t"})
-    git._describe = AsyncMock(return_value={"expected_oid": "00000000"})
+    git._describe = AsyncMock(return_value={"expected_oid": "00000000", "target_ref": "refs/heads/main"})
+    git._reader = lambda _row, _base: None
+    git._operate = AsyncMock(return_value={"status": "saved", "tip": "deadbeef"})
     git._push = AsyncMock(return_value="pushed")
 
     row = {"id": "wb-1", "project_id": "proj-1", "target_ref": "refs/heads/main"}
     result = await git.publish(row, message="Ship v2 release notes")
     assert result == {"status": "published", "tip": "deadbeef"}
-    git.save.assert_awaited_once_with(row, message="Ship v2 release notes")
+    git._operate.assert_awaited_once()
+    assert git._operate.await_args.args[2] == "save"
+    assert git._operate.await_args.args[3] == {"message": "Ship v2 release notes"}
