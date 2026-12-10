@@ -50,11 +50,114 @@ describe('Web Agent Host proxy protocol', () => {
 
   it('reads all sessions from the cloud computer Host without pinning an agent config', async () => {
     const projectClient = new WebAgentClient('project-1');
-    api.request.mockResolvedValueOnce([session]);
+    api.request.mockResolvedValueOnce({ sessions: [session] });
     expect(await projectClient.allProjectSessions()).toEqual([session]);
     expect(api.request).toHaveBeenNthCalledWith(1, '/api/v1/projects/project-1/host/sessions?limit=200', {
       signal: undefined,
     });
+  });
+
+  it('reads session chat history events without waking the cloud computer and projects turns', async () => {
+    const historyPayload = {
+      session: {
+        id: 'session-1',
+        workspace_root: '/workspace',
+        provider_id: 'puppyone-agent',
+        provider_session_id: null,
+        title: 'Say hello',
+        title_source: 'auto',
+        model: 'claude-sonnet-4',
+        selection: {},
+        sandboxed: false,
+        source_scope_id: null,
+        last_state: 'completed',
+        last_sequence: 4,
+        created_at: '2026-12-10T02:56:47.744Z',
+        updated_at: '2026-12-10T02:56:47.770Z',
+        archived_at: null,
+        deleted_at: null,
+      },
+      events: [
+        {
+          sequence: 1,
+          schema_version: 1,
+          kind: 'turn.started',
+          turn_id: 'turn-1',
+          item_id: null,
+          emitted_at: '2026-12-10T02:56:47.753Z',
+          envelope: {
+            type: 'turn.started',
+            payload: { prompt: 'Say hello', submissionId: 'req-1' },
+          },
+        },
+        {
+          sequence: 2,
+          schema_version: 1,
+          kind: 'assistant.delta',
+          turn_id: 'turn-1',
+          item_id: 'msg-1',
+          emitted_at: '2026-12-10T02:56:47.760Z',
+          envelope: {
+            type: 'assistant.delta',
+            payload: { delta: 'Hello from sleep.' },
+          },
+        },
+        {
+          sequence: 3,
+          schema_version: 1,
+          kind: 'assistant.completed',
+          turn_id: 'turn-1',
+          item_id: 'msg-1',
+          emitted_at: '2026-12-10T02:56:47.765Z',
+          envelope: {
+            type: 'assistant.completed',
+            payload: { text: 'Hello from sleep.' },
+          },
+        },
+        {
+          sequence: 4,
+          schema_version: 1,
+          kind: 'turn.completed',
+          turn_id: 'turn-1',
+          item_id: null,
+          emitted_at: '2026-12-10T02:56:47.768Z',
+          envelope: {
+            type: 'turn.completed',
+            payload: { status: 'completed' },
+          },
+        },
+      ],
+      last_sequence: 4,
+    };
+
+    api.request.mockResolvedValueOnce(historyPayload);
+    const runs = await client.runs('session-1');
+    expect(api.request).toHaveBeenCalledWith(
+      '/api/v1/projects/project-1/host/sessions/session-1/events?after=0',
+      { signal: undefined },
+    );
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      id: 'turn-1',
+      project_id: 'project-1',
+      agent_id: 'agent-1',
+      provider_id: 'puppyone-agent',
+      session_id: 'session-1',
+      request_id: 'req-1',
+      prompt: 'Say hello',
+      state: 'succeeded',
+      sequence: 4,
+      snapshot: { text: 'Hello from sleep.' },
+    });
+
+    api.request.mockResolvedValueOnce({ ...historyPayload, events: historyPayload.events.slice(2) });
+    const inc = await client.sessionEvents('session-1', 2);
+    expect(api.request).toHaveBeenLastCalledWith(
+      '/api/v1/projects/project-1/host/sessions/session-1/events?after=2',
+      { signal: undefined },
+    );
+    expect(inc.last_sequence).toBe(4);
+    expect(inc.events.map(e => e.sequence)).toEqual([3, 4]);
   });
 
   it('uses a cursor and caller cancellation for the authenticated event stream', async () => {

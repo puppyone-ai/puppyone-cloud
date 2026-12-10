@@ -387,3 +387,60 @@ def test_a_built_in_agent_turn_from_a_host_lands_in_both_tables(api, database):
     loaded = host.call("GET", f"/sessions/{session_id}/events").json()
     assert [event["kind"] for event in loaded["events"]] == [event["kind"] for event in sent]
 
+
+def test_owner_reads_chat_history_incrementally_and_revocation_blocks_access(api, database):
+    """Step 17g: human owner reads host_chat_record_* via /chat-history/* without waking Host."""
+    client, actor = api
+    owner, teammate = str(uuid4()), str(uuid4())
+    users(database, owner, teammate)
+    device, key = _register(client, actor, owner)
+    host = Computer(client, owner, device, key)
+
+    assert host.call("PUT", "/sessions/s1", _session("s1", title="Sleep safe", provider="puppyone-agent")).status_code == 200
+    assert host.call("POST", "/sessions/s1/events", {
+        "start_sequence": 1,
+        "events": [_event("turn.started", T1, turn="t1"), _event("assistant.delta", T2, turn="t1", item="i1", text="Hi ")],
+    }).status_code == 200
+
+    # Owner reads sessions & events with human auth (no device signature).
+    actor["id"] = owner
+    listed = client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions")
+    assert listed.status_code == 200, listed.text
+    assert [row["id"] for row in listed.json()["sessions"]] == ["s1"]
+
+    ev0 = client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions/s1/events", params={"after": 0})
+    assert ev0.status_code == 200, ev0.text
+    assert [e["sequence"] for e in ev0.json()["events"]] == [1, 2]
+    assert ev0.json()["last_sequence"] == 2
+
+    # Host appends more events while running; owner resumes from after=2 without drops or duplicates.
+    actor["id"] = None
+    assert host.call("POST", "/sessions/s1/events", {
+        "start_sequence": 3,
+        "events": [
+            _event("assistant.completed", T3, turn="t1", item="i1", text="Hi there"),
+            _event("turn.completed", T4, turn="t1"),
+        ],
+    }).status_code == 200
+
+    actor["id"] = owner
+    ev_tail = client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions/s1/events", params={"after": 2})
+    assert ev_tail.status_code == 200, ev_tail.text
+    assert [e["sequence"] for e in ev_tail.json()["events"]] == [3, 4]
+    assert ev_tail.json()["last_sequence"] == 4
+
+    # Non-owner gets 403 on both list and events.
+    actor["id"] = teammate
+    r_list = client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions")
+    r_events = client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions/s1/events")
+    assert r_list.status_code == 403
+    assert r_events.status_code == 403
+    assert r_list.json()["detail"] == r_events.json()["detail"] == {"code": "host_access_denied"}
+
+    # Revoking the device immediately blocks owner reads too.
+    actor["id"] = owner
+    assert client.delete(f"/api/v1/hosts/devices/{device}").json() == {"revoked": True}
+    assert client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions").status_code == 403
+    assert client.get(f"/api/v1/hosts/devices/{device}/chat-history/sessions/s1/events").status_code == 403
+
+

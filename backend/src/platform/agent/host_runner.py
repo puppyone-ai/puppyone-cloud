@@ -249,6 +249,26 @@ def session_summary_to_web_session(
     }
 
 
+def chat_record_session_to_web_session(
+    item: dict[str, Any],
+    *,
+    owner_user_id: str,
+) -> dict[str, Any]:
+    """Converts a ``host_chat_record_sessions`` row into the web ``AgentSession`` contract."""
+    base = session_summary_to_web_session(item, owner_user_id=owner_user_id)
+    archived_at = item.get("archived_at")
+    return {
+        **base,
+        "archived": bool(archived_at or item.get("archived")),
+        "archived_at": archived_at,
+        "last_state": item.get("last_state"),
+        "last_sequence": int(item.get("last_sequence") or 0),
+        "workspace_root": item.get("workspace_root"),
+        "model": item.get("model"),
+        "provider_session_id": item.get("provider_session_id"),
+    }
+
+
 def durable_run_to_snapshot(
     run: dict[str, Any],
     *,
@@ -298,13 +318,16 @@ class _RunBinding:
 
 async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
+    from src.infra.execution.runner import run_blocking
     from src.platform.access.composition import build_workbench_service
 
     service = build_workbench_service()
     if wake:
         row = await service.open_personal_agent(owner, project_id)
     else:
-        row = await service.personal_agent_status(owner, project_id)
+        row = await run_blocking(service.personal_agent_status, owner, project_id)
+        if inspect.isawaitable(row):
+            row = await row
     return row or {}
 
 
@@ -342,6 +365,33 @@ class HostAgentRunner:
         self._poll_initial = poll_initial
         self._poll_max = poll_max
         self._runs: dict[tuple[str, str], _RunBinding] = {}
+
+    def get_host_repository(self) -> HostRepository:
+        return self._host_repository or HostRepository()
+
+    async def resolve_host_device_readonly(self, owner: str, project_id: str) -> UUID | None:
+        """Read-only lookup of the owner's cloud computer ``host_device_id`` (never wakes)."""
+        machine = self._machine_resolver(owner, project_id, False)
+        if inspect.isawaitable(machine):
+            machine = await machine
+        if not isinstance(machine, dict) or not machine:
+            return None
+        machine_owner = machine.get("user_id")
+        if machine_owner is not None and str(machine_owner) != str(owner):
+            raise HTTPException(
+                403,
+                {
+                    "code": "host_not_owner",
+                    "message": "Only the owner of this cloud computer may access its Host.",
+                },
+            )
+        raw_device = machine.get("host_device_id")
+        if not raw_device:
+            return None
+        try:
+            return raw_device if isinstance(raw_device, UUID) else UUID(str(raw_device))
+        except (ValueError, TypeError):
+            return None
 
     async def _resolve_target(
         self,

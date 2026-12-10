@@ -924,6 +924,23 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for category in ("paths", "schemas"):
         assert not expected["contract"][category].keys() & web_host[category].keys()
         expected["contract"][category].update(web_host[category])
+    # Step 17g: owner-only non-waking chat history read endpoints (device-level + project-level).
+    chat_history = json.loads(
+        Path(__file__).with_name("host_chat_history_contract_delta.json").read_text()
+    )
+    assert set(chat_history["added_paths"]) == {
+        "/api/v1/hosts/devices/{device_id}/chat-history/sessions",
+        "/api/v1/hosts/devices/{device_id}/chat-history/sessions/{session_id}/events",
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/events",
+    }
+    assert set(chat_history["changed_paths"]) == {
+        "/api/v1/projects/{project_id}/host/sessions",
+    }
+    assert not expected["contract"]["paths"].keys() & chat_history["added_paths"].keys()
+    expected["contract"]["paths"].update(chat_history["added_paths"])
+    for name, change in chat_history["changed_paths"].items():
+        assert expected["contract"]["paths"][name] == change["before"]
+        expected["contract"]["paths"][name] = change["after"]
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }

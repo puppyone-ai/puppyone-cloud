@@ -2,6 +2,7 @@
  * Cloud CLI conversation projections backed by the cloud computer's PuppyOne Host
  * (`/api/v1/projects/{project_id}/host/sessions`, step 17c).
  */
+import { projectChatHistoryToRuns } from '@/features/agent/runtime/chatHistory';
 import { WebAgentClient } from '@/features/agent/runtime/client';
 import type { AgentRun } from '@/features/agent/runtime/types';
 import { parseCliAgentId, type CliAgentId } from './api';
@@ -78,28 +79,33 @@ export async function listByoSessions(projectId: string): Promise<ByoSessionSumm
   }
 }
 
-/** Loads runs for one cloud-CLI session from the cloud computer's Host. */
+/** Loads persisted events for one cloud-CLI session without waking the cloud computer (step 17g). */
 export async function getByoSession(projectId: string, sessionId: string): Promise<ByoSessionRecord | null> {
   try {
     const client = new WebAgentClient(projectId);
-    const runs = await client.runs(sessionId);
+    const history = await client.sessionEvents(sessionId, 0);
+    const runs = projectChatHistoryToRuns(projectId, '', history);
     const first = runs[0];
     const last = runs.at(-1);
-    const cli = parseCliAgentId(first?.provider_id ?? first?.agent_id) ?? 'codex';
-    const createdAt = first?.created_at ?? new Date().toISOString();
-    const updatedAt = last?.updated_at ?? createdAt;
+    const cli = parseCliAgentId(history.session.provider_id ?? first?.provider_id ?? first?.agent_id) ?? 'codex';
+    const createdAt = history.session.created_at || first?.created_at || new Date().toISOString();
+    const updatedAt = history.session.updated_at || last?.updated_at || createdAt;
+    const providerSessions: Partial<Record<CliAgentId, string>> = {};
+    if (history.session.provider_session_id) {
+      providerSessions[cli] = history.session.provider_session_id;
+    }
     return {
       sessionId,
       projectId,
       cli,
-      model: null,
+      model: history.session.model ?? null,
       reasoningEffort: null,
-      title: first?.prompt?.slice(0, 80) ?? '',
+      title: history.session.title || first?.prompt?.slice(0, 80) || '',
       createdAt,
       updatedAt,
       updatedAtMs: Date.parse(updatedAt) || 0,
-      nextSeq: (last?.sequence ?? 0) + 1,
-      providerSessions: {},
+      nextSeq: history.last_sequence + 1,
+      providerSessions,
       runs,
     };
   } catch {

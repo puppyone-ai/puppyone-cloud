@@ -550,7 +550,7 @@ async def test_gateway_restart_auto_reconnect_and_multi_instance_forwarding(monk
 def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_from_device_list(
     monkeypatch,
 ):
-    """D6 security isolation: exhaustively test ALL 30 routes in `/api/v1/hosts`."""
+    """D6 security isolation: exhaustively test ALL 32 routes in `/api/v1/hosts`."""
     monkeypatch.setattr(settings, "SKIP_AUTH", False)
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
@@ -598,8 +598,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 30, (
-        f"Expected 30 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 32, (
+        f"Expected 32 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -693,6 +693,9 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ),
             # A cloud computer's Host publishes to Git with its device key only.
             ("POST", f"/api/v1/hosts/devices/{device_id}/publish", {}),
+            # Owner-only read-only chat history routes (step 17g) require a human sign-in.
+            ("GET", f"/api/v1/hosts/devices/{device_id}/chat-history/sessions", None),
+            ("GET", f"/api/v1/hosts/devices/{device_id}/chat-history/sessions/s1/events", None),
         ]
         for method, path, payload in http_cases:
             resp = client.request(method, path, headers=headers, json=payload)
@@ -730,8 +733,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.send_json({"type": "hello", "token": computer_token})
             ws_tun.receive_text()
 
-        # Verify we covered all 30 routes (27 protected HTTP + 1 public CA + 2 WS = 30).
-        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 30
+        # Verify we covered all 32 routes (29 protected HTTP + 1 public CA + 2 WS = 32).
+        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 32
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!

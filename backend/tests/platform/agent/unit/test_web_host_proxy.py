@@ -33,9 +33,10 @@ EPOCH = UUID("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
 
 
 class _HostRepo:
-    def __init__(self, public_key_hex: str, owner: str = OWNER):
+    def __init__(self, public_key_hex: str, owner: str = OWNER, state: dict | None = None):
         self.public_key_hex = public_key_hex
         self.owner = owner
+        self.state = state
 
     def command(self, name: str, **params):
         if name == "host_folder_admit":
@@ -50,6 +51,40 @@ class _HostRepo:
             }
         if name == "host_device_key":
             return {"public_key": self.public_key_hex}
+        if name == "host_chat_record_sessions_list":
+            if params["p_owner"] != self.owner or params["p_device"] != str(DEVICE):
+                err = RuntimeError("denied")
+                err.code = "42501"
+                raise err
+            runs = (self.state or {}).get("runs") or {}
+            sessions = []
+            seen = set()
+            for run in runs.values():
+                sid = run["sessionId"]
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                sessions.append(
+                    {
+                        "id": sid,
+                        "workspace_root": "/workspace",
+                        "provider_id": run["providerId"],
+                        "provider_session_id": None,
+                        "title": run["prompt"][:60],
+                        "title_source": "provisional",
+                        "model": None,
+                        "selection": {},
+                        "sandboxed": False,
+                        "source_scope_id": None,
+                        "last_state": run["state"],
+                        "last_sequence": int(run.get("sequence") or 0),
+                        "created_at": run["createdAt"],
+                        "updated_at": run["updatedAt"],
+                        "archived_at": None,
+                        "deleted_at": None,
+                    }
+                )
+            return sessions
         if name == "host_device_catalog":
             if params["p_owner"] != self.owner:
                 return []
@@ -304,9 +339,9 @@ def _build_host_fixture(machine_resolver=None):
     authority = HostSshAuthority(ca_key)
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     pub_hex = base64.b64decode(host_key.export_public_key("openssh").decode().split()[1])[-32:].hex()
-    repo = _HostRepo(pub_hex)
-    gateway = HostGateway(repository=repo)
     state = {"requests": [], "runs": {}, "by_request": {}, "events": {}}
+    repo = _HostRepo(pub_hex, state=state)
+    gateway = HostGateway(repository=repo)
     ws = _DeviceWs(gateway, host_key, authority.public_key(), state)
     gateway.connections[DEVICE] = DeviceConnection(DEVICE, EPOCH, ws, owner=OWNER)
     resolver = machine_resolver or (
@@ -421,9 +456,9 @@ def test_owner_completes_turn_receipt_sessions_approval_and_stop_via_host():
             assert receipt_resp.status_code == 200
             assert receipt_resp.json()["id"] == run["id"]
 
-            sessions_resp = client.get(f"/api/v1/projects/{PROJECT}/host/sessions?wake=true")
+            sessions_resp = client.get(f"/api/v1/projects/{PROJECT}/host/sessions")
             assert sessions_resp.status_code == 200
-            assert any(s["id"] == run["session_id"] for s in sessions_resp.json())
+            assert any(s["id"] == run["session_id"] for s in sessions_resp.json()["sessions"])
 
             runs_resp = client.get(
                 f"/api/v1/projects/{PROJECT}/host/sessions/{run['session_id']}/runs"
@@ -572,3 +607,278 @@ def test_sse_stream_resumes_from_after_cursor_without_drops_or_duplicates():
             assert resumed_frames[1]["data"]["state"] == "succeeded"
     finally:
         asyncio.run(ws.close())
+
+
+class _ChatRecordRepo(_HostRepo):
+    """Extends _HostRepo with in-memory host_chat_record_* tables and revocation support."""
+
+    def __init__(self, public_key_hex: str, owner: str = OWNER, *, active: bool = True):
+        super().__init__(public_key_hex, owner=owner)
+        self.active = active
+        self.chat_sessions: dict[str, dict] = {}
+        self.chat_events: dict[str, list[dict]] = {}
+
+    def seed_chat_session(self, session_id: str, **overrides) -> dict:
+        row = {
+            "id": session_id,
+            "workspace_root": "/workspace",
+            "provider_id": "puppyone-agent",
+            "provider_session_id": None,
+            "title": "Sleeping computer session",
+            "title_source": "auto",
+            "model": "claude-sonnet-4",
+            "selection": {},
+            "sandboxed": False,
+            "source_scope_id": None,
+            "last_state": "completed",
+            "last_sequence": 0,
+            "created_at": "2026-12-10T10:00:00Z",
+            "updated_at": "2026-12-10T10:01:00Z",
+            "archived_at": None,
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        self.chat_sessions[session_id] = row
+        self.chat_events.setdefault(session_id, [])
+        return row
+
+    def append_chat_event(self, session_id: str, event: dict) -> None:
+        self.chat_events.setdefault(session_id, []).append(event)
+        sess = self.chat_sessions[session_id]
+        seq = int(event["sequence"])
+        if seq > int(sess["last_sequence"]):
+            sess["last_sequence"] = seq
+
+    def _check_active(self, p_owner: str, p_device: str) -> None:
+        if not self.active or str(p_owner) != self.owner or str(p_device) != str(DEVICE):
+            err = RuntimeError("host_access_denied")
+            err.code = "42501"
+            raise err
+
+    def command(self, name: str, **params):
+        if name == "host_device_key":
+            self._check_active(params["p_owner"], params["p_device"])
+            return {"public_key": self.public_key_hex, "revision": 1}
+        if name == "host_chat_record_sessions_list":
+            self._check_active(params["p_owner"], params["p_device"])
+            rows = [
+                dict(s)
+                for s in self.chat_sessions.values()
+                if (params.get("p_include_deleted") or s.get("deleted_at") is None)
+                and (params.get("p_include_archived") or s.get("archived_at") is None)
+                and (
+                    not (params.get("p_workspace_root") or "")
+                    or s.get("workspace_root") == params["p_workspace_root"]
+                )
+                and (
+                    params.get("p_provider_id") is None
+                    or s.get("provider_id") == params["p_provider_id"]
+                )
+            ]
+            rows.sort(key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+            offset = max(int(params.get("p_offset") or 0), 0)
+            limit = params.get("p_limit")
+            return rows[offset:] if limit is None else rows[offset : offset + int(limit)]
+        if name == "host_chat_record_session_get":
+            self._check_active(params["p_owner"], params["p_device"])
+            row = self.chat_sessions.get(params["p_session_id"])
+            if row is None or row.get("deleted_at") is not None:
+                return None
+            root = params.get("p_workspace_root") or ""
+            if root and row.get("workspace_root") != root:
+                return None
+            if not params.get("p_with_events"):
+                return dict(row)
+            evs = sorted(
+                self.chat_events.get(params["p_session_id"], []),
+                key=lambda e: int(e["sequence"]),
+            )
+            return {"session": dict(row), "events": [dict(e) for e in evs]}
+        return super().command(name, **params)
+
+
+def test_sleeping_cloud_computer_reads_sessions_and_events_with_zero_wake():
+    """Step 17g: sleeping computer + offline Host still serves sessions & events with open_calls == 0."""
+    ca_key = asyncssh.generate_private_key("ssh-ed25519").export_private_key("openssh").decode()
+    authority = HostSshAuthority(ca_key)
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    pub_hex = base64.b64decode(host_key.export_public_key("openssh").decode().split()[1])[-32:].hex()
+    repo = _ChatRecordRepo(pub_hex)
+    repo.seed_chat_session("sess-sleep-1", title="Before nap", provider_id="puppyone-agent")
+    repo.append_chat_event(
+        "sess-sleep-1",
+        {
+            "sequence": 1,
+            "schema_version": 1,
+            "kind": "turn.started",
+            "turn_id": "t1",
+            "item_id": None,
+            "emitted_at": "2026-12-10T10:00:01Z",
+            "envelope": {"type": "turn.started", "payload": {"prompt": "Remember me"}},
+        },
+    )
+    repo.append_chat_event(
+        "sess-sleep-1",
+        {
+            "sequence": 2,
+            "schema_version": 1,
+            "kind": "assistant.completed",
+            "turn_id": "t1",
+            "item_id": "i1",
+            "emitted_at": "2026-12-10T10:00:05Z",
+            "envelope": {"type": "assistant.completed", "payload": {"text": "Always."}},
+        },
+    )
+    # Note: gateway has NO active device connection (computer is asleep!).
+    gateway = HostGateway(repository=repo)
+    open_calls: list[tuple[str, str]] = []
+
+    def sleeping_resolver(owner: str, project: str, wake: bool):
+        if wake:
+            open_calls.append((owner, project))
+        return {
+            "state": "paused",
+            "user_id": OWNER,
+            "host_device_id": str(DEVICE),
+        }
+
+    runner = HostAgentRunner(
+        machine_resolver=sleeping_resolver,
+        host_repository=repo,
+        gateway=gateway,
+        authority=authority,
+        host_wait_seconds=0.1,
+    )
+    app = _make_app(runner, user_id=OWNER, project_role="editor")
+    with TestClient(app) as client:
+        # 1. List sessions while asleep -> 200 {"sessions": [...]}, 0 wakes
+        s_resp = client.get(f"/api/v1/projects/{PROJECT}/host/sessions")
+        assert s_resp.status_code == 200, s_resp.text
+        body = s_resp.json()
+        assert "sessions" in body
+        assert len(body["sessions"]) == 1
+        row = body["sessions"][0]
+        assert row["id"] == "sess-sleep-1"
+        assert row["title"] == "Before nap"
+        assert row["provider_id"] == "puppyone-agent"
+        assert row["archived"] is False
+        assert row["updated_at"] == "2026-12-10T10:01:00Z"
+        assert open_calls == []
+
+        # 2. Read events from after=0 while asleep -> 200, 0 wakes
+        e_resp = client.get(
+            f"/api/v1/projects/{PROJECT}/host/sessions/sess-sleep-1/events?after=0"
+        )
+        assert e_resp.status_code == 200, e_resp.text
+        ebody = e_resp.json()
+        assert ebody["session"]["id"] == "sess-sleep-1"
+        assert [e["sequence"] for e in ebody["events"]] == [1, 2]
+        assert ebody["last_sequence"] == 2
+        assert open_calls == []
+
+        # 3. Host appends seq 3, 4; client resumes with after=2 -> only 3, 4, 0 wakes
+        repo.append_chat_event(
+            "sess-sleep-1",
+            {
+                "sequence": 3,
+                "schema_version": 1,
+                "kind": "assistant.delta",
+                "turn_id": "t2",
+                "item_id": "i2",
+                "emitted_at": "2026-12-10T10:02:00Z",
+                "envelope": {"type": "assistant.delta", "payload": {"delta": "More"}},
+            },
+        )
+        repo.append_chat_event(
+            "sess-sleep-1",
+            {
+                "sequence": 4,
+                "schema_version": 1,
+                "kind": "turn.completed",
+                "turn_id": "t2",
+                "item_id": None,
+                "emitted_at": "2026-12-10T10:02:01Z",
+                "envelope": {"type": "turn.completed", "payload": {"status": "completed"}},
+            },
+        )
+        e_inc = client.get(
+            f"/api/v1/projects/{PROJECT}/host/sessions/sess-sleep-1/events?after=2"
+        )
+        assert e_inc.status_code == 200
+        assert [e["sequence"] for e in e_inc.json()["events"]] == [3, 4]
+        assert e_inc.json()["last_sequence"] == 4
+        assert open_calls == []
+
+        # 4. Unknown session -> 404, 0 wakes
+        assert (
+            client.get(
+                f"/api/v1/projects/{PROJECT}/host/sessions/unknown-session/events"
+            ).status_code
+            == 404
+        )
+        assert open_calls == []
+
+
+def test_project_chat_history_rejects_non_owner_revoked_and_handles_no_host():
+    ca_key = asyncssh.generate_private_key("ssh-ed25519").export_private_key("openssh").decode()
+    authority = HostSshAuthority(ca_key)
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    pub_hex = base64.b64decode(host_key.export_public_key("openssh").decode().split()[1])[-32:].hex()
+    repo = _ChatRecordRepo(pub_hex)
+    repo.seed_chat_session("sess-1", title="Owner only")
+    gateway = HostGateway(repository=repo)
+    open_calls: list[bool] = []
+
+    def resolver(owner: str, project: str, wake: bool):
+        if wake:
+            open_calls.append(True)
+        return {"state": "paused", "user_id": OWNER, "host_device_id": str(DEVICE)}
+
+    runner = HostAgentRunner(
+        machine_resolver=resolver,
+        host_repository=repo,
+        gateway=gateway,
+        authority=authority,
+    )
+
+    # Non-owner member (mismatched machine owner) -> 403 on both endpoints
+    other_app = _make_app(runner, user_id=OTHER, project_role="editor")
+    with TestClient(other_app) as client:
+        assert client.get(f"/api/v1/projects/{PROJECT}/host/sessions").status_code == 403
+        assert (
+            client.get(f"/api/v1/projects/{PROJECT}/host/sessions/sess-1/events").status_code
+            == 403
+        )
+        assert open_calls == []
+
+    # Revoked device -> 403 on both endpoints
+    repo.active = False
+    owner_app = _make_app(runner, user_id=OWNER, project_role="editor")
+    with TestClient(owner_app) as client:
+        assert client.get(f"/api/v1/projects/{PROJECT}/host/sessions").status_code == 403
+        assert (
+            client.get(f"/api/v1/projects/{PROJECT}/host/sessions/sess-1/events").status_code
+            == 403
+        )
+        assert open_calls == []
+
+    # Cloud computer with no host_device_id -> /sessions returns {"sessions": []}, /events returns 409
+    no_host_runner = HostAgentRunner(
+        machine_resolver=lambda owner, _project, wake: (
+            open_calls.append(True) if wake else None,
+            {"state": "paused", "user_id": owner, "host_device_id": None},
+        )[1],
+        host_repository=repo,
+        gateway=gateway,
+        authority=authority,
+    )
+    no_host_app = _make_app(no_host_runner, user_id=OWNER, project_role="editor")
+    with TestClient(no_host_app) as client:
+        s_resp = client.get(f"/api/v1/projects/{PROJECT}/host/sessions")
+        assert s_resp.status_code == 200
+        assert s_resp.json() == {"sessions": []}
+        e_resp = client.get(f"/api/v1/projects/{PROJECT}/host/sessions/sess-1/events")
+        assert e_resp.status_code == 409
+        assert e_resp.json()["detail"]["code"] == "cloud_computer_no_host"
+        assert open_calls == []
+

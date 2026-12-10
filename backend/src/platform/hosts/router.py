@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -22,6 +22,7 @@ from src.infra.execution.runner import run_blocking
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
 
+from .chat_history import get_owner_chat_session_events, list_owner_chat_sessions
 from .connection_auth import (
     CALLER_DEVICE_HEADER,
     CALLER_SIGNATURE_HEADER,
@@ -319,6 +320,55 @@ def remove_folder(device_id: UUID, folder_id: UUID, user: CurrentUser = Depends(
                   service: HostService = Depends(get_host_service)):
     # Admission rechecks the folder on every request and every watch keepalive.
     return {"removed": bool(service.remove_folder(user.user_id, device_id, folder_id))}
+
+
+@router.get("/devices/{device_id}/chat-history/sessions")
+def list_device_chat_history_sessions(
+    device_id: UUID,
+    response: Response,
+    workspace_root: str | None = None,
+    provider_id: str | None = None,
+    include_archived: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+):
+    """Owner-only, non-waking read of a device's cloud chat sessions (step 17g)."""
+    response.headers["Cache-Control"] = "no-store"
+    sessions = list_owner_chat_sessions(
+        service.repository,
+        user.user_id,
+        device_id,
+        workspace_root=workspace_root,
+        provider_id=provider_id,
+        include_archived=include_archived,
+        limit=limit,
+        offset=offset,
+    )
+    return {"sessions": sessions}
+
+
+@router.get("/devices/{device_id}/chat-history/sessions/{session_id}/events")
+def get_device_chat_history_session_events(
+    device_id: UUID,
+    session_id: str,
+    response: Response,
+    after: int = Query(0, ge=0),
+    workspace_root: str | None = None,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+):
+    """Owner-only, non-waking incremental read of a session's chat events (step 17g)."""
+    response.headers["Cache-Control"] = "no-store"
+    return get_owner_chat_session_events(
+        service.repository,
+        user.user_id,
+        device_id,
+        session_id,
+        after=after,
+        workspace_root=workspace_root,
+    )
 
 
 @router.post("/devices/{device_id}/sessions/status")

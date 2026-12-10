@@ -28,15 +28,19 @@ from src.platform.agent.host_runner import (
     ImageAttachment,
     _apply_events,
     _http_error_from_host,
+    chat_record_session_to_web_session,
     durable_run_to_web_run,
     get_host_agent_runner,
-    session_summary_to_web_session,
 )
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
 from src.platform.authorization.dependencies import get_authorization_service
 from src.platform.authorization.service import AuthorizationService
 from src.platform.hosts.agent_client import HostAgentError
+from src.platform.hosts.chat_history import (
+    get_owner_chat_session_events,
+    list_owner_chat_sessions,
+)
 from src.shared_types.grants import ProjectAction
 
 router = APIRouter(
@@ -174,30 +178,65 @@ async def get_host_capabilities(
 async def list_host_sessions(
     project_id: str,
     response: Response,
-    wake: bool = Query(False),
+    workspace_root: str | None = Query(None),
+    provider_id: str | None = Query(None),
+    include_archived: bool = Query(False),
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     user: CurrentUser = Depends(get_current_user),
     authorization: AuthorizationService = Depends(get_authorization_service),
     runner: HostAgentRunner = Depends(get_web_host_runner),
 ):
-    """List the owner's sessions stored on this cloud computer's Host."""
+    """Read-only list of the owner's cloud chat sessions without waking the computer (step 17g)."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, _state, remaining = await runner.resolve_target_status(owner, project_id, wake=wake)
-    if target is None:
-        return []
-    try:
-        async with runner._connect(target, wait_seconds=remaining if wake else 0.0) as client:
-            sessions = await client.list_sessions(limit=limit)
-    except HostAgentError as exc:
-        if not wake:
-            return []
-        raise _http_error_from_host(exc) from exc
-    except HTTPException as exc:
-        if not wake and exc.status_code == 503:
-            return []
-        raise
-    return [session_summary_to_web_session(item, owner_user_id=owner) for item in sessions]
+    device_id = await runner.resolve_host_device_readonly(owner, project_id)
+    if device_id is None:
+        return {"sessions": []}
+    sessions = await run_blocking(
+        list_owner_chat_sessions,
+        runner.get_host_repository(),
+        owner,
+        device_id,
+        workspace_root=workspace_root,
+        provider_id=provider_id,
+        include_archived=include_archived,
+        limit=limit,
+        offset=offset,
+    )
+    return {
+        "sessions": [
+            chat_record_session_to_web_session(item, owner_user_id=owner) for item in sessions
+        ]
+    }
+
+
+@router.get("/sessions/{session_id}/events")
+async def get_host_session_events(
+    project_id: str,
+    session_id: str,
+    response: Response,
+    after: int = Query(0, ge=0),
+    workspace_root: str | None = Query(None),
+    user: CurrentUser = Depends(get_current_user),
+    authorization: AuthorizationService = Depends(get_authorization_service),
+    runner: HostAgentRunner = Depends(get_web_host_runner),
+):
+    """Read-only incremental read of one session's cloud chat events without waking (step 17g)."""
+    response.headers["Cache-Control"] = "no-store"
+    owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
+    device_id = await runner.resolve_host_device_readonly(owner, project_id)
+    if device_id is None:
+        raise HTTPException(409, {"code": "cloud_computer_no_host"})
+    return await run_blocking(
+        get_owner_chat_session_events,
+        runner.get_host_repository(),
+        owner,
+        device_id,
+        session_id,
+        after=after,
+        workspace_root=workspace_root,
+    )
 
 
 @router.get("/sessions/{session_id}/runs")

@@ -326,7 +326,7 @@ export class AdeMachinePool {
       const runs = sortRuns(await client.runs(remoteSessionId));
       const latest = runs.at(-1);
       let finalRuns = runs;
-      if (latest) {
+      if (latest && runActive(latest)) {
         try {
           const snap = await client.snapshot(latest.id);
           finalRuns = mergeRun(runs, snap);
