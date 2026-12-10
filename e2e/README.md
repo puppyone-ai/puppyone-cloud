@@ -6,6 +6,7 @@ covers only the backend, frontend or database belongs in `backend/tests/`,
 
 | Suite | What it proves | Runs in CI on |
 |---|---|---|
+| [`auth/`](auth/README.md) | Web email signup, sign-in, password reset, invite deep-links, and session expiry hold in a real browser | Auth-touching PRs to `qubits` or `main`, and pushes to `qubits` or `main` |
 | [`desktop-login/`](desktop-login/README.md) | Desktop signs in with email through the Cloud `/login` page | Cloud PRs and pushes to `qubits` or `main`, and Desktop PRs |
 | `install/` | A self-hosted install signs in, handles files and survives a restart | PRs and pushes to `main` |
 | `organization/` | Organization roles and invitations hold in a real browser | PRs and pushes to `main` |

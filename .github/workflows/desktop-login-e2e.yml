@@ -1,9 +1,10 @@
 name: Desktop email sign-in (end to end)
 
-# A person signs in to Desktop with email through the Cloud /login page, with
-# nothing simulated between the two products:
+# A person signs in and signs up to Rust Desktop with email through the Cloud
+# /login page, with nothing simulated between the two products:
 #   - the Web is the release Dockerfile image, served on 0.0.0.0 as deployed;
-#   - Desktop is the real Main authentication service from its repository;
+#   - Desktop is the real Rust `po-workspace` authentication service built
+#     behind `--features test-support` (`cloud-auth-e2e`);
 #   - Supabase is a local, auth-only instance with a fresh confirmed account.
 # It needs no secrets, so it runs for every PR, including forks, and Desktop
 # PRs call it with their own commit (workflow_call).
@@ -25,7 +26,7 @@ on:
   workflow_call:
     inputs:
       desktop_repository:
-        description: Desktop repository (owner/name) that provides the Main authentication service
+        description: Desktop repository (owner/name) that provides the Rust authentication service
         type: string
         default: puppyone-ai/puppyone
       desktop_ref:
@@ -52,9 +53,10 @@ jobs:
   email-sign-in:
     name: Desktop email sign-in
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       WEB_ORIGIN: http://localhost:3000
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout Cloud (Web under test)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -89,6 +91,26 @@ jobs:
           cache: npm
           cache-dependency-path: harness/e2e/desktop-login/package-lock.json
 
+      - name: Cache Cargo registry and Desktop auth harness build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+          key: linux-desktop-auth-e2e-v1-${{ hashFiles('desktop/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            linux-desktop-auth-e2e-v1-${{ hashFiles('desktop/Cargo.lock') }}-
+            linux-desktop-auth-e2e-v1-
+
+      - name: Build Rust Desktop authentication harness
+        working-directory: desktop
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup override set 1.97.1
+          cargo build --locked -p po-workspace --features test-support --bin cloud-auth-e2e
+
       - uses: supabase/setup-cli@ab058987d8d6c725971f6cf9d0b5c98467e30bd1 # v1.7.1
         with:
           version: "2.107.0"
@@ -115,8 +137,11 @@ jobs:
             -H "apikey: $SERVICE_ROLE_KEY" -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
             -H "Content-Type: application/json" \
             -d "{\"email\":\"$email\",\"password\":\"$password\",\"email_confirm\":true}" > /dev/null
+          internal_url="${API_URL/127.0.0.1/host.docker.internal}"
+          internal_url="${internal_url/localhost/host.docker.internal}"
           {
             echo "SUPABASE_URL=$API_URL"
+            echo "SUPABASE_INTERNAL_URL=$internal_url"
             echo "SUPABASE_ANON_KEY=$ANON_KEY"
             echo "E2E_EMAIL=$email"
             echo "E2E_PASSWORD=$password"
@@ -143,7 +168,14 @@ jobs:
           set -euo pipefail
           # Deployed services listen on 0.0.0.0 behind the edge. A loopback-only
           # server hides request-URL rewrites that break the Desktop handoff.
-          docker run -d --name web -p 127.0.0.1:3000:8080 -e PORT=8080 -e HOSTNAME=0.0.0.0 desktop-login-e2e-web
+          # SUPABASE_INTERNAL_URL lets Next.js middleware verify Web cookies
+          # against the host's local Supabase while keeping public cookie names.
+          docker run -d --name web \
+            --add-host=host.docker.internal:host-gateway \
+            -p 127.0.0.1:3000:8080 \
+            -e PORT=8080 -e HOSTNAME=0.0.0.0 \
+            -e SUPABASE_INTERNAL_URL="$SUPABASE_INTERNAL_URL" \
+            desktop-login-e2e-web
           for _ in $(seq 1 60); do
             curl --fail --silent --output /dev/null "$WEB_ORIGIN/api/health" && exit 0
             sleep 1
@@ -157,10 +189,11 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
 
-      - name: Sign in to Desktop with email through the Web
+      - name: Sign in, sign up, and verify session isolation between Rust Desktop and Web
         working-directory: harness/e2e/desktop-login
         env:
           DESKTOP_ROOT: ${{ github.workspace }}/desktop
+          DESKTOP_AUTH_BIN: ${{ github.workspace }}/desktop/target/debug/cloud-auth-e2e
           RESULTS_DIR: results
         run: node run.mjs
 
