@@ -338,4 +338,18 @@ GRANT EXECUTE ON FUNCTION
   public.host_chat_record_session_purge(uuid, uuid, text)
 TO service_role;
 
+-- A computer's records are its owner's alone (ADR-025 decision D): removing the
+-- computer deletes them with it (events follow their session), in the same
+-- transaction that revokes the device. Its ACL is kept (service_role only).
+CREATE OR REPLACE FUNCTION public.host_device_revoke(p_owner uuid,p_device uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+ UPDATE public.host_devices SET state='revoked',revision=revision+1,updated_at=clock_timestamp()
+ WHERE id=p_device AND owner_user_id=p_owner AND state<>'revoked';
+ IF NOT FOUND THEN RETURN false; END IF;
+ DELETE FROM public.host_connections WHERE device_id=p_device;
+ DELETE FROM public.host_chat_record_sessions WHERE device_id=p_device;
+ RETURN true;
+END $$;
+
 COMMIT;

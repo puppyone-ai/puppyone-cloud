@@ -282,14 +282,61 @@ def test_only_the_signing_computer_reaches_its_records(api, database):
     bare = client.get(f"{host.base}/sessions/s1")
     assert bare.status_code == 401
 
-    # A removed computer is refused, and its records stay for its owner.
+    # A removed computer is refused.
     actor["id"] = owner
     assert client.delete(f"/api/v1/hosts/devices/{device}").status_code == 200
     actor["id"] = None
     revoked = host.call("GET", "/sessions/s1")
     assert (revoked.status_code, revoked.json()["detail"]) == (403, {"code": "device_revoked"})
-    assert database.sql(
-        f"SELECT count(*) FROM public.host_chat_record_sessions WHERE device_id='{device}';") == "1"
+
+
+def _records(database, device):
+    return database.sql(
+        "SELECT (SELECT count(*) FROM public.host_chat_record_sessions WHERE device_id="
+        f"'{device}') || '/' || (SELECT count(*) FROM public.host_chat_record_events "
+        f"WHERE device_id='{device}');")
+
+
+def test_only_the_owner_has_a_computers_records_and_removing_it_deletes_them(api, database):
+    """ADR-025 decision D: a cloud computer's records are its owner's alone (no
+    teammate or other account reads them, and no person reads them past the
+    computer); removing the computer deletes them with it."""
+    client, actor = api
+    owner, teammate = str(uuid4()), str(uuid4())
+    users(database, owner, teammate)
+    device, key = _register(client, actor, owner, name="Cloud A")
+    kept_device, kept_key = _register(client, actor, owner, name="Cloud B")
+    host = Computer(client, owner, device, key)
+    kept = Computer(client, owner, kept_device, kept_key)
+    for computer, session in ((host, "s1"), (kept, "s2")):
+        assert computer.call("PUT", f"/sessions/{session}", _session(session)).status_code == 200
+        appended = computer.call("POST", f"/sessions/{session}/events", {
+            "start_sequence": 1,
+            "events": [_event("turn.started", T1, turn="t1"),
+                       _event("turn.completed", T2, turn="t1")]})
+        assert appended.status_code == 200, appended.text
+    assert _records(database, device) == "1/2"
+
+    # A person signed in (the owner included) never reads them past the computer.
+    for person in (teammate, owner):
+        actor["id"] = person
+        assert client.get(f"{host.base}/sessions/s1").status_code == 401
+        assert client.get(f"{host.base}/sessions").status_code == 401
+    # Nor can another account remove the computer, or its records with it.
+    actor["id"] = teammate
+    client.delete(f"/api/v1/hosts/devices/{device}")
+    actor["id"] = None
+    assert host.call("GET", "/sessions/s1").status_code == 200
+    assert _records(database, device) == "1/2"
+
+    # The owner removes the computer: its sessions and events go with it.
+    actor["id"] = owner
+    assert client.delete(f"/api/v1/hosts/devices/{device}").json() == {"revoked": True}
+    actor["id"] = None
+    assert _records(database, device) == "0/0"
+    # The owner's other computer keeps its own.
+    assert _records(database, kept_device) == "1/2"
+    assert kept.call("GET", "/sessions/s2").status_code == 200
 
 
 def test_the_signed_target_covers_method_path_query_and_body():

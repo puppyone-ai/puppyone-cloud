@@ -2,7 +2,10 @@
 
 ADR-026: the record lives where the Agent runs. A user's own computer keeps its
 records in its ``chats.sqlite``; a cloud computer's Host keeps them here, under
-its own device, so they outlive the machine and its owner can read them. No
+its own device, so they outlive the machine's disk. They are the owner's alone
+(ADR-025 decision D): only the computer itself reaches them, the owner reads
+them through it, no teammate or person route reads them, and removing the
+computer (``host_device_revoke``) deletes them. No
 person is signed in on a cloud computer: every request is signed by the
 device key over the method, the path with its query and the body's SHA-256
 (scope ``chat-records``), and names its account in ``X-PuppyOne-Device-Owner``,
