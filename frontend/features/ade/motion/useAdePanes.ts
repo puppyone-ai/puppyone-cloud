@@ -19,6 +19,8 @@ import type { AdeLibraryState } from '../store/libraryPersistence';
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 520;
 export const DRAWER_MIN_WIDTH = 320;
+/** The collapsed web sidebar: a 60px rail of computer tiles plus its 1px edge. */
+export const SIDEBAR_RAIL_WIDTH = 61;
 /** The bench keeps at least this much room beside an open drawer. */
 const BENCH_MIN_WIDTH = 320;
 /** On `<body>` while a pane drag runs: the resize cursor follows the pointer anywhere. */
@@ -113,7 +115,7 @@ export function useAdePanes(
     collapsible: true,
     direction: 'ltr',
     enabled: hasComputer,
-    maxWidth: drawerMaxWidth(viewportWidth, sidebar.collapsed ? 0 : sidebar.width),
+    maxWidth: drawerMaxWidth(viewportWidth, sidebar.collapsed ? SIDEBAR_RAIL_WIDTH : sidebar.width),
     minWidth: DRAWER_MIN_WIDTH,
     side: 'inline-end',
     width: state.drawer.width,

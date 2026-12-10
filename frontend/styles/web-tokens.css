@@ -70,7 +70,7 @@
   --po-ade-choice-border-active: color-mix(in srgb, var(--po-ade-accent) 42%, var(--po-border));
   --po-ade-choice-bg-active: color-mix(in srgb, var(--po-selected) 72%, var(--po-panel));
   --po-ade-choice-ring: color-mix(in srgb, var(--po-ade-accent) 26%, transparent);
-  --po-ade-chrome-h: 40px;
+  --po-ade-chrome-h: 48px;
   --po-ade-subbar-h: 38px;
   --po-ade-column-max: 680px;
   --po-ade-gutter: 24px;

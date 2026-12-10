@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdeWorkspaceShell } from '@/features/ade/AdeWorkspaceShell';
 import {
@@ -162,6 +162,73 @@ describe('ADE sidebar layouts follow the desktop', () => {
     const heading = sidebar.querySelector('.ade-machine-header[data-variant="section"]') as HTMLElement;
     expect(heading.querySelector('.ade-machine-mark-slot')).toBeNull();
     expect(heading.querySelector('.ade-machine-chevron-inline .ade-machine-chevron-glyph')).toBeTruthy();
+  });
+});
+
+describe('web chrome: one 48px band, no title-bar stand-ins', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    mocks.apiRaw.mockReset();
+    mocks.apiRaw.mockImplementation(async (endpoint: string) => {
+      if (endpoint.includes('/api/v1/agent-config/')) return { code: 0, data: [] };
+      if (endpoint.includes('/api/v1/agents/sessions')) return [];
+      throw Object.assign(new Error('Not Found'), { status: 404 });
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('the sidebar band leads with the mark; the bench band has no show-sidebar control', () => {
+    const sidebar = renderShell('computer_grid');
+    const top = sidebar.querySelector('.ade-sidebar-top') as HTMLElement;
+    expect(top.firstElementChild?.classList.contains('ade-sidebar-brand')).toBe(true);
+    expect(within(top).getByText('PuppyOne')).toBeTruthy();
+    const buttons = within(top).getAllByRole('button').map(b => b.getAttribute('aria-label'));
+    expect(buttons).toEqual(['Search chats', 'Hide sidebar']);
+    const bench = document.querySelector('.ade-bench-main') as HTMLElement;
+    expect(within(bench).queryByRole('button', { name: 'Show sidebar' })).toBeNull();
+  });
+
+  it('hiding the sidebar leaves a rail of the same computers, whose mark shows it again', async () => {
+    // No route project here: a route's project re-asserts itself over any switch.
+    resetWorkspacePreferencesForTests();
+    updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
+    render(<AdeWorkspaceShell />);
+    const sidebar = screen.getByLabelText('Agent sidebar');
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Hide sidebar' }));
+
+    const rail = screen.getByRole('complementary', { name: 'Collapsed sidebar' });
+    expect(within(rail).getByRole('button', { name: 'New chat' })).toBeTruthy();
+    const tiles = within(rail).getByRole('tablist', { name: 'Cloud Computers' });
+    expect(within(tiles).getAllByRole('tab')).toHaveLength(2);
+    expect(within(tiles).getByRole('tab', { name: 'Alpha Machine' }).getAttribute('aria-selected')).toBe('true');
+
+    // Switching computers needs no sidebar.
+    fireEvent.click(within(tiles).getByRole('tab', { name: 'Beta Machine' }));
+    expect(within(tiles).getByRole('tab', { name: 'Beta Machine' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(within(rail).getByRole('button', { name: 'Show sidebar' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('complementary', { name: 'Collapsed sidebar' })).toBeNull();
+    });
+    expect(screen.getByLabelText('Agent sidebar').getAttribute('aria-hidden')).toBeNull();
+  });
+
+  it('the drawer toggle ends the drawer band and moves to the bench band when closed', () => {
+    renderShell('computer_grid');
+    const header = document.querySelector('.ade-drawer-header') as HTMLElement;
+    const toggle = header.lastElementChild as HTMLElement;
+    expect(toggle.getAttribute('aria-label')).toBe('Hide right sidebar');
+    // The band names no computer: the path below starts at it.
+    expect(within(header).queryByText('Alpha Machine')).toBeNull();
+
+    fireEvent.click(toggle);
+    const bench = document.querySelector('.ade-bench-main .ade-pane-header') as HTMLElement;
+    expect(bench.lastElementChild?.getAttribute('aria-label')).toBe('Show right sidebar');
   });
 });
 

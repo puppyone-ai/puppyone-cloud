@@ -38,21 +38,40 @@ export interface ShareConfirmTarget {
   title: string;
 }
 
+function AccountAvatar() {
+  const { userId, userEmail, userName, userAvatarUrl } = useAdeRuntime();
+  return (
+    <span
+      className="ade-account-avatar"
+      style={{
+        backgroundColor: userAvatarUrl ? 'transparent' : memberAvatarColor(userId ?? userEmail ?? 'user'),
+      }}
+    >
+      {userAvatarUrl ? (
+        <img src={userAvatarUrl} alt="" className="ade-account-avatar-img" />
+      ) : (
+        memberAvatarInitial(userName, userEmail)
+      )}
+    </span>
+  );
+}
+
 export function SidebarAccountFooter({
   accountMenuOpen,
   onToggleMenu,
   onCloseMenu,
+  compact = false,
 }: {
   accountMenuOpen: boolean;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
+  /** The collapsed rail: the avatar alone, the menu opening to its right. */
+  compact?: boolean;
 }) {
   const { t } = useAdeI18n();
   const {
-    userId,
     userEmail,
     userName,
-    userAvatarUrl,
     signOut,
     orgs,
     currentOrg,
@@ -61,34 +80,28 @@ export function SidebarAccountFooter({
   } = useAdeRuntime();
   const footerRef = useRef<HTMLDivElement>(null);
   useAdeMenuDismiss({ rootRef: footerRef, open: accountMenuOpen, onDismiss: onCloseMenu });
+  const accountLabel = userEmail ?? userName ?? t('sb.account');
 
   return (
-    <div ref={footerRef} className="ade-sidebar-footer">
+    <div ref={footerRef} className="ade-sidebar-footer" data-compact={compact ? 'true' : undefined}>
       <button
         type="button"
         className="ade-account-footer-btn"
         aria-haspopup="menu"
         aria-expanded={accountMenuOpen}
+        aria-label={compact ? accountLabel : undefined}
+        title={compact ? accountLabel : undefined}
         onClick={onToggleMenu}
       >
-        <span
-          className="ade-account-avatar"
-          style={{
-            backgroundColor: userAvatarUrl
-              ? 'transparent'
-              : memberAvatarColor(userId ?? userEmail ?? 'user'),
-          }}
-        >
-          {userAvatarUrl ? (
-            <img src={userAvatarUrl} alt="" className="ade-account-avatar-img" />
-          ) : (
-            memberAvatarInitial(userName, userEmail)
-          )}
-        </span>
-        <span className="ade-account-meta">
-          <span className="ade-account-email">{userEmail ?? userName ?? t('sb.account')}</span>
-        </span>
-        <ChevronsUpDown size={13} strokeWidth={1.7} style={{ color: 'var(--po-text-subtle)', flexShrink: 0 }} />
+        <AccountAvatar />
+        {!compact && (
+          <>
+            <span className="ade-account-meta">
+              <span className="ade-account-email">{accountLabel}</span>
+            </span>
+            <ChevronsUpDown size={13} strokeWidth={1.7} style={{ color: 'var(--po-text-subtle)', flexShrink: 0 }} />
+          </>
+        )}
       </button>
 
       {accountMenuOpen && (

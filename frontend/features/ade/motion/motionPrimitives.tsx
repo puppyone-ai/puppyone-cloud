@@ -76,6 +76,13 @@ export interface CollapsiblePaneFrameProps extends Omit<HTMLAttributes<HTMLDivEl
   resizeHandle?: ReactNode;
   /** Keeps the gutter mounted while its drag previews a collapse (it holds the pointer capture). */
   keepResizeHandle?: boolean;
+  /**
+   * What the collapsed pane keeps on screen, at `collapsedWidth` (the web
+   * sidebar's rail). The frame then closes to that width instead of 0, the
+   * full content fades out and this layer fades in.
+   */
+  collapsedContent?: ReactNode;
+  collapsedWidth?: number;
   children: ReactNode;
 }
 
@@ -106,6 +113,49 @@ function readTransitionDurationMs(el: HTMLElement | null): number {
   return maxMs;
 }
 
+function paneFramePhase(resizing: boolean, snapshot: PaneTransitionSnapshot): CollapsiblePanePhase {
+  if (resizing) return 'resizing';
+  if (snapshot.transitioning) return snapshot.targetOpen ? 'expanding' : 'collapsing';
+  return snapshot.settledOpen ? 'expanded' : 'collapsed';
+}
+
+/** The frame's width variables; `collapsedWidth` is 0 unless the pane keeps a rail. */
+function paneFrameStyle(
+  style: CSSProperties | undefined,
+  open: boolean,
+  width: number,
+  collapsedWidth: number,
+): CSSProperties {
+  return {
+    ...style,
+    ['--ade-pane-frame-width' as string]: `${open ? width : collapsedWidth}px`,
+    ['--ade-pane-content-width' as string]: `${width}px`,
+    ...(collapsedWidth > 0 ? { ['--ade-pane-collapsed-width' as string]: `${collapsedWidth}px` } : {}),
+  };
+}
+
+/** The rail a collapsed pane keeps: mounted while collapsed and while either way animates. */
+function CollapsedPaneLayer({
+  open,
+  transitioning,
+  children,
+}: {
+  open: boolean;
+  transitioning: boolean;
+  children: ReactNode;
+}) {
+  if (open && !transitioning) return null;
+  return (
+    <div
+      className="ade-collapsible-collapsed"
+      data-visible={open ? 'false' : 'true'}
+      aria-hidden={open ? true : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
   if (typeof ref === 'function') ref(value);
   else if (ref && 'current' in ref) (ref as React.MutableRefObject<T | null>).current = value;
@@ -128,6 +178,8 @@ export function CollapsiblePaneFrame({
   frameRef,
   resizeHandle,
   keepResizeHandle = false,
+  collapsedContent,
+  collapsedWidth = 0,
   className,
   style,
   children,
@@ -185,19 +237,10 @@ export function CollapsiblePaneFrame({
     settle();
   };
 
-  let phase: CollapsiblePanePhase;
-  if (resizing) phase = 'resizing';
-  else if (snapshot.transitioning) phase = snapshot.targetOpen ? 'expanding' : 'collapsing';
-  else phase = snapshot.settledOpen ? 'expanded' : 'collapsed';
-
+  const phase = paneFramePhase(resizing, snapshot);
   const contentMounted = open || snapshot.transitioning || resizing || keepResizeHandle;
-  const currentFrameWidth = open ? width : 0;
-
-  const mergedStyle: CSSProperties = {
-    ...style,
-    ['--ade-pane-frame-width' as string]: `${currentFrameWidth}px`,
-    ['--ade-pane-content-width' as string]: `${width}px`,
-  };
+  const hasCollapsedLayer = collapsedContent !== undefined && collapsedWidth > 0;
+  const mergedStyle = paneFrameStyle(style, open, width, hasCollapsedLayer ? collapsedWidth : 0);
 
   const setRefs = useCallback(
     (el: HTMLDivElement | null) => {
@@ -216,6 +259,7 @@ export function CollapsiblePaneFrame({
       data-pane-open={open ? 'true' : 'false'}
       data-pane-phase={phase}
       data-pane-resizing={resizing ? 'true' : 'false'}
+      data-pane-collapsed-layer={hasCollapsedLayer ? 'true' : undefined}
       style={mergedStyle}
       onTransitionEnd={handleTransitionEnd}
     >
@@ -229,6 +273,11 @@ export function CollapsiblePaneFrame({
           </div>
         )}
       </div>
+      {hasCollapsedLayer && (
+        <CollapsedPaneLayer open={open} transitioning={snapshot.transitioning}>
+          {collapsedContent}
+        </CollapsedPaneLayer>
+      )}
       {(open || keepResizeHandle) && resizeHandle}
     </div>
   );

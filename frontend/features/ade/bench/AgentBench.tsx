@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useCallback, useRef, useState } from 'react';
-import { PanelLeft, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { computeSubtreeMinSize, countLeaves } from '../store/paneTree';
 import { useAdeRuntime } from '../store/adeRuntime';
-import { ComputerMark } from '../computer/ComputerMark';
-import { DrawerExpandIcon } from '../drawer/ContextDrawerHeader';
+import { DrawerToggleChip } from '../drawer/ContextDrawerHeader';
 import { AdePane } from './AdePane';
 import type { AdeCard, PaneNode } from '../types';
 import { useAdeI18n } from '../i18n';
@@ -18,18 +17,14 @@ function SplitTreeView({
   node,
   path,
   paneCount,
-  isTopLeft,
   isTopRight,
-  leadingChrome,
   trailingChrome,
 }: {
   card: AdeCard;
   node: PaneNode;
   path: readonly number[];
   paneCount: number;
-  isTopLeft: boolean;
   isTopRight: boolean;
-  leadingChrome?: React.ReactNode;
   trailingChrome?: React.ReactNode;
 }) {
   const { library } = useAdeRuntime();
@@ -106,7 +101,6 @@ function SplitTreeView({
         session={session}
         paneCount={paneCount}
         focused={card.focusedSessionId === session.id}
-        leadingChrome={isTopLeft ? leadingChrome : undefined}
         trailingChrome={isTopRight ? trailingChrome : undefined}
       />
     );
@@ -125,9 +119,7 @@ function SplitTreeView({
           node={node.first}
           path={[...path, 0]}
           paneCount={paneCount}
-          isTopLeft={isTopLeft}
           isTopRight={isHorizontal ? false : isTopRight}
-          leadingChrome={leadingChrome}
           trailingChrome={trailingChrome}
         />
       </div>
@@ -147,9 +139,7 @@ function SplitTreeView({
           node={node.second}
           path={[...path, 1]}
           paneCount={paneCount}
-          isTopLeft={false}
           isTopRight={isHorizontal ? isTopRight : false}
-          leadingChrome={leadingChrome}
           trailingChrome={trailingChrome}
         />
       </div>
@@ -157,80 +147,20 @@ function SplitTreeView({
   );
 }
 
-/** Center column: renders active Card's binary split tree + collapsed rail toggles. */
+/** Center column: renders the active Card's binary split tree + the drawer toggle. */
 export function AgentBench() {
   const { t } = useAdeI18n();
-  const {
-    library,
-    libraryState,
-    pool,
-    dark,
-    machines,
-    machinesLoading,
-    activeMachine,
-    activeCard,
-    getIdentity,
-    getMachineSummary,
-    setNewMachineOpen,
-  } = useAdeRuntime();
-  const [rightTriggerHovered, setRightTriggerHovered] = useState(false);
-
-  const leadingChrome = libraryState.sidebarCollapsed ? (
-    <button
-      type="button"
-      className="ade-chrome-toggle-btn ade-chrome-trigger-enter"
-      aria-label={t('shell.showSidebar')}
-      title={t('shell.showSidebar')}
-      onClick={() => library.setSidebarCollapsed(false)}
-    >
-      <PanelLeft size={15} strokeWidth={1.7} />
-    </button>
-  ) : null;
-
-  const activeIdentity = activeMachine ? getIdentity(activeMachine.id) : null;
-  const activeCompute = activeMachine ? pool.getComputeState(activeMachine.id) : null;
-  const activeSummary = activeMachine ? getMachineSummary(activeMachine.id) : null;
+  const { libraryState, machines, machinesLoading, activeMachine, activeCard, setNewMachineOpen } =
+    useAdeRuntime();
+  // The web has no title bar: the sidebar's rail carries its own show control,
+  // so the bench band holds only the drawer's toggle.
   const trailingChrome =
-    !libraryState.drawer.open && activeMachine && activeIdentity ? (
-      <button
-        type="button"
-        className="ade-drawer-expand-chip ade-chrome-trigger-enter"
-        aria-label={t('shell.showRight')}
-        title={t('shell.showRightShortcut')}
-        data-hovered={rightTriggerHovered ? 'true' : 'false'}
-        onMouseEnter={() => setRightTriggerHovered(true)}
-        onMouseLeave={() => setRightTriggerHovered(false)}
-        onClick={() => {
-          setRightTriggerHovered(false);
-          library.setDrawerOpen(true);
-        }}
-      >
-        <span className="ade-expand-chip-layer" data-visible={rightTriggerHovered ? 'false' : 'true'}>
-          <ComputerMark
-            shape={activeIdentity.shape}
-            color={activeIdentity.color}
-            size={18}
-            dark={dark}
-            busy={Boolean(activeSummary && activeSummary.running > 0)}
-          />
-        </span>
-        <span className="ade-expand-chip-layer" data-visible={rightTriggerHovered ? 'true' : 'false'}>
-          <DrawerExpandIcon size={15} />
-        </span>
-        {activeCompute?.status === 'live' && (
-          <span
-            className="ade-expand-corner-dot"
-            data-hidden={rightTriggerHovered ? 'true' : 'false'}
-          />
-        )}
-      </button>
-    ) : null;
+    !libraryState.drawer.open && activeMachine ? <DrawerToggleChip action="show" /> : null;
 
   if (!activeCard) {
     return (
       <main className="ade-bench-main">
-        <header className="ade-pane-header">
-          {leadingChrome}
+        <header className="ade-pane-header" data-has-trailing={trailingChrome ? 'true' : 'false'}>
           <div className="ade-pane-header-spacer" />
           {trailingChrome}
         </header>
@@ -264,9 +194,7 @@ export function AgentBench() {
         node={activeCard.layout}
         path={[]}
         paneCount={countLeaves(activeCard.layout)}
-        isTopLeft
         isTopRight
-        leadingChrome={leadingChrome}
         trailingChrome={trailingChrome}
       />
     </main>

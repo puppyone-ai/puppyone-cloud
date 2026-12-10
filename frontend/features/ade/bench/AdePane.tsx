@@ -22,7 +22,6 @@ export interface AdePaneProps {
   session: AdeSessionRef;
   paneCount: number;
   focused: boolean;
-  leadingChrome?: React.ReactNode;
   trailingChrome?: React.ReactNode;
 }
 
@@ -49,7 +48,6 @@ function PaneHeaderBar({
   canSplitRight,
   canSplitDown,
   dark,
-  leadingChrome,
   trailingChrome,
   onRequestClose,
 }: {
@@ -61,7 +59,6 @@ function PaneHeaderBar({
   canSplitRight: boolean;
   canSplitDown: boolean;
   dark: boolean;
-  leadingChrome?: React.ReactNode;
   trailingChrome?: React.ReactNode;
   onRequestClose: () => void;
 }) {
@@ -74,12 +71,9 @@ function PaneHeaderBar({
   return (
     <header
       className="ade-pane-header"
-      data-has-leading={leadingChrome ? 'true' : 'false'}
       data-has-trailing={trailingChrome ? 'true' : 'false'}
       data-multi-pane={paneCount > 1 ? 'true' : 'false'}
     >
-      {leadingChrome}
-
       {!isBlank && (
         <div className="ade-pane-identity">
           <div
@@ -449,7 +443,6 @@ export function AdePane({
   session,
   paneCount,
   focused,
-  leadingChrome,
   trailingChrome,
 }: AdePaneProps) {
   const { t } = useAdeI18n();
@@ -558,7 +551,6 @@ export function AdePane({
         canSplitRight={canSplitRight}
         canSplitDown={canSplitDown}
         dark={dark}
-        leadingChrome={leadingChrome}
         trailingChrome={trailingChrome}
         onRequestClose={handleRequestClose}
       />

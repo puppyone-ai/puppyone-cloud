@@ -363,7 +363,7 @@ function tileLed(summary: MachineSummary, connecting: boolean): TileLed | null {
   return null;
 }
 
-function ComputerTile({
+export function ComputerTile({
   machine,
   selected,
   kind,
@@ -374,7 +374,8 @@ function ComputerTile({
   selected: boolean;
   kind: 'grid' | 'rail';
   onSelect: () => void;
-  onOpenMenu: (menu: ContextMenuState) => void;
+  /** Without it (the collapsed rail) a right-click keeps the browser's own menu. */
+  onOpenMenu?: (menu: ContextMenuState) => void;
 }) {
   const { dark, getIdentity, getMachineSummary, pool } = useAdeRuntime();
   const identity = getIdentity(machine.id);
@@ -392,10 +393,14 @@ function ComputerTile({
       data-kind={kind}
       data-selected={selected ? 'true' : 'false'}
       onClick={onSelect}
-      onContextMenu={e => {
-        e.preventDefault();
-        onOpenMenu({ kind: 'machine', projectId: machine.id, x: e.clientX, y: e.clientY });
-      }}
+      onContextMenu={
+        onOpenMenu
+          ? e => {
+              e.preventDefault();
+              onOpenMenu({ kind: 'machine', projectId: machine.id, x: e.clientX, y: e.clientY });
+            }
+          : undefined
+      }
     >
       <span className="ade-computer-tile-mark">
         <ComputerMark
@@ -418,7 +423,7 @@ function ComputerTile({
 }
 
 /** A computer still being created: faint logo, breathing blue light. */
-function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
+export function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
   const { t } = useAdeI18n();
   const { creatingMachine, resumeCreatingMachine, dark } = useAdeRuntime();
   if (!creatingMachine) return null;
@@ -444,7 +449,7 @@ function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
   );
 }
 
-function AddComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
+export function AddComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
   const { t } = useAdeI18n();
   const { setNewMachineOpen } = useAdeRuntime();
   return (
@@ -462,12 +467,12 @@ function AddComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
 }
 
 /** The computer grid/rail shows: the one chosen, else the active one, else the first. */
-function useChosenMachine(): CloudMachineCatalogItem | null {
+export function useChosenMachine(): CloudMachineCatalogItem | null {
   const { machines, activeMachine } = useAdeRuntime();
   return activeMachine ?? machines[0] ?? null;
 }
 
-function useSelectMachine() {
+export function useSelectMachine() {
   const { library } = useAdeRuntime();
   return (machine: CloudMachineCatalogItem) => {
     library.ensureActiveProject(machine.id);

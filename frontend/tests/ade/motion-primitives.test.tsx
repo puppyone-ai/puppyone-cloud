@@ -73,6 +73,48 @@ describe('Rust-parity ADE motion primitives', () => {
     expect(screen.queryByTestId('sidebar-body')).toBeNull();
   });
 
+  it('CollapsiblePaneFrame with a collapsed layer narrows to it and shows it only while closed', () => {
+    const frameFor = (open: boolean) => (
+      <CollapsiblePaneFrame
+        side="left"
+        open={open}
+        width={320}
+        collapsedWidth={61}
+        collapsedContent={<div data-testid="rail">Rail</div>}
+      >
+        <div data-testid="sidebar-body">Sidebar Content</div>
+      </CollapsiblePaneFrame>
+    );
+    const { rerender, container } = render(frameFor(true));
+    const frame = container.querySelector('.ade-collapsible-frame') as HTMLElement;
+    expect(screen.queryByTestId('rail')).toBeNull();
+
+    rerender(frameFor(false));
+    expect(frame.style.getPropertyValue('--ade-pane-frame-width')).toBe('61px');
+    expect(frame.style.getPropertyValue('--ade-pane-collapsed-width')).toBe('61px');
+    const layer = screen.getByTestId('rail').parentElement as HTMLElement;
+    expect(layer.dataset.visible).toBe('true');
+    expect(layer.getAttribute('aria-hidden')).toBeNull();
+
+    const settle = () => {
+      const evt = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(evt, 'propertyName', { value: 'width' });
+      act(() => {
+        fireEvent(frame, evt);
+      });
+    };
+    settle();
+    expect(screen.queryByTestId('sidebar-body')).toBeNull();
+    expect(screen.getByTestId('rail')).toBeTruthy();
+
+    // Reopening fades the rail out while the frame widens, then drops it.
+    rerender(frameFor(true));
+    expect(frame.style.getPropertyValue('--ade-pane-frame-width')).toBe('320px');
+    expect((screen.getByTestId('rail').parentElement as HTMLElement).dataset.visible).toBe('false');
+    settle();
+    expect(screen.queryByTestId('rail')).toBeNull();
+  });
+
   it('CollapsiblePaneFrame disables transition during live sash resizing', () => {
     const { container } = render(
       <CollapsiblePaneFrame side="right" open width={560} resizing>

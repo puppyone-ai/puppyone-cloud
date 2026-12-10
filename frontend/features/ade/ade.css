@@ -83,6 +83,33 @@
   right: 0;
 }
 
+/* A pane that keeps a rail when collapsed: the full content fades out while
+   the frame narrows to the rail, then the rail fades in over the same edge. */
+.ade-collapsible-frame[data-pane-collapsed-layer='true'] > .ade-collapsible-viewport {
+  transition: opacity 180ms ease;
+}
+
+.ade-collapsible-frame[data-pane-collapsed-layer='true'][data-pane-open='false'] > .ade-collapsible-viewport {
+  opacity: 0;
+}
+
+.ade-collapsible-collapsed {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--ade-pane-collapsed-width, 0px);
+  display: flex;
+  flex-direction: column;
+  transition: opacity 140ms ease;
+  animation: ade-fade-in 180ms ease 120ms backwards;
+}
+
+.ade-collapsible-collapsed[data-visible='false'] {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* ── Disclosure Reveal (1:1 Rust ui/disclosure.rs + agent_sidebar/motion.rs) ─ */
 .ade-disclosure-clip {
   overflow: hidden;
@@ -148,19 +175,137 @@
   position: relative;
 }
 
-/* The sidebar's own 40px top bar (the browser has no title bar): the hide
-   control sits where the main pane's show control appears. */
+/* The sidebar's own 48px band (a browser tab has no title bar): the mark
+   centred over the first computer tile (x 30), search and hide flush with
+   the ✎ below them. */
 .ade-sidebar-top {
   height: var(--po-ade-chrome-h);
-  padding: 0 10px 0 6px;
+  padding: 0 16px 0 17px;
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
 
-.ade-sidebar-top-search {
-  margin-left: auto;
+/* The Rail layout's logo column is 48px wide: centre the mark over it (x 24). */
+.ade-sidebar[data-layout='computer_rail'] .ade-sidebar-top {
+  padding-left: 11px;
+}
+
+.ade-sidebar-brand {
+  height: 28px;
+  margin-right: auto;
+  padding: 0 6px 0 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--po-text);
+  font-size: var(--po-ade-font-text);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ade-brand-mark {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex-shrink: 0;
+  background: url('/assets/brand/puppy/puppy-lite.svg') center / contain no-repeat;
+}
+
+.dark .ade-brand-mark {
+  background-image: url('/assets/brand/puppy/puppy-dark.svg');
+}
+
+.ade-sidebar-brand-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The hidden sidebar's rail: 60px + its 1px edge, the mark and tiles on the
+   same x-centre (30) as in the open sidebar, so nothing jumps. */
+.ade-collapsed-rail {
+  align-items: center;
+}
+
+.ade-collapsed-rail-top {
+  height: var(--po-ade-chrome-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ade-collapsed-rail-logo {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--po-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.ade-collapsed-rail-logo:hover {
+  background: var(--po-hover);
+  color: var(--po-text);
+}
+
+.ade-collapsed-rail-logo .ade-brand-mark,
+.ade-collapsed-rail-logo-hover {
+  transition: opacity 120ms ease;
+}
+
+.ade-collapsed-rail-logo-hover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+}
+
+.ade-collapsed-rail-logo:hover .ade-brand-mark,
+.ade-collapsed-rail-logo:focus-visible .ade-brand-mark {
+  opacity: 0;
+}
+
+.ade-collapsed-rail-logo:hover .ade-collapsed-rail-logo-hover,
+.ade-collapsed-rail-logo:focus-visible .ade-collapsed-rail-logo-hover {
+  opacity: 1;
+}
+
+.ade-collapsed-rail-new {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ade-collapsed-rail-rule {
+  width: 24px;
+  height: 1px;
+  margin: 10px 0;
+  flex-shrink: 0;
+  background: var(--po-ade-sidebar-divider);
+}
+
+.ade-collapsed-rail-tiles {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
 /* Rust `render_new_chat_row`: 2px above, 4px below, a 32px row. */
@@ -934,6 +1079,25 @@
   color: var(--po-text);
 }
 
+.ade-sidebar-footer[data-compact='true'] {
+  align-self: stretch;
+  padding: 6px 0 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.ade-sidebar-footer[data-compact='true'] .ade-account-footer-btn {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+
+.ade-sidebar-footer[data-compact='true'] .ade-account-popover {
+  left: 10px;
+  right: auto;
+  width: 248px;
+}
+
 .ade-account-avatar {
   width: 20px;
   height: 20px;
@@ -1135,22 +1299,15 @@
   overflow: hidden;
 }
 
-/* 40px Row-1 Pane Header Bar — NO bottom border in ADE */
+/* 48px Row-1 Pane Header Bar — NO bottom border in ADE; level with the
+   sidebar and drawer bands, the drawer toggle 12px from the right edge. */
 .ade-pane-header {
   height: var(--po-ade-chrome-h);
-  padding: 0 10px 0 8px;
+  padding: 0 12px 0 14px;
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-}
-
-.ade-pane-header[data-has-leading='true'] {
-  padding-left: 6px;
-}
-
-.ade-pane-header[data-has-trailing='true'] {
-  padding-right: 6px;
 }
 
 .ade-pane-identity {
@@ -3136,52 +3293,15 @@
   min-width: 0;
 }
 
-/* Row 1: 40px Header + 1px bottom divider */
+/* Row 1: the 48px band, no divider (the three bands read as one line);
+   the toggle keeps the window's right edge at 12px. */
 .ade-drawer-header {
   height: var(--po-ade-chrome-h);
-  padding: 0 8px 0 10px;
-  border-bottom: 1px solid var(--po-divider);
+  padding: 0 12px 0 10px;
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.ade-drawer-computer-chip {
-  height: 28px;
-  padding: 0 4px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  cursor: default;
-}
-
-.ade-drawer-computer-chip:hover {
-  background: var(--po-ade-tab-hover);
-}
-
-.ade-drawer-chip-icon {
-  width: 18px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.ade-drawer-chip-name {
-  font-size: var(--po-ade-font-text);
-  line-height: var(--po-ade-font-line);
-  font-weight: 500;
-  color: var(--po-text);
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ade-drawer-tabs {
@@ -3357,6 +3477,19 @@
 .ade-crumb:hover {
   background: var(--po-ade-tab-hover);
   color: var(--po-text);
+}
+
+.ade-crumb[data-root='true'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ade-crumb-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ade-crumb[data-current='true'] {
@@ -7738,6 +7871,7 @@ body.ade-pane-resizing {
   .ade-confirm-dialog,
   .ade-notice-toast,
   .ade-chrome-trigger-enter,
+  .ade-collapsible-collapsed,
   .ade-drop-overlay,
   .ade-place-mark-swap,
   .ade-presence-face,
@@ -7757,6 +7891,10 @@ body.ade-pane-resizing {
   }
 
   .ade-collapsible-frame,
+  .ade-collapsible-viewport,
+  .ade-collapsible-collapsed,
+  .ade-collapsed-rail-logo .ade-brand-mark,
+  .ade-collapsed-rail-logo-hover,
   .ade-jump-latest,
   .ade-expand-chip-layer,
   .ade-expand-corner-dot,

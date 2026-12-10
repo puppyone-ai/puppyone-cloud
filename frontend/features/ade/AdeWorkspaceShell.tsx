@@ -8,8 +8,9 @@ import { useHasTaskProvider } from '@/contexts/TaskProvider';
 import { setWorkspaceViewMode, useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { AdeRuntimeProvider, useAdeRuntime } from './store/adeRuntime';
 import { CollapsiblePaneFrame } from './motion/motionPrimitives';
-import { useAdePanes } from './motion/useAdePanes';
+import { SIDEBAR_RAIL_WIDTH, useAdePanes } from './motion/useAdePanes';
 import { AgentSidebar } from './sidebar/AgentSidebar';
+import { CollapsedSidebarRail } from './sidebar/SidebarChrome';
 import { AgentBench } from './bench/AgentBench';
 import { ContextDrawer } from './drawer/ContextDrawer';
 import { NewCloudMachineModal } from './bench/NewCloudMachineModal';
@@ -140,6 +141,7 @@ function AdeShellInner() {
   const panes = useAdePanes(library, libraryState, Boolean(activeMachine));
   // The panes re-render every pointer frame of a drag; their contents read the runtime themselves.
   const sidebarContent = useMemo(() => <AgentSidebar />, []);
+  const sidebarRail = useMemo(() => <CollapsedSidebarRail />, []);
   const bench = useMemo(() => <AgentBench />, []);
   const drawerContent = useMemo(() => <ContextDrawer />, []);
 
@@ -180,6 +182,8 @@ function AdeShellInner() {
         width={panes.sidebar.width}
         resizing={panes.sidebar.tracking}
         keepResizeHandle={panes.sidebar.dragging}
+        collapsedContent={sidebarRail}
+        collapsedWidth={SIDEBAR_RAIL_WIDTH}
         className="ade-pane-wrap"
         resizeHandle={
           <div

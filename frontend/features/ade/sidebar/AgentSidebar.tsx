@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeft, Plus, Search, SquarePen, X } from 'lucide-react';
+import { Plus, Search, SquarePen, X } from 'lucide-react';
 import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
@@ -35,6 +35,7 @@ import type { AdeCard, CloudMachineCatalogItem } from '../types';
 import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDialog';
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
+import { SidebarTopBar, newChatShortcut, useNewChat } from './SidebarChrome';
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -370,53 +371,6 @@ function SidebarScrollBody({
   );
 }
 
-/** "⌥N" on a Mac, "Alt+N" elsewhere (the browser keeps ⌘T for itself). */
-function newChatShortcut(): string {
-  if (typeof navigator === 'undefined') return 'Alt+N';
-  return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌥N' : 'Alt+N';
-}
-
-/**
- * The sidebar's own 40px top bar — the browser's stand-in for the desktop's
- * title bar: the hide control where the main pane's show control appears,
- * and search on the right (the rail keeps search in its computer header).
- */
-function SidebarTopBar({
-  showSearch,
-  onSearch,
-  onCollapse,
-}: {
-  showSearch: boolean;
-  onSearch: () => void;
-  onCollapse: () => void;
-}) {
-  const { t } = useAdeI18n();
-  return (
-    <div className="ade-sidebar-top">
-      <button
-        type="button"
-        className="ade-chrome-toggle-btn"
-        aria-label={t('sb.hide')}
-        title={t('sb.hideShortcut')}
-        onClick={onCollapse}
-      >
-        <PanelLeft size={15} strokeWidth={1.7} />
-      </button>
-      {showSearch && (
-        <button
-          type="button"
-          className="ade-chrome-toggle-btn ade-sidebar-top-search"
-          aria-label={t('sb.searchChats')}
-          title={t('sb.searchShortcut')}
-          onClick={onSearch}
-        >
-          <Search size={15} strokeWidth={1.7} />
-        </button>
-      )}
-    </div>
-  );
-}
-
 /** Rust `render_new_chat_row`: the Default, Sections and Two-line layouts only. */
 function NewChatRow({ onNewChat }: { onNewChat: () => void }) {
   const { t } = useAdeI18n();
@@ -441,7 +395,6 @@ export function AgentSidebar() {
     pool,
     machines,
     activeMachine,
-    setNewMachineOpen,
     searchRequestTick,
     deleteCloudMachine,
   } = useAdeRuntime();
@@ -518,11 +471,7 @@ export function AgentSidebar() {
     };
   }, []);
 
-  const handleNewChat = useCallback(() => {
-    const targetId = libraryState.active.projectId ?? machines[0]?.id ?? null;
-    if (targetId) library.createBlankCard(targetId, null);
-    else setNewMachineOpen(true);
-  }, [library, libraryState.active.projectId, machines, setNewMachineOpen]);
+  const handleNewChat = useNewChat();
 
   const handleToggleMachine = useCallback(
     (projectId: string) => {

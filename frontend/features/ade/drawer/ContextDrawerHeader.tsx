@@ -159,8 +159,54 @@ function DrawerActionsMenu({
 }
 
 /**
- * Exact port of Rust `right_sidebar/context_drawer/header.rs` (40px Row-1, 1px bottom divider):
- * `[ComputerMark 18px ↔ »] [ComputerName] [•]   Files  Screen         ···`
+ * The drawer's one toggle: the computer's mark, pinned 12px from the window
+ * edge whether the drawer is open (in its band) or closed (in the bench band).
+ * Hover swaps the mark for the way the drawer will move.
+ */
+export function DrawerToggleChip({ action }: { action: 'show' | 'hide' }) {
+  const { t } = useAdeI18n();
+  const { library, pool, dark, activeMachine, getIdentity, getMachineSummary } = useAdeRuntime();
+  const [hovered, setHovered] = useState(false);
+  if (!activeMachine) return null;
+  const identity = getIdentity(activeMachine.id);
+  const summary = getMachineSummary(activeMachine.id);
+  const live = pool.getComputeState(activeMachine.id).status === 'live';
+  const show = action === 'show';
+  return (
+    <button
+      type="button"
+      className={show ? 'ade-drawer-expand-chip ade-chrome-trigger-enter' : 'ade-drawer-expand-chip'}
+      aria-label={show ? t('shell.showRight') : t('dr.hideRight')}
+      title={show ? t('shell.showRightShortcut') : t('dr.hideRightShortcut')}
+      data-hovered={hovered ? 'true' : 'false'}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onClick={() => {
+        setHovered(false);
+        library.setDrawerOpen(show);
+      }}
+    >
+      <span className="ade-expand-chip-layer" data-visible={hovered ? 'false' : 'true'}>
+        <ComputerMark
+          shape={identity.shape}
+          color={identity.color}
+          size={18}
+          dark={dark}
+          busy={summary.running > 0}
+        />
+      </span>
+      <span className="ade-expand-chip-layer" data-visible={hovered ? 'true' : 'false'}>
+        {show ? <DrawerExpandIcon size={15} /> : <DrawerCollapseIcon size={15} />}
+      </span>
+      {live && <span className="ade-expand-corner-dot" data-hidden={hovered ? 'true' : 'false'} />}
+    </button>
+  );
+}
+
+/**
+ * The drawer's 48px band, level with the sidebar's and the bench's:
+ * `Files  Screen   ···  [mark]` — the computer is named once, at the root of
+ * the path below, and the toggle keeps the window's right edge.
  */
 export function ContextDrawerHeader({
   onOpenProjectSettings,
@@ -168,18 +214,7 @@ export function ContextDrawerHeader({
   onOpenProjectSettings: () => void;
 }) {
   const { t } = useAdeI18n();
-  const {
-    library,
-    libraryState,
-    pool,
-    poolState,
-    dark,
-    activeMachine,
-    getIdentity,
-    getMachineSummary,
-    pushNotice,
-  } = useAdeRuntime();
-  const [chipHovered, setChipHovered] = useState(false);
+  const { library, libraryState, pool, poolState, activeMachine, pushNotice } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -187,10 +222,6 @@ export function ContextDrawerHeader({
 
   if (!activeMachine) return null;
 
-  const identity = getIdentity(activeMachine.id);
-  const displayName = identity.name || activeMachine.name;
-  const compute = pool.getComputeState(activeMachine.id);
-  const summary = getMachineSummary(activeMachine.id);
   const screenFeature =
     poolState.sandbox[activeMachine.id]?.features.find(f => f.id === 'screen_stream') ?? null;
   const screenNeedsActivate = Boolean(screenFeature && !screenFeature.installed);
@@ -206,35 +237,6 @@ export function ContextDrawerHeader({
 
   return (
     <header className="ade-drawer-header">
-      <button
-        type="button"
-        className="ade-drawer-computer-chip"
-        aria-label={t('dr.hideRight')}
-        title={t('dr.hideRightShortcut')}
-        onMouseEnter={() => setChipHovered(true)}
-        onMouseLeave={() => setChipHovered(false)}
-        onClick={() => {
-          setChipHovered(false);
-          library.setDrawerOpen(false);
-        }}
-      >
-        <span className="ade-drawer-chip-icon">
-          {chipHovered ? (
-            <DrawerCollapseIcon size={15} />
-          ) : (
-            <ComputerMark
-              shape={identity.shape}
-              color={identity.color}
-              size={18}
-              dark={dark}
-              busy={summary.running > 0}
-            />
-          )}
-        </span>
-        <span className="ade-drawer-chip-name">{displayName}</span>
-        {compute.status === 'live' && <span className="ade-live-dot" title={t('dr.running')} />}
-      </button>
-
       <nav className="ade-drawer-tabs" aria-label={t('dr.surfaces')}>
         <button
           type="button"
@@ -323,6 +325,8 @@ export function ContextDrawerHeader({
           />
         )}
       </div>
+
+      <DrawerToggleChip action="hide" />
     </header>
   );
 }

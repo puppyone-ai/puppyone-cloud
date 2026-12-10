@@ -19,6 +19,8 @@ import type { NodeInfo } from '@/lib/contentTreeApi';
 import { AdeFileTileIcon } from './AdeFileTileIcon';
 import { AdeSubmenu } from '../menu/AdeSubmenu';
 import { AdeFloatingMenu, AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
+import { ComputerMark } from '../computer/ComputerMark';
+import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
 
 export interface CrumbItem {
@@ -26,6 +28,14 @@ export interface CrumbItem {
   path: string;
   current?: boolean;
   nonInteractive?: boolean;
+}
+
+/** The path starts at the computer: its mark before its name (the drawer band no longer names it). */
+function RootCrumbMark() {
+  const { activeMachine, getIdentity, dark } = useAdeRuntime();
+  if (!activeMachine) return null;
+  const identity = getIdentity(activeMachine.id);
+  return <ComputerMark shape={identity.shape} color={identity.color} size={14} dark={dark} />;
 }
 
 /** Exact port of Rust `collapse_breadcrumbs`: collapses when total crumbs (including root) > 3. */
@@ -96,10 +106,18 @@ export function DrawerBreadcrumbBar({
             <button
               type="button"
               className="ade-crumb"
+              data-root={item.path === '' ? 'true' : undefined}
               data-current={item.current ? 'true' : 'false'}
               onClick={() => onNavigate(item.path)}
             >
-              {item.label}
+              {item.path === '' ? (
+                <>
+                  <RootCrumbMark />
+                  <span className="ade-crumb-label">{item.label}</span>
+                </>
+              ) : (
+                item.label
+              )}
             </button>
           )}
         </React.Fragment>
