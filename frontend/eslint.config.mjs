@@ -11,6 +11,8 @@ const config = [
     ignores: [
       '**/node_modules/**', '**/.next*/**', '**/out/**', '**/dist/**',
       '**/coverage/**', '**/next-env.d.ts',
+      // Vendored Desktop UI: Electron's code, never edited here (desktop-ui:check).
+      '**/packages/desktop-ui/src/**', '**/packages/desktop-ui/shared/**',
     ],
   },
   ...compat.extends('next/core-web-vitals'),

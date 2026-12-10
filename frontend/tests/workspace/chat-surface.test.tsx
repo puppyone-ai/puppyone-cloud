@@ -19,7 +19,7 @@ vi.mock('@/contexts/AgentContext', () => ({ useAgent: () => ({
 }) }));
 vi.mock('@/lib/hooks/useOnboarding', () => ({ useOnboarding: () => ({ completeStep: vi.fn() }) }));
 vi.mock('@/contexts/SupabaseAuthProvider', () => ({ useAuth: () => ({ userId: 'user-1', isAuthReady: true }) }));
-vi.mock('@/lib/apiClient', () => ({ apiRequest: chat.request, apiStreamRequest: chat.stream }));
+vi.mock('@/lib/apiClient', () => ({ apiRequest: chat.request, apiRawRequest: chat.request, apiStreamRequest: chat.stream }));
 vi.mock('@/lib/hooks/useData', () => ({ refreshAllContentNodes: vi.fn(), refreshProjectHistory: vi.fn() }));
 
 beforeEach(() => {

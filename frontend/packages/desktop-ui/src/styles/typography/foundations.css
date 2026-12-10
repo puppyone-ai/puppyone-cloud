@@ -1,0 +1,209 @@
+@font-face {
+  font-family: "Geist Sans";
+  src: url("/fonts/geist/Geist-Variable.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 100 900;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist/GeistMono-Variable.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 100 900;
+}
+
+/* Built-in Sub Themes may reference product-packaged fonts through tokens.
+ * Font loading remains product-owned; theme packages cannot inject @font-face. */
+@font-face {
+  font-family: "PuppyOne Open Sans";
+  src: url("/fonts/open-sans/OpenSans-Regular.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "PuppyOne Open Sans";
+  src: url("/fonts/open-sans/OpenSans-Italic.woff2") format("woff2");
+  font-display: swap;
+  font-style: italic;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "PuppyOne Open Sans";
+  src: url("/fonts/open-sans/OpenSans-Bold.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 700;
+}
+
+@font-face {
+  font-family: "PuppyOne PT Serif";
+  src: url("/fonts/pt-serif/PTSerif-Regular.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "PuppyOne PT Serif";
+  src: url("/fonts/pt-serif/PTSerif-Italic.woff2") format("woff2");
+  font-display: swap;
+  font-style: italic;
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "PuppyOne PT Serif";
+  src: url("/fonts/pt-serif/PTSerif-Bold.woff2") format("woff2");
+  font-display: swap;
+  font-style: normal;
+  font-weight: 700;
+}
+
+/*
+ * Product typography foundations.
+ *
+ * These values describe reusable scale and weight primitives. Format-specific
+ * presentation (Markdown headings, table density, terminal cell metrics) must
+ * derive from them in the owning profile instead of adding another global
+ * scale here.
+ */
+:root {
+  --po-text-weight-regular: 400;
+  --po-text-weight-medium: 500;
+  --po-text-weight-semibold: 600;
+  --po-text-weight-bold: 700;
+  --po-line-height-tight: 1.25;
+  --po-line-height-body: 1.45;
+  --po-line-height-relaxed: 1.6;
+  --po-font-weight-chrome: var(--po-text-weight-medium);
+  /* Long-form content defaults. Script-specific optical corrections are
+     supplied by locales.css at the explicit document boundary. */
+  --po-content-reading-weight: 450;
+  --po-plain-text-reading-weight: var(--po-text-weight-medium);
+  --po-content-reading-letter-spacing: 0;
+  --po-content-reading-line-height: var(--po-type-editor-line-height, 30px);
+}
+
+:root,
+:where([data-po-appearance-root], .app-shell, .onboarding-shell, .desktop-overlay-root, .desktop-theme-preview-surface, .dark) {
+  /* Standard control geometry and readable product text share one bounded,
+     user-selectable application scale. Compact chrome variants stay semantic. */
+  --po-type-ui-glyph: var(--po-user-ui-glyph-font-size, 8px);
+  --po-type-ui-micro: var(--po-user-ui-micro-font-size, 11px);
+  --po-type-ui-caption: var(--po-user-ui-caption-font-size, 12px);
+  --po-type-ui-hint: var(--po-user-ui-hint-font-size, 13px);
+  --po-type-ui-meta: var(--po-user-ui-meta-font-size, 13px);
+  --po-type-ui-label: var(--po-user-ui-label-font-size, 14px);
+  --po-type-ui-control: var(--po-user-ui-control-font-size, 14px);
+  --po-type-ui-body: var(--po-type-ui-control);
+  --po-type-ui-body-large: var(--po-user-ui-body-large-font-size, 15px);
+  --po-type-ui-section-title: var(--po-user-ui-section-title-font-size, 16px);
+  --po-type-ui-title: var(--po-user-ui-title-font-size, 17px);
+  --po-type-ui-heading: var(--po-user-ui-heading-font-size, 19px);
+  --po-type-ui-page-title: var(--po-user-ui-page-title-font-size, 21px);
+  --po-type-ui-display: var(--po-user-ui-display-font-size, 25px);
+  --po-type-ui-hero: var(--po-user-ui-hero-font-size, 29px);
+
+  --po-type-left-sidebar-content: var(--po-user-left-sidebar-font-size, 14px);
+  --po-type-left-sidebar-meta: var(--po-user-left-sidebar-meta-font-size, 12px);
+  --po-type-left-sidebar-line-height: var(--po-user-left-sidebar-line-height, 19px);
+  --po-type-header-content: var(--po-user-header-font-size, 14px);
+  --po-type-header-line-height: var(--po-user-header-line-height, 19px);
+  --po-type-header-meta: var(--po-user-header-meta-font-size, 13px);
+  --po-type-header-meta-line-height: var(--po-user-header-meta-line-height, 18px);
+
+  /* The user-facing application scale drives every surface as one preset.
+     Editor values move Markdown, data tables, and code together. */
+  --po-type-editor-content: var(
+    --po-user-text-size-content,
+    var(--po-theme-text-size-content, 15px)
+  );
+  --po-type-editor-line-height: var(--po-user-editor-line-height, 30px);
+  --po-type-editor-data: var(
+    --po-user-text-size-data,
+    var(--po-theme-text-size-data, 13px)
+  );
+  --po-type-editor-code: var(
+    --po-user-code-font-size,
+    var(--po-theme-code-font-size, 13px)
+  );
+  --po-type-editor-heading-1: var(--po-user-editor-heading-1-font-size, 22px);
+  --po-type-editor-heading-2: var(--po-user-editor-heading-2-font-size, 19px);
+  --po-type-editor-heading-3: var(--po-user-editor-heading-3-font-size, 17px);
+  --po-type-editor-heading-4: var(--po-user-editor-heading-4-font-size, 16px);
+  --po-type-editor-heading-5: var(--po-user-editor-heading-5-font-size, 15px);
+  --po-type-editor-heading-6: var(--po-user-editor-heading-6-font-size, 15px);
+
+  /* Right Sidebar values move conversation copy, controls, supporting text,
+     tables/tool evidence, code, and terminal cells as one optical family.
+     Workbench tab labels retain their Header role and match the content size. */
+  --po-type-right-sidebar-content: var(
+    --po-user-text-size-conversation,
+    var(--po-theme-text-size-conversation, 14px)
+  );
+  --po-type-right-sidebar-control-line-height: var(
+    --po-user-right-sidebar-control-line-height,
+    19px
+  );
+  --po-type-right-sidebar-meta: var(--po-user-right-sidebar-meta-font-size, 13px);
+  --po-type-right-sidebar-meta-line-height: var(
+    --po-user-right-sidebar-meta-line-height,
+    19px
+  );
+  --po-type-right-sidebar-caption: var(--po-user-right-sidebar-caption-font-size, 12px);
+  --po-type-right-sidebar-caption-line-height: var(
+    --po-user-right-sidebar-caption-line-height,
+    17px
+  );
+  --po-type-right-sidebar-micro: var(--po-user-right-sidebar-micro-font-size, 11px);
+  --po-type-right-sidebar-micro-line-height: var(
+    --po-user-right-sidebar-micro-line-height,
+    15px
+  );
+  --po-type-right-sidebar-code: var(--po-user-right-sidebar-code-font-size, 13px);
+  --po-type-right-sidebar-terminal: var(
+    --po-user-terminal-font-size,
+    var(--po-theme-terminal-font-size, 13px)
+  );
+  --po-type-right-sidebar-heading-1: var(--po-user-right-sidebar-heading-1-font-size, 20px);
+  --po-type-right-sidebar-heading-2: var(--po-user-right-sidebar-heading-2-font-size, 16px);
+
+  /* Compatibility aliases keep existing feature CSS on the semantic system
+     while surfaces migrate to the explicit role names. */
+  --po-text-size-glyph: var(--po-type-ui-glyph);
+  --po-text-size-micro: var(--po-type-ui-micro);
+  --po-text-size-caption: var(--po-type-ui-caption);
+  --po-text-size-hint: var(--po-type-ui-hint);
+  --po-text-size-meta: var(--po-type-ui-meta);
+  --po-text-size-label: var(--po-type-ui-label);
+  --po-text-size-interface: var(--po-type-ui-control);
+  --po-text-size-sidebar: var(--po-type-left-sidebar-content);
+  --po-text-size-body: var(--po-type-ui-body);
+  --po-text-size-body-lg: var(--po-type-ui-body-large);
+  --po-text-size-section-title: var(--po-type-ui-section-title);
+  --po-text-size-heading: var(--po-type-ui-heading);
+  --po-text-size-content: var(--po-type-editor-content);
+  --po-text-size-data: var(--po-type-editor-data);
+  --po-code-font-size: var(--po-type-editor-code);
+  --po-text-size-conversation: var(--po-type-right-sidebar-content);
+  --po-right-sidebar-meta-font-size: var(--po-type-right-sidebar-meta);
+  --po-right-sidebar-code-font-size: var(--po-type-right-sidebar-code);
+  --po-terminal-font-size: var(--po-type-right-sidebar-terminal);
+  --po-text-size-title: var(--po-type-ui-title);
+  --po-text-size-page-title: var(--po-type-ui-page-title);
+  --po-text-size-display: var(--po-type-ui-display);
+  --po-text-size-hero: var(--po-type-ui-hero);
+  --po-font-size-chrome: var(--po-text-size-body);
+}
+
+/* Never delegate product typography to the browser's relative <small>
+   default (commonly 0.833em). Components may select a more specific semantic
+   token, but an unclassified <small> always resolves to an integer pixel size. */
+small {
+  font-size: var(--po-type-ui-meta, 13px);
+}

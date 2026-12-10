@@ -43,6 +43,10 @@ export function TaskProvider({ children }: { children: ReactNode }) {
   return <TaskContext.Provider value={actions}>{children}</TaskContext.Provider>;
 }
 
+export function useHasTaskProvider(): boolean {
+  return useContext(TaskContext) !== null;
+}
+
 export function useTaskActions(projectId?: string | null, orgId?: string) {
   const actions = useContext(TaskContext);
   if (!actions) throw new Error('Task actions require TaskProvider');

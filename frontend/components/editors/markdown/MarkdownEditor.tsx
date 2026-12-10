@@ -1,5 +1,7 @@
 'use client';
 
+// Legacy editor styles; removed with the legacy editors (the Desktop editor ships its own).
+import '@/shared-ui/src/styles/editor.css';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EditorView } from '@codemirror/view';
 import { preserveMarkdownScroll } from '@/features/files/editor/preserveMarkdownScroll';

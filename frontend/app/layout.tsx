@@ -1,5 +1,4 @@
 import './globals.css';
-import '../shared-ui/src/styles/editor.css';
 import '@xyflow/react/dist/style.css';
 import type { Viewport } from 'next';
 import type { ReactNode } from 'react';

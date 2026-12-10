@@ -196,6 +196,12 @@ export default function SettingsLayout({
                 icon={<AppearanceIcon />}
               />
               <NavItem
+                href='/settings/experimental'
+                active={Boolean(pathname?.startsWith('/settings/experimental'))}
+                label='Experimental'
+                icon={<ExperimentalIcon />}
+              />
+              <NavItem
                 href='/settings/connect'
                 active={Boolean(pathname?.startsWith('/settings/connect'))}
                 label='Integrations'
@@ -230,6 +236,12 @@ export default function SettingsLayout({
               active={Boolean(pathname?.startsWith('/settings/appearance'))}
               title='Appearance'
               icon={<AppearanceIcon />}
+            />
+            <CollapsedNavItem
+              href='/settings/experimental'
+              active={Boolean(pathname?.startsWith('/settings/experimental'))}
+              title='Experimental'
+              icon={<ExperimentalIcon />}
             />
             <CollapsedNavItem
               href='/settings/connect'
@@ -356,6 +368,27 @@ function AppearanceIcon() {
       <path d='M20 12h2' />
       <path d='m6.34 17.66-1.41 1.41' />
       <path d='m19.07 4.93-1.41 1.41' />
+    </svg>
+  );
+}
+
+function ExperimentalIcon() {
+  return (
+    <svg
+      width='15'
+      height='15'
+      viewBox='0 0 24 24'
+      fill='none'
+      stroke='currentColor'
+      strokeWidth='2'
+      strokeLinecap='round'
+      strokeLinejoin='round'
+    >
+      <path d='M10 2v7.31' />
+      <path d='M14 9.3V1.99' />
+      <path d='M8.5 2h7' />
+      <path d='M14 9.3a6.5 6.5 0 1 1-4 0' />
+      <path d='M5.52 16h12.96' />
     </svg>
   );
 }
