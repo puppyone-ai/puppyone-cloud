@@ -44,10 +44,11 @@ jobs:
         run: >-
           uv run pytest -q tests/platform/billing tests/platform/entitlements
           tests/platform/managed_ai -m "not native"
-      - name: Workspace, access and sandbox unit + contract tests
+      - name: Workspace, access, sandbox, chat apps and release acceptance unit + contract tests
         run: >-
           uv run pytest -q tests/platform/workspace tests/platform/access
-          tests/platform/sandbox -m "not native"
+          tests/platform/sandbox tests/platform/chat_apps
+          tests/infra/data_migrations/release/unit -m "not native and not live"
       - name: Agent-worker mount, Git gate, merge, agent-host and execd unit tests
         run: >-
           node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs
