@@ -44,9 +44,9 @@ RUN set -eu; \
 # refuses to pin it for any profile that declares `puppyone_host`.
 FROM debian:bookworm-slim AS host-fetcher
 ARG TARGETARCH
-ARG PUPPYONE_HOST_VERSION=0.1.1
-ARG PUPPYONE_HOST_SHA256_AMD64=28c839118816258585c8169593b7963d43cd069a1643c4f8c2d4dab7d9c9d863
-ARG PUPPYONE_HOST_SHA256_ARM64=f3fd0ed13b5f77ae46edf5701e342b0b6adc8e8b041e31d43e0c3a355ea1e57e
+ARG PUPPYONE_HOST_VERSION=0.1.2
+ARG PUPPYONE_HOST_SHA256_AMD64=1897c7fe51a47f426237fc7413e03e402ba4c987e15f907d2475b78c46ab75bc
+ARG PUPPYONE_HOST_SHA256_ARM64=a0b713c3ba620381f9730d7c63c1acea2afb1d97cdd6562d637dd9b22afc06c2
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
