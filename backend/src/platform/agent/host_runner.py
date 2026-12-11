@@ -366,14 +366,13 @@ _HOST_ERROR_STATUS = {
 
 def _http_error_from_host(exc: HostAgentError) -> HTTPException:
     status = _HOST_ERROR_STATUS.get(exc.code, 503)
+    # The log bridge keeps only the message text, so the Host's words go in it.
     logger.warning(
-        "Host Agent error",
-        extra={
-            "host_error_code": exc.code,
-            "host_error_retryable": exc.retryable,
-            "host_error_message": exc.message[:500],
-            "status_code": status,
-        },
+        "Host Agent error %s (retryable=%s) -> HTTP %s: %s",
+        exc.code,
+        exc.retryable,
+        status,
+        exc.message[:500],
     )
     return HTTPException(status, {"code": exc.code, "message": exc.message})
 
@@ -624,12 +623,10 @@ class HostAgentRunner:
                 if not _engine_not_ready(exc) or deadline - loop.time() < delay:
                     raise _http_error_from_host(exc) from exc
                 logger.info(
-                    "Host Agent engine not ready; sending the turn again",
-                    extra={
-                        "host_error_code": exc.code,
-                        "host_error_message": exc.message[:500],
-                        "retry_in_seconds": delay,
-                    },
+                    "Host Agent engine not ready (%s: %s); sending the turn again in %ss",
+                    exc.code,
+                    exc.message[:500],
+                    delay,
                 )
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, SUBMIT_RETRY_MAX)
