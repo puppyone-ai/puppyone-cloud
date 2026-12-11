@@ -324,6 +324,19 @@ class _RunBinding:
 _NO_HOURS_ERRORS = frozenset({"workbench_hours_exhausted"})
 
 
+def _host_still_arriving(machine: dict[str, Any]) -> bool:
+    """A new cloud computer starts first and installs its Host afterwards, in the
+    background (provisioning layer ``host``); the Host then enrolls itself and the
+    row gains ``host_device_id``. Until then the computer is running without a
+    Host, and a turn should wait for it. A computer from before the Host has no
+    such layer, and one whose layer failed will not get a Host by waiting.
+    """
+    resource = machine.get("resource")
+    layers = resource.get("layers") if isinstance(resource, dict) else None
+    host = layers.get("host") if isinstance(layers, dict) else None
+    return isinstance(host, dict) and host.get("state") != "failed"
+
+
 async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
     from src.infra.execution.runner import run_blocking
@@ -474,8 +487,12 @@ class HostAgentRunner:
                         delay = min(delay * 1.5, max(delay, self._poll_max))
                         continue
                     raise
-            # A waking/allocating cloud computer may still be enrolling its Host; wait within budget.
-            if wake and budget > 0 and state in ("allocating", "resuming", "paused", "starting"):
+            # A waking/allocating cloud computer, or a running one still installing
+            # its Host, may still be enrolling it; wait within budget.
+            arriving = state in ("allocating", "resuming", "paused", "starting") or (
+                state == "running" and _host_still_arriving(machine)
+            )
+            if wake and budget > 0 and arriving:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise HTTPException(
