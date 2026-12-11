@@ -257,7 +257,6 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
             seed={identity.banner.seed}
             members={presence?.starMembers}
             activityBuckets={presence?.activityBuckets}
-            freeSpanRatio={[0.28, 0.72]}
             edgeScrim
           />
         )}
