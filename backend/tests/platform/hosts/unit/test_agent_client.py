@@ -550,3 +550,38 @@ async def test_agent_client_times_out_when_host_never_comes_online():
         assert exc.value.detail["code"] == "cloud_computer_host_timeout"
     finally:
         await sock.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["closed", "silent"])
+async def test_a_tunnel_dropped_before_it_is_ready_is_transient(monkeypatch, failure):
+    """Just after a new computer's Host enrolls, its device connection is still
+    settling and the gateway can drop a tunnel before `ready`. That is a 503 a
+    waiting caller retries, not an unhandled 500 (staging acceptance 2026-12-11)."""
+    import uuid
+
+    import websockets
+
+    from src.platform.hosts import agent_client
+
+    class _DroppedTunnel:
+        async def recv(self):
+            if failure == "closed":
+                raise websockets.exceptions.ConnectionClosedError(None, None)
+            await asyncio.sleep(10)
+
+        async def close(self):
+            return None
+
+    async def connect(*_args, **_kwargs):
+        return _DroppedTunnel()
+
+    monkeypatch.setattr(websockets, "connect", connect)
+    with pytest.raises(HTTPException) as raised:
+        async with agent_client._open_ws_tunnel(
+            "https://gateway.internal", "secret", OWNER, uuid.uuid4(), 0.05
+        ):
+            pass
+    assert raised.value.status_code == 503
+    assert raised.value.detail == {"code": "tunnel_unavailable"}
+    assert agent_client._is_transient_connect_error(raised.value)
