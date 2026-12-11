@@ -91,8 +91,12 @@ async def test_an_engine_that_never_gets_ready_answers_503_within_the_budget(mon
     assert raised.value.status_code == 503
     assert raised.value.detail["code"] == "unavailable"
     assert 1 < len(client.requests) < 10
-    logged = [r for r in caplog.records if r.getMessage() == "Host Agent error"]
-    assert logged and logged[-1].host_error_message == "Agent engine is starting"
+    logged = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Host Agent error")
+    ]
+    assert logged == [
+        "Host Agent error unavailable (retryable=True) -> HTTP 503: Agent engine is starting"
+    ]
 
 
 @pytest.mark.parametrize(
