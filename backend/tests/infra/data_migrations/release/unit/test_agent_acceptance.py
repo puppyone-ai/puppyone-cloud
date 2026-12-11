@@ -100,5 +100,10 @@ def test_release_acceptance_runs_turn_via_cloud_computer_host_proxy(monkeypatch)
     assert result["agent_reply"] is True
     assert result["agent_reads_live_edit"] is True
     assert any(p == f"/api/v1/projects/{project_id}/host/turns" for _, p, _ in calls)
+    # The first turn waits server-side for a new computer's Host; the request outlives it.
+    from src.platform.hosts.agent_client import DEFAULT_HOST_WAIT_SECONDS
+
+    (turn,) = [k for m, p, k in calls if m == "POST" and p.endswith("/host/turns")]
+    assert turn["timeout"] > DEFAULT_HOST_WAIT_SECONDS
     assert any(p == f"/api/v1/projects/{project_id}/host/runs/{run_id}" for _, p, _ in calls)
     assert not any("/agents/runs" in p for _, p, _ in calls)
