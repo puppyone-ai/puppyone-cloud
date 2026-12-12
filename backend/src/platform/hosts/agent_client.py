@@ -183,10 +183,16 @@ async def _open_ws_tunnel(
     except Exception as exc:
         raise HTTPException(503, {"code": "device_gateway_unavailable"}) from exc
     try:
-        raw_ready = await asyncio.wait_for(ws.recv(), timeout=timeout)
-        if not isinstance(raw_ready, str):
+        try:
+            raw_ready = await asyncio.wait_for(ws.recv(), timeout=timeout)
+            msg = json.loads(raw_ready) if isinstance(raw_ready, str) else None
+        except (websockets.exceptions.ConnectionClosed, TimeoutError, ValueError) as exc:
+            # The gateway dropped the tunnel before it was ready: the device's
+            # connection is (re)settling, e.g. just after a new computer's Host
+            # enrolled. Transient, so a waiting caller tries again.
+            raise HTTPException(503, {"code": "tunnel_unavailable"}) from exc
+        if not isinstance(msg, dict):
             raise HTTPException(503, {"code": "tunnel_unavailable"})
-        msg = json.loads(raw_ready)
         if msg.get("type") == "error":
             code = msg.get("code") or "tunnel_unavailable"
             status = 403 if code in {"not_allowed", "folder_unavailable"} else 503

@@ -324,6 +324,19 @@ class _RunBinding:
 _NO_HOURS_ERRORS = frozenset({"workbench_hours_exhausted"})
 
 
+def _host_still_arriving(machine: dict[str, Any]) -> bool:
+    """A new cloud computer starts first and installs its Host afterwards, in the
+    background (provisioning layer ``host``); the Host then enrolls itself and the
+    row gains ``host_device_id``. Until then the computer is running without a
+    Host, and a turn should wait for it. A computer from before the Host has no
+    such layer, and one whose layer failed will not get a Host by waiting.
+    """
+    resource = machine.get("resource")
+    layers = resource.get("layers") if isinstance(resource, dict) else None
+    host = layers.get("host") if isinstance(layers, dict) else None
+    return isinstance(host, dict) and host.get("state") != "failed"
+
+
 async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
     from src.infra.execution.runner import run_blocking
@@ -353,7 +366,27 @@ _HOST_ERROR_STATUS = {
 
 def _http_error_from_host(exc: HostAgentError) -> HTTPException:
     status = _HOST_ERROR_STATUS.get(exc.code, 503)
+    # The log bridge keeps only the message text, so the Host's words go in it.
+    logger.warning(
+        "Host Agent error %s (retryable=%s) -> HTTP %s: %s",
+        exc.code,
+        exc.retryable,
+        status,
+        exc.message[:500],
+    )
     return HTTPException(status, {"code": exc.code, "message": exc.message})
+
+
+# A Host that says it cannot take a turn *yet* (its Agent engine is still
+# starting, e.g. a cloud computer that enrolled seconds ago) did not start a
+# run, so the same request may be sent again within the turn's wait budget.
+_ENGINE_NOT_READY = frozenset({"unavailable", "app_not_running"})
+SUBMIT_RETRY_INITIAL = 1.0
+SUBMIT_RETRY_MAX = 8.0
+
+
+def _engine_not_ready(exc: HostAgentError) -> bool:
+    return exc.retryable and exc.code in _ENGINE_NOT_READY
 
 
 class HostAgentRunner:
@@ -474,8 +507,12 @@ class HostAgentRunner:
                         delay = min(delay * 1.5, max(delay, self._poll_max))
                         continue
                     raise
-            # A waking/allocating cloud computer may still be enrolling its Host; wait within budget.
-            if wake and budget > 0 and state in ("allocating", "resuming", "paused", "starting"):
+            # A waking/allocating cloud computer, or a running one still installing
+            # its Host, may still be enrolling it; wait within budget.
+            arriving = state in ("allocating", "resuming", "paused", "starting") or (
+                state == "running" and _host_still_arriving(machine)
+            )
+            if wake and budget > 0 and arriving:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise HTTPException(
@@ -564,19 +601,35 @@ class HostAgentRunner:
             }
             for att in (request.attachments or ())
         ]
-        try:
-            async with self._connect(target, wait_seconds=remaining) as client:
-                run = await client.submit(
-                    request_id=str(request.request_id),
-                    prompt=request.prompt,
-                    session_id=request.session_id,
-                    provider_id=request.provider_id or BUILT_IN_PROVIDER_ID,
-                    model_id=request.model_id,
-                    effort=request.effort,
-                    attachments=attachments,
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + remaining
+        delay = SUBMIT_RETRY_INITIAL
+        while True:
+            try:
+                async with self._connect(
+                    target, wait_seconds=max(0.0, deadline - loop.time())
+                ) as client:
+                    run = await client.submit(
+                        request_id=str(request.request_id),
+                        prompt=request.prompt,
+                        session_id=request.session_id,
+                        provider_id=request.provider_id or BUILT_IN_PROVIDER_ID,
+                        model_id=request.model_id,
+                        effort=request.effort,
+                        attachments=attachments,
+                    )
+                break
+            except HostAgentError as exc:
+                if not _engine_not_ready(exc) or deadline - loop.time() < delay:
+                    raise _http_error_from_host(exc) from exc
+                logger.info(
+                    "Host Agent engine not ready (%s: %s); sending the turn again in %ss",
+                    exc.code,
+                    exc.message[:500],
+                    delay,
                 )
-        except HostAgentError as exc:
-            raise _http_error_from_host(exc) from exc
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, SUBMIT_RETRY_MAX)
 
         snap = durable_run_to_snapshot(run)
         binding = _RunBinding(
