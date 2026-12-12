@@ -14,6 +14,7 @@ from src.config import settings
 from src.exceptions import NotFoundException
 from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
+from src.platform.billing.computer_preflight import compute_profile_id
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
@@ -66,13 +67,19 @@ async def schedule_post_ready_provisioning(
 ) -> None:
     """Moment 2/3 workspace hook: rewrite ``plan.json`` with entitlement and schedule ``desktop``.
 
-    Strictly a no-op for non-layered computers (pre-P1 v1 Sprites, Fly, Docker, Sprites 2).
+    Images with a Host mount receipt only need enrollment. Leave legacy machines alone.
     Never writes to ``cloud_workbenches``; errors never fail workspace open.
     """
     resource = row.get("resource") if isinstance(row, dict) else None
-    if not provisioning.is_layered_resource(resource):
+    image = provisioning.image_host_ready(row)
+    if not image and not provisioning.is_layered_resource(resource):
+        return
+    channel_factory = getattr(service, "channel_factory", None)
+    if not callable(channel_factory):
         return
     family = platform_family(row.get("binding"), resource)
+    profile = binding_profile(row.get("binding"))
+    skip_desktop = image
     if only_if_missing_desktop:
         layers_summary = resource.get("layers") if isinstance(resource, dict) else None
         target_desktop_id = provisioning.desktop_layer_id(family)
@@ -82,9 +89,10 @@ async def schedule_post_ready_provisioning(
             else None
         )
         if desktop_state in {"ready", "outdated"}:
-            return
-    channel_factory = getattr(service, "channel_factory", None)
-    if not callable(channel_factory):
+            skip_desktop = True
+    if skip_desktop:
+        plan = provisioning.plan(profile, entitled=lambda _: False, platform=family)
+        await _hand_host_enrollment(service, row, plan, channel_factory)
         return
     actor = user_id or row.get("user_id")
     entitled = False
@@ -98,7 +106,6 @@ async def schedule_post_ready_provisioning(
                 extra={"workbench_id": row.get("id"), "org_id": org_id},
             )
             entitled = False
-    profile = binding_profile(row.get("binding"))
     plan_payload = provisioning.plan(
         profile,
         entitled=lambda key: entitled if key == "desktop" else True,
@@ -118,7 +125,7 @@ async def _hand_host_enrollment(service, row: dict, plan_payload: dict, channel_
     a fresh one-time code; once it has, the Cloud has none to give."""
     host_layer = (plan_payload.get("layers") or {}).get("host") or {}
     issue = getattr(service, "host_enrollment", None)
-    if not host_layer.get("allowed") or not callable(issue):
+    if row.get("host_device_id") or not host_layer.get("allowed") or not callable(issue):
         return
     try:
         enrollment = await issue(row.get("user_id"), row.get("id"))
@@ -174,8 +181,7 @@ def meter_profile(row) -> str:
         guest = binding_profile(binding).guest
     except ValueError:
         return "standard"
-    memory_gib = max(1, -(-int(guest.memory_mb) // 1024))
-    return f"{platform_family(binding)}-{int(guest.cpus)}c{memory_gib}g"
+    return compute_profile_id(platform_family(binding), guest.cpus, guest.memory_mb)
 
 
 def meter_context(row, org_id) -> dict:
@@ -707,6 +713,11 @@ class WorkbenchLifecycle:
                 "fstype": mount_info.get("fstype"),
                 "reused": bool(mount_info.get("reused")),
             }
+            if (
+                agent_row.get("workbench_kind") == "personal_agent"
+                and mount_info.get("host_bootstrap") == 1
+            ):
+                receipt["host_bootstrap"] = 1
             if uses_provider_service:
                 receipt["transport"] = wire_transport
                 receipt["port"] = target_port

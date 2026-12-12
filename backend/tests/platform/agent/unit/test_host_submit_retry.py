@@ -117,3 +117,84 @@ async def test_other_host_errors_are_answered_at_once(monkeypatch, error):
 
     assert raised.value.detail["code"] == error.code
     assert len(client.requests) == 1
+
+
+async def test_engine_timeout_reports_which_stage_is_blocked(monkeypatch):
+    runner = _runner(monkeypatch, _Client([_not_ready()]), remaining=0)
+    with pytest.raises(HTTPException) as raised:
+        await runner.submit_async("owner-1", _turn())
+    assert raised.value.detail["stage"] == "engine"
+
+
+@pytest.mark.parametrize("receipt", [RUN, None])
+async def test_lost_reply_reconciles_once_by_id_without_resubmitting(monkeypatch, receipt):
+    from unittest.mock import AsyncMock
+
+    client = _Client([HostAgentError("Disconnected", "lost reply", retryable=True)])
+    client.receipt = AsyncMock(return_value=receipt)
+    runner = _runner(monkeypatch, client)
+    turn = _turn()
+    if receipt:
+        assert (await runner.submit_async("owner", turn))["id"] == RUN["id"]
+    else:
+        with pytest.raises(HTTPException) as raised:
+            await runner.submit_async("owner", turn)
+        assert raised.value.detail["code"] == "outcome_unknown"
+    client.receipt.assert_awaited_once_with(str(turn.request_id))
+    assert client.requests == [str(turn.request_id)]
+
+
+def test_replay_never_duplicates_output_or_undoes_a_confirmed_terminal():
+    run = dict(RUN, assistantText="Hello")
+    events = [
+        {"seq": 1, "kind": {"type": "text_delta", "delta": "Hello"}},
+        {"seq": 2, "kind": {"type": "terminal", "run": dict(run, sequence=2, state="stopped")}},
+        {"seq": 3, "kind": {"type": "reset", "run": run}},
+    ]
+    assert host_runner._apply_events(run, events[:1]) == dict(run, tools=[])
+    assert host_runner._apply_events(run, events)["state"] == "stopped"
+
+
+async def test_web_submit_uses_the_same_readiness_budget_and_request_id(monkeypatch):
+    from fastapi import Response
+
+    from src.platform.agent import web_host_router
+
+    client = _Client([_not_ready(), RUN])
+    runner = _runner(monkeypatch, client)
+
+    async def owner(*_args):
+        return "owner-1"
+
+    monkeypatch.setattr(web_host_router, "_authorize", owner)
+    body = web_host_router.WebHostTurnSubmit(request_id="web-key", prompt="hi")
+    result = await web_host_router.submit_host_turn("proj-1", body, Response(), runner=runner)
+    assert result["id"] == "run-1"
+    assert client.requests == ["web-key", "web-key"]
+
+
+def test_late_confirmation_clears_uncertainty_and_rejects_other_run_events():
+    run = dict(RUN, errorCode="outcome_unknown")
+    events = [
+        {"runId": "elsewhere", "seq": 2, "kind": {"type": "text_delta", "delta": "wrong"}},
+        {"seq": 3, "kind": {"type": "reset", "run": dict(run, sessionId="another")}},
+        {"seq": 4, "kind": {"type": "state_changed", "state": "running"}},
+    ]
+    assert host_runner._apply_events(run, events) == dict(RUN, tools=[], sequence=4)
+
+
+async def test_expired_submit_budget_stops_waiting_and_never_resends(monkeypatch):
+    import asyncio
+
+    class Slow(_Client):
+        async def submit(self, *, request_id, **_):
+            self.requests.append(request_id)
+            await asyncio.sleep(0.15)
+            return RUN
+
+    client = Slow([])
+    runner = _runner(monkeypatch, client, remaining=0.03)
+    with pytest.raises(HTTPException) as raised:
+        await runner.submit_async("owner", _turn())
+    assert raised.value.detail["code"] == "outcome_unknown"
+    assert len(client.requests) == 1

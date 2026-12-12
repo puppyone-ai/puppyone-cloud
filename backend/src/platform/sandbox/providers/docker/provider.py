@@ -103,6 +103,8 @@ class DockerRuntimeProvider:
                 "type=volume,source=puppyone-workbench-home-"
                 + host.resource["workbench_generation"]
                 + ",target=/home/node",
+                "--env",
+                "PUPPYONE_WORKBENCH_KIND=" + getattr(host, "workbench_kind", "project_host"),
                 *(["--env", "PUPPYONE_SANDBOX_FEATURES=" + ",".join(features)] if features else []),
             ]
         else:

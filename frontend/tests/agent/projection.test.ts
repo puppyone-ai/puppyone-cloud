@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { projectRunMessages, runStatus } from '@/features/agent/runtime/projection';
 import { makeRun } from './fixtures';
 it('uses stable run/request identities and retains published replies without a second message store', () => {
@@ -46,4 +47,13 @@ it('explains a declined tool without showing a run failure', () => {
   const run = makeRun({ state: 'running', tools: [{ call_id: 'declined', name: 'bash', input: {}, state: 'rejected' }] });
   expect(projectRunMessages([run])[1].parts?.[0]?.toolOutput).toContain('declined');
   expect(runStatus(run)).toBeNull();
+});
+it('keeps observing an unconfirmed stop without claiming it finished', () => {
+  const run = makeRun({state: 'running', stop_requested: true, snapshot: {code: 'interrupt_outcome_unknown'}});
+  expect(runActive(run)).toBe(true);
+  expect(runStopping(run, null)).toBe(false);
+  expect(runStatus(run)).toContain('not confirmed');
+  expect(runStopping({...run, snapshot: {}}, null)).toBe(true);
+  expect(runStopping({...run, state: 'stopped'}, null)).toBe(false);
+  expect(runStatus({...run, state: 'stopped'})).toBe('Stopped');
 });
