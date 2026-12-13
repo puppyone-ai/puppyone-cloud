@@ -78,10 +78,26 @@ jobs:
           persist-credentials: false
 
       - name: Checkout Desktop
+        id: paired-desktop
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           repository: ${{ inputs.desktop_repository || 'puppyone-ai/puppyone' }}
           ref: ${{ inputs.desktop_ref || github.base_ref || github.ref_name }}
+          path: desktop
+          persist-credentials: false
+
+      # Only these two pre-0.6 tips lack the Rust test entrypoint. Test the
+      # 0.6 auth implementation until the paired branches advance. Never
+      # replace an explicit Desktop caller or mask a future missing binary.
+      - name: Use the 0.6 Rust login harness on pre-harness Desktop tips
+        if: >-
+          !inputs.desktop_ref &&
+          (steps.paired-desktop.outputs.commit == 'd1778a30b0256398a4a89846b63133a1d3470350' ||
+           steps.paired-desktop.outputs.commit == '2f8e08677a525a4cfd991ecf212ef032e8a0f512')
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: puppyone-ai/puppyone
+          ref: 370c0bba60b1dd92a852608ad8bfdf7597de4768
           path: desktop
           persist-credentials: false
 
