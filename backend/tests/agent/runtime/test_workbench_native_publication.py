@@ -7,8 +7,8 @@ import pytest
 from src.platform.project.write_lease import ProjectWriteLease
 from src.version_engine.read.ref_metadata import GitBranchBase, decode_ref_name
 from src.version_engine.write_engine.ref_transaction import RefEdit, RefState
-from tests.agent.runtime.test_supervisor import native_write
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import native_write
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 prepared = prepared_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

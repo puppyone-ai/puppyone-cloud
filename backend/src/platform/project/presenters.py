@@ -20,6 +20,7 @@ def project_to_out(
         org_id=project.org_id,
         visibility=project.visibility,
         bound_git_branch=getattr(project, "bound_git_branch", "main"),
+        appearance=getattr(project, "appearance", None),
         updated_at=project.updated_at.isoformat() if project.updated_at else None,
         access_point_count=access_point_count,
         **grant.as_api_fields(),

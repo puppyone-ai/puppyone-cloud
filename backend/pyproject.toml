@@ -35,7 +35,6 @@ dependencies = [
     "arq>=0.26.3",
     "aiohttp>=3.13.2",
     "aiohappyeyeballs>=2.6.1",
-    "anthropic>=0.76.0",
     "e2b-code-interpreter>=2.4.1",
     "rich>=14.2.0",
     "apscheduler>=3.10.4",
@@ -67,7 +66,7 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-# ASYNC: blocking calls inside coroutines (docs/architecture/18-concurrency-boundary.md).
+# ASYNC: blocking calls inside coroutines (puppy-docs:puppyone/architecture-new/cloud/concurrency.md).
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "BLE", "ASYNC"]
 ignore = [
     "E501",     # line too long — handled by formatter
@@ -120,8 +119,8 @@ forbidden_modules = ["fastapi", "starlette"]
 name = "Business modules point downward"
 type = "layers"
 layers = [
-    "src.platform.dashboard : src.platform.onboarding",
-    "src.platform.agent",
+    "src.platform.dashboard : src.platform.onboarding : src.platform.chat_apps",
+    "src.platform.agent : src.platform.agent_compute",
     "src.platform.access : src.internal",
     "src.ingest : src.platform.upload : src.platform.imports : src.platform.synchronize : src.platform.workspace : src.platform.hosts : src.platform.sandbox : src.platform.landing",
     "src.content : src.tool : src.context_publish : src.platform.provider_accounts : src.platform.managed_ai : src.platform.office : src.platform.template_registry",
@@ -185,6 +184,18 @@ name = "Workspace knows none of its callers"
 type = "forbidden"
 source_modules = ["src.platform.workspace"]
 forbidden_modules = ["src.platform.access", "src.platform.agent"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Business modules never import sandbox providers directly"
+type = "forbidden"
+source_modules = [
+    "src.platform.workspace",
+    "src.platform.agent",
+    "src.platform.agent_compute",
+    "src.platform.access",
+]
+forbidden_modules = ["src.platform.sandbox.providers"]
 allow_indirect_imports = true
 
 [tool.pytest.ini_options]

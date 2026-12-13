@@ -39,23 +39,27 @@ jobs:
           python -m pip install "uv==0.5.11"
           uv sync --locked
       - name: Layout, import layers, public contract and hosts unit + contract tests
-        run: uv run pytest -q tests/architecture tests/platform/hosts -m "not native"
+        run: >-
+          uv run pytest -q tests/architecture tests/platform/hosts
+          tests/platform/agent/unit/test_web_host_proxy.py -m "not native"
       - name: Billing, entitlement and managed AI unit + contract tests
         run: >-
           uv run pytest -q tests/platform/billing tests/platform/entitlements
           tests/platform/managed_ai -m "not native"
-      - name: Workspace, access and sandbox unit + contract tests
+      - name: Workspace, access, sandbox, chat apps and release acceptance unit + contract tests
         run: >-
           uv run pytest -q tests/platform/workspace tests/platform/access
-          tests/platform/sandbox -m "not native"
-      - name: Agent-worker mount, Git gate and merge unit tests
+          tests/platform/sandbox tests/platform/chat_apps
+          tests/infra/data_migrations/release/unit -m "not native and not live"
+      - name: Agent-worker mount, Git gate, merge and tunnel unit tests
         run: >-
           node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs
           agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs
-          agent-worker/tool-execution.test.mjs agent-worker/tools.test.mjs
           agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs
           agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs
           agent-worker/workspace-merge.test.mjs agent-worker/workbench-state.test.mjs
+          agent-worker/reverse-tunnel-client.test.mjs
+          agent-worker/screen/tests/profile.test.mjs
 
   hosts-native:
     name: Hosts on real PostgreSQL 17 + PostgREST
@@ -131,3 +135,37 @@ jobs:
       - name: Workspace native PostgreSQL 17 tests
         working-directory: backend
         run: uv run pytest -q tests/platform/workspace -m native
+
+  reverse-tunnel-docker-e2e:
+    name: Reverse Tunnel real Docker E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install locked backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install "uv==0.5.11"
+          uv sync --locked
+      - name: Build slim Reverse Tunnel E2E sandbox image
+        run: >-
+          docker build -t puppyone-cloud-agent:reverse-tunnel-e2e
+          -f backend/agent-worker/ReverseTunnelE2E.Dockerfile
+          backend/agent-worker
+      - name: Run real Docker E2E over ReverseTunnelTransport
+        working-directory: backend
+        env:
+          PUPPYONE_E2E_REVERSE_TUNNEL_IMAGE: puppyone-cloud-agent:reverse-tunnel-e2e
+          PUPPYONE_E2E_REQUIRE_DOCKER: "1"
+          PUPPYONE_REVERSE_TUNNEL_RECEIPT_PATH: ${{ github.workspace }}/reverse-tunnel-docker-e2e-receipt.json
+          NO_PROXY: 127.0.0.1,localhost
+        run: uv run pytest -v tests/platform/sandbox/native/test_reverse_tunnel_docker_e2e.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: reverse-tunnel-docker-e2e-receipt
+          path: reverse-tunnel-docker-e2e-receipt.json
+          retention-days: 14

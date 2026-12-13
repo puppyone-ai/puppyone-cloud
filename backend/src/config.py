@@ -18,6 +18,8 @@ from src.shared_types.managed_ai_provider import (
 
 # Roles that operate Agent workspaces (open, files, SSH, lifecycle).
 WORKSPACE_ROLES = frozenset({"api", "agent_worker", "ssh_gateway"})
+# Roles that hold chat platform secrets (never workspace provider secrets for chat_gateway).
+CHAT_APP_ROLES = frozenset({"api", "chat_gateway"})
 
 
 class Settings(BaseSettings):
@@ -57,7 +59,7 @@ class Settings(BaseSettings):
     DEBUG: bool | None = None
     VERSION: str = "0.0.3"
 
-    # Concurrency boundary (docs/architecture/18-concurrency-boundary.md).
+    # Concurrency boundary (puppy-docs:puppyone/architecture-new/cloud/concurrency.md).
     # Worker threads per Python process for every blocking call made from async
     # code (run_blocking) plus FastAPI def routes/dependencies; shared limit.
     # Replica capacity is roughly this times WEB_CONCURRENCY. Read at start-up.
@@ -313,6 +315,23 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def enforce_model_token_secret_safety(self):
+        """A PuppyOne Host's model tokens (``managed_ai.model_tokens``) are signed with
+        their own secret: none at all (no tokens), or a dedicated one of 32+ characters."""
+        secret = (self.MANAGED_AI_MODEL_TOKEN_SECRET or "").strip()
+        if secret and (
+            len(secret) < 32
+            or secret in {
+                self.JWT_SECRET, self.INTERNAL_API_SECRET, self.PUPPYPAY_INTERNAL_API_SECRET,
+                self.ACCESS_CREDENTIAL_HASH_SECRET, self.MCP_TOKEN_SECRET,
+            }
+        ):
+            raise ValueError(
+                "MANAGED_AI_MODEL_TOKEN_SECRET must be dedicated and at least 32 characters"
+            )
+        return self
+
+    @model_validator(mode="after")
     def enforce_notification_store_safety(self):
         """Repository notifications, independent of authentication."""
         if self.APP_ENV not in {"development", "test"} and not self.NOTIFICATIONS_REDIS_URL:
@@ -338,6 +357,60 @@ class Settings(BaseSettings):
             raise ValueError(
                 "HOST_SSH_CA_PRIVATE_KEY (an OpenSSH Ed25519 key) is required when device hosts are enabled"
             )
+        return self
+
+    @model_validator(mode="after")
+    def enforce_chat_apps_safety(self):
+        """Chat platform secrets are read and checked only by api and chat_gateway."""
+        platforms = self.chat_app_platforms
+        if not platforms or self.SERVICE_ROLE not in CHAT_APP_ROLES:
+            return self
+        unknown = platforms - {"telegram", "slack", "wecom"}
+        if unknown:
+            raise ValueError(
+                "CHAT_APPS_PLATFORMS has unknown platforms: " + ",".join(sorted(unknown))
+            )
+        required = {
+            "CHAT_APPS_ENCRYPTION_KEY": self.CHAT_APPS_ENCRYPTION_KEY,
+            "CHAT_APPS_CODE_HASH_SECRET": self.CHAT_APPS_CODE_HASH_SECRET,
+            "FRONTEND_URL": self.FRONTEND_URL,
+            "PUBLIC_URL": self.PUBLIC_URL,
+        }
+        if "telegram" in platforms:
+            required |= {
+                "CHAT_APPS_TELEGRAM_BOT_TOKEN": self.CHAT_APPS_TELEGRAM_BOT_TOKEN,
+                "CHAT_APPS_TELEGRAM_BOT_USERNAME": self.CHAT_APPS_TELEGRAM_BOT_USERNAME,
+                "CHAT_APPS_TELEGRAM_WEBHOOK_SECRET": self.CHAT_APPS_TELEGRAM_WEBHOOK_SECRET,
+            }
+        if "slack" in platforms:
+            required |= {
+                "CHAT_APPS_SLACK_CLIENT_ID": self.CHAT_APPS_SLACK_CLIENT_ID,
+                "CHAT_APPS_SLACK_CLIENT_SECRET": self.CHAT_APPS_SLACK_CLIENT_SECRET,
+                "CHAT_APPS_SLACK_SIGNING_SECRET": self.CHAT_APPS_SLACK_SIGNING_SECRET,
+            }
+        missing = sorted(name for name, value in required.items() if not (value or "").strip())
+        if missing:
+            raise ValueError("Chat apps are enabled but missing: " + ", ".join(missing))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", self.CHAT_APPS_TELEGRAM_WEBHOOK_SECRET or "x"):
+            raise ValueError("CHAT_APPS_TELEGRAM_WEBHOOK_SECRET must be 1-256 of A-Za-z0-9_-")
+        if self.APP_ENV not in {"development", "test"}:
+            if len(
+                self.CHAT_APPS_CODE_HASH_SECRET.strip()
+            ) < 32 or self.CHAT_APPS_CODE_HASH_SECRET in {
+                self.JWT_SECRET,
+                self.INTERNAL_API_SECRET,
+                self.ACCESS_CREDENTIAL_HASH_SECRET,
+            }:
+                raise ValueError("CHAT_APPS_CODE_HASH_SECRET must be dedicated and >=32 chars")
+            for name in (
+                "CHAT_APPS_TELEGRAM_API_BASE",
+                "CHAT_APPS_SLACK_API_BASE",
+                "CHAT_APPS_SLACK_AUTHORIZE_URL",
+            ):
+                if not getattr(self, name).startswith("https://"):
+                    raise ValueError(f"{name} must be https outside development/test")
+            if not self.CHAT_APPS_WECOM_WS_URL.startswith("wss://"):
+                raise ValueError("CHAT_APPS_WECOM_WS_URL must be wss outside development/test")
         return self
 
     @model_validator(mode="after")
@@ -406,10 +479,43 @@ class Settings(BaseSettings):
                 if not re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", self.CLOUD_AGENT_FLY_IMAGE):
                     raise ValueError("CLOUD_AGENT_FLY_IMAGE must be pinned by digest")
             elif self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites":
-                if not self.CLOUD_AGENT_SPRITES_TOKEN or not self.CLOUD_AGENT_SPRITES_BUNDLE:
-                    raise ValueError("Sprites requires CLOUD_AGENT_SPRITES_TOKEN and worker bundle")
-                if not re.fullmatch(r"[a-f0-9]{64}", self.CLOUD_AGENT_SPRITES_SHA256):
-                    raise ValueError("CLOUD_AGENT_SPRITES_SHA256 must pin the worker bundle")
+                if not self.CLOUD_AGENT_SPRITES_TOKEN:
+                    raise ValueError("Sprites requires CLOUD_AGENT_SPRITES_TOKEN")
+                if self.CLOUD_AGENT_SPRITES_API_MODE == "v1":
+                    from pathlib import Path
+
+                    bundle_path = (self.CLOUD_AGENT_SPRITES_BUNDLE or "").strip()
+                    digest = (self.CLOUD_AGENT_SPRITES_SHA256 or "").strip().lower()
+                    if not bundle_path and Path("/opt/runtime/worker.tar.gz").is_file():
+                        bundle_path = "/opt/runtime/worker.tar.gz"
+                        if not digest and Path("/opt/runtime/worker.sha256").is_file():
+                            digest = (
+                                Path("/opt/runtime/worker.sha256")
+                                .read_text(encoding="utf-8")
+                                .strip()
+                                .lower()
+                            )
+                    if not bundle_path or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                        raise ValueError(
+                            "Sprites v1 requires CLOUD_AGENT_SPRITES_BUNDLE and 64-hex CLOUD_AGENT_SPRITES_SHA256"
+                        )
+                else:
+                    if not re.fullmatch(r"[^\s@]+@sha256:[a-f0-9]{64}", self.CLOUD_AGENT_SPRITES_IMAGE):
+                        raise ValueError("CLOUD_AGENT_SPRITES_IMAGE must be pinned by digest")
+                    if self.CLOUD_AGENT_SPRITES_IMAGE_AUTH.strip():
+                        import base64
+
+                        try:
+                            decoded = base64.b64decode(
+                                self.CLOUD_AGENT_SPRITES_IMAGE_AUTH.strip().encode("ascii"),
+                                validate=True,
+                            ).decode("utf-8")
+                        except Exception as exc:
+                            raise ValueError(
+                                "CLOUD_AGENT_SPRITES_IMAGE_AUTH must be valid base64 USER:TOKEN"
+                            ) from exc
+                        if ":" not in decoded:
+                            raise ValueError("CLOUD_AGENT_SPRITES_IMAGE_AUTH must encode USER:TOKEN")
             elif not self.E2B_API_KEY:
                 raise ValueError("E2B_API_KEY is required for hosted E2B Cloud Agent execution")
             if self.APP_ENV == "production" and self.CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES.strip():
@@ -424,11 +530,20 @@ class Settings(BaseSettings):
         if self.APP_ENV in {"staging", "production"} and self.SERVICE_ROLE in WORKSPACE_ROLES:
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
-                and self.CLOUD_AGENT_SANDBOX_PROVIDER != "fly"
+                and self.CLOUD_AGENT_SANDBOX_PROVIDER not in {"fly", "sprites"}
             ):
                 raise ValueError(
                     "CLOUD_AGENT_COLLAB_MODE='fly_host_export' requires "
-                    "CLOUD_AGENT_SANDBOX_PROVIDER='fly'"
+                    "CLOUD_AGENT_SANDBOX_PROVIDER='fly' or 'sprites'"
+                )
+            if (
+                self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
+                and self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites"
+                and self.CLOUD_AGENT_SPRITES_API_MODE == "v1"
+            ):
+                raise ValueError(
+                    "CLOUD_AGENT_COLLAB_MODE='fly_host_export' requires Sprites v2 "
+                    "(use 'shared_machine' or 'isolated_branch' on Sprites v1)"
                 )
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "juicefs_shared"
@@ -483,11 +598,6 @@ class Settings(BaseSettings):
     # private key). Development and test generate one per process when unset.
     HOST_SSH_CA_PRIVATE_KEY: str = ""
 
-    # Anthropic configuration
-    ANTHROPIC_API_KEY: str = ""
-    ANTHROPIC_BASE_URL: str = ""
-    ANTHROPIC_MODEL: str = "claude-sonnet-4-5-20250929"
-
     # Sandbox configuration
     # - "e2b": Use E2B cloud sandbox (requires E2B_API_KEY)
     # - "docker": Use local Docker container sandbox
@@ -504,6 +614,8 @@ class Settings(BaseSettings):
     # Profile (platform/sandbox/catalog.py) pinned by new workspaces. Existing
     # bindings keep theirs; bindings without one are "base".
     CLOUD_AGENT_SANDBOX_PROFILE: str = Field(default="base", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    # Require a paid plan or paid credit top-up before enabling the "desktop" profile.
+    CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID: bool = True
     # Pluggable multi-agent workspace collaboration topology router:
     # - "shared_machine": Tier 1 — invited external Agents execute directly in
     #   the Project's shared default Workspace VM (immediate live-file visibility).
@@ -541,8 +653,41 @@ class Settings(BaseSettings):
     # Image for the "desktop" sandbox profile; empty leaves that profile unavailable.
     CLOUD_AGENT_FLY_DESKTOP_IMAGE: str = ""
     CLOUD_AGENT_FLY_CLI: str = "fly"
+    # Cloud Computer Screen WebRTC H.264 + regional ICE/TURN edge routing.
+    # Media flows directly peer-to-peer or through the nearest regional TURN relay
+    # (never through the Python API server); VNC remains an automatic fallback.
+    CLOUD_SCREEN_WEBRTC_ENABLED: bool = True
+    CLOUD_SCREEN_STUN_URLS: str = "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302"
+    CLOUD_SCREEN_TURN_URLS: str = ""
+    # Optional JSON map of region -> list[str] TURN URLs, e.g. {"hkg":["turns:hkg.turn:5349"]}.
+    CLOUD_SCREEN_TURN_REGIONAL_URLS: str = ""
+    # Shared HMAC-SHA1 secret (RFC 5389 / coturn use-auth-secret) for short-lived TURN credentials.
+    CLOUD_SCREEN_TURN_SECRET: str = ""
+    CLOUD_SCREEN_TURN_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    # Optional Cloudflare Realtime TURN credentials (1 TB/mo free tier, global anycast edge).
+    # When both are set, backend mints short-lived ICE servers via Cloudflare's REST API
+    # and falls back gracefully to STUN / self-hosted TURN on network errors.
+    CLOUD_SCREEN_CF_TURN_KEY_ID: str = ""
+    CLOUD_SCREEN_CF_TURN_API_TOKEN: str = ""
+    # Optional JSON map of ISO country/continent -> Fly region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
+    CLOUD_SCREEN_FLY_REGION_MAP: str = ""
     CLOUD_AGENT_SPRITES_TOKEN: str = ""
-    # Immutable Linux worker bundle, built by agent-worker/build_sprites_bundle.py.
+    # Fly Sprites generation router for NEW workspaces:
+    # - "v1": Sprites 1.0 (single-host Ubuntu Sprite + stdin worker bundle + lazy on-demand desktop)
+    # - "v2": Sprites 2.0 (dual-VM Host + Personal Agent + unified OCI image + ServiceGrant mesh)
+    # Existing Sprites stay pinned to their recorded api_version so v1/v2 coexist cleanly.
+    CLOUD_AGENT_SPRITES_API_MODE: Literal["v1", "v2"] = "v2"
+    # Fly Sprites 2 Beta API version header value (only sent for v2 Sprites).
+    CLOUD_AGENT_SPRITES_API_VERSION: str = "2026-12-01"
+    # Unified digest-pinned OCI image for all new Sprites 2 Cloud Computers (repo@sha256:...).
+    CLOUD_AGENT_SPRITES_IMAGE: str = ""
+    # Optional base64-encoded USER:TOKEN read-only registry credential for private OCI pulls.
+    CLOUD_AGENT_SPRITES_IMAGE_AUTH: str = ""
+    # Default Sprites egress profile for Agent / v1 single-host Sprites ("open" or "standard").
+    CLOUD_AGENT_SPRITES_EGRESS_DEFAULT: Literal["open", "standard"] = "open"
+    # Per-minute token-bucket rate limit for new Sprite allocations.
+    CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE: int = Field(default=10, ge=1, le=600)
+    # Sprites 1.0 worker bundle settings (or auto-resolved from baked /opt/runtime/worker.tar.gz).
     CLOUD_AGENT_SPRITES_BUNDLE: str = ""
     CLOUD_AGENT_SPRITES_SHA256: str = ""
     CLOUD_AGENT_IMAGE: str = "puppyone-cloud-agent:workspace-v3"
@@ -560,11 +705,11 @@ class Settings(BaseSettings):
     # A stopping worker lets active Runs continue this long, then hands them off.
     # The platform's SIGTERM-to-SIGKILL window must be longer.
     CLOUD_AGENT_SHUTDOWN_GRACE_SECONDS: int = Field(default=20, ge=0, le=600)
-    # Modules this worker process runs: "agent" claims and supervises Runs;
-    # "sandbox" is the only owner of machine lifecycle. One service runs both;
-    # separate services of the same image each run one.
+    # Modules this worker process runs. Cloud Pi Run claiming is retired (Step 15e):
+    # "sandbox" is the sole active module owning machine lifecycle and reclamation.
+    # Legacy "agent,sandbox" remains accepted during rollout and maps to "sandbox".
     WORKER_ROLES: str = Field(
-        default="agent,sandbox", pattern=r"^(agent|sandbox)(,(agent|sandbox))?$"
+        default="sandbox", pattern=r"^(agent|sandbox)(,(agent|sandbox))?$"
     )
     # Docker sandbox dedicated temp directory; only needed when containerized backend controls host Docker
     SANDBOX_TMPDIR: str | None = None
@@ -690,6 +835,8 @@ class Settings(BaseSettings):
     BILLING_ENFORCEMENT: Literal["disabled", "shadow", "required"] = "disabled"
     LOCAL_ENTITLEMENTS_FILE: str | None = None
     MANAGED_AI_ENABLED: bool = False
+    # Signs a PuppyOne Host's 15-minute model tokens (no secret: no tokens).
+    MANAGED_AI_MODEL_TOKEN_SECRET: str = ""
     MANAGED_AI_OPENROUTER_KEY: str = ""
     # JSON array of OpenAI-compatible routes; each names its key's environment variable.
     MANAGED_AI_PROVIDERS: Annotated[tuple[ManagedAIProviderProfile, ...], NoDecode] = ()
@@ -755,6 +902,16 @@ class Settings(BaseSettings):
     RUNTIME_BILLING_HEARTBEAT_SECONDS: int = Field(default=300, ge=30, le=3600)
     RUNTIME_BILLING_RECOVERY_INTERVAL_SECONDS: int = Field(default=60, ge=10, le=3600)
     RUNTIME_BILLING_RECOVERY_RETRY_SECONDS: int = Field(default=180, ge=30, le=3600)
+    # "rolling": a Cloud Computer is billed by the time it is on, in slices held
+    # ahead by PuppyPay and charged at each checkpoint, under the catalog kinds
+    # ``computer.personal`` / ``computer.project``. "legacy": one up-front
+    # reservation per compute epoch under the old source names. Needs a
+    # PuppyPay that knows rolling reservations and a catalog with those kinds.
+    RUNTIME_COMPUTER_BILLING: Literal["legacy", "rolling"] = "legacy"
+    RUNTIME_CHECKPOINT_SECONDS: int = Field(default=600, ge=60, le=3600)
+    # How long a computer keeps running after its hours run out, so the person
+    # can top up or save before it goes to sleep.
+    RUNTIME_EXHAUSTED_GRACE_SECONDS: int = Field(default=600, ge=0, le=86_400)
     STORAGE_RECONCILIATION_INTERVAL_SECONDS: int = Field(
         default=3600,
         ge=60,
@@ -927,6 +1084,32 @@ class Settings(BaseSettings):
     UPLOAD_JOB_REAPER_INTERVAL_SECONDS: int = 5 * 60
     UPLOAD_JOB_STALE_SECONDS: int = 60 * 60
     UPLOAD_JOB_REAPER_MAX_PER_RUN: int = 100
+
+    # Chat apps (Telegram, Slack, WeCom). Empty CHAT_APPS_PLATFORMS turns the
+    # feature off: platform callbacks answer 404 and chat_gateway idles.
+    CHAT_APPS_PLATFORMS: str = ""
+    # Base64 of 32 bytes (AES-256-GCM) for customer platform secrets, with its key id.
+    CHAT_APPS_ENCRYPTION_KEY: str = ""
+    CHAT_APPS_ENCRYPTION_KID: str = "chat-1"
+    # HMAC key for one-time link codes; only hashes are stored.
+    CHAT_APPS_CODE_HASH_SECRET: str = ""
+    CHAT_APPS_TELEGRAM_BOT_TOKEN: str = ""
+    CHAT_APPS_TELEGRAM_BOT_USERNAME: str = ""
+    CHAT_APPS_TELEGRAM_WEBHOOK_SECRET: str = ""
+    CHAT_APPS_TELEGRAM_API_BASE: str = "https://api.telegram.org"
+    CHAT_APPS_TELEGRAM_LINK_BASE: str = "https://t.me"
+    CHAT_APPS_SLACK_CLIENT_ID: str = ""
+    CHAT_APPS_SLACK_CLIENT_SECRET: str = ""
+    CHAT_APPS_SLACK_SIGNING_SECRET: str = ""
+    CHAT_APPS_SLACK_API_BASE: str = "https://slack.com/api"
+    CHAT_APPS_SLACK_AUTHORIZE_URL: str = "https://slack.com/oauth/v2/authorize"
+    CHAT_APPS_WECOM_WS_URL: str = "wss://openws.work.weixin.qq.com"
+    # WeCom long connections one gateway process holds; more instances share the rest.
+    CHAT_APPS_WECOM_MAX_CONNECTIONS: int = 200
+
+    @property
+    def chat_app_platforms(self) -> frozenset[str]:
+        return frozenset(p.strip() for p in self.CHAT_APPS_PLATFORMS.split(",") if p.strip())
 
     # Database provider sensitive config encryption (AES-256-GCM)
     # Base64-encoded string of 32-byte key

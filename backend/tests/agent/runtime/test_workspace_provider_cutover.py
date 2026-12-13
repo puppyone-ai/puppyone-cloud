@@ -62,10 +62,17 @@ async def test_retired_workspace_selects_sprites_for_the_next_generation(cutover
     owner, row, sprite, fly = cutover
     row.update(state="retired", resource=None)
     await owner.request("user", "project", row)
+    from src.platform.sandbox import get_catalog
+
     assert owner.repository.request_open.call_args.args[1] == {
         "provider": "sprites",
         "profile": "base",
         "artifact": "new-worker",
+        "platform": "linux",
+        "os_version": "debian-12",
+        "arch": "x86_64",
+        "offering": "sprites/debian-12/x86_64",
+        "catalog_version": get_catalog().catalog_version,
     }
     sprite.validate.assert_called_once()
     fly.validate.assert_not_called()

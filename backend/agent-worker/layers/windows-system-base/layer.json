@@ -1,0 +1,12 @@
+{
+  "id": "windows-system-base",
+  "version": 1,
+  "needs": [],
+  "feature": null,
+  "when": "create",
+  "network": [],
+  "timeout_seconds": 120,
+  "platforms": [
+    "windows"
+  ]
+}

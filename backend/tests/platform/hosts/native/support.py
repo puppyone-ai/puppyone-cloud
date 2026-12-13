@@ -12,7 +12,14 @@ from uuid import uuid4
 
 import uvicorn
 
-from src.platform.hosts.connection_auth import device_request_message, proof_message
+from src.platform.hosts.connection_auth import (
+    CALLER_DEVICE_HEADER,
+    CALLER_SIGNATURE_HEADER,
+    CALLER_TIMESTAMP_HEADER,
+    caller_request_message,
+    device_request_message,
+    proof_message,
+)
 
 ROOT = Path(__file__).resolve().parents[5]
 PSQL = str(
@@ -35,8 +42,39 @@ class Database:
 def users(database, *identities):
     database.sql("INSERT INTO auth.users(id) VALUES " + ",".join(f"('{value}')" for value in identities) + ";")
 
+def register_device(client, actor, owner, name="Cloud computer"):
+    """Registers a Linux computer for ``owner`` and returns its id and key; afterwards
+    no person is signed in, as on a headless Host that speaks for itself."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    actor["id"] = owner
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(
+        key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ).decode()
+    response = client.post("/api/v1/hosts/devices",
+                           json={"public_key": public, "name": name, "platform": "linux"})
+    assert response.status_code == 201, response.text
+    actor["id"] = None
+    return response.json()["device_id"], key
+
+
 
 BOOT = str(uuid4())
+
+
+def caller_headers(owner, device, key, scope: str, target: str, timestamp: int | None = None) -> dict[str, str]:
+    """Signed headers proving the calling computer is an active device of ``owner``."""
+    ts = int(time.time() if timestamp is None else timestamp)
+    sig = base64.b64encode(
+        key.sign(caller_request_message(owner, device, scope, target, ts))
+    ).decode("ascii")
+    return {
+        CALLER_DEVICE_HEADER: str(device),
+        CALLER_TIMESTAMP_HEADER: str(ts),
+        CALLER_SIGNATURE_HEADER: sig,
+    }
 
 
 def device_challenge(client, owner, device, key):

@@ -1,0 +1,26 @@
+[
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "image": {
+      "kind": "oci",
+      "ref": "setting:CLOUD_AGENT_FLY_IMAGE",
+      "profile_refs": {
+        "desktop": "setting:CLOUD_AGENT_FLY_DESKTOP_IMAGE"
+      }
+    },
+    "regions": [
+      "us",
+      "eu",
+      "apac"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]

@@ -40,6 +40,7 @@ export interface TreeEntry {
   mime_type: string | null;
   children_count: number | null;
   integrity_status?: IntegrityStatus;
+  updated_at?: string | null;
 }
 
 export interface TreeStatResponse {
@@ -169,7 +170,7 @@ export function entryToNodeInfo(entry: TreeEntry, projectId: string): NodeInfo {
     last_synced_at: null,
     preview_snippet: null,
     created_at: '',
-    updated_at: '',
+    updated_at: entry.updated_at ?? '',
   };
 }
 
@@ -479,6 +480,35 @@ export async function writeFile(
     method: 'POST',
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * Upload raw binary bytes to a published content path without UTF-8 loss.
+ * Delegates to the backend-proxied multipart upload pipeline.
+ */
+export async function writeBinaryFile(
+  projectId: string,
+  path: string,
+  bytes: Uint8Array,
+  mimeType = 'application/octet-stream',
+): Promise<TreeWriteResponse> {
+  const { uploadFilesWithAuth } = await import('./uploadApi');
+  const normalized = normalizeTreePath(path);
+  const parentPath = getParentPath(normalized);
+  const fileName = normalized.split('/').pop() || 'file.bin';
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const file = new File([copy.buffer], fileName, { type: mimeType });
+  const results = await uploadFilesWithAuth({
+    projectId,
+    files: [file],
+    parentPath,
+  });
+  const first = results[0];
+  if (first && first.status !== 'completed') {
+    throw new Error(first.error || `Failed to upload ${fileName}`);
+  }
+  return { path: normalized, commit_id: '', merged: false, conflicts: [] };
 }
 
 /**

@@ -17,16 +17,20 @@ type AuthContextValue = {
   loginIntent: LoginIntent | null;
   finishSignIn: () => Promise<string>;
   signInWithProvider: (provider: 'google' | 'github') => Promise<void>;
-  signInWithOtp: (email: string) => Promise<void>;
+  /** Email a 6-digit code. `createUser` false never creates an account. */
+  signInWithOtp: (email: string, options: { createUser: boolean; fullName?: string }) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (
     email: string,
-    password: string
-  ) => Promise<{ needsEmailConfirmation: boolean }>;
+    password: string,
+    fullName?: string
+  ) => Promise<{ needsEmailConfirmation: boolean; alreadyRegistered: boolean }>;
   verifyEmailOtp: (email: string, token: string) => Promise<{ accessToken: string }>;
   resendConfirmation: (email: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
+  /** The reset page owns the success countdown and the return to login. */
+  endRecoverySession: () => Promise<void>;
   signOut: () => Promise<void>;
   getAccessToken: () => Promise<string | null>;
 };
@@ -116,13 +120,18 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     return runtimeRef.current.login.finish();
   };
 
-  const signInWithOtp = async (email: string) => {
+  const signInWithOtp = async (
+    email: string,
+    { createUser, fullName }: { createUser: boolean; fullName?: string }
+  ) => {
     if (!supabase) {
       throw new Error('Supabase is not configured');
     }
     const { error } = await supabase.auth.signInWithOtp({
       email,
       options: {
+        shouldCreateUser: createUser,
+        ...(fullName ? { data: { full_name: fullName } } : {}),
         emailRedirectTo: getEmailConfirmUrl(),
       },
     });
@@ -144,7 +153,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     }
   };
 
-  const signUpWithEmail = async (email: string, password: string) => {
+  const signUpWithEmail = async (email: string, password: string, fullName?: string) => {
     if (!supabase) {
       throw new Error('Supabase is not configured');
     }
@@ -152,17 +161,22 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
+      // The backend's first-sign-in initialization reads `full_name`.
+      ...(fullName ? { options: { data: { full_name: fullName } } } : {}),
     });
 
     if (error) {
       throw error;
     }
 
-    // 检查是否需要邮箱验证
-    // 如果 session 为 null 且 user 存在，说明需要验证邮箱
-    const needsEmailConfirmation = !data.session && !!data.user;
+    // With email confirmation on, Supabase answers a sign-up for an address
+    // that already has an account with 200, a user without identities, and
+    // sends no email.
+    const alreadyRegistered = Array.isArray(data.user?.identities) && data.user.identities.length === 0;
+    // A user without a session must confirm the email with the code.
+    const needsEmailConfirmation = !alreadyRegistered && !data.session && !!data.user;
 
-    return { needsEmailConfirmation };
+    return { needsEmailConfirmation, alreadyRegistered };
   };
 
   const verifyEmailOtp = async (email: string, token: string) => {
@@ -220,22 +234,17 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     }
   };
 
+  const revokeLocalSession = async () => {
+    if (!supabase) return;
+    // Revoke the browser refresh token without affecting independent Desktop sessions.
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    if (error) throw error;
+  };
+
   const signOut = async () => {
-    // We hard-redirect to /login in ``finally`` even if Supabase fails
-    // or hangs. Soft-routing via ``router.push`` leaves stale identity
-    // state in memory in components that read it directly off
-    // ``window`` / module-level caches; a full reload nukes that,
-    // re-runs middleware against the now-cookieless request, and lands
-    // the user on /login deterministically. The cookie-clear races
-    // against the navigation but middleware re-checks the session
-    // server-side, so the outcome is safe either way.
+    // A full reload clears cached identity even when session revocation fails.
     try {
-      if (supabase) {
-        // Revoke this Supabase session, including its refresh token, without
-        // revoking independent sessions such as Desktop. This makes a network
-        // request; it is not merely a local cookie deletion.
-        await supabase.auth.signOut({ scope: 'local' });
-      }
+      await revokeLocalSession();
     } catch (err) {
       console.error('signOut failed (continuing to /login anyway):', err);
     } finally {
@@ -269,6 +278,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       resendConfirmation,
       resetPassword,
       updatePassword,
+      endRecoverySession: revokeLocalSession,
       signOut,
       getAccessToken,
     }),

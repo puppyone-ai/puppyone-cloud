@@ -558,10 +558,10 @@ def test_acceptance_requires_stored_file_and_real_reply_and_always_cleans_up(
                     "content_base64": base64.b64encode(content.encode()).decode(),
                     "revision": "edited" if "live" in saved else "original",
                 }
-        elif request.method == "POST" and path.endswith("/agents/runs"):
+        elif request.method == "POST" and path.endswith("/host/turns"):
             saved["agent_started"] = True
-            result = {"id": "run"}
-        elif request.method == "GET" and path.endswith("/agents/runs/run"):
+            result = {"id": "run", "session_id": "sess-accept"}
+        elif request.method == "GET" and path.endswith("/host/runs/run"):
             result = {
                 "state": "succeeded"
                 if agent_state in {"succeeded", "wrong_reply", "different_workspace", "async_open"}
@@ -595,7 +595,7 @@ def test_acceptance_requires_stored_file_and_real_reply_and_always_cleans_up(
         assert receipt["live_files_read_write"] is True
         assert receipt["live_edit_unpublished"] is True
         assert receipt["agent_reads_live_edit"] is True
-        assert ("POST", "/api/v1/agents/runs/run/stop") not in calls
+        assert ("POST", "/api/v1/projects/owned/host/runs/run/stop") not in calls
     else:
         with pytest.raises(RuntimeError):
             accept(config)
@@ -862,6 +862,7 @@ def test_optional_gateway_receives_the_backend_digest():
     images = release_images({"backend": BACKEND, "frontend": FRONTEND}, ROLES | OPTIONAL_ROLES)
     assert images["ssh_gateway"] == BACKEND and images["frontend"] == FRONTEND
     assert images["device_gateway"] == BACKEND
+    assert images["chat_gateway"] == BACKEND
 
 
 def test_breaking_release_stops_the_gateway_with_the_other_entry_points(monkeypatch):
@@ -876,5 +877,6 @@ def test_breaking_release_stops_the_gateway_with_the_other_entry_points(monkeypa
     target.quiesce()
     assert stopped[0] == {"api", "mcp_server", "frontend", "ssh_gateway"}
     assert "ssh_gateway" not in stopped[1]
-    # The device gateway is private: it stops with the workers, after the API.
+    # Non-ingress gateways stop with the workers, after the API.
     assert "device_gateway" in stopped[1]
+    assert "chat_gateway" in stopped[1]

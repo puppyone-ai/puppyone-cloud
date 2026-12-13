@@ -6,7 +6,7 @@
 # branches against what the migration files in supabase/migrations/
 # would produce on a fresh database.
 #
-# Output: docs/archaeology/<TIMESTAMP>/
+# Output: logs/archaeology/<TIMESTAMP>/
 #
 # Required env vars (set before running):
 #   QUBITS_DB_PASSWORD        Password for qubits branch DB
@@ -31,7 +31,7 @@ set -euo pipefail
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 REPO_ROOT="$( cd "$SCRIPT_DIR/../.." && pwd )"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-OUTPUT_DIR="$REPO_ROOT/docs/archaeology/$TIMESTAMP"
+OUTPUT_DIR="$REPO_ROOT/logs/archaeology/$TIMESTAMP"
 mkdir -p "$OUTPUT_DIR"
 
 # ---- Defaults ----

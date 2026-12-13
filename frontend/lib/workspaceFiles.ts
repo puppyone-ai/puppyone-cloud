@@ -24,9 +24,31 @@ const nodeType = (entry: NativeEntry): published.NodeType => {
   if (format.id === 'json') return 'json';
   return 'file';
 };
+function modifiedNsToIso(modifiedNs?: string | null): string | null {
+  if (!modifiedNs) return null;
+  try {
+    const ms = Number(BigInt(modifiedNs) / BigInt(1_000_000));
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+    return new Date(ms).toISOString();
+  } catch {
+    const asNum = Number(modifiedNs);
+    if (!Number.isFinite(asNum) || asNum <= 0) return null;
+    const ms = asNum > 1e14 ? Math.floor(asNum / 1e6) : asNum;
+    return new Date(ms).toISOString();
+  }
+}
+
 function treeEntry(entry: NativeEntry, path: string): published.TreeEntry {
-  return {name: entry.name, path, type: nodeType(entry), size_bytes: entry.size,
-    content_hash: `native:${entry.modified_ns}:${entry.size}`, mime_type: null, children_count: null};
+  return {
+    name: entry.name,
+    path,
+    type: nodeType(entry),
+    size_bytes: entry.size,
+    content_hash: `native:${entry.modified_ns}:${entry.size}`,
+    mime_type: null,
+    children_count: null,
+    updated_at: modifiedNsToIso(entry.modified_ns),
+  };
 }
 
 /** One captured workspace generation. Never falls back to published content. */
@@ -78,6 +100,18 @@ export function createWorkspaceFiles(workspace: LiveWorkspace) {
     // A native save has no Git commit. Keep this wire distinction explicit.
     return {path, commit_id: '', merged: false, conflicts: []};
   };
+  const writeBinaryFile: typeof published.writeBinaryFile = async (project, path, bytes) => {
+    const result = await apiRawRequest<{revision: string}>(`${endpoint}/file?${query(project, path)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        path,
+        content_base64: encode(bytes),
+        expected_revision: revisions.get(path) ?? null,
+      }),
+    });
+    revisions.set(path, result.revision);
+    return {path, commit_id: '', merged: false, conflicts: []};
+  };
   async function operation(project: string, action: string, path: string, destination?: string) {
     return apiRawRequest(`${endpoint}/files?${query(project, path)}`, {
       method: 'POST', body: JSON.stringify({action, path, destination}),
@@ -98,7 +132,19 @@ export function createWorkspaceFiles(workspace: LiveWorkspace) {
     try { const a = document.createElement('a'); a.href = url; a.download = path.split('/').at(-1) || 'download'; a.click(); }
     finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
   };
-  return {listDir, readFile, stat, fetchRawBlob, writeFile, mkdir, moveFile, removeFile, bulkRemoveFiles, downloadNode};
+  return {
+    listDir,
+    readFile,
+    stat,
+    fetchRawBlob,
+    writeFile,
+    writeBinaryFile,
+    mkdir,
+    moveFile,
+    removeFile,
+    bulkRemoveFiles,
+    downloadNode,
+  };
 }
 
 export type FileClient = ReturnType<typeof createWorkspaceFiles>;

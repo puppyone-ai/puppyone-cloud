@@ -516,3 +516,39 @@ console.log(JSON.stringify({{ parents1, msg1, parents2, msg2, parents3, c1, c2 }
     assert out["parents2"] == [out["c1"]]
     assert out["msg2"] == "Workspace backup (2 files)"
     assert out["parents3"] == [out["c2"]]
+
+@pytest.fixture
+def rolling_billing(monkeypatch):
+    monkeypatch.setattr(settings, "RUNTIME_COMPUTER_BILLING", "rolling")
+
+
+@pytest.mark.asyncio
+async def test_reaper_puts_an_out_of_hours_computer_to_sleep(rolling_billing):
+    row = _default_row(state="running")
+    lifecycle, service = _make_lifecycle()
+    service.repository.due = Mock(return_value=[row])
+    service.repository.lifecycle_claim = Mock(return_value={"acquired": True, "workbench": row})
+    service.repository.get = Mock(return_value={**row, "state": "paused"})
+    service.billing.exhausted_past_grace = AsyncMock(return_value=True)
+    service.billing.seal_session = AsyncMock()
+    await lifecycle._reap_provider("docker")
+    service.repository.lifecycle_claim.assert_called_once_with(row, suspend=True)
+    assert any(
+        call.args[:2] == (row, "paused") for call in service.repository.transition.call_args_list
+    )
+    service.repository.progress.assert_any_call(
+        {**row, "state": "paused"}, "paused", "workbench_hours_exhausted", False
+    )
+    service.billing.resume_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reaper_leaves_a_covered_computer_running(rolling_billing):
+    row = _default_row(state="running")
+    lifecycle, service = _make_lifecycle()
+    service.repository.due = Mock(return_value=[row])
+    service.repository.lifecycle_claim = Mock()
+    service.billing.exhausted_past_grace = AsyncMock(return_value=False)
+    await lifecycle._reap_provider("docker")
+    service.repository.lifecycle_claim.assert_not_called()
+    service.billing.resume_session.assert_awaited()

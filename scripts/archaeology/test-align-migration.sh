@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PG_BIN="${PG_BIN:-/opt/homebrew/opt/postgresql@17/bin}"
 PORT="${PORT:-54400}"
 DATA_DIR="/tmp/puppyone-align-test-$$"
-LOG_DIR="${REPO_ROOT}/docs/archaeology/test-align-$(date -u +%Y%m%d_%H%M%S)"
+LOG_DIR="${REPO_ROOT}/logs/archaeology/test-align-$(date -u +%Y%m%d_%H%M%S)"
 mkdir -p "${LOG_DIR}"
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }

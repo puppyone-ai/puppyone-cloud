@@ -95,9 +95,6 @@ jobs:
           uv run pytest tests/platform/organization tests/platform/test_project_authorization_policy.py \
             tests/security/test_unified_authorization_architecture.py \
             tests/repository_hosting/integration/test_read_request_budgets.py \
-            tests/agent/runtime/test_data_access.py::test_renewal_rejects_changed_authority_in_one_request \
-            tests/agent/runtime/test_data_access.py::test_revision_guard_serializes_concurrent_revocation \
-            tests/agent/runtime/test_data_access.py::test_history_has_one_query_independent_of_session_count_and_rechecks_access \
             --hosting-live --hosting-s3 -q \
             --junitxml=.organization-test-results/junit.xml --basetemp=.organization-test-results/cases
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

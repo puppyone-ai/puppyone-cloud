@@ -1,0 +1,190 @@
+.editor-live-surface {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--po-editor-bg);
+}
+
+.editor-live-surface[data-scroll-owner="viewer"] {
+  overflow: clip;
+}
+
+.editor-save-overlay {
+  position: absolute;
+  z-index: 20;
+  top: 10px;
+  right: 12px;
+  display: flex;
+  pointer-events: none;
+}
+
+.editor-save-overlay > * {
+  pointer-events: auto;
+}
+
+.editor-mode-toggle {
+  position: absolute;
+  inset-inline-start: 12px;
+  bottom: 12px;
+  z-index: 20;
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--po-border);
+  border-radius: var(--po-surface-editor-mode-radius, 6px);
+  background: var(--po-control);
+  box-shadow: var(--po-surface-editor-mode-shadow, var(--po-elevation-low));
+}
+
+.editor-mode-toggle button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: var(--po-control-size-tight);
+  border: var(--po-surface-editor-mode-button-border, 0);
+  border-radius: var(--po-surface-editor-mode-button-radius, 4px);
+  background: transparent;
+  color: var(--po-text-subtle);
+}
+
+.editor-mode-toggle button:hover,
+.editor-mode-toggle button.active {
+  border-color: var(--po-surface-editor-mode-button-active-border-color, transparent);
+  background: var(--po-surface-editor-mode-button-active-background, var(--po-selected));
+  color: var(--po-surface-editor-mode-button-active-color, var(--po-text));
+  box-shadow: var(--po-surface-editor-mode-button-active-shadow, none);
+}
+
+.editor-save-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--po-control-size);
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  font-size: var(--po-type-ui-body, 14px);
+  font-weight: 500;
+  letter-spacing: 0;
+  white-space: nowrap;
+  animation: editor-save-fade-in 180ms ease-out;
+}
+
+button.editor-save-chip {
+  cursor: default;
+}
+
+.editor-save-chip.action {
+  background: var(--po-warning);
+  color: var(--po-text-inverse);
+}
+
+.editor-save-chip.action:hover {
+  background: color-mix(in srgb, var(--po-warning) 88%, var(--po-text) 12%);
+}
+
+.editor-save-chip.error {
+  background: color-mix(in srgb, var(--po-danger) 16%, transparent);
+  color: var(--po-danger);
+}
+
+.editor-save-chip.error:hover {
+  background: color-mix(in srgb, var(--po-danger) 24%, transparent);
+}
+
+.editor-save-chip.muted {
+  background: var(--po-border-subtle);
+  color: var(--po-text-muted);
+}
+
+.editor-save-chip.success {
+  background: color-mix(in srgb, var(--po-success) 14%, transparent);
+  color: var(--po-success);
+}
+
+.editor-save-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: tree-loading-pulse 820ms ease-in-out infinite;
+}
+
+@keyframes tree-loading-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.86);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@keyframes editor-save-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.plain-text-editor {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--po-editor-bg);
+  color: var(--po-text-muted);
+  font-family: var(--po-font-editor-content-user, var(--po-font-content, var(--po-font-sans)));
+}
+
+.plain-text-editor__rail {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 900px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: var(--po-editor-padding-block) var(--po-editor-padding-inline) var(--po-editor-padding-bottom);
+}
+
+.plain-text-editor__surface {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--po-text-muted);
+  font-family: var(--po-font-editor-content-user, var(--po-font-content, var(--po-font-sans)));
+  font-size: var(--po-text-size-content, 16px);
+  font-weight: var(--po-plain-text-reading-weight, var(--po-text-weight-medium, 500));
+  line-height: 1.68;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.plain-text-editor__surface[data-technical="true"] {
+  font-family: var(--po-font-mono);
+  font-size: var(--po-type-ui-body, 14px);
+  line-height: 20px;
+}
+
+.plain-text-editor__input {
+  display: block;
+  height: 100%;
+  resize: none;
+}
+
+.plain-text-editor__input::placeholder {
+  color: var(--po-text-disabled);
+  font-style: italic;
+}

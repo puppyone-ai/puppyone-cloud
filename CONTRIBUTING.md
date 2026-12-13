@@ -6,7 +6,7 @@ Thanks for considering contributing to PuppyOne!
 
 - Fork and clone the repo
 - Copy `.env.example` to `.env` in `backend/` and `frontend/` and fill in your credentials
-- See [Getting Started](docs/getting-started.md) for full setup instructions
+- See [Self-host setup](README.md#self-host) and [`puppy-docs`](https://github.com/puppyone-ai/puppy-docs/tree/main/puppyone/architecture-new/cloud) for full setup and architecture documentation
 
 ## Code Style
 
@@ -21,13 +21,16 @@ Thanks for considering contributing to PuppyOne!
 
 ## Branches and Environments
 
-We use a three-branch promotion model:
+The branch model and release flow are defined in [`DEVELOPMENT.md`](DEVELOPMENT.md)
+and override this file where they conflict. In short: `refactor/<name>` →
+`qubits` → `main`. `newmu` has been unused since 2026-07 and `hotfix/*` is
+retired: urgent fixes also go through `qubits` → `main`.
 
 | Branch   | Environment | Who pushes here          | How code arrives                         |
 |----------|-------------|--------------------------|------------------------------------------|
-| `main`   | production  | nobody directly          | merge from `qubits` or same-repo `hotfix/*` |
-| `qubits` | staging     | nobody directly          | merge from `newmu` or external forks     |
-| `newmu`  | dev         | core team (PRs welcome)  | direct push or PR from feature branch    |
+| `main`   | production  | nobody directly          | merge from `qubits` only                 |
+| `qubits` | staging     | nobody directly          | short task branches, `refactor/*` branches, external forks |
+| `refactor/<name>` | none | the team doing that refactor | branched from `qubits`; merges `qubits` in daily |
 
 `main` and `qubits` are protected: no direct pushes (not even by admins). Every
 change reaches them through a Pull Request that satisfies branch protection
@@ -35,16 +38,21 @@ rules (PR + required reviews + required status checks).
 
 ## Branch Naming
 
-- `feature/<short-slug>` or `feat/<short-slug>`
-- `fix/<short-slug>`
-- `perf/<short-slug>`
-- `docs/<short-slug>`
-- `chore/<short-slug>`
-- `hotfix/<short-slug>` (urgent fix targeting production)
+The full table, including what each branch may merge into, is in
+[`DEVELOPMENT.md`](DEVELOPMENT.md). Use lowercase words joined by hyphens.
+
+- `fix/<short-slug>`: bug fixes, including urgent ones
+- `feat/<short-slug>`: small features (one or two days of work)
+- `chore/<short-slug>`: docs, CI, dependencies, cleanup
+- `refactor/<name>`: one big change, merged into `qubits` once when finished
+- `try/<name>`: experiments; never merged
 - `db/expand-<short-slug>`, `db/data-<short-slug>`,
-  `db/cutover-<short-slug>`, or `db/contract-<short-slug>`
-- `temp/<short-slug>` (may be auto-cleaned once merged and idle >14 days)
-- `revert-<sha-or-slug>`
+  `db/cutover-<short-slug>`, or `db/contract-<short-slug>`: database phases,
+  handled like `fix/` and `feat/`
+- `revert-…`: created by GitHub's Revert button
+
+Retired: `hotfix/`, `release/`, `temp/`, `feature/` (use `feat/`), and
+`perf/` / `docs/` (use `fix/` or `chore/`).
 
 ## Pull Request Flow
 
@@ -59,7 +67,7 @@ rules (PR + required reviews + required status checks).
    ```
 3. Commit, push to your fork, then open a Pull Request:
    - **Base repository**: `puppyone-ai/puppyone-cloud`
-   - **Base branch**: `qubits` (not `main` — `main` is reserved for releases and hotfixes)
+   - **Base branch**: `qubits` (not `main` — `main` only accepts release PRs from `qubits`)
    - **Compare**: `your-fork:feat/my-change`
 4. CI does not run automatically on first-time external PRs. A maintainer will
    click "Approve and run workflows" after a quick safety review.
@@ -68,26 +76,25 @@ rules (PR + required reviews + required status checks).
 
 ### Internal contributors (core team)
 
-1. **Default (features, refactors, non-urgent fixes)**: branch from `newmu`,
-   open PR into `qubits`. After validation in staging, open the next release
-   PR `qubits` → `main`.
-2. **Release to production**: open PR `qubits` → `main`.
-3. **Hotfix (production-only urgent fix)**: create a same-repo branch from
-   `main` named `hotfix/<short-slug>`, then open PR `hotfix/<short-slug>` →
-   `main`. After release, immediately back-merge `main` → `qubits` → `newmu`
-   to keep all branches in sync.
+See [`DEVELOPMENT.md`](DEVELOPMENT.md) for the full flow and diagram.
+
+1. **Fixes, small features and urgent fixes**: branch from `qubits`, open a PR
+   into `qubits` and merge within a day or two.
+2. **Big refactors**: one `refactor/<name>` branch per refactor, branched from
+   `qubits`. Merge `qubits` into it daily. When it is finished and tested,
+   merge it into `qubits` right after a release; revert that merge if `qubits`
+   breaks.
+3. **Release to production (including urgent fixes)**: open PR `qubits` →
+   `main`. After the release, merge `main` back into `qubits` if the merge left
+   a merge commit on `main`.
 
 `main` PRs are guarded by **Main Release Gate**:
 
-- `qubits` → `main` is allowed as the normal release path.
-- same-repo `hotfix/*` → `main` is allowed for urgent production fixes.
+- `qubits` → `main` is the only release path.
+- The gate still admits same-repo `hotfix/*` → `main`; under `DEVELOPMENT.md`
+  that path is retired and the gate is due to be narrowed.
 - all other sources targeting `main` are blocked.
 - if the PR author is not `realGuantum`, `realGuantum` must approve the PR.
-
-> Why back-merge after every hotfix: `main`, `qubits`, and `newmu` are
-> long-lived branches. A production-only fix must be propagated back into the
-> staging and dev branches immediately, otherwise the next regular
-> `qubits` → `main` release may re-open the same file conflicts.
 
 ## CI Checks
 
@@ -105,7 +112,7 @@ rules (PR + required reviews + required status checks).
 Qubits requires `Database validation result` and `Run Gitleaks`; full application
 and installation tests run locally before submission, with commands and results
 recorded in the PR. Production retains full automatic CI. See
-[the release contract](docs/architecture/13-database-release-governance.md#qubits-testing-and-database-delivery)
+[the release contract](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md)
 for local commands and the distinction between database-ready and application
 acceptance. Workflow YAML and GitHub branch protection must be updated together;
 a green database-only check does not assert that application tests ran.
@@ -145,14 +152,14 @@ uv run pytest -v -m "not e2e"
 ## Commit & PR Guidelines
 
 - Use concise commit messages with conventional prefixes: `feat`, `fix`, `chore`, `perf`, `docs`
-- **Default PR target is `qubits`** (staging). Only release PRs (`qubits` → `main`) and same-repo production hotfix PRs (`hotfix/*` → `main`) should target `main`.
+- **Default PR target is `qubits`** (staging). Only release PRs (`qubits` → `main`) target `main`; urgent fixes also go through `qubits`.
 - Include a clear description and test plan in PRs (the PR template will prompt you).
 - Link related issues with `Fixes #123` or `Refs #123`.
 - Do not include unrelated changes in the same PR — keep PRs focused so review and rollback stay easy.
 
 ### Database changes
 
-Read [Database Release Governance](docs/architecture/13-database-release-governance.md)
+Read [Database Release & Operations](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md)
 before changing a shared database.
 
 - `supabase/migrations` contains official Supabase schema history and bounded,

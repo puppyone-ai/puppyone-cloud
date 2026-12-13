@@ -49,7 +49,7 @@ CLI ─────┤    who may      the only way   └──> S3           im
 REST ────┘    do what      to publish
 ```
 
-Git owns the version facts. puppyone owns the collaboration rules around them. PostgreSQL refs and immutable Git objects in S3 are the only record of what a Project contains, so no entry point can drift from the others. Read the [Version Engine architecture](docs/architecture/01-version-engine.md).
+Git owns the version facts. puppyone owns the collaboration rules around them. PostgreSQL refs and immutable Git objects in S3 are the only record of what a Project contains, so no entry point can drift from the others. Read the [Version Engine architecture](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/version-engine/README.md).
 
 | Path | Contents |
 | --- | --- |
@@ -57,7 +57,6 @@ Git owns the version facts. puppyone owns the collaboration rules around them. P
 | [`frontend/`](frontend) | Next.js web app |
 | [`supabase/`](supabase) | Schema and data migrations |
 | [`docker/`](docker) | Self-hosted stack |
-| [`docs/`](docs/README.md) | Architecture and operations |
 | [`e2e/`](e2e/README.md) | Tests that need several parts running together |
 
 The CLI is developed separately and published to npm as [`puppyone`](https://www.npmjs.com/package/puppyone).
@@ -92,15 +91,16 @@ This stack runs the API and the web app with their data services. The features t
 > [!WARNING]
 > This stack is for local use. It ships with default secrets, and the API container can reach the host Docker daemon.
 
-Existing PostgreSQL 15 volumes need an explicit upgrade. Read [installation and upgrade validation](docs/architecture/14-self-hosted-installation.md) before you change the image or delete a volume.
+Existing PostgreSQL 15 volumes need an explicit upgrade. Read [installation and upgrade validation](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md) before you change the image or delete a volume.
 
 ## Contributing
 
 Open an issue for larger changes. Pull requests target the `qubits` branch.
 
-- [Developer setup](docs/getting-started.md)
+- [Cloud architecture & operations (`puppy-docs`)](https://github.com/puppyone-ai/puppy-docs/tree/main/puppyone/architecture-new/cloud)
+- [Development and release flow](DEVELOPMENT.md)
 - [Contributing guide](CONTRIBUTING.md)
-- [Database release rules](docs/architecture/13-database-release-governance.md)
+- [Database release rules](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md)
 - [Security policy](SECURITY.md)
 
 ## License

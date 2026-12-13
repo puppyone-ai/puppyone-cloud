@@ -1,0 +1,57 @@
+{
+  "base": {
+    "features": [
+      "puppyone_host"
+    ],
+    "guest": {
+      "cpus": 2,
+      "memory_mb": 2048
+    },
+    "persist_paths": [],
+    "families": [
+      "linux",
+      "windows",
+      "macos"
+    ]
+  },
+  "desktop": {
+    "features": [
+      "desktop",
+      "screen_stream",
+      "browser",
+      "puppyone_host"
+    ],
+    "guest": {
+      "cpus": 2,
+      "memory_mb": 2048
+    },
+    "persist_paths": [
+      "/home/node"
+    ],
+    "families": [
+      "linux",
+      "windows",
+      "macos"
+    ]
+  },
+  "personal_agent": {
+    "features": [
+      "desktop",
+      "screen_stream",
+      "browser",
+      "puppyone_host"
+    ],
+    "guest": {
+      "cpus": 2,
+      "memory_mb": 2048
+    },
+    "persist_paths": [
+      "/home/node"
+    ],
+    "families": [
+      "linux",
+      "windows",
+      "macos"
+    ]
+  }
+}

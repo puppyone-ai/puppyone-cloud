@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from contextlib import suppress
+from typing import Any
 
 from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost
 from src.platform.sandbox.port import (
@@ -23,7 +25,27 @@ class DockerRuntimeProvider:
         recovery_backend="docker-volume",
         file_retention="volume",
         streams=frozenset(STREAM_COMMANDS),
+        platforms=frozenset({"linux"}),
+        topology="host_and_agents",
+        host_export_transport="none",
+        billing_unit="second",
+        pause_keeps_memory=False,
+        auto_sleep=False,
+        keep_awake="none",
+        custom_images=True,
+        provisioning_hooks=False,
+        in_place_upgrade=True,
     )
+
+    @classmethod
+    def capabilities_for(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+    ) -> RuntimeCapabilities:
+        _ = binding, resource
+        return cls.capabilities
 
     async def _docker(self, *args):
         proc = await asyncio.create_subprocess_exec(
@@ -65,9 +87,11 @@ class DockerRuntimeProvider:
                 + ",target=/run/puppyone-workbench",
             ]
         features = getattr(host, "sandbox_features", ()) if host.resource.get("workbench_id") else ()
-        # A desktop needs room for X, its session and a browser, and keeps its
-        # home on a volume as Fly keeps it on the workspace disk.
-        if "desktop" in features:
+        # A desktop or Personal BYO Agent VM keeps /home/node on a persistent
+        # volume (mirroring Fly's /data/home bind mount) so user CLI installs,
+        # OAuth tokens, and browser state survive in-place image upgrades.
+        persist_home = "desktop" in features or getattr(host, "workbench_kind", None) == "personal_agent"
+        if persist_home:
             guest = host.machine_guest
             shape = [
                 "--pids-limit=1024",
@@ -80,7 +104,8 @@ class DockerRuntimeProvider:
                 + host.resource["workbench_generation"]
                 + ",target=/home/node",
                 "--env",
-                "PUPPYONE_SANDBOX_FEATURES=" + ",".join(features),
+                "PUPPYONE_WORKBENCH_KIND=" + getattr(host, "workbench_kind", "project_host"),
+                *(["--env", "PUPPYONE_SANDBOX_FEATURES=" + ",".join(features)] if features else []),
             ]
         else:
             shape = [
@@ -300,6 +325,12 @@ class DockerRuntimeProvider:
     async def recreate(self, host):
         # No durable disk outlives this provider's compute.
         raise WorkspaceDiskLost("Provider compute is gone and holds the only copy")
+
+    async def replace_compute(self, host):
+        """Replace only the Docker container in place while keeping named
+        workspace/control volumes mounted on the upgraded image & resources."""
+        await self.cleanup(host.resource)
+        await self.allocate(host)
 
     async def destroy_workspace(self, resource):
         await self.cleanup(resource)

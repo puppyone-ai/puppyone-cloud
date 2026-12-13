@@ -2,7 +2,7 @@
 
 Two long-lived tools for keeping `supabase/migrations/*.sql` and live databases in agreement.
 
-Both tools are kept after the 2026-04-18 alignment effort (see [`docs/archaeology/ALIGNMENT_COMPLETE.md`](../../docs/archaeology/ALIGNMENT_COMPLETE.md)) because they make schema drift detectable and fixable for the future.
+Both tools are kept after the 2026-04-18 alignment effort (see `puppy-docs:puppyone/puppyone-cloud/archaeology/ALIGNMENT_COMPLETE.md`) because they make schema drift detectable and fixable for the future.
 
 ## `dig.sh` — periodic schema audit
 
@@ -28,7 +28,7 @@ export PROD_DB_PASSWORD='...'     # from Supabase dashboard → prod → Setting
 ./scripts/archaeology/dig.sh
 ```
 
-**Output:** `docs/archaeology/<TIMESTAMP>/` (gitignored — your local diagnostic, not a repo artifact). Open `<TIMESTAMP>/README.md` for the headline numbers, then read the three `*.diff` files for details.
+**Output:** `logs/archaeology/<TIMESTAMP>/` (gitignored — your local diagnostic, not a repo artifact). Open `<TIMESTAMP>/README.md` for the headline numbers, then read the three `*.diff` files for details.
 
 **Reading the result:**
 
@@ -69,6 +69,6 @@ If you ever need to look at how the alignment was actually done, see:
 
 - [`supabase/archive/before_b1/migrations/20260418040000_align_legacy_drift.sql`](../../supabase/archive/before_b1/migrations/20260418040000_align_legacy_drift.sql) — the bulk reconciliation
 - [`supabase/archive/before_b1/migrations/20260418050000_soften_access_points_user_fk.sql`](../../supabase/archive/before_b1/migrations/20260418050000_soften_access_points_user_fk.sql) — the FK softening
-- [`docs/archaeology/ALIGNMENT_COMPLETE.md`](../../docs/archaeology/ALIGNMENT_COMPLETE.md) — full narrative
+- `puppy-docs:puppyone/puppyone-cloud/archaeology/ALIGNMENT_COMPLETE.md` — full narrative
 
 The deleted scripts can also be recovered from git history if needed.

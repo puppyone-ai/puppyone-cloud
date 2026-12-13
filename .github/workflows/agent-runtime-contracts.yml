@@ -58,7 +58,7 @@ jobs:
           python -m pip install 'uv==0.5.11'
           cd backend
           uv sync --locked
-      - name: Build offline Pi tools and owned object storage
+      - name: Build offline agent-worker image and owned object storage
         run: |
           docker build -t puppyone-cloud-agent:workspace-v3 backend/agent-worker
           # Hosted SSH live cases run the same worker artifact under their own name.
@@ -76,28 +76,29 @@ jobs:
           uv run pytest tests/agent/runtime tests/repository_hosting/integration/test_read_request_budgets.py \
             tests/repository_hosting/unit/test_workbench_ref_publication.py \
             tests/repository_hosting/unit/test_publication_context_budget.py \
-            --ignore=tests/agent/runtime/test_desktop_integration.py \
             --hosting-live --hosting-s3 \
             -q --junitxml=.agent-test-results/junit.xml --basetemp=.agent-test-results/cases
-          node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs agent-worker/tool-execution.test.mjs agent-worker/tools.test.mjs \
+          node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs agent-worker/sprites-init.test.mjs agent-worker/sprites-mount.test.mjs agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs \
             agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs \
             agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs agent-worker/workspace-merge.test.mjs \
-            agent-worker/workbench-state.test.mjs
+            agent-worker/workbench-state.test.mjs agent-worker/workbench-head-lock.test.mjs \
+            agent-worker/layers/run.test.mjs agent-worker/layers/helper.test.mjs agent-worker/layers/state.test.mjs agent-worker/screen/tests/cua-wrapper.test.mjs agent-worker/screen/tests/profile.test.mjs
           docker build --network=none --no-cache --progress=plain \
             --build-arg WORKBENCH_AGENT_IMAGE=puppyone-cloud-agent:workspace-v3 \
             -t puppyone-workbench-acceptance:local \
             -f agent-worker/WorkbenchAcceptance.Dockerfile agent-worker
-          for suite in workbench-process.docker.test.mjs workbench-git.docker.test.mjs workbench-shell.docker.test.mjs workbench-files.acceptance.mjs; do
+          for suite in workbench-git.docker.test.mjs workbench-shell.docker.test.mjs workbench-files.acceptance.mjs; do
             docker run --rm --network=none --cap-add=LINUX_IMMUTABLE \
               --mount type=volume,target=/workspace \
               -e PUPPYONE_WORKBENCH_ACCEPTANCE=1 \
               --entrypoint node puppyone-workbench-acceptance:local \
               --test "/opt/puppyone-agent/$suite"
           done
-          # Execute the actual harness with its pinned Node and Pi artifact.
+          # Boot the real virtual display (Xvnc + XFCE4) and verify zero failsafe dialogs + RFB handshake.
           docker run --rm --network=none --entrypoint node \
-            --mount "type=bind,src=$PWD/agent-worker/worker.integration.test.mjs,dst=/opt/puppyone-agent/worker.integration.test.mjs,readonly" \
-            puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/worker.integration.test.mjs
+            --mount "type=bind,src=$PWD/agent-worker/screen/tests,dst=/opt/puppyone-agent/screen/tests,readonly" \
+            -e PUPPYONE_SCREEN_DOCKER_TEST=1 \
+            puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/screen/tests/boot.docker.test.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

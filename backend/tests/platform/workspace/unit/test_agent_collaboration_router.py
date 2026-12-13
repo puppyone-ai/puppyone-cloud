@@ -109,14 +109,54 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
         FlyHostExportTopology().resolve_mount(compute, None)
     assert missing_host.value.code == "agent_collaboration_host_missing"
 
+    # Sprites 2 Tier 2 host-export resolves to workspace--<host>.sprite.internal.
+    sprites_storage = {
+        "id": "wb-sprites-host",
+        "project_id": "proj-alpha-1",
+        "generation": "gen-sp",
+        "binding": {
+            "provider": "sprites",
+            "profile": "base",
+            "artifact": "ghcr.io/a/b@sha256:" + "a" * 64,
+        },
+        "resource": {
+            "provider": "sprites",
+            "resource_id": "pw-" + "1" * 32,
+            "cluster": "p-abc123",
+        },
+    }
+    sprites_mount = FlyHostExportTopology().resolve_mount(compute, sprites_storage)
+    assert sprites_mount.worker_env() == {
+        "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
+        "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs_ganesha",
+        "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
+        "PUPPYONE_HOST_EXPORT_TARGET": f"workspace--pw-{'1' * 32}.sprite.internal",
+    }
+
     monkeypatch.setattr(settings, "CLOUD_AGENT_JUICEFS_META_PREFIX", "staging")
     jfs_mount = JuiceFsSharedTopology().resolve_mount(compute, storage)
     assert jfs_mount.mode == "juicefs_shared"
+    assert jfs_mount.target_path == "/workspace/repo"
     assert jfs_mount.worker_env() == {
         "PUPPYONE_WORKSPACE_MOUNT_MODE": "juicefs_shared",
         "PUPPYONE_JUICEFS_SCHEMA": "jfs_staging_proj_alpha_1",
         "PUPPYONE_JUICEFS_META_URL_FILE": "/run/puppyone-workbench/juicefs-meta.url",
     }
+
+    # Windows bindings resolve target_path from GuestPlatform.repo_root.
+    win_compute = {
+        **compute,
+        "binding": {"provider": "docker", "profile": "base", "platform": "windows"},
+    }
+    assert SharedMachineTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
+    assert FlyHostExportTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
+    assert JuiceFsSharedTopology().resolve_mount(win_compute, storage).target_path == (
+        "C:\\workspace\\repo"
+    )
 
 
 def test_hosted_settings_validate_tier_prerequisites():
@@ -137,21 +177,31 @@ def test_hosted_settings_validate_tier_prerequisites():
         "CLOUD_AGENT_FLY_TOKEN": "tok-123",
         "CLOUD_AGENT_FLY_IMAGE": "registry.example/agent@sha256:" + "a" * 64,
         "CLOUD_AGENT_SPRITES_TOKEN": "spr-123",
-        "CLOUD_AGENT_SPRITES_BUNDLE": "https://example.invalid/bundle.tar.gz",
-        "CLOUD_AGENT_SPRITES_SHA256": "b" * 64,
+        "CLOUD_AGENT_SPRITES_IMAGE": "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "b" * 64,
     }
     # Default Tier 1 works cleanly on Fly.
     assert Settings(**base).CLOUD_AGENT_COLLAB_MODE == "shared_machine"
 
-    # Tier 2 requires Fly provider in hosted environments.
+    # Tier 2 requires Fly or Sprites provider in hosted environments.
     with pytest.raises(ValueError, match="fly_host_export"):
+        Settings(
+            **{
+                **base,
+                "CLOUD_AGENT_COLLAB_MODE": "fly_host_export",
+                "CLOUD_AGENT_SANDBOX_PROVIDER": "e2b",
+                "E2B_API_KEY": "e2b-key",
+            }
+        )
+    assert (
         Settings(
             **{
                 **base,
                 "CLOUD_AGENT_COLLAB_MODE": "fly_host_export",
                 "CLOUD_AGENT_SANDBOX_PROVIDER": "sprites",
             }
-        )
+        ).CLOUD_AGENT_COLLAB_MODE
+        == "fly_host_export"
+    )
     assert (
         Settings(**{**base, "CLOUD_AGENT_COLLAB_MODE": "fly_host_export"}).CLOUD_AGENT_COLLAB_MODE
         == "fly_host_export"
@@ -280,20 +330,39 @@ def test_public_sandbox_reports_isolated_agent_sandboxes_from_project_mode(monke
     from src.platform.access.adapters.api.workbench_router import public_sandbox
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_COLLAB_MODE", "shared_machine")
-    base_row = {"state": "running", "binding": {"provider": "fly", "profile": "base"}, "sandbox_settings": {}}
+    base_row = {
+        "state": "running",
+        "binding": {"provider": "fly", "profile": "base"},
+        "sandbox_settings": {},
+    }
     assert public_sandbox(base_row)["settings"]["isolated_agent_sandboxes"] is False
-    assert public_sandbox(base_row, collab_mode="fly_host_export")["settings"]["isolated_agent_sandboxes"] is True
+    assert (
+        public_sandbox(base_row, collab_mode="fly_host_export")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is True
+    )
     assert (
         public_sandbox({**base_row, "agent_collab_mode": "fly_host_export"})["settings"][
             "isolated_agent_sandboxes"
         ]
         is True
     )
-    assert public_sandbox(base_row, collab_mode="shared_machine")["settings"]["isolated_agent_sandboxes"] is False
+    assert (
+        public_sandbox(base_row, collab_mode="shared_machine")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is False
+    )
     # Global default takes effect when the project has no override.
     monkeypatch.setattr(settings, "CLOUD_AGENT_COLLAB_MODE", "fly_host_export")
     assert public_sandbox(base_row)["settings"]["isolated_agent_sandboxes"] is True
-    assert public_sandbox(base_row, collab_mode="shared_machine")["settings"]["isolated_agent_sandboxes"] is False
+    assert (
+        public_sandbox(base_row, collab_mode="shared_machine")["settings"][
+            "isolated_agent_sandboxes"
+        ]
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -303,7 +372,11 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
     from src.platform.access.adapters.api.workbench_router import (
         SandboxSettings,
         public_sandbox,
+    )
+    from src.platform.access.adapters.api.workbench_router import (
         set_sandbox_settings as set_sandbox_route,
+    )
+    from src.platform.access.adapters.api.workbench_router import (
         status as status_route,
     )
     from src.platform.workspace.service import WorkbenchService
@@ -318,9 +391,26 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
         "generation": str(uuid4()),
         "target_ref": "refs/heads/workspace",
         "is_default": True,
+        "workbench_kind": "project_host",
         "agent_registration_id": None,
         "owner_deleted_at": None,
         "binding": {"provider": "fly", "profile": "base", "artifact": "img"},
+        "sandbox_settings": {},
+    }
+    personal_row = {
+        "id": str(uuid4()),
+        "user_id": "admin-1",
+        "project_id": "proj-1",
+        "state": "running",
+        "generation": str(uuid4()),
+        "target_ref": "refs/heads/workspace",
+        "is_default": False,
+        "workbench_kind": "personal_agent",
+        "host_workbench_id": row["id"],
+        "collaboration_mode": "fly_host_export",
+        "agent_registration_id": None,
+        "owner_deleted_at": None,
+        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img"},
         "sandbox_settings": {},
     }
     state = {"collab_mode": None, "sandbox_calls": [], "collab_calls": []}
@@ -332,6 +422,8 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
             "workbench": row,
         },
         default=lambda user, project, rev: row,
+        personal_agent_get=lambda user, project: personal_row if user == "admin-1" else None,
+        personal_agent=lambda user, project: {**personal_row, "user_id": user},
         project_collab_mode=lambda project: state["collab_mode"],
         set_project_collab_mode=lambda project, mode: (
             state["collab_calls"].append((project, mode)),
@@ -339,7 +431,7 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
             mode,
         )[2],
         set_sandbox_settings=lambda r, value, rev, **kw: (
-            state["sandbox_calls"].append(value),
+            state["sandbox_calls"].append((r["id"], value)),
             {**r, "sandbox_settings": value},
         )[1],
     )
@@ -391,14 +483,14 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
     )
     assert status_resp["workspace"]["sandbox"]["settings"]["isolated_agent_sandboxes"] is True
 
-    # Combined update writes both project collaboration mode and workbench sandbox_settings.
+    # Combined update writes project collaboration mode and caller's Personal Agent sandbox_settings.
     combined = await service.set_sandbox_settings(
         "admin-1",
         "proj-1",
         {"desktop": True, "isolated_agent_sandboxes": False},
     )
     assert state["collab_calls"][-1] == ("proj-1", "shared_machine")
-    assert state["sandbox_calls"] == [{"desktop": True}]
+    assert state["sandbox_calls"] == [(personal_row["id"], {"desktop": True})]
     assert public_sandbox(combined)["settings"] == {
         "desktop": True,
         "isolated_agent_sandboxes": False,

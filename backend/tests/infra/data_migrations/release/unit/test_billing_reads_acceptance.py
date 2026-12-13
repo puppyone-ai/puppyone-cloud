@@ -68,6 +68,8 @@ def test_hosted_probe_uses_normal_login_bearer_and_fails_before_mutations(monkey
             return httpx.Response(summary_status, json=bodies[path])
         if path in bodies:
             return httpx.Response(200, json=bodies[path])
+        if request.method == "GET" and path == "/projects/":
+            return httpx.Response(200, json={"data": []})  # no leftovers to clear
         return httpx.Response(500)
 
     client = httpx.Client

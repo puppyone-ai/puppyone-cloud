@@ -351,6 +351,76 @@
   --po-editor-compact-padding-block: 24px;
   --po-editor-compact-padding-inline: 28px;
   --po-editor-compact-padding-bottom: 44px;
+
+  /*
+   * ADE View ("Puppy Two") stage tokens derived 1:1 from Rust `theme.rs`
+   * (`with_agent_stage`, `AgentTheme`, `MEDIUM_AGENT`).
+   */
+  --po-ade-white-ink: #ffffff;
+  --po-ade-accent: #4599df;
+  --po-ade-accent-text: #226ca4;
+  --po-ade-led-phosphor: #8ef0a8;
+  --po-ade-running-amber: #e8862a;
+  --po-ade-sidebar: color-mix(in srgb, var(--po-sidebar) 40%, var(--po-canvas) 60%);
+  --po-ade-sidebar-text: color-mix(in srgb, var(--po-text-muted) 84%, var(--po-text) 16%);
+  --po-ade-sidebar-divider: color-mix(in srgb, var(--po-text) 4.5%, transparent);
+  --po-ade-sidebar-utility: color-mix(in srgb, var(--po-text-muted) 80%, var(--po-ade-sidebar) 20%);
+  --po-ade-menu-bg: var(--po-panel-raised);
+  --po-ade-control-surface: color-mix(in srgb, var(--po-header) 82%, var(--po-panel-raised) 18%);
+  --po-ade-inline-code-surface: color-mix(in srgb, var(--po-text) 5.5%, transparent);
+  --po-ade-code-header-surface: color-mix(in srgb, var(--po-text) 5%, transparent);
+  --po-ade-chat-tint: var(--po-ade-sidebar);
+  --po-ade-composer-surface: var(--po-canvas);
+  --po-ade-composer-border: color-mix(in srgb, var(--po-text) 42%, transparent);
+  --po-ade-composer-placeholder: color-mix(in srgb, var(--po-text-subtle) 76%, var(--po-canvas));
+  --po-ade-banner-neutral: color-mix(in srgb, var(--po-text) 7.5%, var(--po-canvas));
+  --po-ade-blocking-surface: color-mix(in srgb, var(--po-panel-raised) 72%, var(--po-canvas) 28%);
+  --po-ade-blocking-border: color-mix(in srgb, var(--po-text) 13%, transparent);
+  --po-ade-blocking-icon: color-mix(in srgb, var(--po-warning) 85%, var(--po-text) 15%);
+  --po-ade-blocking-icon-surface: color-mix(in srgb, var(--po-warning) 10%, transparent);
+  --po-ade-row-hover: color-mix(in srgb, var(--po-hover) 86%, transparent);
+  --po-ade-tab-selected: color-mix(in srgb, var(--po-hover) 92%, transparent);
+  --po-ade-tab-hover: color-mix(in srgb, var(--po-hover) 65%, transparent);
+  --po-ade-card-cutout-hover: color-mix(in srgb, var(--po-text) 4.2%, var(--po-ade-sidebar));
+  --po-ade-card-cutout-selected: color-mix(in srgb, var(--po-text) 5.6%, var(--po-ade-sidebar));
+  --po-ade-card-cutout-selected-hover: color-mix(in srgb, var(--po-text) 6.5%, var(--po-ade-sidebar));
+  --po-ade-disabled-surface: color-mix(in srgb, var(--po-text) 12%, transparent);
+  --po-ade-disabled-text: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
+  --po-ade-primary-hover: color-mix(in srgb, var(--po-text) 88%, var(--po-canvas) 12%);
+  --po-ade-tool-action: color-mix(in srgb, var(--po-ade-sidebar-text) 22%, var(--po-text-subtle) 78%);
+  --po-ade-tool-glyph: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
+  --po-ade-tool-ok: color-mix(in srgb, var(--po-success) 78%, var(--po-text) 22%);
+  --po-ade-tool-bad: color-mix(in srgb, var(--po-danger) 78%, var(--po-text) 22%);
+  --po-ade-guide: color-mix(in srgb, var(--po-ade-sidebar) 94%, var(--po-text) 6%);
+  --po-ade-pane-resizer-hover: color-mix(in srgb, #3b82f6 55%, var(--po-divider) 45%);
+  --po-ade-pane-resizer-active: #3b82f6;
+  --po-ade-pane-resizer-halo: rgba(59, 130, 246, 0.24);
+  --po-ade-choice-border-active: color-mix(in srgb, var(--po-ade-accent) 42%, var(--po-border));
+  --po-ade-choice-bg-active: color-mix(in srgb, var(--po-selected) 72%, var(--po-panel));
+  --po-ade-choice-ring: color-mix(in srgb, var(--po-ade-accent) 26%, transparent);
+  --po-ade-chrome-h: 40px;
+  --po-ade-subbar-h: 38px;
+  --po-ade-column-max: 680px;
+  --po-ade-gutter: 24px;
+  --po-ade-dock-bottom: 20px;
+  --po-ade-font-text: 13px;
+  --po-ade-font-line: 18px;
+  --po-ade-font-meta: 12px;
+  --po-ade-font-meta-line: 19px;
+  --po-ade-font-micro: 11px;
+  --po-ade-font-micro-line: 15px;
+  --po-ade-font-hero: 25px;
+  --po-ade-font-hero-line: 31px;
+  --po-ade-screen-bezel: #000000;
+  --po-ade-screen-glass: #070709;
+  --po-ade-screen-surface: #0c0c0c;
+  --po-ade-screen-overlay: rgba(22, 22, 24, 0.87);
+  --po-ade-screen-overlay-hover: rgba(34, 34, 38, 0.96);
+  --po-ade-screen-overlay-border: rgba(255, 255, 255, 0.141);
+  --po-ade-screen-overlay-ink: rgba(255, 255, 255, 0.98);
+  --po-ade-screen-veil: rgba(0, 0, 0, 0.141);
+  --po-ade-screen-led-on: #30d158;
+  --po-ade-screen-led-sleep: #ff9f0a;
 }
 
 .dark {
@@ -375,4 +445,27 @@
     color-mix(in srgb, var(--po-shadow) 28%, transparent);
   --po-elevation-popover: 0 3px 8px -4px
     color-mix(in srgb, var(--po-shadow) 36%, transparent);
+
+  --po-ade-accent: var(--po-accent);
+  --po-ade-accent-text: var(--po-accent-text);
+  --po-ade-running-amber: #f29d4b;
+  --po-ade-sidebar: var(--po-sidebar);
+  --po-ade-sidebar-divider: color-mix(in srgb, var(--po-text) 4%, transparent);
+  --po-ade-sidebar-utility: color-mix(in srgb, var(--po-text-muted) 80%, var(--po-ade-sidebar) 20%);
+  --po-ade-menu-bg: var(--po-header);
+  --po-ade-inline-code-surface: color-mix(in srgb, var(--po-text) 8%, transparent);
+  --po-ade-code-header-surface: color-mix(in srgb, var(--po-text) 8%, transparent);
+  --po-ade-chat-tint: color-mix(in srgb, var(--po-sidebar) 68%, var(--po-canvas) 32%);
+  --po-ade-composer-border: color-mix(in srgb, var(--po-text) 26%, transparent);
+  --po-ade-banner-neutral: color-mix(in srgb, var(--po-text) 9%, var(--po-canvas));
+  --po-ade-blocking-border: color-mix(in srgb, var(--po-text) 16%, transparent);
+  --po-ade-card-cutout-hover: color-mix(in srgb, var(--po-text) 3.4%, var(--po-ade-sidebar));
+  --po-ade-card-cutout-selected: color-mix(in srgb, var(--po-text) 4.5%, var(--po-ade-sidebar));
+  --po-ade-card-cutout-selected-hover: color-mix(in srgb, var(--po-text) 5.2%, var(--po-ade-sidebar));
+  --po-ade-disabled-surface: color-mix(in srgb, var(--po-text) 13%, transparent);
+  --po-ade-disabled-text: color-mix(in srgb, var(--po-ade-sidebar-text) 55%, var(--po-text-subtle) 45%);
+  --po-ade-guide: color-mix(in srgb, var(--po-sidebar) 90%, var(--po-text) 10%);
+  --po-ade-pane-resizer-hover: color-mix(in srgb, #60a5fa 55%, var(--po-divider) 45%);
+  --po-ade-pane-resizer-active: #60a5fa;
+  --po-ade-pane-resizer-halo: rgba(96, 165, 250, 0.24);
 }

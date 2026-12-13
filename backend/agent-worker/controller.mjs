@@ -1,10 +1,14 @@
 /** Trusted sandbox control process. Pi and every model tool run as uid 1000. */
-import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdir, chown, readdir, readFile } from 'node:fs/promises';
 import { channel } from './protocol.mjs';
 import { ROOT, prepare, finalize, push, inspect } from './git.mjs';
 import { gitRelay } from './git-relay.mjs';
+import {
+  buildLegacyWorkerEnv,
+  ensureLegacyRepoOwnership,
+  signalLegacyProcesses,
+  spawnLegacyWorker,
+} from './platform/index.mjs';
 // Selected by the trusted provider launcher, never by model/config frames.
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length && args[0] !== '--docker-recovery'))
@@ -15,26 +19,10 @@ const control = channel();
 let worker, relay, config, stopped = false;
 const childIds = new Set();
 async function processes(signal, keepWorker = false) {
-  // Include detached descendants, not just the original process group.
-  for (let attempt=0; attempt<8; attempt++) {
-    let found = false;
-    for (const name of await readdir('/proc')) {
-      if (!/^\d+$/.test(name)) continue;
-      if (keepWorker && Number(name) === worker?.pid) continue;
-      try {
-        const status = await readFile(`/proc/${name}/status`,'utf8');
-        if (!/^Uid:\s+1000\s/m.test(status) || /^State:\s+[Zt]\b/m.test(status)) continue;
-        if (signal === 'SIGSTOP' && /^State:\s+T\b/m.test(status)) continue;
-        process.kill(Number(name), signal); found = true;
-      } catch (error) { if (!['ENOENT','ESRCH'].includes(error.code)) throw error; }
-    }
-    if (!found || signal === 'SIGCONT') return;
-    await new Promise(resolve=>setTimeout(resolve,20));
-  }
-  if (signal === 'SIGSTOP') throw new Error('Could not freeze workspace writers');
+  await signalLegacyProcesses(signal, { keepPid: keepWorker ? worker?.pid : null });
 }
 async function directories() {
-  await mkdir(ROOT,{recursive:true}); await chown(ROOT,1000,1000);
+  await ensureLegacyRepoOwnership(ROOT);
   if (recovery) await recovery.initialize();
 }
 async function snapshot() {
@@ -59,8 +47,7 @@ async function prepareWorkspace(value) {
 }
 function start(value) {
   if (worker) throw new Error('Worker already started');
-  worker=spawn('node',['/opt/puppyone-agent/worker.mjs'],{cwd:ROOT,uid:1000,gid:1000,
-    env:{PATH:'/usr/local/bin:/usr/bin:/bin',HOME:'/home/node',NODE_ENV:'production'},stdio:['pipe','pipe','pipe']});
+  worker = spawnLegacyWorker({ env: buildLegacyWorkerEnv() });
   worker.stderr.on('data',()=>{});
   createInterface({input:worker.stdout}).on('line',line=>{
     try {

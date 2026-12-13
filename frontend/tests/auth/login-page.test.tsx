@@ -112,7 +112,7 @@ it('email-only environment does not offer inactive provider buttons', async () =
   enabled = ['email'];
   mount();
   await waitFor(() =>
-    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(
       false
     )
   );
@@ -125,11 +125,11 @@ it('Web email sign-in preserves invite destination and uses common initializatio
   const input = screen.getByPlaceholderText('Your email address');
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
   fireEvent.change(input, { target: { value: 'user@example.test' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with email' }));
   expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/auth/check-email'))).toBe(false);
   const password = await screen.findByPlaceholderText('Enter your password');
   fireEvent.change(password, { target: { value: 'password123' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
   await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/invite/one'));
   expect(
     fetcher.mock.calls.filter(([url]) => String(url).endsWith('/auth/initialize'))
@@ -141,16 +141,16 @@ it('Web email sign-in preserves invite destination and uses common initializatio
 
 it('Desktop uses the exact existing email-first UI and never reads Web cookies', async () => {
   mount(true);
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(false));
   expect(screen.queryByPlaceholderText('Enter your password')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Create an account' })).toBeNull();
   expect(mocks.desktop).toHaveBeenCalledOnce();
   expect(mocks.web).not.toHaveBeenCalled();
   const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
   fireEvent.change(screen.getByPlaceholderText('Your email address'), { target: { value: 'user@example.test' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with email' }));
   fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'password123' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
   await waitFor(() => expect(submit).toHaveBeenCalledOnce());
   const form = submit.mock.instances[0] as HTMLFormElement;
   expect(form.method).toBe('post');
@@ -170,7 +170,7 @@ it('failed Desktop initialization is actionable and cannot submit a half-initial
   }));
   mount(true);
   await screen.findByText('Sign-in request expired. Start sign-in again from Desktop.');
-  expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(
+  expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(
     true
   );
 });
@@ -182,7 +182,7 @@ it('Web email sign-in stays available when provider discovery fails', async () =
   });
   mount();
   await waitFor(() =>
-    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(false)
   );
   expect(screen.queryByText('Continue with Google')).toBeNull();
   expect(screen.queryByText(/temporarily unavailable/i)).toBeNull();
@@ -195,28 +195,117 @@ it('a stale Web session does not block signing in again', async () => {
   }));
   mount();
   await waitFor(() =>
-    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(false)
   );
   expect(screen.queryByText(/Invalid Refresh Token/)).toBeNull();
 });
 
+async function openSignUp() {
+  const signUp = await screen.findByRole('button', { name: 'Sign up' });
+  await waitFor(() =>
+    expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(false)
+  );
+  fireEvent.click(signUp);
+  fireEvent.change(await screen.findByPlaceholderText('Your name'), { target: { value: '  Alex Chen ' } });
+  fireEvent.change(screen.getByPlaceholderText('Your email address'), { target: { value: 'new@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  return screen.findByPlaceholderText('Create a password');
+}
+
+it('first screen offers Sign up without asking the server about the email', async () => {
+  mount(false);
+  expect(await screen.findByRole('heading', { name: 'Sign in to puppyone' })).toBeTruthy();
+  expect(screen.getByText("Don't have an account?")).toBeTruthy();
+  await openSignUp();
+  expect(screen.getByRole('heading', { name: 'Create your account' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Continue with email code' })).toBeTruthy();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('check-email'))).toBe(false);
+});
+
 it('email signup and OTP converge on the same Web completion', async () => {
   mount(false);
-  const email = screen.getByPlaceholderText('Your email address');
-  await waitFor(() => expect((email as HTMLInputElement).disabled).toBe(false));
-  fireEvent.change(email, { target: { value: 'new@example.test' } });
+  fireEvent.change(await openSignUp(), { target: { value: 'password123' } });
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'New to PuppyOne? Create an account' }));
-  fireEvent.change(await screen.findByPlaceholderText('Create a password'), {
-    target: { value: 'password123' },
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
   fireEvent.change(await screen.findByPlaceholderText('123456'), { target: { value: '123456' } });
   await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/invite/one'));
+  expect(auth.signUp).toHaveBeenCalledWith({
+    email: 'new@example.test',
+    password: 'password123',
+    options: { data: { full_name: 'Alex Chen' } },
+  });
   expect(auth.verifyOtp).toHaveBeenCalledOnce();
   expect(
     fetcher.mock.calls.filter(([url]) => String(url).endsWith('/auth/initialize'))
   ).toHaveLength(1);
+});
+
+it('signup for an address that already has an account says so and offers Sign in', async () => {
+  auth.signUp = vi.fn(async () => ({ data: { user: { id: 'obfuscated', identities: [] }, session: null }, error: null }));
+  mount(false);
+  fireEvent.change(await openSignUp(), { target: { value: 'password123' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(await screen.findByText(/This email already has an account\./)).toBeTruthy();
+  expect(screen.queryByPlaceholderText('123456')).toBeNull(); // never claims a code was sent
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(await screen.findByPlaceholderText('Enter your password')).toBeTruthy();
+  expect((screen.getByDisplayValue('new@example.test') as HTMLInputElement).readOnly).toBe(true);
+});
+
+it('signup with an email code creates the account through the code', async () => {
+  auth.signInWithOtp = vi.fn(async () => ({ data: {}, error: null }));
+  mount(false);
+  await openSignUp();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with email code' }));
+  fireEvent.change(await screen.findByPlaceholderText('123456'), { target: { value: '123456' } });
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/invite/one'));
+  expect(auth.signInWithOtp).toHaveBeenCalledWith({
+    email: 'new@example.test',
+    options: expect.objectContaining({ shouldCreateUser: true, data: { full_name: 'Alex Chen' } }),
+  });
+  expect(auth.signUp).not.toHaveBeenCalled();
+});
+
+it('?mode=signup opens the sign-up screen directly', async () => {
+  window.history.replaceState({}, '', '/login?mode=signup');
+  render(<SupabaseAuthProvider><LoginPage /></SupabaseAuthProvider>);
+  expect(await screen.findByRole('heading', { name: 'Create your account' })).toBeTruthy();
+  expect(screen.getByPlaceholderText('Your name')).toBeTruthy();
+});
+
+it('a wrong password gets one message that does not reveal whether the email exists', async () => {
+  auth.signInWithPassword = vi.fn(async () => ({
+    data: { session: null, user: null },
+    error: Object.assign(new Error('Invalid login credentials'), { code: 'invalid_credentials', status: 400 }),
+  }));
+  mount(false);
+  const input = screen.getByPlaceholderText('Your email address');
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.change(input, { target: { value: 'user@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with email' }));
+  fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'wrong-pass' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(await screen.findByText('Invalid email or password')).toBeTruthy();
+  expect(screen.queryByText(/Create an account/)).toBeNull();
+});
+
+it('email sign-in code never creates an account and answers the same for unknown emails', async () => {
+  auth.signInWithOtp = vi.fn(async () => ({
+    data: {},
+    error: Object.assign(new Error('Signups not allowed for otp'), { code: 'otp_disabled', status: 422 }),
+  }));
+  mount(false);
+  const input = screen.getByPlaceholderText('Your email address');
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.change(input, { target: { value: 'nobody@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with email' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Email sign-in code' }));
+  expect(await screen.findByText('If nobody@example.test has an account, a 6-digit code is on its way.')).toBeTruthy();
+  expect(auth.signInWithOtp).toHaveBeenCalledWith({
+    email: 'nobody@example.test',
+    options: expect.objectContaining({ shouldCreateUser: false }),
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Change email' }));
+  expect(await screen.findByRole('heading', { name: 'Sign in to puppyone' })).toBeTruthy();
 });
 
 describe('PuppyOne website sign-in', () => {
@@ -238,14 +327,14 @@ describe('PuppyOne website sign-in', () => {
 
   it('uses the same email-first UI and hands an isolated session to the website', async () => {
     mountWebsite();
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Continue with email' }) as HTMLButtonElement).disabled).toBe(false));
     expect(mocks.desktop).toHaveBeenCalledOnce(); // temporary sessionStorage context
     expect(mocks.web).not.toHaveBeenCalled(); // Cloud Web cookies are never read
     const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
     fireEvent.change(screen.getByPlaceholderText('Your email address'), { target: { value: 'user@example.test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with email' }));
     fireEvent.change(await screen.findByPlaceholderText('Enter your password'), { target: { value: 'password123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(submit).toHaveBeenCalledOnce());
     const form = submit.mock.instances[0] as HTMLFormElement;
     expect(form.method).toBe('post');

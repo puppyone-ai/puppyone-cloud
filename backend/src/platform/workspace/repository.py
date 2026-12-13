@@ -24,11 +24,35 @@ class WorkbenchRepository:
     def default(self, user, project, revision):
         return self.command("default", user=user, project=project, revision=revision)
 
+    def personal_agent_get(self, user, project):
+        return self.command("personal_agent_get", user=user, project=project)
+
+    def personal_agent(self, user, project):
+        return self.command("personal_agent", user=user, project=project)
+
+    def personal_agents_for_member(self, project, user):
+        return self.command("personal_agents_for_member", project=project, user=user) or []
+
+    def personal_agents_for_org_member(self, org, user):
+        return self.command("personal_agents_for_org_member", org=org, user=user) or []
+
     def get(self, identity):
         rows = (
             self.client.table("cloud_workbenches")
             .select("*")
             .eq("id", identity)
+            .limit(1)
+            .execute()
+            .data
+        )
+        return rows[0] if rows else None
+
+    def get_by_host_device(self, owner, host_device_id):
+        rows = (
+            self.client.table("cloud_workbenches")
+            .select("*")
+            .eq("user_id", str(owner))
+            .eq("host_device_id", str(host_device_id))
             .limit(1)
             .execute()
             .data
@@ -225,6 +249,68 @@ class WorkbenchRepository:
             .data
         )
         return bool(rows)
+
+    def has_active_occupants(self, row):
+        """True when active Agent runs, tasks, or external connections occupy this machine."""
+        if self.has_active_runs(row):
+            return True
+        try:
+            tasks = (
+                self.client.table("cloud_workbench_tasks")
+                .select("execution_id")
+                .eq("workbench_id", row["id"])
+                .eq("generation", row["generation"])
+                .eq("state", "active")
+                .limit(1)
+                .execute()
+                .data
+            )
+            if tasks:
+                return True
+            connections = (
+                self.client.table("cloud_workbench_connections")
+                .select("id")
+                .eq("workbench_id", row["id"])
+                .eq("generation", row["generation"])
+                .neq("state", "released")
+                .limit(1)
+                .execute()
+                .data
+            )
+            return bool(connections)
+        except Exception:
+            return False
+
+    def update_binding_and_resource(self, row, binding, resource):
+        """Persist an in-place compute/profile upgrade through the fenced SQL RPC."""
+        try:
+            updated = self.command(
+                "update_binding",
+                workbench=row["id"],
+                generation=row["generation"],
+                version=row["version"],
+                binding=binding,
+                resource=resource,
+                operation=row.get("operation_id"),
+            )
+        except Exception as exc:
+            message = str(exc)
+            if any(
+                code in message
+                for code in (
+                    "workbench_version_conflict",
+                    "workbench_transition_invalid",
+                    "workbench_fenced",
+                )
+            ):
+                raise WorkspaceError(
+                    409,
+                    {"code": "workbench_transition_in_progress", "retryable": True},
+                ) from exc
+            raise
+        if not updated:
+            raise WorkspaceError(409, {"code": "workbench_transition_in_progress", "retryable": True})
+        return updated
 
     def expire_open(self, row):
         return self.command("expire_open", workbench=row["id"], deadline=row["open_deadline"])

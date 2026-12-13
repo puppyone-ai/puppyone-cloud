@@ -1,0 +1,15 @@
+{
+  "id": "windows-desktop",
+  "version": 1,
+  "needs": [
+    "windows-system-base",
+    "windows-computer-use"
+  ],
+  "feature": "desktop",
+  "when": "background",
+  "network": [],
+  "timeout_seconds": 300,
+  "platforms": [
+    "windows"
+  ]
+}

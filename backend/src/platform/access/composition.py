@@ -29,3 +29,26 @@ def build_workbench_service(*, engine=None):
     return WorkbenchService(
         build_git_transport(engine), SandboxFilesystem(), get_runtime_metering_service()
     )
+
+
+async def _revoke_project_member_personal_agents(project_id: str, user_id: str) -> None:
+    service = build_workbench_service()
+    await service.lifecycle.revoke_member_personal_agents(project_id, user_id)
+
+
+async def _revoke_org_member_personal_agents(org_id: str, user_id: str) -> None:
+    service = build_workbench_service()
+    await service.lifecycle.revoke_org_member_personal_agents(org_id, user_id)
+
+
+def _register_offboarding_hooks() -> None:
+    from src.utils.member_offboarding import (
+        register_org_member_removed_hook,
+        register_project_member_removed_hook,
+    )
+
+    register_project_member_removed_hook(_revoke_project_member_personal_agents)
+    register_org_member_removed_hook(_revoke_org_member_personal_agents)
+
+
+_register_offboarding_hooks()

@@ -6,7 +6,7 @@ Provides REST API endpoints for project CRUD operations.
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from src.common_schemas import ApiResponse
 from src.infra.execution.runner import run_blocking
@@ -230,6 +230,7 @@ async def create_project(
     response: Response,
     idempotency_key: str = Depends(require_idempotency_key),
     control_plane: ProjectControlPlaneService = Depends(get_project_control_plane_service),
+    project_service: ProjectService = Depends(get_project_service),
     entitlement_service: EntitlementService = Depends(get_entitlement_service),
     authorization: AuthorizationService = Depends(get_authorization_service),
     version_engine: VersionWriteEngine = Depends(get_version_write_engine),
@@ -263,6 +264,14 @@ async def create_project(
         write_lease_factory=write_lease_factory,
     )
     project = result.project
+    if payload.appearance is not None and (not result.replayed or project.appearance is None):
+        project = await run_blocking(
+            project_service.update,
+            project_id=str(project.id),
+            name=None,
+            description=None,
+            appearance=payload.appearance.model_dump(mode="json", exclude_none=True),
+        )
     grant, access_point_counts = await asyncio.gather(
         run_blocking(
             authorization.authorize,
@@ -307,6 +316,11 @@ def update_project(
         description=payload.description,
         visibility=payload.visibility,
         bound_git_branch=payload.bound_git_branch,
+        appearance=(
+            payload.appearance.model_dump(mode="json", exclude_none=True)
+            if payload.appearance is not None
+            else None
+        ),
     )
 
     return ApiResponse.success(
@@ -474,15 +488,19 @@ def update_project_member_role(
 )
 def remove_project_member(
     target_user_id: str,
+    background_tasks: BackgroundTasks,
     authorized: AuthorizedProject = Depends(require_project_action(ProjectAction.MEMBERS_MANAGE)),
     project_service: ProjectService = Depends(get_project_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    from src.utils.member_offboarding import notify_project_member_removed
+
     project_service.remove_project_member(
         authorized.project.id,
         target_user_id,
         actor_user_id=current_user.user_id,
     )
+    background_tasks.add_task(notify_project_member_removed, authorized.project.id, target_user_id)
     return ApiResponse.success(message="Member removed")
 
 

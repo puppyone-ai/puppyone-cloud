@@ -4,6 +4,8 @@ import asyncio
 from contextlib import suppress
 from uuid import UUID
 
+from src.platform.sandbox import platform_family
+
 from .control_channel import ControlChannel
 from .task_identity import valid_task_uid
 from .worker_port import WorkerDisconnected
@@ -26,6 +28,7 @@ class WorkspaceShell(ControlChannel):
             image=binding["artifact"],
             artifact=binding["artifact"],
             adapter=adapter,
+            platform=platform_family(binding),
         )
         if (
             resource.get("task_execution_id") != self.identity
@@ -41,14 +44,13 @@ class WorkspaceShell(ControlChannel):
         self.overflow = False
 
     def control_command(self):
-        return [
-            "node",
-            "/opt/puppyone-agent/workbench-shell.mjs",
+        return self.guest_platform.agent_command(
+            "workbench-shell",
             str(self.task_uid),
             self.workbench,
             self.generation,
             self.identity,
-        ]
+        )
 
     def attached_control_command(self):
         return self.control_command()
@@ -56,7 +58,7 @@ class WorkspaceShell(ControlChannel):
     async def connect(self, connection=None):
         connection = connection or await self.runtime.running_connection(self)
         await self.runtime.connect_task(self, self.resource, connection)
-        await self.runtime.open_channel(self)
+        await self.transport.open_channel(self)
         async with asyncio.timeout(15):
             receipt = await self.control("capabilities")
         if receipt != {
@@ -94,7 +96,7 @@ class WorkspaceShell(ControlChannel):
         self.reconnecting = True
         try:
             await self._disconnect_output()
-            await self.runtime.close_channel(self)
+            await self.transport.close_channel(self)
         finally:
             for future in self.controls.values():
                 if not future.done():

@@ -10,6 +10,13 @@ HOST_COMMANDS = frozenset({
     "host_challenge_consume", "host_connection_open", "host_connection_renew",
     "host_connection_close", "host_folder_admit", "host_file_event_record",
     "host_exec_open", "host_exec_renew", "host_exec_close", "host_device_key",
+    "host_session_status_report", "host_session_status_snapshot", "host_session_statuses_list",
+    "host_window_lease_renew", "host_window_lease_close",
+    "host_caller_key", "host_caller_bind", "host_device_register_session", "host_session_admit",
+    "host_chat_record_session_put", "host_chat_record_session_patch", "host_chat_record_events_append",
+    "host_chat_record_session_get", "host_chat_record_sessions_list", "host_chat_record_provider_session",
+    "host_chat_record_session_mark", "host_chat_record_session_purge",
+    "host_enrollment_issue", "host_device_enroll",
 })
 
 

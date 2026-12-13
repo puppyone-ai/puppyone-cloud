@@ -86,4 +86,4 @@ python3 scripts/database_baseline.py verify --candidate supabase/baselines/b1
 每次合并 main，CI 都从空环境执行已提交的 B1 和后续迁移，并运行整套安装测试。
 这是“用 baseline 重建并验证数据库”，不是“重新生成或修改 baseline”。
 用户应执行所下载版本的完整 `migrations/`，不能永远只执行 B1 而漏掉之后的变更。
-详见[安装与升级验证](../../docs/architecture/14-self-hosted-installation.md)。
+详见 `puppy-docs:puppyone/architecture-new/cloud/operations.md`（自托管安装与升级验证）。

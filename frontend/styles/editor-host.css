@@ -1,0 +1,36 @@
+/*
+ * Web hosting for the Desktop editor (features/editor-host). Only the boundary
+ * the editor sits in is styled here; the editor itself is Desktop CSS.
+ */
+.po-editor-surface-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--po-surface-editor);
+  color: var(--po-text);
+}
+
+.po-editor-surface-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+}
+
+.po-editor-surface-state-label {
+  font-size: var(--po-type-ui-meta, 12px);
+  color: var(--po-text-subtle);
+}
+
+.po-editor-surface-notice {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: var(--po-type-ui-meta, 12px);
+  color: var(--po-text-subtle);
+  border-bottom: 1px solid var(--po-border);
+}

@@ -6,6 +6,24 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AUTH_ERROR_MESSAGES } from '@/features/auth/auth-errors';
 import { isDelegatedIntent, loginReturnPath } from '@/features/auth/login-intent';
 import { PulseGrid, Dots } from '@/components/loading';
+import {
+  AuthDivider,
+  BackButton,
+  Feedback,
+  GithubIcon,
+  GoogleIcon,
+  InputField,
+  LoginLogo,
+  MailIcon,
+  OtpInput,
+  PostAuthScreen,
+  ProviderButton,
+  SubmitButton,
+  SwitchLine,
+  TextLink,
+  formatCooldown,
+} from '@/features/auth/components/login-parts';
+import type { SignInProvider } from '@/features/auth/login-intent';
 
 const URL_ERROR_MESSAGES: Record<string, string> = {
   signup_link_deprecated:
@@ -21,7 +39,16 @@ const URL_SUCCESS_MESSAGES: Record<string, string> = {
   reset: 'Password updated. Please sign in with your new password.',
 };
 
-type AuthView = 'main' | 'signin' | 'signup' | 'verify-otp' | 'forgot';
+/**
+ * The flow follows Cursor's: the first screen signs in, with a "Sign up"
+ * link at the bottom; Continue never asks the server whether the email has
+ * an account. Sign-up has its own two screens (name + email, then password
+ * or email code). `?mode=signup` opens sign-up directly (the App's Sign up).
+ */
+type AuthView = 'main' | 'signin' | 'signup' | 'signup-password' | 'verify-otp' | 'forgot';
+
+/** What the 6-digit code on the verify screen is for; decides how to resend. */
+type OtpPurpose = 'confirm-signup' | 'signin-code' | 'signup-code';
 
 const RESEND_COOLDOWN_SECONDS = 300; // 5 minutes
 
@@ -48,41 +75,69 @@ function LoginPageFallback() {
   );
 }
 
-/**
- * Full-screen overlay shown after a successful sign-in / sign-up / OTP
- * verification, while the client-side router loads the (main) layout
- * and home page chunks. Sits on top of the form so the UI doesn't
- * snap back to an idle "Sign In" button during the navigation gap.
- */
-function PostAuthRedirectingScreen({ message }: { message: string }) {
+
+const NO_ACCOUNT_CODE = 'otp_disabled';
+
+function errorField(e: unknown, field: 'code' | 'status'): unknown {
+  return typeof e === 'object' && e !== null ? (e as Record<string, unknown>)[field] : undefined;
+}
+
+function authErrorMessage(e: unknown, fallback: string): string {
+  if (errorField(e, 'code') === 'over_email_send_rate_limit' || errorField(e, 'status') === 429) {
+    return 'Too many emails were sent. Wait a few minutes and try again.';
+  }
+  return e instanceof Error ? e.message : fallback;
+}
+
+/** Sign-in never says whether the email has an account (Cursor does the same). */
+function signInErrorMessage(e: unknown): string {
+  const text = e instanceof Error ? e.message : '';
+  if (errorField(e, 'code') === 'invalid_credentials' || /invalid login credentials/i.test(text)) {
+    return 'Invalid email or password';
+  }
+  return authErrorMessage(e, 'Sign-in failed');
+}
+
+function resendLabel(cooldown: number, sending: boolean): string {
+  if (cooldown > 0) return `Resend code in ${formatCooldown(cooldown)}`;
+  return sending ? 'Sending…' : "Didn't get a code? Resend";
+}
+
+function ProviderChoices({
+  providers, loading, disabled, onPick,
+}: {
+  providers: SignInProvider[];
+  loading: string | null;
+  disabled: boolean;
+  onPick: (provider: 'google' | 'github') => void;
+}) {
+  if (!providers.some(provider => provider !== 'email')) return null;
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9999,
-        background: 'var(--po-inset)',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 24,
-      }}
-    >
-      <img
-        src="/puppyone-logo.svg"
-        alt="Puppyone"
-        width={48}
-        height={48}
-        className="opacity-95"
-      />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <PulseGrid />
-        <span style={{ fontSize: 14, color: 'var(--po-text-muted)' }}>
-          {message}
-        </span>
+    <>
+      <div className="flex flex-col gap-3">
+        {providers.includes('google') && (
+          <ProviderButton
+            icon={<GoogleIcon />}
+            label="Continue with Google"
+            loadingLabel="Redirecting..."
+            isLoading={loading === 'google'}
+            disabled={disabled}
+            onClick={() => onPick('google')}
+          />
+        )}
+        {providers.includes('github') && (
+          <ProviderButton
+            icon={<GithubIcon />}
+            label="Continue with GitHub"
+            loadingLabel="Redirecting..."
+            isLoading={loading === 'github'}
+            disabled={disabled}
+            onClick={() => onPick('github')}
+          />
+        )}
       </div>
-    </div>
+      <AuthDivider />
+    </>
   );
 }
 
@@ -92,6 +147,7 @@ function LoginPageInner() {
   const {
     session,
     signInWithProvider,
+    signInWithOtp,
     signInWithEmail,
     signUpWithEmail,
     verifyEmailOtp,
@@ -109,19 +165,25 @@ function LoginPageInner() {
 
   const [view, setView] = useState<AuthView>('main');
   const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [otpPurpose, setOtpPurpose] = useState<OtpPurpose>('confirm-signup');
+  const [otpBackView, setOtpBackView] = useState<AuthView>('main');
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [needsVerification, setNeedsVerification] = useState(false);
+  // Sign-up hit an address that already has an account: offer "Sign in".
+  const [existingAccount, setExistingAccount] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
 
-  // True the moment auth succeeds and we trigger router.push('/home').
-  // Until the new page chunks load + (main)/layout mounts, Next.js keeps
-  // the old login page on screen. Without a dedicated overlay the user
-  // sees the form snap back to its idle state and thinks nothing happened.
+  // True the moment auth succeeds and we navigate away. Until the next
+  // route mounts, Next.js keeps this page on screen; the overlay stops the
+  // form from snapping back to its idle state.
   const [redirecting, setRedirecting] = useState(false);
+  // A new account's first entry: the overlay says "Setting up your space".
+  const [settingUp, setSettingUp] = useState(false);
   const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoSubmittedRef = useRef(false);
   const autoOAuthProviderRef = useRef<'google' | 'github' | null>(null);
@@ -131,6 +193,7 @@ function LoginPageInner() {
   const clearFeedback = useCallback(() => {
     setError(null);
     setMessage(null);
+    setExistingAccount(false);
   }, []);
 
   const startResendCooldown = useCallback(() => {
@@ -155,6 +218,12 @@ function LoginPageInner() {
       if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current);
     };
   }, []);
+
+  // The App's "Sign up" opens /login?mode=signup.
+  useEffect(() => {
+    if (searchParams?.get('mode') !== 'signup') return;
+    setView(current => (current === 'main' ? 'signup' : current));
+  }, [searchParams]);
 
   useEffect(() => {
     const errorCode = searchParams?.get('error');
@@ -196,15 +265,18 @@ function LoginPageInner() {
     if (loginIntent) window.history.replaceState(window.history.state, '', loginReturnPath(loginIntent));
   }, [searchParams, loginIntent]);
 
-  const goBack = useCallback(() => {
-    setView('main');
+  /** Switch screens; the email (and name) stay, everything else resets. */
+  const goTo = useCallback((next: AuthView) => {
+    setView(next);
     setPassword('');
     setOtpCode('');
     setNeedsVerification(false);
     clearFeedback();
   }, [clearFeedback]);
 
-  const completeLogin = useCallback(async () => {
+  const completeLogin = useCallback(async (kind: 'signin' | 'setup' = 'signin') => {
+    // Desktop and the website initialize the account themselves.
+    setSettingUp(kind === 'setup' && !isDelegatedIntent(loginIntent));
     setRedirecting(true);
     const destination = await finishSignIn();
     if (navigationCommittedRef.current) return;
@@ -253,20 +325,39 @@ function LoginPageInner() {
     });
   }, [isAuthReady, delegatedAuthState, session, redirecting, completeLogin]);
 
+  // First screen: Continue only changes screens; it never asks the server
+  // whether this email has an account.
   const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
-    clearFeedback();
-    setView('signin');
+    goTo('signin');
   };
 
-  // Switch to OTP verification view and reset relevant state.
-  const goToVerifyOtp = useCallback((withMessage?: string) => {
+  const handleSignUpContinue = (e: React.FormEvent) => {
+    e.preventDefault();
+    setName(current => current.trim());
+    goTo('signup-password');
+  };
+
+  // Switch to the code screen; `back` is where "Change email" returns to.
+  const beginOtp = useCallback((purpose: OtpPurpose, back: AuthView, withMessage?: string) => {
+    setOtpPurpose(purpose);
+    setOtpBackView(back);
     setOtpCode('');
     autoSubmittedRef.current = false;
     setView('verify-otp');
     setError(null);
     setMessage(withMessage ?? null);
   }, []);
+
+  // An address without an account gets the same answer as one with an
+  // account, so this screen never reveals whether an email is registered.
+  const sendSignInCode = useCallback(async () => {
+    try {
+      await signInWithOtp(email, { createUser: false });
+    } catch (e: unknown) {
+      if (errorField(e, 'code') !== NO_ACCOUNT_CODE) throw e;
+    }
+  }, [signInWithOtp, email]);
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,11 +369,25 @@ function LoginPageInner() {
       await completeLogin();
     } catch (e: unknown) {
       setRedirecting(false);
-      const msg = e instanceof Error ? e.message : 'Sign-in failed';
-      setError(msg);
+      const msg = e instanceof Error ? e.message : '';
+      setError(signInErrorMessage(e));
       if (msg.toLowerCase().includes('email not confirmed')) {
         setNeedsVerification(true);
       }
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  const handleSignInCode = async () => {
+    clearFeedback();
+    setLoading('signin-code');
+    try {
+      await sendSignInCode();
+      startResendCooldown();
+      beginOtp('signin-code', 'main', `If ${email} has an account, a 6-digit code is on its way.`);
+    } catch (e: unknown) {
+      setError(authErrorMessage(e, 'Failed to send code'));
     } finally {
       setLoading(null);
     }
@@ -296,9 +401,9 @@ function LoginPageInner() {
     try {
       await resendConfirmation(email);
       startResendCooldown();
-      goToVerifyOtp(`We sent a 6-digit code to ${email}. Enter it below to finish signing in.`);
+      beginOtp('confirm-signup', 'main', `We sent a 6-digit code to ${email}. Enter it below to finish signing in.`);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to send verification code');
+      setError(authErrorMessage(e, 'Failed to send verification code'));
     } finally {
       setLoading(null);
     }
@@ -309,11 +414,13 @@ function LoginPageInner() {
     clearFeedback();
     setLoading('resend');
     try {
-      await resendConfirmation(email);
+      if (otpPurpose === 'signin-code') await sendSignInCode();
+      else if (otpPurpose === 'signup-code') await signInWithOtp(email, { createUser: true, fullName: name });
+      else await resendConfirmation(email);
       startResendCooldown();
       setMessage('A new code is on its way to your inbox.');
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to resend code');
+      setError(authErrorMessage(e, 'Failed to resend code'));
     } finally {
       setLoading(null);
     }
@@ -324,17 +431,36 @@ function LoginPageInner() {
     clearFeedback();
     setLoading('signup');
     try {
-      const result = await signUpWithEmail(email, password);
-      if (result.needsEmailConfirmation) {
+      const result = await signUpWithEmail(email, password, name || undefined);
+      if (result.alreadyRegistered) {
+        // Supabase sent nothing; never claim a code is on its way.
+        setExistingAccount(true);
+        setError('This email already has an account.');
+      } else if (result.needsEmailConfirmation) {
         startResendCooldown();
-        goToVerifyOtp(`We sent a 6-digit code to ${email}.`);
+        beginOtp('confirm-signup', 'signup');
         setPassword('');
       } else {
-        await completeLogin();
+        await completeLogin('setup');
       }
     } catch (e: unknown) {
       setRedirecting(false);
-      setError(e instanceof Error ? e.message : 'Sign-up failed');
+      setError(authErrorMessage(e, 'Sign-up failed'));
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  // Sign up without a password: the account is created by the emailed code.
+  const handleSignUpCode = async () => {
+    clearFeedback();
+    setLoading('signup-code');
+    try {
+      await signInWithOtp(email, { createUser: true, fullName: name || undefined });
+      startResendCooldown();
+      beginOtp('signup-code', 'signup');
+    } catch (e: unknown) {
+      setError(authErrorMessage(e, 'Failed to send code'));
     } finally {
       setLoading(null);
     }
@@ -350,7 +476,7 @@ function LoginPageInner() {
     setLoading('verify');
     try {
       await verifyEmailOtp(email, code);
-      await completeLogin();
+      await completeLogin(otpPurpose === 'signin-code' ? 'signin' : 'setup');
     } catch (e: unknown) {
       setRedirecting(false);
       const msg = e instanceof Error ? e.message : 'Invalid or expired code';
@@ -360,7 +486,7 @@ function LoginPageInner() {
     } finally {
       setLoading(null);
     }
-  }, [loading, clearFeedback, verifyEmailOtp, email, completeLogin]);
+  }, [loading, clearFeedback, verifyEmailOtp, email, completeLogin, otpPurpose]);
 
   // Auto-submit when 6 digits are entered (industry-standard UX).
   useEffect(() => {
@@ -383,7 +509,7 @@ function LoginPageInner() {
       await resetPassword(email);
       setMessage('Check your email for the password reset link.');
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to send reset link');
+      setError(authErrorMessage(e, 'Failed to send reset link'));
     } finally {
       setLoading(null);
     }
@@ -392,89 +518,78 @@ function LoginPageInner() {
   const disabled = !isAuthReady || loading !== null || redirecting;
 
   if (redirecting) {
-    return <PostAuthRedirectingScreen message="Signing you in..." />;
+    return <PostAuthScreen setup={settingUp} />;
   }
+
+  const back = BACK_LINKS[view];
+  const backTarget = view === 'verify-otp' ? otpBackView : back?.to;
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--po-inset)] text-[var(--po-text)] p-6 font-sans">
       <div className="w-[380px] p-6">
         <div className="flex flex-col gap-2.5">
           {/* Back navigation — above logo, only on sub-views */}
-          {view !== 'main' && (
+          {back && backTarget && (
             <div className="mb-2">
-              <BackButton
-                onClick={view === 'forgot' ? () => { clearFeedback(); setView('signin'); } : goBack}
-                label={view === 'forgot' ? 'Back' : 'All sign in options'}
-              />
+              <BackButton onClick={() => goTo(backTarget)} label={back.label} />
             </div>
           )}
 
-          {/* Global Logo */}
-          <div className="flex justify-center mb-4">
-            <img
-              src="/puppyone-logo.svg"
-              alt="Puppyone"
-              width={48}
-              height={48}
-              className="opacity-95"
-            />
-          </div>
+          <LoginLogo />
 
-          {/* ── Main View ── */}
+          {/* ── ① Sign in: providers + email ── */}
           {view === 'main' && (
             <div className="animate-fade-in">
               <div className="mb-8 text-center">
-                <h1 className="text-2xl font-semibold text-[var(--po-text)]">Sign in or sign up</h1>
+                <h1 className="text-2xl font-semibold text-[var(--po-text)]">Sign in to puppyone</h1>
               </div>
 
-              {availableProviders.some(provider => provider !== 'email') && <><div className="flex flex-col gap-3">
-                {availableProviders.includes('google') && <ProviderButton
-                  icon={<GoogleIcon />}
-                  label="Continue with Google"
-                  loadingLabel="Redirecting..."
-                  isLoading={loading === 'google'}
+              <ProviderChoices providers={availableProviders} loading={loading} disabled={disabled} onPick={handleOAuthSignIn} />
+
+              <form onSubmit={handleContinue} className="flex flex-col gap-3">
+                <InputField
+                  label="Email"
+                  type="email"
+                  value={email}
+                  onChange={setEmail}
+                  placeholder="Your email address"
+                  autoComplete="email"
                   disabled={disabled}
-                  onClick={() => handleOAuthSignIn('google')}
-                />}
-                {availableProviders.includes('github') && <ProviderButton
-                  icon={<GithubIcon />}
-                  label="Continue with GitHub"
-                  loadingLabel="Redirecting..."
-                  isLoading={loading === 'github'}
-                  disabled={disabled}
-                  onClick={() => handleOAuthSignIn('github')}
-                />}
-              </div>
-
-              <AuthDivider /></>}
-
-              <div>
-                <form onSubmit={handleContinue} className="flex flex-col gap-3">
-                  <InputField
-                    label="Email"
-                    type="email"
-                    value={email}
-                    onChange={setEmail}
-                    placeholder="Your email address"
-                    disabled={disabled}
-                  />
-                  <SubmitButton disabled={disabled}>Continue</SubmitButton>
-                </form>
-              </div>
+                />
+                <SubmitButton disabled={disabled}>Continue with email</SubmitButton>
+              </form>
 
               <Feedback error={error ?? authError} message={message} />
+
+              <SwitchLine question="Don't have an account?" action="Sign up" onClick={() => goTo('signup')} />
             </div>
           )}
 
-          {/* ── Sign In View ── */}
+          {/* ── ② Sign in: password or email code ── */}
           {view === 'signin' && (
             <div className="animate-fade-in">
               <div className="mb-6 text-center">
-                <h2 className="text-xl font-semibold text-[var(--po-text)]">Welcome back</h2>
-                <p className="mt-1 text-sm text-[var(--po-text-muted)]">{email}</p>
+                <h2 className="text-xl font-semibold text-[var(--po-text)]">Sign in</h2>
               </div>
 
-              <form onSubmit={handleSignIn} className="flex flex-col gap-3">
+              <ProviderButton
+                icon={<MailIcon />}
+                label="Email sign-in code"
+                loadingLabel="Sending code…"
+                isLoading={loading === 'signin-code'}
+                disabled={disabled}
+                onClick={handleSignInCode}
+              />
+
+              <form onSubmit={handleSignIn} className="mt-4 flex flex-col gap-3">
+                <InputField
+                  label="Email"
+                  type="email"
+                  value={email}
+                  readOnly
+                  autoComplete="username"
+                  aside={<TextLink onClick={() => goTo('main')}>Change email</TextLink>}
+                />
                 <InputField
                   label="Password"
                   type="password"
@@ -484,9 +599,11 @@ function LoginPageInner() {
                   disabled={disabled}
                   minLength={6}
                   autoFocus
+                  autoComplete="current-password"
+                  aside={<TextLink onClick={() => goTo('forgot')}>Reset password</TextLink>}
                 />
                 <SubmitButton disabled={disabled} loading={loading === 'password'}>
-                  {loading === 'password' ? 'Signing in…' : 'Sign In'}
+                  {loading === 'password' ? 'Signing in…' : 'Sign in'}
                 </SubmitButton>
               </form>
 
@@ -495,6 +612,7 @@ function LoginPageInner() {
               {needsVerification && (
                 <div className="mt-3">
                   <button
+                    type="button"
                     onClick={handleStartVerification}
                     disabled={disabled}
                     className="w-full h-10 px-4 rounded-md border border-[var(--po-border)] bg-[var(--po-control)] text-[var(--po-text)] cursor-pointer text-sm font-medium transition-all hover:bg-[var(--po-control-hover)] hover:border-[var(--po-border-strong)] disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
@@ -504,27 +622,95 @@ function LoginPageInner() {
                   </button>
                 </div>
               )}
-
-              <div className="mt-4 text-center">
-                <button
-                  onClick={() => { clearFeedback(); setView('forgot'); }}
-                  className="inline-flex h-[30px] items-center justify-center bg-transparent border-none text-[var(--po-text-subtle)] hover:text-[var(--po-text)] cursor-pointer text-sm px-1 transition-colors"
-                >
-                  Forgot password?
-                </button>
-              </div>
-              <div className="mt-2 text-center">
-                <button
-                  onClick={() => { clearFeedback(); setView('signup'); }}
-                  className="inline-flex h-[30px] items-center justify-center bg-transparent border-none text-[var(--po-text-subtle)] hover:text-[var(--po-text)] cursor-pointer text-sm px-1 transition-colors"
-                >
-                  New to PuppyOne? Create an account
-                </button>
-              </div>
             </div>
           )}
 
-          {/* ── Verify OTP View ── */}
+          {/* ── ③ Create your account: providers + name + email ── */}
+          {view === 'signup' && (
+            <div className="animate-fade-in">
+              <div className="mb-8 text-center">
+                <h1 className="text-2xl font-semibold text-[var(--po-text)]">Create your account</h1>
+              </div>
+
+              <ProviderChoices providers={availableProviders} loading={loading} disabled={disabled} onPick={handleOAuthSignIn} />
+
+              <form onSubmit={handleSignUpContinue} className="flex flex-col gap-3">
+                <InputField
+                  label="Name"
+                  type="text"
+                  value={name}
+                  onChange={setName}
+                  placeholder="Your name"
+                  autoComplete="name"
+                  disabled={disabled}
+                />
+                <InputField
+                  label="Email"
+                  type="email"
+                  value={email}
+                  onChange={setEmail}
+                  placeholder="Your email address"
+                  autoComplete="email"
+                  disabled={disabled}
+                />
+                <SubmitButton disabled={disabled}>Continue</SubmitButton>
+              </form>
+
+              <Feedback error={error ?? authError} message={message} />
+
+              <SwitchLine question="Already have an account?" action="Sign in" onClick={() => goTo('main')} />
+            </div>
+          )}
+
+          {/* ── ④ Create your account: password or email code ── */}
+          {view === 'signup-password' && (
+            <div className="animate-fade-in">
+              <div className="mb-6 text-center">
+                <h2 className="text-xl font-semibold text-[var(--po-text)]">Create your account</h2>
+              </div>
+
+              <form onSubmit={handleSignUp} className="flex flex-col gap-3">
+                <InputField
+                  label="Email"
+                  type="email"
+                  value={email}
+                  readOnly
+                  autoComplete="username"
+                  aside={<TextLink onClick={() => goTo('signup')}>Change email</TextLink>}
+                />
+                <ProviderButton
+                  icon={<MailIcon />}
+                  label="Continue with email code"
+                  loadingLabel="Sending code…"
+                  isLoading={loading === 'signup-code'}
+                  disabled={disabled}
+                  onClick={handleSignUpCode}
+                />
+                <InputField
+                  label="Password"
+                  type="password"
+                  value={password}
+                  onChange={setPassword}
+                  placeholder="Create a password"
+                  disabled={disabled}
+                  minLength={6}
+                  autoFocus
+                  autoComplete="new-password"
+                />
+                <SubmitButton disabled={disabled} loading={loading === 'signup'}>
+                  {loading === 'signup' ? 'Creating account…' : 'Continue'}
+                </SubmitButton>
+              </form>
+
+              <Feedback
+                error={error ?? authError}
+                message={message}
+                action={existingAccount ? { label: 'Sign in', onClick: () => goTo('signin') } : null}
+              />
+            </div>
+          )}
+
+          {/* ── ⑤ Check your email ── */}
           {view === 'verify-otp' && (
             <div className="animate-fade-in">
               <div className="mb-6 text-center">
@@ -557,55 +743,15 @@ function LoginPageInner() {
 
               <div className="mt-4 text-center">
                 <button
+                  type="button"
                   onClick={handleResendCode}
                   disabled={disabled || resendCooldown > 0}
                   className="h-[30px] bg-transparent border-none text-[var(--po-text-subtle)] enabled:hover:text-[var(--po-text)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-sm px-1 transition-colors inline-flex items-center justify-center gap-2"
                 >
                   {loading === 'resend' && <Dots size="xs" />}
-                  {resendCooldown > 0
-                    ? `Resend code in ${formatCooldown(resendCooldown)}`
-                    : loading === 'resend'
-                      ? 'Sending…'
-                      : "Didn't get a code? Resend"}
+                  {resendLabel(resendCooldown, loading === 'resend')}
                 </button>
               </div>
-            </div>
-          )}
-
-          {/* ── Sign Up View ── */}
-          {view === 'signup' && (
-            <div className="animate-fade-in">
-              <div className="mb-6 text-center">
-                <h2 className="text-xl font-semibold text-[var(--po-text)]">Create your account</h2>
-                <p className="mt-1 text-sm text-[var(--po-text-muted)]">{email}</p>
-              </div>
-
-              <form onSubmit={handleSignUp} className="flex flex-col gap-3">
-                <InputField
-                  label="Password"
-                  type="password"
-                  value={password}
-                  onChange={setPassword}
-                  placeholder="Create a password"
-                  disabled={disabled}
-                  minLength={6}
-                  autoFocus
-                />
-                <SubmitButton disabled={disabled} loading={loading === 'signup'}>
-                  {loading === 'signup' ? 'Creating account…' : 'Create Account'}
-                </SubmitButton>
-              </form>
-
-              <div className="mt-4 text-center">
-                <button
-                  onClick={() => { clearFeedback(); setView('signin'); }}
-                  className="inline-flex h-[30px] items-center justify-center bg-transparent border-none text-[var(--po-text-subtle)] hover:text-[var(--po-text)] cursor-pointer text-sm px-1 transition-colors"
-                >
-                  Already have an account? Sign in
-                </button>
-              </div>
-
-              <Feedback error={error ?? authError} message={message} />
             </div>
           )}
 
@@ -637,193 +783,10 @@ function LoginPageInner() {
   );
 }
 
-/* ─── Shared UI Components ─── */
-
-function ProviderButton({
-  icon, label, loadingLabel, isLoading, disabled, onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  loadingLabel?: string;
-  isLoading?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="relative w-full h-10 px-4 rounded-md border border-[var(--po-border)] bg-[var(--po-control)] text-[var(--po-text)] cursor-pointer text-sm font-medium transition-all hover:bg-[var(--po-control-hover)] hover:border-[var(--po-border-strong)] disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center"
-    >
-      <span className="absolute left-4 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center">
-        {icon}
-      </span>
-      <span>{isLoading ? loadingLabel : label}</span>
-    </button>
-  );
-}
-
-function AuthDivider() {
-  return (
-    <div className="my-5 flex items-center gap-3 text-xs font-medium text-[var(--po-text-subtle)]">
-      <div className="h-px flex-1 bg-[var(--po-border)]" />
-      <span>or</span>
-      <div className="h-px flex-1 bg-[var(--po-border)]" />
-    </div>
-  );
-}
-
-function InputField({
-  label, type, value, onChange, placeholder, disabled, minLength, autoFocus,
-}: {
-  label: string;
-  type: string;
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-  disabled?: boolean;
-  minLength?: number;
-  autoFocus?: boolean;
-}) {
-  return (
-    <div>
-      <label className="block text-sm font-medium text-[var(--po-text-muted)] mb-1.5">{label}</label>
-      <input
-        type={type}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        placeholder={placeholder}
-        required
-        disabled={disabled}
-        minLength={minLength}
-        autoFocus={autoFocus}
-        className="w-full h-10 px-3 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-inset)] text-[var(--po-text)] text-sm outline-none box-border transition-colors focus:border-[var(--po-focus-ring)] placeholder:text-[var(--po-text-disabled)]"
-      />
-    </div>
-  );
-}
-
-function SubmitButton({
-  disabled,
-  loading,
-  children,
-}: {
-  disabled?: boolean;
-  /** When true, prepends a <Dots /> spinner inside the button so the
-   *  loading state visually matches the rest of the product (button
-   *  spinners use Dots — see components/loading). */
-  loading?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="submit"
-      disabled={disabled}
-      className="w-full h-10 px-4 rounded-md border-none bg-[var(--po-text)] text-[var(--po-text-inverse)] cursor-pointer text-sm font-semibold transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
-    >
-      {loading && <Dots size="xs" />}
-      {children}
-    </button>
-  );
-}
-
-function BackButton({ onClick, label = 'All sign in options' }: { onClick: () => void; label?: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex h-[30px] items-center gap-1.5 bg-transparent border-none text-[var(--po-text-subtle)] hover:text-[var(--po-text)] cursor-pointer text-sm px-1 transition-colors self-start"
-    >
-      <ArrowLeftIcon />
-      <span>{label}</span>
-    </button>
-  );
-}
-
-function OtpInput({
-  value, onChange, disabled, autoFocus,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-  autoFocus?: boolean;
-}) {
-  const handleChange = (raw: string) => {
-    // Strip non-digits and clamp to 6 chars (handles paste of "123 456" etc.)
-    const digits = raw.replace(/\D/g, '').slice(0, 6);
-    onChange(digits);
-  };
-  return (
-    <div>
-      <label className="block text-sm font-medium text-[var(--po-text-muted)] mb-1.5">
-        Verification code
-      </label>
-      <input
-        type="text"
-        inputMode="numeric"
-        autoComplete="one-time-code"
-        pattern="\d{6}"
-        maxLength={6}
-        value={value}
-        onChange={e => handleChange(e.target.value)}
-        placeholder="123456"
-        required
-        disabled={disabled}
-        autoFocus={autoFocus}
-        className="w-full h-12 px-3 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-inset)] text-[var(--po-text)] text-center text-2xl font-sans tracking-[0.5em] outline-none box-border transition-colors focus:border-[var(--po-focus-ring)] placeholder:text-[var(--po-border-strong)]"
-      />
-    </div>
-  );
-}
-
-function formatCooldown(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
-function Feedback({ error, message }: { error: string | null; message: string | null }) {
-  if (!error && !message) return null;
-  return (
-    <div className="mt-3">
-      {error && (
-        <div className="text-[var(--po-danger)] text-sm text-center px-3 py-2 bg-[color-mix(in_srgb,var(--po-danger)_10%,transparent)] rounded-lg">
-          {error}
-        </div>
-      )}
-      {message && (
-        <div className="text-[var(--po-success)] text-sm text-center px-3 py-2 bg-[color-mix(in_srgb,var(--po-success)_10%,transparent)] rounded-lg">
-          {message}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ─── Icons ─── */
-
-function GoogleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 533.5 544.3" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <path fill="#4285f4" d="M533.5 278.4c0-17.6-1.6-34.4-4.6-50.4H272v95.3h147c-6.4 34.6-25.8 63.9-55 83.6l89 69.4c51.8-47.7 80.5-118 80.5-198z"/>
-      <path fill="#34a853" d="M272 544.3c74.7 0 137.5-24.8 183.3-67.4l-89-69.4c-24.7 16.6-56.3 26.3-94.3 26.3-72.5 0-134-49-155.9-114.9l-92 71.6c41.6 82.5 127.1 153.8 247.9 153.8z"/>
-      <path fill="#fbbc04" d="M116.1 318.9c-10-29.8-10-62.1 0-91.9l-92-71.6C4 211 0 240.9 0 272.4s4 61.4 24.1 116.9l92-70.4z"/>
-      <path fill="#ea4335" d="M272 107.7c39.7-.6 77.6 14.7 105.8 42.9l77.5-77.5C395.1 24 334.2 0 272 0 151.2 0 65.7 71.3 24.1 155.5l92 71.6C138 161.3 199.5 107.7 272 107.7z"/>
-    </svg>
-  );
-}
-
-function GithubIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
-      <path d="M12 1C6 1 1.5 5.5 1.5 11.5c0 4.6 3 8.5 7.2 9.9.5.1.7-.2.7-.5v-1.9c-2.9.6-3.5-1.2-3.5-1.2-.5-1.2-1.2-1.6-1.2-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.6 1.2 3.2.9.1-.7.4-1.2.7-1.5-2.4-.3-4.9-1.2-4.9-5.3 0-1.2.4-2.1 1.1-2.9-.1-.3-.5-1.4.1-2.9 0 0 .9-.3 3 .1 1-.3 2-.4 3.1-.4s2.1.1 3.1.4c2.1-1.4 3-.1 3-.1.6 1.5.2 2.6.1 2.9.7.8 1.1 1.7 1.1 2.9 0 4.1-2.6 5.1-5 5.4.4.3.7 1 .7 2v3c0 .3.2.6.7.5 4.2-1.4 7.2-5.3 7.2-9.9C22.5 5.5 18 1 12 1z"/>
-    </svg>
-  );
-}
-
-function ArrowLeftIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m15 18-6-6 6-6" />
-    </svg>
-  );
-}
+/** Top-left link on the inner screens; the code screen returns to where it came from. */
+const BACK_LINKS: Partial<Record<AuthView, { label: string; to?: AuthView }>> = {
+  signin: { label: 'Change method', to: 'main' },
+  'signup-password': { label: 'Change method', to: 'signup' },
+  'verify-otp': { label: 'Change email' },
+  forgot: { label: 'Back', to: 'signin' },
+};

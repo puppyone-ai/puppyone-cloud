@@ -4,9 +4,79 @@ Project API Schemas
 Defines frontend API request/response models, matching the frontend ProjectInfo type.
 """
 
-from typing import Literal
+import re
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_APPEARANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class ProjectAppearanceBanner(BaseModel):
+    """Extensible composer banner descriptor for a Cloud Machine."""
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: Literal["neutral", "color", "livery"]
+    color: str | None = None
+    family: str | None = Field(default=None, min_length=1, max_length=64)
+    seed: int | None = Field(default=None, ge=0, le=0xFFFFFFFF)
+
+    @field_validator("color")
+    @classmethod
+    def validate_color(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not _HEX_COLOR_RE.fullmatch(normalized):
+            raise ValueError("banner color must be a #RRGGBB hex string")
+        return normalized.upper()
+
+    @field_validator("family")
+    @classmethod
+    def validate_family(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not _APPEARANCE_ID_RE.fullmatch(normalized):
+            raise ValueError("banner family must be a lowercase slug")
+        return normalized
+
+
+class ProjectAppearance(BaseModel):
+    """Extensible visual identity stored on a Cloud Machine (`projects.appearance`).
+
+    Allows additional keys (`extra="allow"`) so newer clients can persist new
+    visual attributes without breaking older server/client builds.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    version: int = Field(default=1, ge=1, le=100)
+    shape: str | None = Field(default=None, min_length=1, max_length=64)
+    color: str | None = None
+    banner: ProjectAppearanceBanner | None = None
+
+    @field_validator("shape")
+    @classmethod
+    def validate_shape(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not _APPEARANCE_ID_RE.fullmatch(normalized):
+            raise ValueError("appearance shape must be a lowercase identifier")
+        return normalized
+
+    @field_validator("color")
+    @classmethod
+    def validate_color(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not _HEX_COLOR_RE.fullmatch(normalized):
+            raise ValueError("appearance color must be a #RRGGBB hex string")
+        return normalized.upper()
 
 
 class ProjectOut(BaseModel):
@@ -23,6 +93,7 @@ class ProjectOut(BaseModel):
     org_id: str
     visibility: str = "org"
     bound_git_branch: str = "main"
+    appearance: dict[str, Any] | None = None
     updated_at: str | None = None
     access_point_count: int | None = 0
     effective_role: Literal["admin", "editor", "viewer"]
@@ -78,6 +149,7 @@ class ProjectCreate(BaseModel):
     description: str | None = None
     org_id: str = Field(min_length=1, max_length=200)
     repository: NativeRepositoryCreate | None = None
+    appearance: ProjectAppearance | None = None
 
     @field_validator("org_id")
     @classmethod
@@ -95,6 +167,7 @@ class ProjectUpdate(BaseModel):
     description: str | None = None
     visibility: Literal["org", "private"] | None = None
     bound_git_branch: str | None = None
+    appearance: ProjectAppearance | None = None
 
 
 class ProjectMemberOut(BaseModel):

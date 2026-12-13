@@ -1,0 +1,8 @@
+{
+  "added_paths": {
+    "/api/v1/hosts/devices/{device_id}/publish": "6e456f6657b5d5a22cd1e4067a854a90d89f4ca5cfeef306449f0ec58d9be7f8"
+  },
+  "added_schemas": {
+    "DevicePublishRequest": "ba0cd2481b2461d09dbb7afb178023caf7b28607b638d57398f0bb92ae8349b5"
+  }
+}

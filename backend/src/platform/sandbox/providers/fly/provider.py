@@ -10,7 +10,9 @@ import base64
 import re
 import shlex
 import shutil
+from collections.abc import Mapping
 from contextlib import suppress
+from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
@@ -24,6 +26,7 @@ from src.platform.sandbox.errors import (
     WorkspaceUnavailable,
 )
 from src.platform.sandbox.port import (
+    HOST_EXPORT_COLLABORATION_MODE,
     STREAM_COMMANDS,
     RuntimeCapabilities,
     RuntimeConnection,
@@ -41,8 +44,15 @@ from .transport import acquire_transport, close_transports
 # A deleted app frees its name asynchronously, and two owners can race to create it.
 APP_CREATE_ATTEMPTS = 15
 APP_CREATE_RETRY_SECONDS = 2
-# Compute when the channel carries no resolved Profile (the "base" shape).
-DEFAULT_GUEST = {"cpus": 1, "memory_mb": 1024}
+# Fly /wait caps a single poll at 60s and returns HTTP 408 while a machine is
+# still pulling/unpacking an image or completing a transition. Keep each poll
+# below 60s with a longer client timeout so httpx never races Fly's timer.
+MACHINE_WAIT_POLL_SECONDS = 55
+MACHINE_WAIT_CLIENT_BUFFER_SECONDS = 15
+MACHINE_CREATE_WAIT_ATTEMPTS = 4
+MACHINE_TRANSITION_WAIT_ATTEMPTS = 2
+# Unified default compute shape for Cloud Computers (`catalog.UNIFIED_GUEST`).
+DEFAULT_GUEST = {"cpus": 2, "memory_mb": 2048}
 
 
 def _after_boot(command):
@@ -72,7 +82,62 @@ class FlyRuntimeProvider:
         preserves_processes=False,
         connection_preparation=True,
         streams=frozenset(STREAM_COMMANDS),
+        platforms=frozenset({"linux"}),
+        topology="host_and_agents",
+        host_export_transport="private_network",
+        billing_unit="second",
+        pause_keeps_memory=False,
+        auto_sleep=False,
+        keep_awake="none",
+        custom_images=True,
+        provisioning_hooks=False,
+        in_place_upgrade=True,
     )
+
+    @classmethod
+    def capabilities_for(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+    ) -> RuntimeCapabilities:
+        _ = binding, resource
+        return cls.capabilities
+
+    @classmethod
+    def host_export_endpoint_for_resource(
+        cls,
+        host_resource: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        host_machine = str(host_resource.get("resource_id") or "")
+        host_app = str(host_resource.get("app") or settings.CLOUD_AGENT_FLY_APP or "")
+        target = f"{host_machine}.vm.{host_app}.internal" if host_machine and host_app else ""
+        return {
+            "transport": "fly_6pn",
+            "host_target": target,
+            "app": host_app,
+        }
+
+    def host_export_endpoint(self, host_resource: dict[str, Any]) -> dict[str, Any]:
+        return self.host_export_endpoint_for_resource(host_resource)
+
+    @classmethod
+    def workbench_mount_env(
+        cls,
+        *,
+        binding: Mapping[str, Any] | None = None,
+        resource: Mapping[str, Any] | None = None,
+        host_workbench_id: str | None = None,
+        protocol: str | None = None,
+    ) -> dict[str, str]:
+        _ = binding, resource
+        if host_workbench_id:
+            return {
+                "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
+                "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol
+                or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            }
+        return {}
 
     def __init__(self, *, client=None):
         self.client = client
@@ -230,15 +295,31 @@ class FlyRuntimeProvider:
 
     async def _create_machine(self, host, volume):
         resource = host.resource
-        # Only a machine alone on its private network may open the internet.
-        internet = getattr(host, "internet_access", False) and dedicated(resource)
+        # Only a machine alone on its private network — or a user-owned Personal BYO
+        # Agent VM inside its Project's isolated 6pn app (with nftables sealing fc00::/7
+        # and loopback ports 2049/2222/2223) — may open outbound public internet.
+        internet = getattr(host, "internet_access", False) and (
+            dedicated(resource)
+            or (
+                getattr(host, "allow_shared_network_internet", False)
+                and shared_dedicated_network(resource)
+            )
+        )
         env = {"PUPPYONE_TASK_INTERNET": "open"} if internet else {}
         features = getattr(host, "sandbox_features", ())
         if features:
+            env["PUPPYONE_WORKBENCH_KIND"] = getattr(host, "workbench_kind", "project_host")
             # fly-init.mjs starts in-machine services for the enabled Features.
             env["PUPPYONE_SANDBOX_FEATURES"] = ",".join(features)
         mount_env = getattr(host, "workspace_mount_env", None) or {}
         for key, value in mount_env.items():
+            if key in {
+                "PUPPYONE_WORKBENCH_KIND",
+                "PUPPYONE_SANDBOX_FEATURES",
+                "PUPPYONE_SPRITES_API_VERSION",
+                "PUPPYONE_TASK_INTERNET",
+            }:
+                continue
             if key.startswith("PUPPYONE_") and key not in env and isinstance(value, str) and value:
                 env[key] = value
         machine = await self._request(
@@ -265,13 +346,27 @@ class FlyRuntimeProvider:
             },
         )
         resource.update(resource_id=machine["id"], allocation_pending=False, image_id=host.artifact)
-        await self._request(
-            resource,
-            "GET",
-            self._machine(resource) + "/wait",
-            params={"state": "started", "timeout": 60},
-        )
+        await self._wait_for_state(resource, "started", attempts=MACHINE_CREATE_WAIT_ATTEMPTS)
         host.attached = True
+
+    async def _wait_for_state(self, resource, state, *, attempts):
+        for attempt in range(attempts):
+            try:
+                await self._request(
+                    resource,
+                    "GET",
+                    self._machine(resource) + "/wait",
+                    params={"state": state, "timeout": MACHINE_WAIT_POLL_SECONDS},
+                    timeout=MACHINE_WAIT_POLL_SECONDS + MACHINE_WAIT_CLIENT_BUFFER_SECONDS,
+                )
+                return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 408:
+                    raise
+                if attempt + 1 == attempts:
+                    raise TimeoutError(
+                        f"Fly machine did not reach {state!r} after {attempts} wait windows"
+                    ) from exc
 
     @staticmethod
     def _pool_account(pool):
@@ -382,7 +477,7 @@ class FlyRuntimeProvider:
                 "/volumes",
                 json={
                     "name": volume_name,
-                    "region": settings.CLOUD_AGENT_FLY_REGION,
+                    "region": resource.get("region") or settings.CLOUD_AGENT_FLY_REGION,
                     "size_gb": settings.CLOUD_AGENT_FLY_DISK_GB,
                     "encrypted": True,
                 },
@@ -414,6 +509,81 @@ class FlyRuntimeProvider:
         volume = await self._require_disk(resource)
         if volume.get("attached_machine_id"):
             raise WorkerDisconnected("Fly workspace disk is still attached; retry")
+        await self._create_machine(host, volume)
+
+    async def replace_compute(self, host):
+        """Replace the Fly Machine in place with ``host``'s new image/guest while
+        preserving and re-attaching the exact same persistent ``/data`` Fly Volume."""
+        resource = host.resource
+        # Pre-flight check: never delete the existing machine on a suspended Fly
+        # app (creating the replacement would fail with 412 and strand the volume).
+        app_info = await self._request(resource, "GET", "")
+        if isinstance(app_info, dict) and app_info.get("status") == "suspended":
+            raise WorkspaceUnavailable("workbench_provider_app_suspended", retryable=False)
+        old_machine_id = resource.get("resource_id")
+        if old_machine_id:
+            try:
+                await self._delete(
+                    resource,
+                    "/machines/" + quote(old_machine_id, safe=""),
+                    params={"force": "true"},
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+        volume = None
+        for _ in range(40):
+            volume = await self._require_disk(resource)
+            attached = volume.get("attached_machine_id")
+            if not attached:
+                break
+            if attached != old_machine_id:
+                # An earlier interrupted upgrade may have already created a
+                # replacement machine on this disk. Adopt it if it belongs to
+                # this workbench and already runs the target artifact; delete it
+                # if it belongs to this workbench on a stale artifact so the
+                # volume detaches instead of timing out forever.
+                try:
+                    other = await self._request(
+                        resource, "GET", "/machines/" + quote(attached, safe="")
+                    )
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:
+                        raise
+                    other = None
+                if other and other.get("state") not in {"destroyed", "destroying"}:
+                    other_meta = (other.get("config") or {}).get("metadata") or {}
+                    if any(other_meta.get(k) != v for k, v in self._metadata(resource).items()):
+                        raise PermissionError(
+                            "Fly workspace disk is attached to another workbench"
+                        )
+                    if (other.get("config") or {}).get("image") == host.artifact:
+                        resource.update(
+                            resource_id=other["id"],
+                            allocation_pending=False,
+                            image_id=host.artifact,
+                            volume_id=volume["id"],
+                        )
+                        if other.get("state") in {"stopped", "suspended"}:
+                            await self._request(
+                                resource, "POST", self._machine(resource) + "/start"
+                            )
+                        await self._wait_for_state(
+                            resource, "started", attempts=MACHINE_CREATE_WAIT_ATTEMPTS
+                        )
+                        host.attached = True
+                        return
+                    await self._delete(
+                        resource,
+                        "/machines/" + quote(attached, safe=""),
+                        params={"force": "true"},
+                    )
+                    old_machine_id = attached
+            await asyncio.sleep(1.0)
+        if not volume or volume.get("attached_machine_id"):
+            raise WorkerDisconnected("Fly workspace disk is still detaching; retry")
+        resource["volume_id"] = volume["id"]
+        resource.pop("resource_id", None)
         await self._create_machine(host, volume)
 
     async def destroy_workspace(self, resource):
@@ -505,24 +675,18 @@ class FlyRuntimeProvider:
         row = await self.inspect(host.resource)
         if row["state"] in {"stopped", "suspended"}:
             await self._request(host.resource, "POST", self._machine(host.resource) + "/start")
-        elif row["state"] != "started":
+        elif row["state"] not in {"started", "starting", "created"}:
             raise WorkerDisconnected("Fly workbench lifecycle transition is not complete")
-        await self._request(
-            host.resource,
-            "GET",
-            self._machine(host.resource) + "/wait",
-            params={"state": "started", "timeout": 60},
+        await self._wait_for_state(
+            host.resource, "started", attempts=MACHINE_TRANSITION_WAIT_ATTEMPTS
         )
         host.attached = True
 
     async def pause(self, host):
         await self.inspect(host.resource)
         await self._request(host.resource, "POST", self._machine(host.resource) + "/stop")
-        await self._request(
-            host.resource,
-            "GET",
-            self._machine(host.resource) + "/wait",
-            params={"state": "stopped", "timeout": 60},
+        await self._wait_for_state(
+            host.resource, "stopped", attempts=MACHINE_TRANSITION_WAIT_ATTEMPTS
         )
 
     async def connect_task(self, host, resource, connection):

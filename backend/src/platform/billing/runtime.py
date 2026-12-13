@@ -74,6 +74,18 @@ class RuntimeRunRepository:
         response = self._client.table(self.TABLE).update(values).eq("run_id", run_id).execute()
         return RuntimeBillingRun.model_validate(response.data[0])
 
+    def update_if_running(self, run_id: str, values: dict[str, Any]) -> RuntimeBillingRun | None:
+        """Update a live meter only; a sealed or settling run keeps its frozen facts."""
+        response = (
+            self._client.table(self.TABLE)
+            .update(values)
+            .eq("run_id", run_id)
+            .in_("status", ["reserved", "running"])
+            .execute()
+        )
+        rows = response.data or []
+        return RuntimeBillingRun.model_validate(rows[0]) if rows else None
+
     def claim_reservation_retry(
         self,
         *,
@@ -338,16 +350,23 @@ class RuntimeMeteringService:
             logger.warning("runtime_metering_shadow_missing_org", extra={"run_id": run_id})
             return None
 
+        rolling = bool(audit_context.get("rolling"))
         run = await self._reserve(
             run_id=run_id,
             org_id=org_id,
             project_id=project_id,
             actor_id=audit_context.get("user_id"),
-            source=_source_kind(str(audit_context.get("source") or "sandbox")),
-            maximum_units=int(
+            source=str(audit_context.get("billing_kind") or "")
+            or _source_kind(str(audit_context.get("source") or "sandbox")),
+            # A rolling meter holds one catalog slice at a time, not a maximum.
+            maximum_units=0
+            if rolling
+            else int(
                 audit_context.get("maximum_runtime_units")
                 or settings.RUNTIME_DEFAULT_RESERVATION_UNITS
             ),
+            compute_profile=str(audit_context.get("compute_profile") or "standard"),
+            rolling=rolling,
         )
         if run is None:
             return None
@@ -396,11 +415,7 @@ class RuntimeMeteringService:
                 return None
             raise ValueError("Runtime reservation cannot be resumed")
         try:
-            response = await self._gateway.request(
-                "POST",
-                f"/internal/v1/billing/runtime/reservations/{run.reservation_id}/heartbeat",
-                body={"extend_seconds": min(3600, settings.RUNTIME_BILLING_HEARTBEAT_SECONDS * 2)},
-            )
+            await self._refresh_lease(run)
         except BillingGatewayError as exc:
             if settings.RUNTIME_METERING_MODE == "shadow":
                 logger.warning(
@@ -409,14 +424,6 @@ class RuntimeMeteringService:
                 )
                 return None
             raise
-        await run_blocking(
-            self._repo.update,
-            run_id,
-            {
-                "heartbeat_at": datetime.now(UTC).isoformat(),
-                "expires_at": response["expires_at"],
-            },
-        )
         await self._stop_heartbeat(run_id)
         self._heartbeat_tasks[run_id] = asyncio.create_task(
             self._heartbeat_loop(run_id, run.reservation_id)
@@ -444,6 +451,85 @@ class RuntimeMeteringService:
                 )
                 return
             raise ValueError("Runtime reservation expired or was exhausted")
+
+    async def exhausted_past_grace(self, run_id: str) -> bool:
+        """Whether a computer has run on empty hours for longer than the grace.
+
+        PuppyPay reports ``exhausted`` at a checkpoint once nothing is held for
+        the next slice; the first such checkpoint starts the grace.
+        """
+        if settings.RUNTIME_METERING_MODE != "required":
+            return False
+        run = await run_blocking(self._repo.get, run_id)
+        if run is None or run.status != "running" or not run.metadata.get("rolling"):
+            return False
+        if run.metadata.get("billing_state") != "exhausted":
+            return False
+        raw = run.metadata.get("exhausted_at")
+        if not raw:
+            return False
+        with contextlib.suppress(TypeError, ValueError):
+            since = datetime.fromisoformat(str(raw))
+            if since.tzinfo is None:
+                since = since.replace(tzinfo=UTC)
+            elapsed = (datetime.now(UTC) - since).total_seconds()
+            return elapsed >= settings.RUNTIME_EXHAUSTED_GRACE_SECONDS
+        return False
+
+    async def _refresh_lease(self, run: RuntimeBillingRun) -> dict[str, Any]:
+        """Keep a live reservation alive; a rolling meter is charged when due.
+
+        A rolling meter sends its cumulative seconds, so a repeated or late
+        checkpoint never charges twice. The answer says whether the next slice
+        is held (``ok``), partly held (``low``) or not at all (``exhausted``).
+        """
+        now = datetime.now(UTC)
+        reservation_path = f"/internal/v1/billing/runtime/reservations/{run.reservation_id}"
+        if run.metadata.get("rolling"):
+            elapsed = _elapsed_runtime_seconds(run, now=now)
+            last = int(run.metadata.get("checkpoint_seconds") or 0)
+            if elapsed - last >= settings.RUNTIME_CHECKPOINT_SECONDS:
+                response = await self._gateway.request(
+                    "POST",
+                    f"{reservation_path}/checkpoint",
+                    body={"runtime_seconds_total": elapsed, "occurred_at": now.isoformat()},
+                )
+                state = str(response.get("state") or "ok")
+                metadata = {
+                    **run.metadata,
+                    "checkpoint_seconds": int(response.get("runtime_seconds_total") or elapsed),
+                    "billing_state": state,
+                }
+                if state == "exhausted":
+                    metadata.setdefault("exhausted_at", now.isoformat())
+                    logger.warning(
+                        "runtime_computer_hours_exhausted",
+                        extra={"run_id": run.run_id, "org_id": run.org_id},
+                    )
+                else:
+                    metadata.pop("exhausted_at", None)
+                await run_blocking(
+                    self._repo.update_if_running,
+                    run.run_id,
+                    {
+                        "heartbeat_at": now.isoformat(),
+                        "expires_at": response["expires_at"],
+                        "actual_units": int(response.get("charged_units") or 0),
+                        "metadata": metadata,
+                    },
+                )
+                return response
+        response = await self._gateway.request(
+            "POST",
+            f"{reservation_path}/heartbeat",
+            body={"extend_seconds": min(3600, settings.RUNTIME_BILLING_HEARTBEAT_SECONDS * 2)},
+        )
+        await run_blocking(
+            self._repo.update_if_running,
+            run.run_id,
+            {"heartbeat_at": now.isoformat(), "expires_at": response["expires_at"]},
+        )
+        return response
 
     async def detach_session(self, run_id: str) -> None:
         """A fenced owner stops its local heartbeat without settling the run."""
@@ -561,8 +647,13 @@ class RuntimeMeteringService:
         actor_id: str | None,
         source: str,
         maximum_units: int,
+        compute_profile: str = "standard",
+        rolling: bool = False,
     ) -> RuntimeBillingRun | None:
         idempotency_key = f"runtime-reserve:{run_id}"
+        initial_metadata: dict[str, Any] = {"schema_version": "1.0", "actor_id": actor_id}
+        if rolling:
+            initial_metadata["rolling"] = True
         run, created = await run_blocking(
             self._repo.create_or_get,
             {
@@ -570,11 +661,11 @@ class RuntimeMeteringService:
                 "org_id": org_id,
                 "project_id": project_id,
                 "runtime_kind": source,
-                "compute_profile": "standard",
+                "compute_profile": compute_profile,
                 "status": "pending_reservation",
                 "idempotency_key": idempotency_key,
                 "estimated_units": maximum_units,
-                "metadata": {"schema_version": "1.0", "actor_id": actor_id},
+                "metadata": initial_metadata,
             },
         )
         expected_facts = (org_id, project_id, source, maximum_units)
@@ -641,8 +732,8 @@ class RuntimeMeteringService:
                     "actor_id": actor_id,
                     "run_id": run_id,
                     "source": source,
-                    "compute_profile": "standard",
-                    "maximum_units": maximum_units,
+                    "compute_profile": compute_profile,
+                    **({"rolling": True} if rolling else {"maximum_units": maximum_units}),
                 },
             )
         except BillingGatewayError as exc:
@@ -669,17 +760,20 @@ class RuntimeMeteringService:
                 extra={"run_id": run_id, "reason": _billing_error_code(exc)},
             )
             return None
-        return await run_blocking(
-            self._repo.update,
-            run_id,
-            {
-                "status": "reserved",
-                "reservation_id": response["reservation_id"],
-                "expires_at": response["expires_at"],
-                "heartbeat_at": datetime.now(UTC).isoformat(),
-                "last_error": None,
-            },
-        )
+        reserved: dict[str, Any] = {
+            "status": "reserved",
+            "reservation_id": response["reservation_id"],
+            "expires_at": response["expires_at"],
+            "heartbeat_at": datetime.now(UTC).isoformat(),
+            "last_error": None,
+        }
+        if rolling:
+            reserved["metadata"] = {
+                **run.metadata,
+                "rolling": True,
+                "billing_state": str(response.get("state") or "ok"),
+            }
+        return await run_blocking(self._repo.update, run_id, reserved)
 
     async def _heartbeat_loop(self, run_id: str, reservation_id: str | None) -> None:
         if not reservation_id:
@@ -687,24 +781,10 @@ class RuntimeMeteringService:
         while True:
             await asyncio.sleep(settings.RUNTIME_BILLING_HEARTBEAT_SECONDS)
             try:
-                response = await self._gateway.request(
-                    "POST",
-                    f"/internal/v1/billing/runtime/reservations/{reservation_id}/heartbeat",
-                    body={
-                        "extend_seconds": min(
-                            3600,
-                            settings.RUNTIME_BILLING_HEARTBEAT_SECONDS * 2,
-                        )
-                    },
-                )
-                await run_blocking(
-                    self._repo.update,
-                    run_id,
-                    {
-                        "heartbeat_at": datetime.now(UTC).isoformat(),
-                        "expires_at": response["expires_at"],
-                    },
-                )
+                run = await run_blocking(self._repo.get, run_id)
+                if run is None or run.status not in {"reserved", "running"}:
+                    return
+                await self._refresh_lease(run)
             except Exception as exc:  # heartbeat failure is repaired/settled by the durable run
                 logger.warning(
                     "runtime_heartbeat_failed",
@@ -819,6 +899,52 @@ class RuntimeMeteringService:
                                 "settled_at": datetime.now(UTC).isoformat(),
                                 "last_error": None,
                                 "metadata": settled_metadata,
+                            },
+                        )
+                        return True
+            if (
+                exc.status_code == 409
+                and error_code == "runtime_settlement_behind_checkpoint"
+                and not metadata.get("settlement_raised_to_checkpoint")
+            ):
+                # A checkpoint raced the seal and reported more time than the
+                # sealed stop. The checkpoint is already charged; settle there.
+                try:
+                    checkpointed = int(
+                        _billing_error_details(exc).get("checkpointed_seconds") or 0
+                    )
+                except (TypeError, ValueError):
+                    checkpointed = 0
+                if checkpointed > stable_runtime_seconds:
+                    raised_key = f"runtime-settle:{run_id}:checkpoint"
+                    metadata = {
+                        **metadata,
+                        "runtime_seconds": checkpointed,
+                        "settlement_raised_to_checkpoint": True,
+                        "settlement_idempotency_key": raised_key,
+                    }
+                    try:
+                        response = await self._gateway.request(
+                            "POST",
+                            f"/internal/v1/billing/runtime/reservations/{run.reservation_id}/settle",
+                            idempotency_key=raised_key,
+                            body={"runtime_seconds": checkpointed, "occurred_at": occurred_at},
+                        )
+                    except BillingGatewayError as retry_exc:
+                        exc = retry_exc
+                        error_code = _billing_error_code(retry_exc)
+                    else:
+                        await run_blocking(
+                            self._repo.update,
+                            run_id,
+                            {
+                                "status": "settled",
+                                "actual_units": int(response["runtime_units"]),
+                                "settled_at": datetime.now(UTC).isoformat(),
+                                "last_error": None,
+                                "metadata": {
+                                    k: v for k, v in metadata.items() if k != "next_retry_at"
+                                },
                             },
                         )
                         return True

@@ -21,7 +21,6 @@ from src.platform.sandbox.providers.fly.naming import (
 from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider, _transport_app
 from src.platform.sandbox.providers.fly.ssh import FlySSHConnections
 from src.platform.workspace.collaboration import PRE_AGENT_BACKUP_MESSAGE, FlyHostExportTopology
-from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.runtime_contract import FILE_PROTOCOL, RUNTIME_PROTOCOL
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
@@ -203,7 +202,8 @@ async def test_fly_ssh_allows_tier2_agent_on_project_host_dedicated_app():
 
 
 @pytest.mark.asyncio
-async def test_tier2_lifecycle_allocates_grants_mounts_and_unmounts_cleanly(monkeypatch):
+@pytest.mark.parametrize("kind", ["personal_agent", "external_agent"])
+async def test_tier2_lifecycle_allocates_grants_mounts_and_unmounts_cleanly(monkeypatch, kind):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL", "nfs_ganesha")
     host_id = str(uuid4())
     agent_id = str(uuid4())
@@ -226,7 +226,8 @@ async def test_tier2_lifecycle_allocates_grants_mounts_and_unmounts_cleanly(monk
         "user_id": "owner-1",
         "state": "allocating",
         "is_default": False,
-        "agent_registration_id": str(uuid4()),
+        "workbench_kind": kind,
+        "agent_registration_id": str(uuid4()) if kind == "external_agent" else None,
         "collaboration_mode": "fly_host_export",
         "host_workbench_id": host_id,
         "compute_epoch": 1,
@@ -274,7 +275,13 @@ async def test_tier2_lifecycle_allocates_grants_mounts_and_unmounts_cleanly(monk
             if action == "host-export-grant":
                 return {"granted": True}
             if action == "host-export-mount":
-                return {"mounted": True, "reused": False, "protocol": "nfs_ganesha", "fstype": "nfs4"}
+                return {
+                    "mounted": True,
+                    "reused": False,
+                    "protocol": "nfs_ganesha",
+                    "fstype": "nfs4",
+                    "host_bootstrap": 1,
+                }
             if action in {"host-export-unmount", "host-export-revoke"}:
                 return {"ok": True}
             raise AssertionError(f"Unexpected control {action}")
@@ -307,6 +314,7 @@ async def test_tier2_lifecycle_allocates_grants_mounts_and_unmounts_cleanly(monk
     assert result["resource"]["host_export"]["fstype"] == "nfs4"
     assert result["resource"]["host_export"]["host_compute_epoch"] == 3
     assert result["resource"]["host_export"]["agent_ip"] == "fdaa:d9::2"
+    assert ("host_bootstrap" in result["resource"]["host_export"]) == (kind == "personal_agent")
     # Verify exact sequence: host-export-start -> client-key -> grant -> mount
     actions = [(wid == host_id, act) for wid, act, _ in controls_log if act != "capabilities"]
     assert actions == [

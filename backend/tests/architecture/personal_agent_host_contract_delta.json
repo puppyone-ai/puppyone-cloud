@@ -1,0 +1,17 @@
+{
+  "paths": {
+    "/api/v1/projects/{project_id}/workbench/personal-agent": "e3446fd76560860ec3dae6128232b5b8c93098472f17e23457d860514f18dad1",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents": "f5d7e7b0cadf0d5c80eefaf515cdc813e881571ce5d2fea83625d8c4478dda8d",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}": "72ba3585dd8ec2abaa6b80677ea33af562c74172434a1174e51803d3c3e9da73",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/callback": "eded707fda2c579172fc6beb1e3e876f78f67d46a6734252fb259c7b9fd454d7",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/start": "ef562a19b0e5851525b891fb8a1a021e1d1f78b8c019cb1448fdacfc62f5c7dc",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/install": "d8ba574f9fc5e1bd26d17816210e2d8ac111f42c15bb84255c9493a64b08f116",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/open": "4a965c8b7505964f822b96762174d8dd32e9cf6cf79633e3f703269e09b9bfc8",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/runs": "ba80fb1cefea74e697c529c5e25ecfb33af511cd317bf403ba618233c79dfbaf",
+    "/api/v1/projects/{project_id}/workbench/personal-agent/runs/{run_id}/stop": "b31553b6f8a929891b0782ecec1c956ea248a9a4616d81327f1a239303a0fc1d"
+  },
+  "schemas": {
+    "PersonalAgentAuthCallbackRequest": "4b5b797b52a51e4e937037df586119caa05d2cdac20e9cb5396ced79887482b7",
+    "PersonalAgentRunRequest": "4b64a92cf17688fe1927635b17cf17a8543510c3468fe92e4681787569cdd7dd"
+  }
+}

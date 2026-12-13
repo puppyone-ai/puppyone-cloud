@@ -19,7 +19,7 @@ import src.platform.auth.dependencies as auth_dependencies
 import src.platform.hosts.router as hosts_router
 from src.platform.auth.models import CurrentUser
 from src.platform.hosts.ssh_authority import HostSshAuthority
-from tests.platform.hosts.native.support import _exit, connect, users
+from tests.platform.hosts.native.support import _exit, caller_headers, connect, users
 
 
 @pytest.fixture
@@ -46,16 +46,34 @@ def scene(database, api, monkeypatch):
     folder = str(uuid4())
     assert client.post(f"/api/v1/hosts/devices/{device}/folders",
                        json={"folder_id": folder, "name": "Notes"}).status_code == 201
+    caller_key = Ed25519PrivateKey.generate()
+    caller_raw = caller_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    caller_device = client.post("/api/v1/hosts/devices", json={"public_key": base64.b64encode(caller_raw).decode(),
+                                                               "name": "Mac B", "platform": "darwin"}).json()["device_id"]
+    actor["id"] = stranger
+    stranger_key = Ed25519PrivateKey.generate()
+    stranger_raw = stranger_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    stranger_device = client.post("/api/v1/hosts/devices", json={"public_key": base64.b64encode(stranger_raw).decode(),
+                                                                 "name": "Stranger", "platform": "darwin"}).json()["device_id"]
+    actor["id"] = owner
     return {"client": client, "actor": actor, "owner": owner, "stranger": stranger, "key": key, "raw": raw,
-            "device": device, "folder": folder, "authority": authority}
+            "device": device, "folder": folder, "authority": authority,
+            "caller_device": caller_device, "caller_key": caller_key,
+            "stranger_device": stranger_device, "stranger_key": stranger_key}
 
 
 def test_certificates_are_short_lived_and_only_for_the_owners_own_device(scene):
     client, actor, device = scene["client"], scene["actor"], scene["device"]
+    owner, caller_device, caller_key = scene["owner"], scene["caller_device"], scene["caller_key"]
     [ca_text] = client.get("/api/v1/hosts/ssh-authority").json()["keys"]
     user_key = asyncssh.generate_private_key("ssh-ed25519")
     user_public = user_key.export_public_key("openssh").decode().strip()
-    issued = client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate", json={"public_key": user_public})
+    # Unsigned request is rejected (401 device_proof_required).
+    assert client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate",
+                       json={"public_key": user_public}).status_code == 401
+    hdrs = caller_headers(owner, caller_device, caller_key, "ssh-certificate", device)
+    issued = client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate",
+                         json={"public_key": user_public}, headers=hdrs)
     assert issued.status_code == 200, issued.text
     body = issued.json()
     certificate = asyncssh.import_certificate(body["certificate"])
@@ -68,30 +86,37 @@ def test_certificates_are_short_lived_and_only_for_the_owners_own_device(scene):
     assert asyncssh.import_public_key(body["host_key"]).public_data[-32:] == scene["raw"]
 
     assert client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate",
-                       json={"public_key": "ssh-rsa " + "A" * 80}).status_code == 422
+                       json={"public_key": "ssh-rsa " + "A" * 80}, headers=hdrs).status_code == 422
     actor["id"] = scene["stranger"]
+    stranger_hdrs = caller_headers(scene["stranger"], scene["stranger_device"], scene["stranger_key"],
+                                   "ssh-certificate", device)
     assert client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate",
-                       json={"public_key": user_public}).status_code == 404
+                       json={"public_key": user_public}, headers=stranger_hdrs).status_code == 404
     actor["id"] = scene["owner"]
     assert client.delete(f"/api/v1/hosts/devices/{device}").status_code == 200
     assert client.post(f"/api/v1/hosts/devices/{device}/ssh-certificate",
-                       json={"public_key": user_public}).status_code == 404
+                       json={"public_key": user_public}, headers=hdrs).status_code == 404
 
 
 def test_tunnels_relay_bytes_only_for_the_owner_and_record_only_that_they_happened(database, scene):
     client, device, folder = scene["client"], scene["device"], scene["folder"]
+    owner, caller_device, caller_key = scene["owner"], scene["caller_device"], scene["caller_key"]
     path = f"/api/v1/hosts/folders/{folder}/tunnel"
+    def owner_hdrs():
+        return caller_headers(owner, caller_device, caller_key, "tunnel", folder)
+    def stranger_hdrs():
+        return caller_headers(scene["stranger"], scene["stranger_device"], scene["stranger_key"], "tunnel", folder)
     with ExitStack() as sockets:
-        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"]) as offline:
+        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"], headers=owner_hdrs()) as offline:
             assert offline.receive_json() == {"type": "error", "code": "device_offline"}
         socket = connect(client, sockets, scene["owner"], device, scene["key"])
-        with client.websocket_connect(path, subprotocols=["version.bearer.stranger-token"]) as denied:
+        with client.websocket_connect(path, subprotocols=["version.bearer.stranger-token"], headers=stranger_hdrs()) as denied:
             assert denied.receive_json() == {"type": "error", "code": "folder_unavailable"}
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(path, subprotocols=["version.bearer.nobody"]) as anonymous:
+            with client.websocket_connect(path, subprotocols=["version.bearer.nobody"], headers=owner_hdrs()) as anonymous:
                 anonymous.receive_json()
 
-        session = client.websocket_connect(path, subprotocols=["version.bearer.owner-token"])
+        session = client.websocket_connect(path, subprotocols=["version.bearer.owner-token"], headers=owner_hdrs())
         tunnel = session.__enter__()
         sockets.callback(_exit, session)
         opened = socket.receive_json()
@@ -119,7 +144,7 @@ def test_tunnels_relay_bytes_only_for_the_owner_and_record_only_that_they_happen
             tunnel.receive_bytes()
 
         # A host that refuses (for example a folder it no longer shares) says why.
-        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"]) as refused:
+        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"], headers=owner_hdrs()) as refused:
             again = socket.receive_json()
             socket.send_json({"type": "tunnel_refused", "stream": again["stream"], "error": "folder_unavailable"})
             assert refused.receive_json() == {"type": "error", "code": "folder_unavailable"}
@@ -132,10 +157,11 @@ def test_tunnels_relay_bytes_only_for_the_owner_and_record_only_that_they_happen
 
 def test_a_client_leaving_closes_its_tunnel_on_the_host_and_never_the_device_socket(database, scene):
     client, device, folder = scene["client"], scene["device"], scene["folder"]
+    owner_hdrs = caller_headers(scene["owner"], scene["caller_device"], scene["caller_key"], "tunnel", folder)
     path = f"/api/v1/hosts/folders/{folder}/tunnel"
     with ExitStack() as sockets:
         socket = connect(client, sockets, scene["owner"], device, scene["key"])
-        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"]) as tunnel:
+        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"], headers=owner_hdrs) as tunnel:
             stream = socket.receive_json()["stream"]
             socket.send_json({"type": "tunnel_opened", "stream": stream})
             assert tunnel.receive_json() == {"type": "ready"}

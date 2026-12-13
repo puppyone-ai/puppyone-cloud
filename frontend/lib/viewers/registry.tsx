@@ -258,6 +258,24 @@ const BinaryPlaceholderAdapter = dynamic<ViewerProps>(
   { ssr: false, loading: PageLoadingFallback },
 );
 
+const OfficePreviewAdapter = dynamic<ViewerProps>(
+  () =>
+    import('./OfficePreview').then((mod) => {
+      const { OfficePreview } = mod;
+      const Adapter = ({ projectId, filePath, pathBytes, nodeName }: ViewerProps) => (
+        <OfficePreview
+          projectId={projectId}
+          filePath={filePath}
+          pathBytes={pathBytes}
+          nodeName={nodeName}
+        />
+      );
+      Adapter.displayName = 'OfficePreviewAdapter';
+      return Adapter;
+    }),
+  { ssr: false, loading: PageLoadingFallback },
+);
+
 export const VIEWERS: Record<GenericViewerId, ViewerDefinition> = {
   'markdown-editor': {
     id: 'markdown-editor',
@@ -306,7 +324,7 @@ export const VIEWERS: Record<GenericViewerId, ViewerDefinition> = {
   },
   'office-preview': {
     id: 'office-preview',
-    component: BinaryPlaceholderAdapter,
+    component: OfficePreviewAdapter,
     requiresText: false,
   },
   'binary-placeholder': {

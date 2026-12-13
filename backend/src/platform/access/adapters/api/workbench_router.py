@@ -22,16 +22,32 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.platform.access.composition import get_workbench_service
 from src.platform.auth.dependencies import get_current_user
-from src.platform.sandbox import binding_profile, resolve_features, settings_profile
-from src.platform.workspace.collaboration import get_agent_collaboration_router
+from src.platform.sandbox import (
+    PERSONAL_AGENT_PROFILE,
+    PROFILES,
+    binding_profile,
+    resolve_features,
+    settings_profile,
+)
+from src.platform.workspace.collaboration import (
+    get_agent_collaboration_router,
+    is_host_export_mode,
+)
 from src.platform.workspace.errors import WorkspaceError, opening_failure
-from src.platform.workspace.screen import SUBPROTOCOL, WorkspaceScreen, ticket_from_protocols
+from src.platform.workspace.screen import (
+    SIGNAL_SUBPROTOCOL,
+    SUBPROTOCOL,
+    WorkspaceScreen,
+    ticket_from_protocols,
+)
 from src.utils.request_context import request_id_var
 
 logger = logging.getLogger(__name__)
 
 
-def public_workbench(row, *, collab_mode=None):
+def public_workbench(
+    row, *, collab_mode=None, desktop_entitled: bool | None = None, sandbox_row=None
+):
     if row is None:
         return None
     expired = bool(
@@ -42,46 +58,62 @@ def public_workbench(row, *, collab_mode=None):
     return {
         **{key: row[key] for key in ("id", "generation", "project_id", "state", "target_ref")},
         "operation": {
+            "id": row.get("operation_id"),
             "pending": row.get("open_requested", False) and not expired,
             "phase": "failed" if expired else row.get("operation_phase"),
             "deadline": row.get("open_deadline"),
             "error": "workbench_start_timeout" if expired else row.get("operation_error"),
             "retryable": expired or row.get("operation_retryable", False),
         },
-        "sandbox": public_sandbox(row, collab_mode=collab_mode),
+        "sandbox": public_sandbox(
+            sandbox_row if sandbox_row is not None else row,
+            collab_mode=collab_mode,
+            desktop_entitled=desktop_entitled,
+        ),
     }
 
 
-def public_sandbox(row, *, collab_mode=None):
+def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = None):
     """Profile, owner settings and Feature policy for client entry points.
 
     ``profile`` is the bound computer's; a workspace without a live binding is
     shown with the Profile its next computer receives. ``next_profile`` differs
     from ``profile`` when the owner changed the install choice, which applies
-    only when the next computer is created.
+    only when the next computer is created (unless applied immediately).
     """
     choices = dict(row.get("sandbox_settings") or {})
     override = collab_mode if collab_mode is not None else row.get("agent_collab_mode")
     effective_mode = get_agent_collaboration_router().resolve(project_override=override).mode
-    choices["isolated_agent_sandboxes"] = effective_mode == "fly_host_export"
+    choices["isolated_agent_sandboxes"] = is_host_export_mode(effective_mode)
     binding = row.get("binding") if row.get("state") != "retired" else None
     try:
-        upcoming = settings_profile(choices)
+        upcoming = (
+            PROFILES[PERSONAL_AGENT_PROFILE]
+            if row.get("workbench_kind") == PERSONAL_AGENT_PROFILE
+            else settings_profile(choices)
+        )
         current = binding_profile(binding) if binding else upcoming
     except ValueError:
         # A Profile unknown to this deployment offers no Feature entry points.
-        return {
+        out = {
             "profile": (binding or {}).get("profile"),
             "next_profile": None,
             "settings": choices,
             "features": [],
         }
-    return {
+        if desktop_entitled is not None:
+            out["desktop_entitled"] = bool(desktop_entitled)
+        return out
+    entitled = (lambda _key: bool(desktop_entitled)) if desktop_entitled is not None else None
+    out = {
         "profile": current.id,
         "next_profile": upcoming.id,
         "settings": choices,
-        "features": resolve_features(current, choices),
+        "features": resolve_features(current, choices, entitled=entitled),
     }
+    if desktop_entitled is not None:
+        out["desktop_entitled"] = bool(desktop_entitled)
+    return out
 
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/workbench", tags=["workbench"])
@@ -115,7 +147,21 @@ async def _opening(stage, project_id):
             },
         )
         if failure is None or failure is exc:
+            if (
+                isinstance(exc, WorkspaceError)
+                and stage.startswith("personal_agent")
+                and isinstance(exc.detail, dict)
+                and "stage" not in exc.detail
+            ):
+                raise WorkspaceError(exc.status_code, {**exc.detail, "stage": stage}) from exc
             raise
+        if (
+            isinstance(failure, WorkspaceError)
+            and stage.startswith("personal_agent")
+            and isinstance(failure.detail, dict)
+            and "stage" not in failure.detail
+        ):
+            raise WorkspaceError(failure.status_code, {**failure.detail, "stage": stage}) from exc
         raise failure from exc
 
 
@@ -133,21 +179,53 @@ async def _project_collab_mode(service, project_id):
     return await getter(project_id)
 
 
+async def _desktop_entitled(service, user_id, project_id):
+    getter = getattr(service, "desktop_entitled_for_project", None)
+    if not callable(getter):
+        return None
+    return await getter(user_id, project_id)
+
+
+async def _personal_agent_sandbox(service, user_id, project_id):
+    getter = getattr(service, "personal_agent_sandbox_row", None)
+    if not callable(getter):
+        return None
+    return await getter(user_id, project_id)
+
+
 @router.get("")
 async def status(
     project_id: str,
     response: Response,
     wait_seconds: int = Query(default=0, ge=0, le=20),
+    since_phase: str | None = Query(default=None, max_length=32),
     user=Depends(get_current_user),
     service=Depends(get_workbench_service),
 ):
     response.headers["Cache-Control"] = "no-store"
+    status_kwargs = {"wait_seconds": wait_seconds}
+    if since_phase is not None:
+        status_kwargs["since_phase"] = since_phase
     async with _opening("status", project_id):
-        row, root = await service.opening.status(
-            user.user_id, project_id, wait_seconds=wait_seconds
-        )
+        row, root = await service.opening.status(user.user_id, project_id, **status_kwargs)
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
-    return {"workspace": public_workbench(row, collab_mode=collab_mode), **(root or {})}
+    desktop_entitled = (
+        await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
+    )
+    sandbox_row = (
+        await _personal_agent_sandbox(service, user.user_id, project_id)
+        if row is not None
+        else None
+    )
+    return {
+        "workspace": public_workbench(
+            row,
+            collab_mode=collab_mode,
+            desktop_entitled=desktop_entitled,
+            sandbox_row=sandbox_row,
+        ),
+        **(root or {}),
+    }
 
 
 @router.post("")
@@ -160,8 +238,34 @@ async def open_workspace(
     async with _opening("open", project_id):
         row = await service.request_open(user.user_id, project_id)
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
+    desktop_entitled = (
+        await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
+    )
+    sandbox_row = (
+        await _personal_agent_sandbox(service, user.user_id, project_id)
+        if row is not None
+        else None
+    )
+    # If the caller already provisioned a Personal Agent VM and it is asleep
+    # (paused), waking the workspace ("Wake it") also enqueues waking their
+    # Personal Agent VM without eagerly creating one for file-only projects.
+    if (
+        isinstance(sandbox_row, dict)
+        and sandbox_row.get("id")
+        and sandbox_row.get("state") == "paused"
+        and not sandbox_row.get("open_requested")
+    ):
+        open_personal = getattr(service, "open_personal_agent", None)
+        if callable(open_personal):
+            with suppress(Exception):
+                sandbox_row = await open_personal(user.user_id, project_id)
     response.status_code = 200 if row["state"] == "running" else 202
-    return public_workbench(row, collab_mode=collab_mode)
+    return public_workbench(
+        row,
+        collab_mode=collab_mode,
+        desktop_entitled=desktop_entitled,
+        sandbox_row=sandbox_row,
+    )
 
 
 @router.get("/files")
@@ -323,6 +427,7 @@ class SandboxSettings(BaseModel):
     desktop: bool | None = None
     screen_stream: bool | None = None
     isolated_agent_sandboxes: bool | None = None
+    apply_now: bool | None = None
 
 
 @router.put("/sandbox")
@@ -333,10 +438,16 @@ async def set_sandbox_settings(
     service=Depends(get_workbench_service),
 ):
     """The owner's choices for this project's Cloud Computer."""
-    row = await service.set_sandbox_settings(
-        user.user_id, project_id, request.model_dump(exclude_none=True)
-    )
-    return public_sandbox(row)
+    payload = request.model_dump(exclude_none=True)
+    apply_now = bool(payload.pop("apply_now", False))
+    if apply_now:
+        row = await service.set_sandbox_settings(
+            user.user_id, project_id, payload, apply_now=True
+        )
+    else:
+        row = await service.set_sandbox_settings(user.user_id, project_id, payload)
+    desktop_entitled = await _desktop_entitled(service, user.user_id, project_id)
+    return public_sandbox(row, desktop_entitled=desktop_entitled)
 
 
 def _screen(app, service):
@@ -344,6 +455,16 @@ def _screen(app, service):
     if screen is None or screen.service is not service:
         screen = app.state.workspace_screen = WorkspaceScreen(service)
     return screen
+
+
+def _client_geo_hints(headers) -> tuple[str | None, str | None]:
+    country = (
+        headers.get("cf-ipcountry")
+        or headers.get("x-vercel-ip-country")
+        or headers.get("x-client-country")
+    )
+    region = headers.get("x-puppyone-region") or headers.get("fly-region")
+    return country, region
 
 
 @router.post("/screen/session")
@@ -356,7 +477,13 @@ async def screen_session(
 ):
     """A one-time ticket for the screen WebSocket; it is never a session token."""
     response.headers["Cache-Control"] = "no-store"
-    return await _screen(request.app, service).session(user.user_id, project_id)
+    country, region = _client_geo_hints(request.headers)
+    return await _screen(request.app, service).session(
+        user.user_id,
+        project_id,
+        client_country=country,
+        client_region=region,
+    )
 
 
 @router.websocket("/screen/stream")
@@ -390,6 +517,68 @@ async def screen_stream(websocket: WebSocket, project_id: str):
         return
     with suppress(Exception):
         await websocket.close(code=1000)
+
+
+@router.websocket("/screen/signal")
+async def screen_signal(websocket: WebSocket, project_id: str):
+    """WebRTC SDP/ICE signaling relay for the Cloud Computer screen.
+
+    Authority comes solely from the single-use ticket in the subprotocol header.
+    Zero video frames traverse this server; media flows peer-to-peer or through
+    the regional TURN edge once ICE completes.
+    """
+    service = getattr(websocket.app.state, "workbench_service", None)
+    if service is None:
+        from src.platform.access.composition import build_workbench_service
+
+        service = websocket.app.state.workbench_service = build_workbench_service()
+    screen = _screen(websocket.app, service)
+    ticket = ticket_from_protocols(websocket.headers.get("sec-websocket-protocol", ""))
+    try:
+        if not ticket:
+            raise PermissionError("screen_ticket_missing")
+        row, context = await screen.admit(project_id, ticket, service_name="screen_signal")
+    except (PermissionError, WorkspaceError) as exc:
+        logger.info("workspace_screen_signal_refused", extra={"reason": type(exc).__name__})
+        await websocket.close(code=1008)
+        return
+    await websocket.accept(subprotocol=SIGNAL_SUBPROTOCOL)
+    country, region = _client_geo_hints(websocket.headers)
+    try:
+        await screen.signal(
+            websocket,
+            row,
+            context,
+            client_country=country,
+            client_region=region,
+            endings=(WebSocketDisconnect,),
+        )
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        logger.exception("workspace_screen_signal_failed")
+        with suppress(Exception):
+            await websocket.close(code=1011)
+        return
+    with suppress(Exception):
+        await websocket.close(code=1000)
+
+
+def public_personal_agent(row):
+    if row is None:
+        return None
+    base = public_workbench(row)
+    return {
+        **base,
+        "user_id": row.get("user_id"),
+        "workbench_kind": row.get("workbench_kind", "personal_agent"),
+        "host_workbench_id": row.get("host_workbench_id"),
+        "collaboration_mode": row.get("collaboration_mode"),
+        "internet_access": bool(row.get("internet_access", False)),
+        # The PuppyOne Host the computer enrolled as its owner's device: its
+        # Agents are reached through it (ADR-025 decision A).
+        "host_device_id": row.get("host_device_id"),
+    }
 
 
 def workspace_error_handler(request, error: WorkspaceError):

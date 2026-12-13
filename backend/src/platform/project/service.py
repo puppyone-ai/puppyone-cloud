@@ -104,6 +104,7 @@ class ProjectService:
         description: str | None,
         visibility: str | None = None,
         bound_git_branch: str | None = None,
+        appearance: dict | None = None,
     ) -> Project:
         """
         Update a project
@@ -113,6 +114,7 @@ class ProjectService:
             name: Project name (optional)
             description: Project description (optional)
             bound_git_branch: Default git branch (optional)
+            appearance: Cloud Machine visual appearance JSON object (optional)
 
         Returns:
             Updated Project object
@@ -120,12 +122,16 @@ class ProjectService:
         Raises:
             NotFoundException: If project does not exist
         """
+        kwargs = {}
+        if appearance is not None:
+            kwargs["appearance"] = appearance
         updated = self.repo.update(
             project_id=project_id,
             name=name,
             description=description,
             visibility=visibility,
             bound_git_branch=bound_git_branch,
+            **kwargs,
         )
         if not updated:
             raise NotFoundException(f"Project not found: {project_id}", code=ErrorCode.NOT_FOUND)

@@ -137,3 +137,36 @@ def test_mixed_version_rollout_cannot_issue_new_credentials(monkeypatch):
         response = client.post("/api/v1/access/credentials/renew", json={})
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "access_lifecycle_not_enabled"
+
+
+def _first_match(app, method: str, path: str):
+    from starlette.routing import Match
+
+    scope = {"type": "http", "method": method, "path": path, "root_path": "", "query_string": b"", "headers": []}
+    for route in app.router.routes:
+        match, _ = route.matches(scope)
+        if match is Match.FULL:
+            return route
+    return None
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "endpoint"),
+    [
+        ("GET", "/api/v1/projects/p1/access/surfaces", "list_project_access_surfaces"),
+        ("GET", "/api/v1/projects/p1/access/invitations", "list_access"),
+        ("GET", "/api/v1/projects/p1/access/grants", "list_access"),
+        ("GET", "/api/v1/projects/p1/access/requests", "list_access"),
+        ("GET", "/api/v1/projects/p1/access/sessions", "list_access"),
+        ("POST", "/api/v1/projects/p1/access/requests/r1/decision", "decide"),
+        ("GET", "/api/v1/access/registrations", "registrations"),
+    ],
+)
+def test_access_surfaces_are_not_taken_by_the_lifecycle_collection_route(method, path, endpoint):
+    # `/projects/{project_id}/access/{collection}` only knows the lifecycle
+    # collections; mounted first it answered `/access/surfaces` with a 422.
+    from src.main import app
+
+    route = _first_match(app, method, path)
+    assert route is not None
+    assert route.endpoint.__name__ == endpoint

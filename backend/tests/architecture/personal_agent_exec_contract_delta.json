@@ -1,0 +1,6 @@
+{
+  "paths": {
+    "/api/v1/projects/{project_id}/workbench/personal-agent/exec/ticket": "37b33a88151a8cc54dd70afae26dc1ea6b02d1b2e29f35a89d17872535483f06"
+  },
+  "schemas": {}
+}

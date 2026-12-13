@@ -1,0 +1,66 @@
+# Ephemeral, short-JWT auth-only Supabase for session-expiry E2E tests (3.6).
+# Uses jwt_expiry = 5 seconds so real JWT expiration and refresh/re-login can be
+# verified deterministically without sleeping an hour or faking server clocks.
+project_id = "web-auth-short-jwt-e2e"
+
+[api]
+enabled = true
+port = 54621
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54622
+shadow_port = 54620
+major_version = 17
+
+[db.pooler]
+enabled = false
+
+[db.migrations]
+enabled = false
+
+[db.seed]
+enabled = false
+
+[realtime]
+enabled = false
+
+[studio]
+enabled = false
+
+[inbucket]
+enabled = false
+
+[storage]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://localhost:3492"
+additional_redirect_urls = [
+  "http://localhost:3492/auth/confirm",
+  "http://localhost:3492/auth/callback",
+  "http://localhost:3001/auth/confirm",
+  "http://localhost:3001/auth/callback",
+]
+jwt_expiry = 5
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = true
+minimum_password_length = 6
+
+[auth.rate_limit]
+sign_in_sign_ups = 200
+token_refresh = 300
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false

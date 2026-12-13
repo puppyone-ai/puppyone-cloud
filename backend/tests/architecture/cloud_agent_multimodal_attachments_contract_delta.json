@@ -1,0 +1,13 @@
+{
+  "scope": "Cloud Agent multimodal image attachments add ImageAttachment schema and optional attachments list on SubmitRun. No existing paths or unrelated schemas change.",
+  "paths": {},
+  "added_schemas": {
+    "ImageAttachment": "1e5682a2f79efae6c4731bee2a6b0b2febf45391cb6cc97115184d76143ef439"
+  },
+  "schemas": {
+    "SubmitRun": {
+      "before": "548af1da47e7122d862892a71eca0aa5c6128e96f079e0120010aa6683c37ca3",
+      "after": "4e718cbfcf6af95be570c0438969113ff30a5d09a6f4ea40c3d91ce9fbce8783"
+    }
+  }
+}

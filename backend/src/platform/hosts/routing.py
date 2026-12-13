@@ -15,6 +15,11 @@ import httpx
 
 from src.config import settings
 
+from .connection_auth import (
+    CALLER_DEVICE_HEADER,
+    CALLER_SIGNATURE_HEADER,
+    CALLER_TIMESTAMP_HEADER,
+)
 from .gateway import HostGateway
 
 logger = logging.getLogger(__name__)
@@ -129,6 +134,10 @@ async def forward_websocket(websocket, path: str):
     headers = {SECRET_HEADER: settings.HOST_GATEWAY_INTERNAL_SECRET}
     if websocket.headers.get("authorization"):
         headers["Authorization"] = websocket.headers["authorization"]
+    for header in (CALLER_DEVICE_HEADER, CALLER_TIMESTAMP_HEADER, CALLER_SIGNATURE_HEADER):
+        value = websocket.headers.get(header)
+        if value:
+            headers[header] = value
     try:
         upstream = await websockets.connect(url, additional_headers=headers, subprotocols=offered or None,
                                             max_size=MAX_FORWARDED_MESSAGE, open_timeout=10, ping_interval=None,

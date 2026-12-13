@@ -24,6 +24,7 @@ import '@/app/responsive-workspace.css';
 import { EditorSessionProvider } from '@/features/files/editor/EditorSessionProvider';
 import { ExplorerSessionsProvider } from '@/features/files/explorerSession';
 import { WorkspaceNavigationProvider } from '@/features/workspace/navigation';
+import { WorkspaceShellCoordinator } from '@/features/workspace/WorkspaceShellCoordinator';
 
 // Lazy-loaded — don't affect the initial app shell bundle
 const WelcomeModal = dynamic(
@@ -157,7 +158,13 @@ export default function MainLayout({
   return (
     <EditorSessionProvider key={userId ?? 'anonymous'} scope={userId ?? 'anonymous'}><ExplorerSessionsProvider><OrganizationProvider>
       <OnboardingProvider>
-        <WorkspaceNavigationProvider><ResponsiveWorkspaceProvider><MainLayoutInner>{children}</MainLayoutInner></ResponsiveWorkspaceProvider></WorkspaceNavigationProvider>
+        <WorkspaceNavigationProvider>
+          <ResponsiveWorkspaceProvider>
+            <WorkspaceShellCoordinator
+              ideShell={<MainLayoutInner>{children}</MainLayoutInner>}
+            />
+          </ResponsiveWorkspaceProvider>
+        </WorkspaceNavigationProvider>
       </OnboardingProvider>
     </OrganizationProvider></ExplorerSessionsProvider></EditorSessionProvider>
   );

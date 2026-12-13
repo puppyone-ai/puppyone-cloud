@@ -1,0 +1,9 @@
+{
+  "paths": {},
+  "schemas": {
+    "SandboxSettings": {
+      "before": "c729b8cb9c46b2366429a63cec1f486cd9e8cc4648d98a9cd30b7ac928bbae60",
+      "after": "d4fc5c1f6a8adbad8d3990a8d1c37ba0cfcaf86d79fa8ed058894f56826503e1"
+    }
+  }
+}

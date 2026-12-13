@@ -86,6 +86,37 @@ async def run_execution_reaper_once(
     return stopped
 
 
+async def reap_orphan_sprites_once(
+    known_resource_ids: set[str],
+    *,
+    app_env: str | None = None,
+) -> int:
+    """Reclaim Sprites labeled for this environment that have no live workbench row."""
+    provider = runtime_provider("sprites")
+    finder = getattr(provider, "find_orphan_sprites", None)
+    if not callable(finder):
+        await provider.aclose()
+        return 0
+    reclaimed = 0
+    try:
+        orphans = await finder(known_resource_ids, app_env=app_env)
+        for item in orphans:
+            name = item.get("name")
+            if not name:
+                continue
+            try:
+                await provider.destroy_resource(str(name))
+                reclaimed += 1
+            except Exception as exc:
+                log_warning(
+                    f"[SandboxExecutionReaper] orphan Sprite cleanup failed for {name}: "
+                    f"{type(exc).__name__}"
+                )
+    finally:
+        await provider.aclose()
+    return reclaimed
+
+
 def reclamation_passes():
     """Named, independent reclamation passes; the worker's sandbox module runs them.
 

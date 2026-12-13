@@ -1,0 +1,292 @@
+:root {
+  color-scheme: light;
+  /* Relative layers inside the shared overlay root: menu < dialog < tooltip.
+     Portaled editor menus follow this contract instead of creating a local ceiling. */
+  --po-overlay-z-menu: 90;
+  --po-overlay-z-dialog: 1200;
+  --po-overlay-z-tooltip: 2000;
+  /* Product identity blue, shared by Cloud marks and arrival light in both color modes.
+     Deliberately distinct from the active theme's accent and info/status colors. */
+  --po-brand-blue: #4599df;
+  --desktop-control-radius: 6px;
+  /* Mirrored from electron/main/window-layout-contract.mjs and guarded by the architecture check. */
+  --desktop-window-min-width: 720px;
+  --desktop-toolbar-action-radius: 5px;
+  /* Default native Header height is mirrored from window-layout-contract.mjs. */
+  --desktop-chrome-height: 40px;
+  /* Logical-pixel contour of the macOS rounded overlay window (not a layout inset). */
+  --desktop-macos-window-frame-radius: 16px;
+  /* Standard control geometry is owned by shared-ui/control-geometry.css. */
+  --desktop-chrome-control-size: var(--po-control-size);
+  --desktop-titlebar-control-height: var(--po-control-size-compact);
+  --desktop-titlebar-tool-action-width: 34px;
+  --desktop-titlebar-button-gap: 2px;
+  --desktop-sidebar-control-size: var(--desktop-chrome-control-size);
+  --desktop-sidebar-nav-height: calc(var(--desktop-sidebar-control-size) + 8px);
+  --desktop-sidebar-nav-padding: 4px;
+  --desktop-sidebar-navigation-padding-outer: 12px;
+  --desktop-sidebar-navigation-padding-inner: 4px;
+  --desktop-sidebar-navigation-padding-balanced: 8px;
+  --desktop-sidebar-navigation-padding-inline: 12px;
+  --desktop-sidebar-navigation-height: calc(
+    var(--desktop-sidebar-control-size)
+    + var(--desktop-sidebar-navigation-padding-outer)
+    + var(--desktop-sidebar-navigation-padding-inner)
+  );
+  --desktop-sidebar-navigation-fade-size: 18px;
+  --desktop-sidebar-navigation-fade-scrollbar-inset: calc(var(--desktop-sidebar-scrollbar-width) + 8px);
+  --desktop-sidebar-nav-gap: 4px;
+  --desktop-sidebar-toolbar-height: 46px;
+  --desktop-sidebar-toolbar-padding-start: 22px;
+  --desktop-sidebar-toolbar-padding-end: 16px;
+  --desktop-sidebar-row-height: var(--po-control-size);
+  --desktop-sidebar-virtual-row-size: calc(var(--desktop-sidebar-row-height) + 2px);
+  --desktop-sidebar-row-radius: 6px;
+  --desktop-sidebar-row-left-gap: 12px;
+  --desktop-sidebar-row-right-gap: 12px;
+  /*
+   * Shared sidebar list typography. Data explorer rows and Git working-tree
+   * rows both consume these so file-name weight/size/line-height cannot drift.
+   */
+  --desktop-sidebar-font-size: var(--po-type-left-sidebar-content);
+  --desktop-sidebar-font-size-meta: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-section-title-font-size: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-section-title-font-weight: var(--po-text-weight-medium);
+  --desktop-sidebar-section-title-line-height: var(--po-type-left-sidebar-line-height);
+  --desktop-sidebar-section-title-color: var(--po-text-subtle);
+  --desktop-sidebar-section-title-disabled-color: var(--po-text-disabled);
+  /* Sidebar rows are dense reading surfaces. Keep ordinary project, file,
+   * history, and tool labels at regular weight; selected state is expressed by
+   * color and backplate, while section titles retain the medium tier above. */
+  --desktop-sidebar-font-weight: var(--po-text-weight-regular);
+  --desktop-sidebar-font-weight-emphasis: 650;
+  --desktop-sidebar-line-height: var(--po-type-left-sidebar-line-height);
+  --desktop-sidebar-icon-slot-size: 18px;
+  --desktop-sidebar-icon-label-gap: 4px;
+  /*
+   * Modern macOS-style scrollbar contract: a forgiving 12px interaction
+   * track containing 6px idle thumb geometry that fades away at rest and
+   * expands to 8px while the scroll surface is hovered, scrolling, or
+   * dragging. Feature surfaces share these tokens instead of choosing
+   * their own geometry.
+   */
+  --po-scrollbar-size: 12px;
+  --po-scrollbar-thumb-size: 6px;
+  --po-scrollbar-thumb-active-size: 8px;
+  --po-scrollbar-thumb-inset: 3px;
+  --po-scrollbar-thumb-active-inset: 2px;
+  --po-scrollbar-radius: 999px;
+  --po-scrollbar-transition: 0.16s ease;
+  /*
+   * Pane boundaries separate paint from hit testing: the scrollbar owns the
+   * final 12px inside its pane, while an 8px overlay sash begins at the shared
+   * visual boundary and extends into the neighboring pane. The sash does not
+   * consume layout width. Native surfaces use owner-scoped pointer routing for
+   * an initial press in that overlay rectangle.
+   */
+  --po-pane-resizer-hit-size: 8px;
+  --po-pane-resizer-line-size: 1px;
+  --po-pane-resizer-z-index: 35;
+  /* Every portal-owned menu and dialog paints above App Shell chrome. Feature
+     overlays keep their local ordering inside this isolated root. */
+  --po-overlay-root-z-index: 1000;
+  --po-pane-resizer-blue: light-dark(#3b82f6, #60a5fa);
+  --po-pane-resizer-hover-color: color-mix(in srgb, var(--po-pane-resizer-blue) 55%, var(--po-divider));
+  --po-pane-resizer-active-color: var(--po-pane-resizer-blue);
+  --po-pane-resizer-active-ring: color-mix(in srgb, var(--po-pane-resizer-blue) 24%, transparent);
+  --desktop-sidebar-scrollbar-width: var(--po-scrollbar-size);
+  /*
+   * Right gap for content inside sidebar scroll containers that reserve a
+   * scrollbar gutter (scrollbar-gutter: stable). gutter + this gap equals
+   * --desktop-sidebar-row-right-gap, so rows keep the same visual inset as
+   * non-scrolling siblings.
+   */
+  --desktop-sidebar-scroll-right-gap: calc(
+    var(--desktop-sidebar-row-right-gap) - var(--desktop-sidebar-scrollbar-width)
+  );
+  --desktop-sidebar-row-content-left: 6px;
+  --desktop-sidebar-row-content-right: 6px;
+  /* Outer list edge rhythm. Section-to-section spacing remains separate. */
+  --desktop-sidebar-list-padding-block: 8px;
+  --desktop-sidebar-section-top-gap: 5px;
+  --desktop-sidebar-section-bottom-gap: 6px;
+  --desktop-utility-page-padding-top: 24px;
+  --desktop-utility-page-padding-inline: 28px;
+  --desktop-utility-page-padding-bottom: 40px;
+  --desktop-task-dialog-inset: 32px;
+  --po-reading-content-width: 724px;
+
+  --po-card-radius: 8px;
+  --po-menu-radius: 8px;
+  --po-menu-padding: 4px;
+  --po-menu-item-radius: var(--desktop-control-radius);
+  --po-menu-item-height: var(--desktop-sidebar-row-height);
+  --po-menu-item-padding-inline: 8px;
+  --po-menu-item-gap: 8px;
+  --po-menu-icon-slot-size: 18px;
+}
+
+/*
+ * Semantic tier: aliases that derive from other tokens via var().
+ *
+ * CSS custom properties substitute var() eagerly, on the element where the
+ * property is DECLARED — descendants inherit the resolved value, not the
+ * reference. Themes are applied on shell elements (.app-shell /
+ * .onboarding-shell / .desktop-overlay-root, plus .dark and the preset
+ * attributes), which are descendants of :root. So these aliases must be
+ * (re)declared on every theme scope, or they freeze to the :root light
+ * values and dark mode / presets break.
+ *
+ * This rule declares the mapping exactly once and applies it to :root and
+ * to every theme scope. :where() keeps it at zero specificity, so any theme
+ * block (e.g. .dark) can still override an individual semantic token.
+ *
+ * Rules:
+ * - Components style app regions through these tokens — never through the
+ *   --po-surface-* primitives directly.
+ * - Theme blocks override primitives (and, rarely, a semantic token).
+ * - Future per-region user customization = overriding exactly these tokens
+ *   inline on the shell root, which beats any stylesheet rule.
+ *
+ * Current design: the editor stays on the quiet content material while the
+ * local titlebar and sidebar use a restrained blend of chrome and editor
+ * materials. That keeps the frame legible without creating a heavy contrast:
+ * subtly darker in light themes and subtly lighter in dark themes. Cloud
+ * workspaces use a solid, appearance-aware blue Header with the same foreground palette.
+ */
+:root,
+:where(.app-shell, .onboarding-shell, .file-mode-window, .desktop-overlay-root, .desktop-theme-preview-surface, .dark) {
+  /*
+   * Re-declare semantic sidebar aliases at the themed shell boundary. Custom
+   * properties are resolved where they are declared, so inheriting only the
+   * :root aliases would freeze them at the default scale instead of following
+   * the shell's data-text-size override.
+   */
+  --desktop-chrome-control-size: var(--po-control-size);
+  --desktop-sidebar-control-size: var(--desktop-chrome-control-size);
+  --desktop-sidebar-nav-height: calc(var(--desktop-sidebar-control-size) + 8px);
+  --desktop-sidebar-navigation-height: calc(
+    var(--desktop-sidebar-control-size)
+    + var(--desktop-sidebar-navigation-padding-outer)
+    + var(--desktop-sidebar-navigation-padding-inner)
+  );
+  --desktop-sidebar-row-height: var(--po-control-size);
+  --desktop-sidebar-virtual-row-size: calc(var(--desktop-sidebar-row-height) + 2px);
+  --po-menu-item-height: var(--desktop-sidebar-row-height);
+  --desktop-sidebar-font-size: var(--po-type-left-sidebar-content);
+  --desktop-sidebar-font-size-meta: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-section-title-font-size: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-section-title-font-weight: var(--po-text-weight-medium);
+  --desktop-sidebar-section-title-line-height: var(--po-type-left-sidebar-line-height);
+  --desktop-sidebar-section-title-color: var(--po-text-subtle);
+  --desktop-sidebar-section-title-disabled-color: var(--po-text-disabled);
+  /* Left navigation and right Agent text share one restrained foreground.
+   * Pull it slightly toward primary text so both rails stay readable while
+   * remaining quieter than selected rows and authored document content. */
+  --desktop-sidebar-text-color: color-mix(
+    in srgb,
+    var(--po-text-muted) 84%,
+    var(--po-text) 16%
+  );
+  /*
+   * Modern overlay scrollbars share one presented color across chrome,
+   * editor, and terminal surfaces. The raw theme color remains available to
+   * historical interface skins, while the quieter presentation color keeps
+   * the default interface visually consistent on every pane material.
+   */
+  --po-scrollbar-presentation-thumb: color-mix(
+    in srgb,
+    var(--po-scrollbar-thumb) 76%,
+    transparent
+  );
+  --po-scrollbar-presentation-thumb-hover: color-mix(
+    in srgb,
+    var(--po-scrollbar-thumb-hover) 88%,
+    transparent
+  );
+  --po-surface-editor: var(--po-surface-panel);
+  /* The auxiliary workbench is the right-hand peer of the Explorer. Keep its
+   * material aligned with sidebar content while the Header carries its own
+   * stronger frame contrast. */
+  --po-surface-auxiliary: var(--po-sidebar);
+  --po-surface-agent: var(--po-surface-editor);
+  --po-surface-terminal: var(--po-surface-editor);
+  /* Popup controls share the Header's theme material. Borders, elevation and
+   * interaction states provide separation without adding another grey tier. */
+  --po-surface-menu: var(--po-header);
+
+  --po-canvas: var(--po-surface-editor);
+  --po-header: color-mix(in srgb, var(--po-surface-chrome) 40%, var(--po-surface-editor));
+  --po-sidebar: color-mix(in srgb, var(--po-surface-chrome) 40%, var(--po-surface-editor));
+  --po-chrome: var(--po-surface-chrome);
+  /* A project's folder: tones of the theme's own ink, with its front lighter than its
+   * back and the paper inside the brightest thing in it. */
+  --po-project-folder-back: color-mix(in srgb, var(--po-text) 34%, var(--po-canvas));
+  --po-project-folder-front: color-mix(in srgb, var(--po-text) 22%, var(--po-canvas));
+  --po-project-folder-sheet: var(--po-surface-panel-raised);
+  --po-project-folder-sheet-ink: color-mix(in srgb, var(--po-project-folder-sheet) 84%, var(--po-text));
+  --po-panel: var(--po-surface-panel);
+  --po-panel-raised: var(--po-surface-panel-raised);
+  --po-overlay: var(--po-surface-overlay);
+  --po-inset: var(--po-surface-inset);
+  --po-editor-bg: var(--po-surface-editor);
+  --po-jsoneditor-bg: var(--po-surface-editor);
+  --po-jsoneditor-toolbar-bg: var(--po-surface-panel);
+  --po-terminal-bg: var(--po-surface-terminal);
+  /* Keep plain terminal output in the editor's foreground family, one optical
+     tier below source text. ANSI colors remain independent and distinguishable. */
+  --po-terminal-fg: color-mix(in srgb, var(--po-text) 70%, var(--po-text-muted));
+
+  /*
+   * Frame dividers define the application skeleton. Sidebar dividers are the
+   * quieter separators inside that frame. Keep them semantic so feature CSS
+   * never has to choose its own opacity.
+   */
+  --po-shell-divider: color-mix(in srgb, var(--po-text) 10%, transparent);
+  --po-sidebar-divider: color-mix(in srgb, var(--po-text) 7.5%, transparent);
+  --po-header-divider: var(--po-shell-divider);
+  --po-cloud-titlebar-divider: var(--po-shell-divider);
+  --po-switch-track-on: var(--po-success);
+  --po-switch-track-off: var(--po-control-hover);
+  --po-project-card-tab: color-mix(in srgb, var(--po-inset) 52%, var(--po-panel) 48%);
+  --po-project-card-bg: var(--po-panel);
+  --po-project-card-hover-bg: var(--po-overlay);
+  --po-tree-guide: color-mix(in srgb, var(--po-sidebar) 94%, var(--po-text));
+  /* Every menu and popover consumes one chrome-derived Appearance surface. */
+  --po-menu-bg: var(--po-surface-menu);
+  --po-menu-border: var(--po-border);
+  /* Menu launchers keep their context visible while a portaled popup owns
+   * focus. Rows and the compact action button use separate strengths. */
+  --po-menu-trigger-row-open-background: var(--po-hover);
+  --po-menu-trigger-open-background: var(--po-control-hover);
+  --po-elevation-low: 0 2px 4px -2px
+    color-mix(in srgb, var(--po-shadow) 32%, transparent);
+  --po-elevation-popover: 0 3px 8px -4px
+    color-mix(in srgb, var(--po-shadow) 64%, transparent);
+  --po-menu-shadow-compact: var(--po-elevation-low);
+  --po-menu-shadow: var(--po-elevation-popover);
+}
+
+/* Left-sidebar scaling is intentionally bounded to left-side navigation and
+ * shell-hosted navigation. Header and right-sidebar controls retain their own
+ * typography contracts instead of inheriting this setting. */
+:where(.explorer-column, .desktop-settings-sidebar, .desktop-shell-navigation-toolbar-host) {
+  --desktop-sidebar-font-size: var(--po-type-left-sidebar-content);
+  --desktop-sidebar-font-size-meta: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-section-title-font-size: var(--po-type-left-sidebar-meta);
+  --desktop-sidebar-line-height: var(--po-type-left-sidebar-line-height);
+}
+
+.dark {
+  color-scheme: dark;
+  --po-project-folder-back: color-mix(in srgb, var(--po-text) 20%, var(--po-canvas));
+  --po-project-folder-front: color-mix(in srgb, var(--po-text) 32%, var(--po-canvas));
+  --po-project-folder-sheet: color-mix(in srgb, var(--po-text) 90%, var(--po-canvas));
+  --po-project-folder-sheet-ink: color-mix(in srgb, var(--po-project-folder-sheet) 80%, var(--po-canvas));
+  --po-project-card-tab: color-mix(in srgb, var(--po-panel-raised) 84%, var(--po-canvas) 16%);
+  --po-project-card-hover-bg: color-mix(in srgb, var(--po-panel) 94%, var(--po-text) 6%);
+  --po-elevation-low: 0 2px 4px -2px
+    color-mix(in srgb, var(--po-shadow) 28%, transparent);
+  --po-elevation-popover: 0 3px 8px -4px
+    color-mix(in srgb, var(--po-shadow) 36%, transparent);
+}

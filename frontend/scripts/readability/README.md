@@ -23,10 +23,17 @@ enabled in `next build`. The existing backend and frontend workflows are untouch
 
 Dependency-cruiser includes TypeScript type-only imports, re-exports and dynamic
 imports. `tsconfig.dependencies.json` inherits the application configuration and
-keeps only the `@/` alias. Normal `@/` aliases and installed
+keeps only the `@/` alias and the `@puppyone/localization` / `@puppyone/shared-ui`
+aliases of the vendored Desktop UI (`packages/desktop-ui`), dropping the type-only
+shims. Normal `@/` aliases and installed
 `@puppyone/cloud-core` exports resolve to source. Missing local imports fail rather than disappearing from the graph.
 Shared UI and package sources may depend on one another, but never on frontend
 application code.
+
+The vendored Desktop UI is Electron's code, never edited here (`npm run
+desktop-ui:check`, also run by the unit tests). ESLint skips its sources and
+`no-circular` skips its import cycles; every other dependency rule still
+applies to it, so it can never reach into web application code.
 
 After fixing violations, remove only unused baseline entries:
 

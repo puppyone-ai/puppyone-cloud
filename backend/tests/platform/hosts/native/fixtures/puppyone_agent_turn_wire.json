@@ -1,0 +1,238 @@
+[
+  {
+    "method": "PUT",
+    "route": "/sessions/8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+    "body": {
+      "id": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+      "workspace_root": "/workspace",
+      "provider_id": "puppyone-agent",
+      "provider_session_id": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+      "title": "Say hello",
+      "title_source": "provisional",
+      "model": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11/cloud-model",
+      "selection": {
+        "modelBindingRevision": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11:0cfdc2ea-82e2-4c85-a1cb-adddf725d798",
+        "capabilityRevision": "puppyone-model-connections:eb38d1a664438431"
+      },
+      "sandboxed": false,
+      "source_scope_id": "local:488ddd79376edbaa557c8bca0c7fdb8ed31149bedff92baf9d5b561e0aa88e1d",
+      "last_state": "running",
+      "last_sequence": 0,
+      "created_at": "2026-12-10T02:56:47.744Z",
+      "updated_at": "2026-12-10T02:56:47.753Z",
+      "archived_at": null,
+      "deleted_at": null
+    }
+  },
+  {
+    "method": "POST",
+    "route": "/sessions/8499bf3a-83ad-4d98-9e0b-53bcafff8039/events",
+    "body": {
+      "start_sequence": 1,
+      "events": [
+        {
+          "schema_version": 1,
+          "kind": "session.started",
+          "turn_id": null,
+          "item_id": null,
+          "emitted_at": "2026-12-10T02:56:47.746Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 1,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": null,
+            "itemId": null,
+            "emittedAt": "2026-12-10T02:56:47.746Z",
+            "type": "session.started",
+            "payload": {
+              "title": "Built-in Agent session"
+            }
+          }
+        },
+        {
+          "schema_version": 1,
+          "kind": "turn.started",
+          "turn_id": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+          "item_id": null,
+          "emitted_at": "2026-12-10T02:56:47.753Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 2,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+            "itemId": null,
+            "emittedAt": "2026-12-10T02:56:47.753Z",
+            "type": "turn.started",
+            "payload": {
+              "prompt": "Say hello",
+              "userMessageId": "7f8cfc92-018a-4a07-b76e-d309b193aa97",
+              "submissionId": "command-5ad64bcc-3a02-48d8-9380-ab499f84ffb7",
+              "status": "running",
+              "referenceDisplays": [],
+              "promptMentions": [],
+              "model": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11/cloud-model",
+              "effort": null
+            }
+          }
+        }
+      ],
+      "session_patch": {
+        "provider_session_id": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+        "title": "Say hello",
+        "title_source": "provisional",
+        "model": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11/cloud-model",
+        "selection": {
+          "modelBindingRevision": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11:0cfdc2ea-82e2-4c85-a1cb-adddf725d798",
+          "capabilityRevision": "puppyone-model-connections:eb38d1a664438431"
+        },
+        "sandboxed": false,
+        "source_scope_id": "local:488ddd79376edbaa557c8bca0c7fdb8ed31149bedff92baf9d5b561e0aa88e1d",
+        "last_state": "running",
+        "updated_at": "2026-12-10T02:56:47.753Z"
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "route": "/sessions/8499bf3a-83ad-4d98-9e0b-53bcafff8039/events",
+    "body": {
+      "start_sequence": 3,
+      "events": [
+        {
+          "schema_version": 1,
+          "kind": "assistant.delta",
+          "turn_id": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+          "item_id": "puppyone-agent:assistant:d18fff9f-4052-41c1-b1b9-826936dc4f62:0",
+          "emitted_at": "2026-12-10T02:56:47.767Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 3,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+            "itemId": "puppyone-agent:assistant:d18fff9f-4052-41c1-b1b9-826936dc4f62:0",
+            "emittedAt": "2026-12-10T02:56:47.767Z",
+            "type": "assistant.delta",
+            "payload": {
+              "delta": "Hello from the cloud computer."
+            }
+          }
+        },
+        {
+          "schema_version": 1,
+          "kind": "assistant.completed",
+          "turn_id": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+          "item_id": "puppyone-agent:assistant:d18fff9f-4052-41c1-b1b9-826936dc4f62:0",
+          "emitted_at": "2026-12-10T02:56:47.767Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 4,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+            "itemId": "puppyone-agent:assistant:d18fff9f-4052-41c1-b1b9-826936dc4f62:0",
+            "emittedAt": "2026-12-10T02:56:47.767Z",
+            "type": "assistant.completed",
+            "payload": {
+              "text": "Hello from the cloud computer."
+            }
+          }
+        },
+        {
+          "schema_version": 1,
+          "kind": "usage.updated",
+          "turn_id": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+          "item_id": null,
+          "emitted_at": "2026-12-10T02:56:47.768Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 5,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+            "itemId": null,
+            "emittedAt": "2026-12-10T02:56:47.768Z",
+            "type": "usage.updated",
+            "payload": {
+              "inputTokens": 0,
+              "outputTokens": 0,
+              "totalTokens": 0,
+              "cachedTokens": 0
+            }
+          }
+        },
+        {
+          "schema_version": 1,
+          "kind": "turn.completed",
+          "turn_id": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+          "item_id": null,
+          "emitted_at": "2026-12-10T02:56:47.768Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 6,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": "d18fff9f-4052-41c1-b1b9-826936dc4f62",
+            "itemId": null,
+            "emittedAt": "2026-12-10T02:56:47.768Z",
+            "type": "turn.completed",
+            "payload": {
+              "status": "completed",
+              "durationMs": 19
+            }
+          }
+        },
+        {
+          "schema_version": 1,
+          "kind": "session.updated",
+          "turn_id": null,
+          "item_id": null,
+          "emitted_at": "2026-12-10T02:56:47.770Z",
+          "envelope": {
+            "schemaVersion": 1,
+            "sequence": 7,
+            "sessionId": "8499bf3a-83ad-4d98-9e0b-53bcafff8039",
+            "runtimeId": "puppyone-agent",
+            "provider": "puppyone-agent",
+            "providerSessionId": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+            "turnId": null,
+            "itemId": null,
+            "emittedAt": "2026-12-10T02:56:47.770Z",
+            "type": "session.updated",
+            "payload": {
+              "title": "Hello from the cloud computer"
+            }
+          }
+        }
+      ],
+      "session_patch": {
+        "provider_session_id": "a87189a6-bc9d-46f8-8a18-2e6074697234",
+        "title": "Hello from the cloud computer",
+        "title_source": "auto",
+        "model": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11/cloud-model",
+        "selection": {
+          "modelBindingRevision": "mc_6f0d1c1e-8a52-4d3b-9c55-2b8f0c9a7e11:0cfdc2ea-82e2-4c85-a1cb-adddf725d798",
+          "capabilityRevision": "puppyone-model-connections:eb38d1a664438431"
+        },
+        "sandboxed": false,
+        "source_scope_id": "local:488ddd79376edbaa557c8bca0c7fdb8ed31149bedff92baf9d5b561e0aa88e1d",
+        "last_state": "completed",
+        "updated_at": "2026-12-10T02:56:47.770Z"
+      }
+    }
+  }
+]

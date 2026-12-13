@@ -54,7 +54,13 @@ def test_the_plaintext_relay_and_execution_frames_are_retired():
         assert not hasattr(gateway, retired), retired
     from src.platform.hosts import router
     paths = {route.path for route in router.router.routes}
-    assert not {path for path in paths if path.endswith(("/files", "/file", "/events", "/git", "/exec"))}
+    # A cloud computer's own chat records (ADR-026) and owner-only read-only chat history
+    # (step 17g) are kept in the Cloud, not relayed: they are the Host's records of Agents
+    # running on the Cloud's machine, never a user computer's files or commands.
+    relayed = {
+        path for path in paths if "/chat-records/" not in path and "/chat-history/" not in path
+    }
+    assert not {path for path in relayed if path.endswith(("/files", "/file", "/events", "/git", "/exec"))}
     assert "/api/v1/hosts/folders/{folder_id}/tunnel" in paths
 
 
@@ -66,5 +72,5 @@ def test_certificates_match_the_transport_contract():
 @pytest.mark.skipif(not os.environ.get("PUPPYONE_DESKTOP_ROOT"),
                     reason="cross-repository pin needs PUPPYONE_DESKTOP_ROOT")
 def test_desktop_pins_the_same_contract_bytes():
-    pinned = Path(os.environ["PUPPYONE_DESKTOP_ROOT"]) / "tests/fixtures/cloud/contracts/host-file-protocol-v1.json"
+    pinned = Path(os.environ["PUPPYONE_DESKTOP_ROOT"]) / "contracts/host-file-protocol-v1.json"
     assert pinned.read_bytes() == CONTRACT_PATH.read_bytes()

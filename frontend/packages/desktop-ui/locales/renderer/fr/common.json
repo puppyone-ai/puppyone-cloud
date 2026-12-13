@@ -1,0 +1,18 @@
+{
+  "messageUnavailable": "Ce texte n’est pas disponible.",
+  "action.cancel": "Annuler",
+  "action.close": "Fermer",
+  "action.confirm": "Confirmer",
+  "action.retry": "Réessayer",
+  "action.apply": "Appliquer",
+  "action.reset": "Réinitialiser",
+  "action.refresh": "Actualiser",
+  "action.copy": "Copier",
+  "action.clear": "Effacer",
+  "action.copied": "Copié",
+  "renderFailure.title": "PuppyOne ne peut pas afficher cette fenêtre",
+  "renderFailure.description": "Vos fichiers sont en sécurité. Actualisez la fenêtre pour restaurer l’interface.",
+  "action.change": "Modifier",
+  "action.save": "Enregistrer",
+  "status.loading": "Chargement…"
+}

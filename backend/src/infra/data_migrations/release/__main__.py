@@ -49,7 +49,26 @@ def main():
     descriptor = os.open(log_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     with os.fdopen(descriptor, "a") as private_output:
         target.runner.output = private_output
-        result = Release(ReleasePlan.load(root), target).run(args.source)
+        try:
+            result = Release(ReleasePlan.load(root), target).run(args.source)
+        except Exception as error:
+            diagnostics = getattr(error, "diagnostics", None)
+            if isinstance(diagnostics, dict):
+                args.report.parent.mkdir(parents=True, exist_ok=True)
+                args.report.write_text(
+                    json.dumps(
+                        {
+                            "environment": args.environment,
+                            "source_sha": args.source,
+                            "state": "failed",
+                            "error_type": type(error).__name__,
+                            "diagnostics": diagnostics,
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
+            raise
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps({**result, "environment": args.environment}, indent=2) + "\n")
     # No credentials, IDs, customer rows, SQL diagnostics or internal URLs.
@@ -64,6 +83,14 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
+        diagnostics = getattr(error, "diagnostics", None)
+        suffix = ""
+        if isinstance(diagnostics, dict):
+            stuck = diagnostics.get("stuck_phase")
+            classification = diagnostics.get("failure_classification")
+            if stuck or classification:
+                suffix = f" [stuck_phase={stuck}, classification={classification}]"
         raise SystemExit(
-            f"Environment release failed ({type(error).__name__}); consult the private release journal"
+            f"Environment release failed ({type(error).__name__}){suffix}; "
+            "consult the private release journal"
         ) from None

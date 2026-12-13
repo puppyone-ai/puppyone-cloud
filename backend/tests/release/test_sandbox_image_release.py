@@ -15,7 +15,16 @@ DIGEST = "sha256:" + "b" * 64
 MANIFEST = {
     "runtime_protocol": 1,
     "file_protocol": 1,
-    "capabilities": ["workspace_lifecycle", "native_files", "file_watch", "workspace_shell"],
+    "capabilities": [
+        "workspace_lifecycle",
+        "native_files",
+        "file_watch",
+        "workspace_shell",
+        "desktop",
+        "screen_stream",
+        "browser",
+        "puppyone_host",
+    ],
     "build_id": BUILD_ID,
 }
 
@@ -216,9 +225,26 @@ def test_desktop_images_must_declare_their_profile_and_capabilities():
     assert release.check_manifest(desktop, release.expected_contract(), "desktop") == BUILD_ID
     with pytest.raises(release.ReleaseError, match="another sandbox profile"):
         release.check_manifest(desktop, release.expected_contract())
-    lacking = {**desktop, "capabilities": MANIFEST["capabilities"]}
+    lacking = {
+        **desktop,
+        "capabilities": ["workspace_lifecycle", "native_files", "file_watch", "workspace_shell"],
+    }
     with pytest.raises(release.ReleaseError, match="profile capabilities"):
         release.check_manifest(lacking, release.expected_contract(), "desktop")
+
+
+def test_an_image_without_the_puppyone_host_is_not_released():
+    """ADR-025 decision A: every new cloud computer carries a Host, so an image
+    that does not (its manifest declares `puppyone_host` only when it carries
+    the binary) is refused for every profile."""
+    for profile in ("base", "desktop", "personal_agent"):
+        without = {
+            **MANIFEST,
+            "profile": profile,
+            "capabilities": [c for c in MANIFEST["capabilities"] if c != "puppyone_host"],
+        }
+        with pytest.raises(release.ReleaseError, match="profile capabilities: puppyone_host"):
+            release.check_manifest(without, release.expected_contract(), profile)
 
 
 def test_desktop_images_pin_their_own_variable():

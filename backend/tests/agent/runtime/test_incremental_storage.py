@@ -5,8 +5,8 @@ from collections import Counter
 import pytest
 
 from src.infra.supabase.instrumentation import DatabaseTrace, database_trace
-from tests.agent.runtime.test_supervisor import native_write
-from tests.agent.runtime.test_supervisor import prepared as prepared_fixture
+from tests.agent.runtime.support import native_write
+from tests.agent.runtime.support import prepared as prepared_fixture
 
 prepared = prepared_fixture
 pytestmark = pytest.mark.integration

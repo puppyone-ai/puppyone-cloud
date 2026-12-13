@@ -3,6 +3,7 @@
 
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
+from src.platform.workspace.collaboration import is_host_export_row
 from src.shared_types.grants import ProjectAction
 
 from .credential_repository import access_token_hash, access_token_hash_candidates
@@ -33,11 +34,7 @@ class GrantService:
 
             workspaces = build_workbench_service()
             row = await run_blocking(workspaces.repository.get, workbench_id)
-            if (
-                isinstance(row, dict)
-                and row.get("collaboration_mode") == "fly_host_export"
-                and row.get("host_workbench_id")
-            ):
+            if is_host_export_row(row):
                 await workspaces.lifecycle.revoke_host_export_agent(row)
         except Exception:
             # Best-effort immediate tunnel revocation; DB grant revocation already fences shells.

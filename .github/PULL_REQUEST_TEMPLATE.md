@@ -46,7 +46,7 @@ How did you verify this change? Examples:
 Complete this section for schema/data, release-pointer, migration-runner/workflow,
 or application changes requiring a new database contract. Otherwise choose No
 database change and remove the remaining database fields. See
-docs/architecture/13-database-release-governance.md#migration-merge-admission.
+`puppy-docs:puppyone/architecture-new/cloud/operations.md` (and `puppyone/puppyone-cloud/ops/database-merge-admission.md`).
 List the phases in this release and their executable ordering. Prove the whole
 populated upgrade in Docker; the target database is migrated after merge.
 -->

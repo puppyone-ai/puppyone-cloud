@@ -1,8 +1,14 @@
 # PuppyOne (ContextBase)
 
+## Documentation Authority
+
+- Current Cloud product, architecture, operations, database release, self-hosting, and control-plane documentation lives in [`puppy-docs/puppyone/architecture-new/cloud/`](https://github.com/puppyone-ai/puppy-docs/tree/main/puppyone/architecture-new/cloud) (repository: `puppyone-ai/puppy-docs`).
+- **This repository has no `docs/` directory.** Do not create `docs/` or add architecture specifications, proposals, or operational runbooks to this repository. Write and update durable documentation in `puppy-docs` instead.
+- When a `refactor/*` or architecture/protocol/schema change alters documented behavior, update the owning document in `puppy-docs` in the same delivery window and refresh its `Last verified` commit.
+
 > **AI assistants working on this codebase**: the canonical Version Engine
 > architecture is in
-> [`docs/architecture/01-version-engine.md`](docs/architecture/01-version-engine.md).
+> `puppy-docs:puppyone/architecture-new/cloud/version-engine/README.md`.
 > PuppyOne is Git-native at the version layer: stock `git` talks to a
 > credential-free `/git/{project_id}.git` or
 > `/git/{project_id}/scopes/{scope_id}.git` locator and supplies its separate
@@ -11,10 +17,10 @@
 > removed legacy wire protocol, construct the bounded legacy
 > `/git/ap/<access_key>.git` URL in new code, introduce an external version
 > package, or restore old source naming. The normative Git contract is
-> [`docs/architecture/05-git-remote-accesspoint.md`](docs/architecture/05-git-remote-accesspoint.md).
+> `puppy-docs:puppyone/architecture-new/cloud/access.md`.
 >
 > The canonical database release architecture is
-> [`docs/architecture/13-database-release-governance.md`](docs/architecture/13-database-release-governance.md).
+> `puppy-docs:puppyone/architecture-new/cloud/operations.md`.
 > Schema changes use `supabase/migrations`; non-transactional/application-code
 > data changes use immutable `supabase/data_migrations` artifacts through the
 > portable runner. Never hide an external script between schema migrations.
@@ -37,8 +43,7 @@
 
 ## Current Version Engine contract (2026-10-07)
 
-The current implementation is documented in `docs/architecture/01-version-engine.md`
-(from backend, use `../docs/architecture/01-version-engine.md`). PostgreSQL native
+The current implementation is documented in `puppy-docs:puppyone/architecture-new/cloud/version-engine/README.md`. PostgreSQL native
 refs and S3 immutable Git objects are the only runtime version authority.
 `ProductOperationAdapter.for_grant(...)` / `.for_user(...)` opens pinned native
 reads and publishes through `NativeOperationWriter` and `RefTransactionService`.
@@ -181,7 +186,7 @@ backend/
 
 - **Layered architecture**: `Router → Service → Repository (Supabase)` three-tier separation
 - **Dependency injection**: Use FastAPI `Depends` to inject Service and Repository
-- **Synchronous core, async edges**: repositories, Version Engine, storage and `S3Service` are plain `def`; routes/dependencies are `def` unless they do real async work (WebSocket, SSE, async-only clients). Async code calls blocking work only through `run_blocking`/`run_owned` (`src/infra/execution/runner.py`); event loops are created only in process entry points. See [`docs/architecture/18-concurrency-boundary.md`](docs/architecture/18-concurrency-boundary.md)
+- **Synchronous core, async edges**: repositories, Version Engine, storage and `S3Service` are plain `def`; routes/dependencies are `def` unless they do real async work (WebSocket, SSE, async-only clients). Async code calls blocking work only through `run_blocking`/`run_owned` (`src/infra/execution/runner.py`); event loops are created only in process entry points. See `puppy-docs:puppyone/architecture-new/cloud/concurrency.md`.
 - **Pydantic models**: All request/response defined with Pydantic schemas
 - **Naming conventions**: Files `snake_case.py`, classes `PascalCase`, functions/variables `snake_case`
 - **DB table naming**: New tables use **plural snake_case** (e.g. `projects`, `access_surfaces`, `version_repository_refs`). Deferred physical legacy names may appear only through `backend/src/version_engine/infrastructure/supabase/db_names.py`.
@@ -290,7 +295,7 @@ Railway multi-service deployment (shared codebase, differentiated by `SERVICE_RO
 ## Frontend
 
 Workspace navigation and lifetime ownership are documented in
-[`docs/frontend/2026-09-20-workspace-refactor-design.md`](docs/frontend/2026-09-20-workspace-refactor-design.md).
+`puppy-docs:puppyone/architecture-new/cloud/web-frontend.md`.
 Route entries compose domain features; features must not import app route implementations.
 Workspace navigation uses `features/workspace/navigation` so links and command
 actions share leave protection. Next owns project/view/path identity; do not
@@ -405,8 +410,9 @@ reappear. Contract tests resolve the real binary through
 
 ### Key Commands
 
-Source-tree commands below require the matching backend; they are not a claim
-that npm `0.2.1` has been republished. See `docs/cli/ENTRYPOINTS-UNRELEASED.md`.
+Source-tree commands below require the matching backend; see
+`puppy-docs:puppyone/architecture-new/cloud/access.md` and
+`puppy-docs:puppyone/puppyone-cli/README.md` for current CLI contracts.
 Never send an external source to Access creation, or substitute an Access ID for
 a Synchronize binding ID. Do not silently turn snapshots into persistent jobs.
 
@@ -425,7 +431,7 @@ puppyone fs semantics                  # Unix compatibility notes + resource lim
 puppyone fs rmdir empty-dir            # Remove an empty scoped directory through AP-FS
 ```
 
-See `docs/architecture/03-cli.md` for full reference.
+See `puppy-docs:puppyone/architecture-new/cloud/access.md` and `puppy-docs:puppyone/puppyone-cli/` for full reference.
 
 ---
 

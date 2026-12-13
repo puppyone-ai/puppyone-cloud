@@ -45,6 +45,10 @@ class Proof:
         assert hello == {"protocol": 1, "boot_id": UUID(BOOT), "app_version": "1.4.0"}
         assert (owner, device, epoch, gateway) == (OWNER, DEVICE, EPOCH, GATEWAY_INSTANCE)
 
+    def verify_caller(self, owner, device_header, timestamp_header, signature_header, *, scope, target, **_kw):
+        assert owner == OWNER and scope == "tunnel" and target == str(FOLDER)
+        return DEVICE
+
 
 def test_device_socket_carries_tunnel_bytes_and_owner_revocation_ends_access(monkeypatch):
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)

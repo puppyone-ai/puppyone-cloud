@@ -20,6 +20,10 @@ export function projectRunMessages(runs: AgentRun[]) {
 
 export function runStatus(run?: AgentRun): string | null {
   if (!run) return null;
+  if (runActive(run) && run.snapshot.code === 'interrupt_outcome_unknown')
+    return 'The Agent has not confirmed the stop. This task may still be running.';
+  if (runActive(run) && run.snapshot.code === 'outcome_unknown')
+    return 'Waiting for confirmation from the Agent. This request will not repeat automatically.';
   switch (run.state) {
     case 'queued': return 'Waiting to start';
     case 'waiting_approval': return 'Waiting for your approval';

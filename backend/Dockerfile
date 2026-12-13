@@ -33,7 +33,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN uv sync --frozen --no-dev \
     && python scripts/install_flyctl.py /opt/venv/bin/fly \
-    && chmod 0755 scripts/start-service.sh
+    && chmod 0755 scripts/start-service.sh \
+    && ln -sfn /app/.sprites-runtime /opt/runtime
 
 # Build identity for execution records (read by the Agent dispatch module);
 # Railway does not provide a commit for image deployments.

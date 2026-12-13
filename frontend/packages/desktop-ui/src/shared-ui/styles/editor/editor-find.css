@@ -1,0 +1,138 @@
+.editor-find-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
+
+.editor-find-widget {
+  position: absolute;
+  z-index: 32;
+  inset-block-start: 10px;
+  inset-inline-end: 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  width: min(304px, calc(100% - 24px));
+  height: var(--po-control-size);
+  padding: 2px 3px;
+  border: 1px solid color-mix(in srgb, var(--po-border-subtle) 86%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--po-overlay) 88%, var(--po-panel-raised) 12%);
+  color: var(--po-text-subtle);
+  box-shadow: var(--po-elevation-low);
+}
+
+.editor-find-widget > svg {
+  flex: 0 0 auto;
+  margin-inline: 4px 2px;
+  color: color-mix(in srgb, var(--po-accent) 42%, var(--po-text-muted));
+}
+
+.editor-find-widget input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  height: var(--po-control-size-tight);
+  padding: 0 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--po-text);
+  font: inherit;
+  font-size: var(--po-text-size-label, 13px);
+}
+
+.editor-find-widget input::placeholder {
+  color: var(--po-text-disabled);
+}
+
+.editor-find-widget:focus-within {
+  border-color: color-mix(in srgb, var(--po-text-muted) 48%, var(--po-border));
+}
+
+.editor-find-widget__result {
+  min-width: 44px;
+  max-width: 72px;
+  padding-inline: 7px 5px;
+  overflow: hidden;
+  border-inline-start: 1px solid var(--po-divider);
+  color: var(--po-text-subtle);
+  font-size: var(--po-type-ui-caption, 12px);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-find-widget__result:empty {
+  display: none;
+}
+
+.editor-find-widget button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: var(--po-control-size-tight);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--po-text-muted);
+}
+
+.editor-find-widget button:hover:not(:disabled) {
+  background: var(--po-control-hover);
+  color: var(--po-text);
+}
+
+.editor-find-widget button:active:not(:disabled) {
+  background: color-mix(in srgb, var(--po-control-hover) 86%, var(--po-text) 14%);
+}
+
+.editor-find-widget button:focus-visible {
+  outline: 1px solid var(--po-accent);
+  outline-offset: -1px;
+}
+
+.editor-find-widget button:disabled {
+  color: var(--po-text-disabled);
+}
+
+.cm-editor-find-match {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--po-warning) 34%, transparent);
+}
+
+.cm-editor-find-match--current {
+  outline: 1px solid color-mix(in srgb, var(--po-warning) 82%, var(--po-text));
+  background: color-mix(in srgb, var(--po-warning) 58%, transparent);
+}
+
+.csv-table-editor [data-find-match="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--po-warning) 56%, transparent);
+}
+
+.csv-table-editor [data-find-match="true"] input {
+  background: color-mix(in srgb, var(--po-warning) 24%, transparent);
+}
+
+.csv-table-editor [data-find-current="true"] {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--po-warning) 80%, var(--po-text));
+}
+
+@media (max-width: 720px) {
+  .editor-find-widget {
+    inset-inline: 8px;
+    width: auto;
+  }
+
+  .editor-find-widget__result {
+    min-width: 46px;
+    padding-inline: 6px 4px;
+  }
+}

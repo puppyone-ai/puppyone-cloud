@@ -1,0 +1,1104 @@
+{
+  "contract": "puppyone.host-agent-session",
+  "version": 2,
+  "status": "Generated from the Rust Host's own types by core/workspace/src/workspace/hosts/agent_session/contract.rs; do not edit by hand. The Cloud keeps a byte-identical copy that backend/tests/platform/hosts/contract/test_agent_session_protocol.py checks the Python client against. Both pin its SHA-256.",
+  "transport": {
+    "ssh_subsystem": "puppyone-agent-session",
+    "local_socket": "channel1.sock",
+    "framing": "one UTF-8 JSON object per line, terminated by \\n",
+    "max_line_bytes": 33554432,
+    "max_requests_in_flight_per_channel": 16,
+    "request": "{id: u64 >= 1, request: {op, ...}}",
+    "reply": "{id, result: {kind, ...}} or {id, error: {code, message, retryable}}",
+    "push": "{id: 0, push: {type, ...}}, only after subscribe_events",
+    "unknown_op": "error unsupported; the channel stays open",
+    "version_negotiation": "capabilities.protocolVersion and capabilities.supportedOps; a v1 Host omits both and serves only operations.v1"
+  },
+  "operations": {
+    "v1": [
+      "capabilities",
+      "list_sessions",
+      "get_runs",
+      "submit",
+      "receipt",
+      "poll_events",
+      "control"
+    ],
+    "v2": [
+      "capabilities",
+      "list_sessions",
+      "get_runs",
+      "submit",
+      "receipt",
+      "poll_events",
+      "control",
+      "fork_session",
+      "archive_session",
+      "delete_session",
+      "compact_session",
+      "stage_references",
+      "revoke_references",
+      "resolve_workspace_references",
+      "list_model_connections",
+      "read_account",
+      "list_background_processes",
+      "read_background_process_output",
+      "stop_background_process",
+      "subscribe_events",
+      "unsubscribe_events"
+    ]
+  },
+  "control_actions": [
+    "stop",
+    "resolve_approval",
+    "steer",
+    "answer_question",
+    "resolve_question",
+    "set_controls",
+    "set_visibility",
+    "takeover",
+    "retry"
+  ],
+  "event_kinds": [
+    "text_delta",
+    "tool_started",
+    "tool_updated",
+    "tool_completed",
+    "questions_updated",
+    "artifact_published",
+    "state_changed",
+    "reset",
+    "terminal"
+  ],
+  "error_codes": [
+    "invalid_input",
+    "payload_too_large",
+    "unauthorized",
+    "permission_denied",
+    "not_found",
+    "conflict",
+    "unsupported",
+    "app_not_running",
+    "unavailable",
+    "outcome_unknown",
+    "internal"
+  ],
+  "run_states": {
+    "active": [
+      "queued",
+      "running",
+      "waiting_approval",
+      "publishing"
+    ],
+    "terminal": [
+      "succeeded",
+      "stopped",
+      "failed",
+      "conflict",
+      "outcome_unknown"
+    ]
+  },
+  "requests": {
+    "capabilities": {
+      "id": 1,
+      "request": {
+        "op": "capabilities"
+      }
+    },
+    "list_sessions": {
+      "id": 1,
+      "request": {
+        "op": "list_sessions",
+        "limit": 50
+      }
+    },
+    "get_runs": {
+      "id": 1,
+      "request": {
+        "op": "get_runs",
+        "session_id": "sess-1"
+      }
+    },
+    "submit": {
+      "id": 1,
+      "request": {
+        "op": "submit",
+        "turn": {
+          "requestId": "req-1",
+          "sessionId": "sess-1",
+          "providerId": "puppyone-agent",
+          "modelId": "gpt-5.1",
+          "effort": "high",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Summarise the notes"
+            },
+            {
+              "type": "attachment",
+              "kind": "image",
+              "name": "shot.png",
+              "mimeType": "image/png",
+              "dataBase64": "iVBORw0KGgo="
+            }
+          ]
+        }
+      }
+    },
+    "receipt": {
+      "id": 1,
+      "request": {
+        "op": "receipt",
+        "request_id": "req-1"
+      }
+    },
+    "poll_events": {
+      "id": 1,
+      "request": {
+        "op": "poll_events",
+        "run_id": "run-1",
+        "after_seq": 3
+      }
+    },
+    "control_stop": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "stop"
+        }
+      }
+    },
+    "control_resolve_approval": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "resolve_approval",
+          "call_id": "call-1",
+          "decision_id": "dec-1",
+          "allow": true,
+          "decision": "accept"
+        }
+      }
+    },
+    "control_steer": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "steer",
+          "text": "Use the newer file"
+        }
+      }
+    },
+    "control_answer_question": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "answer_question",
+          "request_id": "q-1",
+          "answer": "Blue"
+        }
+      }
+    },
+    "control_resolve_question": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "resolve_question",
+          "request_id": "q-1",
+          "answers": [
+            {
+              "questionId": "q-1-0",
+              "answers": [
+                "Blue"
+              ]
+            }
+          ],
+          "rejected": false
+        }
+      }
+    },
+    "control_set_controls": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "set_controls",
+          "model": "gpt-5.1",
+          "effort": "medium"
+        }
+      }
+    },
+    "control_set_visibility": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "set_visibility",
+          "visibility": "private"
+        }
+      }
+    },
+    "control_takeover": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "takeover"
+        }
+      }
+    },
+    "control_retry": {
+      "id": 1,
+      "request": {
+        "op": "control",
+        "run_id": "run-1",
+        "action": {
+          "action": "retry"
+        }
+      }
+    },
+    "fork_session": {
+      "id": 1,
+      "request": {
+        "op": "fork_session",
+        "session_id": "sess-1",
+        "message_id": "msg-3"
+      }
+    },
+    "archive_session": {
+      "id": 1,
+      "request": {
+        "op": "archive_session",
+        "session_id": "sess-1",
+        "archived": true,
+        "archive_native": false
+      }
+    },
+    "delete_session": {
+      "id": 1,
+      "request": {
+        "op": "delete_session",
+        "session_id": "sess-1",
+        "delete_native": false
+      }
+    },
+    "compact_session": {
+      "id": 1,
+      "request": {
+        "op": "compact_session",
+        "session_id": "sess-1"
+      }
+    },
+    "stage_references": {
+      "id": 1,
+      "request": {
+        "op": "stage_references",
+        "epoch": "epoch-1",
+        "files": [
+          {
+            "name": "shot.png",
+            "mimeType": "image/png",
+            "dataBase64": "iVBORw0KGgo="
+          }
+        ]
+      }
+    },
+    "revoke_references": {
+      "id": 1,
+      "request": {
+        "op": "revoke_references",
+        "tokens": [
+          "grant-1"
+        ]
+      }
+    },
+    "resolve_workspace_references": {
+      "id": 1,
+      "request": {
+        "op": "resolve_workspace_references",
+        "paths": [
+          "notes.md"
+        ]
+      }
+    },
+    "list_model_connections": {
+      "id": 1,
+      "request": {
+        "op": "list_model_connections",
+        "refresh": false
+      }
+    },
+    "read_account": {
+      "id": 1,
+      "request": {
+        "op": "read_account",
+        "runtime_id": "codex",
+        "refresh": false
+      }
+    },
+    "list_background_processes": {
+      "id": 1,
+      "request": {
+        "op": "list_background_processes",
+        "session_id": "sess-1"
+      }
+    },
+    "read_background_process_output": {
+      "id": 1,
+      "request": {
+        "op": "read_background_process_output",
+        "process_id": "proc-1",
+        "offset": 0,
+        "max_bytes": 65536
+      }
+    },
+    "stop_background_process": {
+      "id": 1,
+      "request": {
+        "op": "stop_background_process",
+        "process_id": "proc-1",
+        "force": false
+      }
+    },
+    "subscribe_events": {
+      "id": 1,
+      "request": {
+        "op": "subscribe_events",
+        "run_id": "run-1",
+        "after_seq": 3
+      }
+    },
+    "unsubscribe_events": {
+      "id": 1,
+      "request": {
+        "op": "unsubscribe_events",
+        "subscription_id": "sub-1"
+      }
+    }
+  },
+  "responses": {
+    "capabilities": {
+      "id": 1,
+      "result": {
+        "kind": "capabilities",
+        "capabilities": {
+          "machineKind": "cloud",
+          "providers": [
+            {
+              "id": "puppyone-agent",
+              "displayName": "PuppyOne Agent",
+              "models": [
+                "gpt-5.1"
+              ],
+              "billing": "managed_billed",
+              "supportsModelConnections": false
+            }
+          ],
+          "attachments": {
+            "images": true,
+            "files": false,
+            "maxImages": 4,
+            "maxImageBytes": 10485760,
+            "staging": false
+          },
+          "collaboration": {
+            "teamVisibility": true,
+            "takeover": true,
+            "multiSender": true
+          },
+          "supportsSteer": false,
+          "supportsQuestions": true,
+          "supportsApprovals": true,
+          "supportsDurableCursor": true,
+          "supportsComputeWake": true,
+          "supportsModelConnections": false,
+          "supportsSlashCommands": false,
+          "delayedLoadingRevealMs": 150,
+          "closePolicy": "always_allow",
+          "reportsSessionState": false,
+          "protocolVersion": 2,
+          "supportedOps": [
+            "capabilities",
+            "list_sessions",
+            "get_runs",
+            "submit",
+            "receipt",
+            "poll_events",
+            "control",
+            "fork_session",
+            "archive_session",
+            "delete_session",
+            "compact_session",
+            "stage_references",
+            "revoke_references",
+            "resolve_workspace_references",
+            "list_model_connections",
+            "read_account",
+            "list_background_processes",
+            "read_background_process_output",
+            "stop_background_process",
+            "subscribe_events",
+            "unsubscribe_events"
+          ]
+        }
+      }
+    },
+    "sessions": {
+      "id": 1,
+      "result": {
+        "kind": "sessions",
+        "sessions": [
+          {
+            "id": "sess-1",
+            "title": "Weekly report",
+            "providerId": "puppyone-agent",
+            "visibility": "private",
+            "updatedAt": "2026-12-11T09:00:05Z"
+          }
+        ]
+      }
+    },
+    "runs": {
+      "id": 1,
+      "result": {
+        "kind": "runs",
+        "runs": [
+          {
+            "id": "run-1",
+            "sessionId": "sess-1",
+            "requestId": "req-1",
+            "providerId": "puppyone-agent",
+            "prompt": "Summarise the notes",
+            "attachments": [
+              {
+                "kind": "image",
+                "name": "shot.png",
+                "mimeType": "image/png",
+                "dataBase64": "iVBORw0KGgo="
+              }
+            ],
+            "state": "succeeded",
+            "sequence": 9,
+            "stopRequested": false,
+            "assistantText": "Here is the summary.",
+            "tools": [
+              {
+                "callId": "call-1",
+                "name": "bash",
+                "input": {
+                  "command": "ls"
+                },
+                "state": "completed",
+                "outputText": "notes.md\n",
+                "media": [
+                  {
+                    "mimeType": "image/png",
+                    "dataBase64": "iVBORw0KGgo=",
+                    "alt": null
+                  }
+                ],
+                "isError": false
+              }
+            ],
+            "artifacts": [
+              {
+                "id": "art-1",
+                "kind": "html",
+                "title": "Report",
+                "source": {
+                  "type": "workspace_path",
+                  "relative_path": "report.html"
+                },
+                "createdByTool": "write",
+                "contentRevision": "120:1765443600000"
+              }
+            ],
+            "senderId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "senderName": "Alice",
+            "visibility": "private",
+            "createdAt": "2026-12-11T09:00:00Z",
+            "updatedAt": "2026-12-11T09:00:05Z"
+          }
+        ]
+      }
+    },
+    "run": {
+      "id": 1,
+      "result": {
+        "kind": "run",
+        "run": {
+          "id": "run-1",
+          "sessionId": "sess-1",
+          "requestId": "req-1",
+          "providerId": "puppyone-agent",
+          "prompt": "Summarise the notes",
+          "attachments": [
+            {
+              "kind": "image",
+              "name": "shot.png",
+              "mimeType": "image/png",
+              "dataBase64": "iVBORw0KGgo="
+            }
+          ],
+          "state": "queued",
+          "sequence": 0,
+          "stopRequested": false,
+          "assistantText": "",
+          "visibility": "private",
+          "createdAt": "2026-12-11T09:00:00Z",
+          "updatedAt": "2026-12-11T09:00:00Z"
+        }
+      }
+    },
+    "receipt": {
+      "id": 1,
+      "result": {
+        "kind": "receipt",
+        "run": {
+          "id": "run-1",
+          "sessionId": "sess-1",
+          "requestId": "req-1",
+          "providerId": "puppyone-agent",
+          "prompt": "Summarise the notes",
+          "attachments": [
+            {
+              "kind": "image",
+              "name": "shot.png",
+              "mimeType": "image/png",
+              "dataBase64": "iVBORw0KGgo="
+            }
+          ],
+          "state": "succeeded",
+          "sequence": 9,
+          "stopRequested": false,
+          "assistantText": "Here is the summary.",
+          "tools": [
+            {
+              "callId": "call-1",
+              "name": "bash",
+              "input": {
+                "command": "ls"
+              },
+              "state": "completed",
+              "outputText": "notes.md\n",
+              "media": [
+                {
+                  "mimeType": "image/png",
+                  "dataBase64": "iVBORw0KGgo=",
+                  "alt": null
+                }
+              ],
+              "isError": false
+            }
+          ],
+          "artifacts": [
+            {
+              "id": "art-1",
+              "kind": "html",
+              "title": "Report",
+              "source": {
+                "type": "workspace_path",
+                "relative_path": "report.html"
+              },
+              "createdByTool": "write",
+              "contentRevision": "120:1765443600000"
+            }
+          ],
+          "senderId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "senderName": "Alice",
+          "visibility": "private",
+          "createdAt": "2026-12-11T09:00:00Z",
+          "updatedAt": "2026-12-11T09:00:05Z"
+        }
+      }
+    },
+    "receipt_unknown": {
+      "id": 1,
+      "result": {
+        "kind": "receipt",
+        "run": null
+      }
+    },
+    "events_stream": {
+      "id": 1,
+      "result": {
+        "kind": "events",
+        "events": [
+          {
+            "runId": "run-1",
+            "seq": 1,
+            "kind": {
+              "type": "state_changed",
+              "state": "running"
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 2,
+            "kind": {
+              "type": "text_delta",
+              "delta": "Here is "
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 3,
+            "kind": {
+              "type": "tool_started",
+              "tool": {
+                "callId": "call-1",
+                "name": "bash",
+                "input": {
+                  "command": "ls"
+                },
+                "state": "waiting",
+                "outputText": "",
+                "isError": false
+              }
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 4,
+            "kind": {
+              "type": "tool_updated",
+              "tool": {
+                "callId": "call-1",
+                "name": "bash",
+                "input": {
+                  "command": "ls"
+                },
+                "state": "executing",
+                "outputText": "",
+                "isError": false
+              }
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 5,
+            "kind": {
+              "type": "tool_completed",
+              "tool": {
+                "callId": "call-1",
+                "name": "bash",
+                "input": {
+                  "command": "ls"
+                },
+                "state": "completed",
+                "outputText": "notes.md\n",
+                "media": [
+                  {
+                    "mimeType": "image/png",
+                    "dataBase64": "iVBORw0KGgo=",
+                    "alt": null
+                  }
+                ],
+                "isError": false
+              }
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 6,
+            "kind": {
+              "type": "questions_updated",
+              "questions": [
+                {
+                  "replyStatus": null,
+                  "requestId": "q-1",
+                  "turnId": "turn-1",
+                  "itemId": null,
+                  "questions": [
+                    {
+                      "header": "Colour",
+                      "question": "Which colour should the chart use?",
+                      "multiple": false,
+                      "custom": false,
+                      "options": []
+                    }
+                  ],
+                  "sequence": 1
+                }
+              ]
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 7,
+            "kind": {
+              "type": "artifact_published",
+              "artifact": {
+                "id": "art-1",
+                "kind": "html",
+                "title": "Report",
+                "source": {
+                  "type": "workspace_path",
+                  "relative_path": "report.html"
+                },
+                "createdByTool": "write",
+                "contentRevision": "120:1765443600000"
+              }
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 8,
+            "kind": {
+              "type": "text_delta",
+              "delta": "the summary."
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 9,
+            "kind": {
+              "type": "state_changed",
+              "state": "succeeded"
+            }
+          }
+        ]
+      }
+    },
+    "events_failed": {
+      "id": 1,
+      "result": {
+        "kind": "events",
+        "events": [
+          {
+            "runId": "run-1",
+            "seq": 2,
+            "kind": {
+              "type": "state_changed",
+              "state": "failed",
+              "error_code": "provider_error"
+            }
+          }
+        ]
+      }
+    },
+    "events_snapshots": {
+      "id": 1,
+      "result": {
+        "kind": "events",
+        "events": [
+          {
+            "runId": "run-1",
+            "seq": 2,
+            "kind": {
+              "type": "reset",
+              "run": {
+                "id": "run-1",
+                "sessionId": "sess-1",
+                "requestId": "req-1",
+                "providerId": "puppyone-agent",
+                "prompt": "Summarise the notes",
+                "attachments": [
+                  {
+                    "kind": "image",
+                    "name": "shot.png",
+                    "mimeType": "image/png",
+                    "dataBase64": "iVBORw0KGgo="
+                  }
+                ],
+                "state": "failed",
+                "sequence": 2,
+                "stopRequested": false,
+                "assistantText": "",
+                "errorCode": "provider_error",
+                "visibility": "private",
+                "createdAt": "2026-12-11T09:00:00Z",
+                "updatedAt": "2026-12-11T09:00:00Z"
+              }
+            }
+          },
+          {
+            "runId": "run-1",
+            "seq": 9,
+            "kind": {
+              "type": "terminal",
+              "run": {
+                "id": "run-1",
+                "sessionId": "sess-1",
+                "requestId": "req-1",
+                "providerId": "puppyone-agent",
+                "prompt": "Summarise the notes",
+                "attachments": [
+                  {
+                    "kind": "image",
+                    "name": "shot.png",
+                    "mimeType": "image/png",
+                    "dataBase64": "iVBORw0KGgo="
+                  }
+                ],
+                "state": "succeeded",
+                "sequence": 9,
+                "stopRequested": false,
+                "assistantText": "Here is the summary.",
+                "tools": [
+                  {
+                    "callId": "call-1",
+                    "name": "bash",
+                    "input": {
+                      "command": "ls"
+                    },
+                    "state": "completed",
+                    "outputText": "notes.md\n",
+                    "media": [
+                      {
+                        "mimeType": "image/png",
+                        "dataBase64": "iVBORw0KGgo=",
+                        "alt": null
+                      }
+                    ],
+                    "isError": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "id": "art-1",
+                    "kind": "html",
+                    "title": "Report",
+                    "source": {
+                      "type": "workspace_path",
+                      "relative_path": "report.html"
+                    },
+                    "createdByTool": "write",
+                    "contentRevision": "120:1765443600000"
+                  }
+                ],
+                "senderId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "senderName": "Alice",
+                "visibility": "private",
+                "createdAt": "2026-12-11T09:00:00Z",
+                "updatedAt": "2026-12-11T09:00:05Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "session": {
+      "id": 1,
+      "result": {
+        "kind": "session",
+        "session": {
+          "id": "sess-1",
+          "title": "Weekly report",
+          "providerId": "puppyone-agent",
+          "visibility": "private",
+          "updatedAt": "2026-12-11T09:00:05Z"
+        }
+      }
+    },
+    "session_archived": {
+      "id": 1,
+      "result": {
+        "kind": "session_archived",
+        "session_id": "sess-1",
+        "archived": true
+      }
+    },
+    "session_deleted": {
+      "id": 1,
+      "result": {
+        "kind": "session_deleted",
+        "session_id": "sess-1",
+        "deleted": true,
+        "native_deleted": false
+      }
+    },
+    "session_compacted": {
+      "id": 1,
+      "result": {
+        "kind": "session_compacted",
+        "session_id": "sess-1",
+        "compacted": true
+      }
+    },
+    "references": {
+      "id": 1,
+      "result": {
+        "kind": "references",
+        "references": [
+          {
+            "id": "ref-1",
+            "kind": "workspace-entry",
+            "entryType": "file",
+            "relativePath": "notes.md",
+            "displayName": "notes.md",
+            "mime": "text/markdown",
+            "size": 120,
+            "status": "ready"
+          }
+        ]
+      }
+    },
+    "revoked": {
+      "id": 1,
+      "result": {
+        "kind": "revoked",
+        "revoked_count": 1
+      }
+    },
+    "model_connections": {
+      "id": 1,
+      "result": {
+        "kind": "model_connections",
+        "snapshot": {
+          "revision": 3,
+          "connections": [
+            {
+              "id": "conn-1",
+              "name": "OpenAI",
+              "driver": "openai",
+              "sourceKind": "own_key",
+              "managed": false,
+              "defaultModelId": "gpt-5.1",
+              "models": [
+                "gpt-5.1"
+              ],
+              "catalogStatus": "ready"
+            }
+          ],
+          "managed": {
+            "paymentsEnabled": true,
+            "signedIn": true,
+            "available": true,
+            "reason": "ready",
+            "balanceMicroUsd": 5000000,
+            "trialCreditMicroUsd": 0,
+            "pending": false
+          }
+        }
+      }
+    },
+    "account": {
+      "id": 1,
+      "result": {
+        "kind": "account",
+        "status": {
+          "runtimeId": "codex"
+        }
+      }
+    },
+    "background_processes": {
+      "id": 1,
+      "result": {
+        "kind": "background_processes",
+        "processes": [
+          {
+            "id": "proc-1",
+            "sessionId": "sess-1",
+            "kind": "shell",
+            "command": "npm run dev",
+            "pid": 4242,
+            "state": "running",
+            "rssBytes": 52428800,
+            "startedAt": "2026-12-11T09:00:01Z"
+          }
+        ]
+      }
+    },
+    "background_process_output": {
+      "id": 1,
+      "result": {
+        "kind": "background_process_output",
+        "output": {
+          "processId": "proc-1",
+          "nextOffset": 26,
+          "output": "ready on http://localhost\n",
+          "truncated": false,
+          "state": "running"
+        }
+      }
+    },
+    "background_process": {
+      "id": 1,
+      "result": {
+        "kind": "background_process",
+        "process": {
+          "id": "proc-1",
+          "sessionId": "sess-1",
+          "kind": "shell",
+          "command": "npm run dev",
+          "pid": 4242,
+          "state": "exited",
+          "exitCode": 0,
+          "rssBytes": 52428800,
+          "startedAt": "2026-12-11T09:00:01Z",
+          "updatedAt": "2026-12-11T09:10:00Z"
+        }
+      }
+    },
+    "subscribed": {
+      "id": 1,
+      "result": {
+        "kind": "subscribed",
+        "subscription_id": "sub-1"
+      }
+    },
+    "unsubscribed": {
+      "id": 1,
+      "result": {
+        "kind": "unsubscribed",
+        "subscription_id": "sub-1",
+        "removed": true
+      }
+    },
+    "error_conflict": {
+      "id": 1,
+      "error": {
+        "code": "conflict",
+        "message": "The approval was already resolved.",
+        "retryable": false
+      }
+    },
+    "error_unsupported": {
+      "id": 1,
+      "error": {
+        "code": "unsupported",
+        "message": "Unknown Channel 1 operation: rename_session",
+        "retryable": false
+      }
+    },
+    "push_run_events": {
+      "id": 0,
+      "push": {
+        "type": "run_events",
+        "subscription_id": "sub-1",
+        "events": [
+          {
+            "runId": "run-1",
+            "seq": 4,
+            "kind": {
+              "type": "text_delta",
+              "delta": "Here is "
+            }
+          }
+        ]
+      }
+    },
+    "push_subscription_closed": {
+      "id": 0,
+      "push": {
+        "type": "subscription_closed",
+        "subscription_id": "sub-1",
+        "reason": "run_finished"
+      }
+    }
+  }
+}

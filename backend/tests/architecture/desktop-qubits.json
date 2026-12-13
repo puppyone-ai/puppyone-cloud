@@ -1,0 +1,912 @@
+{
+  "schema_version": 1,
+  "client": "puppyone-desktop-and-mobile-rust",
+  "version": "qubits",
+  "commit": "c82f0980dbd75866d943e421d7d1b502269f2a9d",
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/v1/agent-links/connections/{param}/decision",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "decision"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/balance",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/catalog",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/chat/completions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/checkouts",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "pack_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/host/balance",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/host/chat/completions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/model-tokens",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/purchases/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/trial",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/usage/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/config",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/default-space",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/initialize",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/personal-space",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/catalog",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/billing/organizations/{param}/add-ons/{param}",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quantity"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/checkout",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "plan_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/operations",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/operations/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/plan/change",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quote_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/plan/quote",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "seat_quantity",
+        "target_plan_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/portal",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/seats/change",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "quote_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/organizations/{param}/seats/quote",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "seat_quantity"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/summary",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/organizations/{param}/usage",
+      "required_params": {
+        "header": [
+          "Authorization"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/commit-detail",
+      "required_params": {
+        "query": [
+          "commit_id"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/commits",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/content/{param}/ls",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name",
+        "platform",
+        "public_key"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-history/sessions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-history/sessions/{param}/events",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/provider-sessions/{param}/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "created_at",
+        "id",
+        "last_state",
+        "provider_id",
+        "title",
+        "title_source",
+        "updated_at",
+        "workspace_root"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}/archive",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "archived_at"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}/delete",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "deleted_at"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}/events",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/chat-records/sessions/{param}/events",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "start_sequence"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/device-challenge",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "owner",
+        "signature",
+        "timestamp"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/folders",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "folder_id",
+        "name"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}/folders/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/hosts/devices/{param}/folders/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "expected_revision",
+        "name",
+        "writable"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/hosts/devices/{param}/sessions/snapshot",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "complete"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/sessions/status",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "folder_id",
+        "occurred_at",
+        "revision",
+        "session_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/hosts/devices/{param}/ssh-certificate",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "public_key"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/hosts/devices/{param}/window/heartbeat",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/hosts/devices/{param}/window/heartbeat",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/ssh-authority",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/statuses",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/hosts/statuses/stream",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/organizations/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/{param}/access",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/{param}/invite",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "email"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/organizations/{param}/members",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/organizations/{param}/members/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/organizations/{param}/members/{param}/role",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "role"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/organizations/{param}/ownership/transfer",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "user_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "name",
+        "org_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{param}/access/grants/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "state"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/access/sessions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/agent-compute/catalog",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/agent-links",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/agent-links",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "admission",
+        "id",
+        "secret",
+        "workbench_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/chat-apps",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/chat-apps/connections",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "bot_id",
+        "secret"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/chat-apps/connections/{param}/channels",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/chat-apps/conversations",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "channel_id",
+        "connection_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/{param}/chat-apps/conversations/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{param}/chat-apps/conversations/{param}",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/chat-apps/conversations/{param}/decision",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "decision"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/chat-apps/conversations/{param}/owner",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/chat-apps/links",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "platform"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/chat-apps/links/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/chat-apps/sessions",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{param}/chat-apps/sessions/{param}/sync",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "synced"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/git-credentials",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "credential",
+        "target"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/{param}/git-credentials/{param}",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/initialization/abandon",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/members",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "user_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/repository-context",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": [
+        "target"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/events",
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/file",
+      "required_params": {
+        "query": [
+          "generation",
+          "path"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}/workbench/file",
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "content_base64",
+        "expected_revision",
+        "path"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/files",
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench/files",
+      "required_params": {
+        "query": [
+          "generation"
+        ]
+      },
+      "body_required": true,
+      "required_body_fields": [
+        "action",
+        "path"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{param}/workbench/personal-agent",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench/personal-agent/open",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{param}/workbench/sandbox",
+      "required_params": {},
+      "body_required": true,
+      "required_body_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{param}/workbench/screen/session",
+      "required_params": {},
+      "body_required": false,
+      "required_body_fields": []
+    }
+  ],
+  "websockets": [
+    {
+      "path": "/api/v1/hosts/devices/{param}/connect"
+    },
+    {
+      "path": "/api/v1/hosts/folders/{param}/tunnel"
+    },
+    {
+      "path": "/api/v1/projects/{param}/workbench/screen/signal"
+    },
+    {
+      "path": "/api/v1/projects/{param}/workbench/screen/stream"
+    }
+  ]
+}

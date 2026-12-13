@@ -1,0 +1,28 @@
+{
+  "ubuntu-26.04": {
+    "family": "linux",
+    "display_name": "Ubuntu 26.04",
+    "arch": [
+      "x86_64"
+    ],
+    "status": "available",
+    "supported_until": "2031-04-30",
+    "agent_runtime": true,
+    "computer_use": true,
+    "known_issues": [
+      "系统自带 libx264-165；推流程序要随包带 libx264.so.164"
+    ]
+  },
+  "debian-12": {
+    "family": "linux",
+    "display_name": "Debian 12 (Bookworm)",
+    "arch": [
+      "x86_64"
+    ],
+    "status": "available",
+    "supported_until": "2028-06-30",
+    "agent_runtime": true,
+    "computer_use": true,
+    "known_issues": []
+  }
+}

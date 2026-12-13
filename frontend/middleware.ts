@@ -10,6 +10,7 @@ const PROTECTED_ROUTES = [
   '/connect',
   '/mcp',
   '/etl',
+  '/ade',
   '/home',
   '/settings',
   '/billing',

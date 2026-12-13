@@ -1,8 +1,8 @@
 /** One VM-owned file service. Transport processes only attach to its socket. */
 import { fork } from 'node:child_process';
-import { unlink } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { relockHead } from './workbench-head-lock.mjs';
+import { cleanupIpcEndpoint, filesIpcEndpoint, terminateChild } from './platform/index.mjs';
 
 export function superviseFiles() {
   let child, restart;
@@ -10,7 +10,7 @@ export function superviseFiles() {
   const stop = () => {
     stopping = true;
     clearTimeout(restart);
-    child?.kill('SIGTERM');
+    terminateChild(child, false);
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
@@ -26,16 +26,14 @@ export function superviseFiles() {
     };
     const start = async () => {
       try {
-        await unlink('/run/puppyone-workbench/files.sock').catch(error => {
-          if (error.code !== 'ENOENT') throw error;
-        });
+        await cleanupIpcEndpoint(filesIpcEndpoint);
         if (stopping) return;
         const running = fork(new URL('./workbench-files.mjs', import.meta.url), ['--serve'], {
           stdio: ['ignore', 'inherit', 'inherit', 'ipc']
         });
         child = running;
         const started = Date.now();
-        const deadline = setTimeout(() => running.kill('SIGKILL'), 15000);
+        const deadline = setTimeout(() => terminateChild(running, true), 15000);
         running.once('message', value => {
           if (value?.type === 'ready') {
             clearTimeout(deadline);

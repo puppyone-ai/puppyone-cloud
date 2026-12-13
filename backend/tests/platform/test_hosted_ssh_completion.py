@@ -252,15 +252,14 @@ def test_sandbox_module_owns_connection_reclamation_and_project_cleanup(monkeypa
     from src.platform.agent.runtime import worker
 
     monkeypatch.setattr(settings, "PROJECT_DELETION_CLEANUP_ENABLED", True)
-    names = [name for name, _ in worker.sandbox_passes(Mock(), Mock(), "default")]
+    names = [name for name, _ in worker.sandbox_passes(Mock(), "default")]
     assert names == [
-        "session_workspace_retirement",
         "external_connection_reclamation",
         "project_deletion_cleanup",
     ]
     monkeypatch.setattr(settings, "PROJECT_DELETION_CLEANUP_ENABLED", False)
     assert "project_deletion_cleanup" not in [
-        name for name, _ in worker.sandbox_passes(Mock(), Mock(), "default")
+        name for name, _ in worker.sandbox_passes(Mock(), "default")
     ]
 
 

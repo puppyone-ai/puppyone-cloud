@@ -15,7 +15,8 @@ export async function completeWebLogin(
       method: 'POST',
       headers: { Authorization: `Bearer ${session.access_token}` },
       cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
+      // A new account's demo Project takes ~11 s on staging; give it room.
+      signal: AbortSignal.timeout(30_000),
     });
     if (response.ok) {
       const id = (await response.json())?.data?.demo_project_id;

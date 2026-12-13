@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-08",
+  "agents": {
+    "claude": {
+      "id": "claude",
+      "name": "Claude Code",
+      "tier": 1,
+      "package": "@anthropic-ai/claude-code",
+      "version": "2.1.337",
+      "integrity": "sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==",
+      "binary": "claude",
+      "credentialPaths": [
+        ".claude/.credentials.json",
+        ".claude/credentials.json"
+      ],
+      "authMethods": [
+        "loopback"
+      ],
+      "statusCommand": [
+        "auth",
+        "status",
+        "--json"
+      ],
+      "loginArgs": [
+        "auth",
+        "login"
+      ],
+      "logoutArgs": [
+        "auth",
+        "logout"
+      ],
+      "modes": [
+        "agent",
+        "plan"
+      ],
+      "loginOpensBrowser": true
+    },
+    "codex": {
+      "id": "codex",
+      "name": "Codex",
+      "tier": 1,
+      "package": "@openai/codex",
+      "version": "0.174.0",
+      "integrity": "sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==",
+      "binary": "codex",
+      "credentialPaths": [
+        ".codex/auth.json",
+        ".codex/credentials.json"
+      ],
+      "authMethods": [
+        "device_code",
+        "loopback"
+      ],
+      "statusCommand": [
+        "login",
+        "status"
+      ],
+      "loginArgs": [
+        "login"
+      ],
+      "deviceLoginArgs": [
+        "login",
+        "--device-auth"
+      ],
+      "logoutArgs": [
+        "logout"
+      ],
+      "modes": [
+        "agent",
+        "plan"
+      ]
+    },
+    "copilot": {
+      "id": "copilot",
+      "name": "GitHub Copilot",
+      "tier": 1,
+      "package": "@github/copilot",
+      "version": "1.0.122",
+      "integrity": "sha512-FhKXU2IhRNpEm9HWzW8FmD2aosOV0zVRK3Dt03nN0j6Kqod9Weh6Kz73HPf6jOhU+ND0lH4DHHusseSFIupnqg==",
+      "binary": "copilot",
+      "credentialPaths": [
+        ".copilot/config.json"
+      ],
+      "authMethods": [
+        "device_code"
+      ],
+      "statusCommand": [
+        "--acp"
+      ],
+      "loginArgs": [
+        "login",
+        "--device-code"
+      ],
+      "deviceLoginArgs": [
+        "login",
+        "--device-code"
+      ],
+      "logoutArgs": [],
+      "modes": [
+        "agent"
+      ]
+    }
+  }
+}

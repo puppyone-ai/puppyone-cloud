@@ -12,6 +12,7 @@ import { gitHttpFixture } from './workbench-git-http-fixture.mjs';
 import { CONTROL_ROOT, STATE } from './workbench-task.mjs';
 const exec = promisify(execFile), ROOT = '/workspace/repo';
 async function cleanRoot() {
+  try { await exec('umount', [`${ROOT}/.git/HEAD`]); } catch {}
   try { await exec('chattr', ['-i', `${ROOT}/.git/HEAD`]); } catch {}
   await rm(ROOT, { recursive: true, force: true });
 }

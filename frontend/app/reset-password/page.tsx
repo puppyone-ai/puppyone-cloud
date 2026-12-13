@@ -11,7 +11,7 @@ const SUCCESS_REDIRECT_DELAY_MS = 3000;
 
 export default function ResetPasswordPage() {
   const router = useRouter();
-  const { session, isAuthReady, updatePassword, signOut } = useAuth();
+  const { session, isAuthReady, updatePassword, endRecoverySession } = useAuth();
 
   const [pageState, setPageState] = useState<PageState>('loading');
   const [password, setPassword] = useState('');
@@ -23,7 +23,7 @@ export default function ResetPasswordPage() {
   useEffect(() => {
     if (!isAuthReady) return;
     // Once we've reached a terminal state (success), Supabase auth events
-    // (USER_UPDATED / SIGNED_OUT triggered by the password update + signOut
+    // (USER_UPDATED / SIGNED_OUT triggered by the password update and sign-out
     // below) MUST NOT flip the UI back to the form — otherwise the user
     // sees an empty form and assumes the change failed.
     setPageState(prev => {
@@ -41,13 +41,13 @@ export default function ResetPasswordPage() {
       setRedirectIn(prev => Math.max(prev - 1, 0));
     }, 1000);
     const redirect = setTimeout(() => {
-      router.push('/login?reset=success');
+      window.location.replace('/login?reset=success');
     }, SUCCESS_REDIRECT_DELAY_MS);
     return () => {
       clearInterval(tick);
       clearTimeout(redirect);
     };
-  }, [pageState, router]);
+  }, [pageState]);
 
   const validate = (): string | null => {
     if (password.length < 6) return 'Password must be at least 6 characters.';
@@ -65,7 +65,7 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    // Capture the user's email NOW, before signOut wipes the session — we
+    // Capture the user's email NOW, before clearing the session — we
     // hand it off to /login below so the email field can be pre-filled.
     const userEmail = session?.user?.email ?? null;
 
@@ -90,7 +90,7 @@ export default function ResetPasswordPage() {
       // Invalidate the recovery session — force the user to sign in fresh
       // with the new password (defends against shared/public devices).
       try {
-        await signOut();
+        await endRecoverySession();
       } catch {
         // Non-fatal: password is already changed; user can still sign in.
       }
@@ -154,7 +154,7 @@ export default function ResetPasswordPage() {
               Please sign in with your new password.
             </div>
             <button
-              onClick={() => router.push('/login?reset=success')}
+              onClick={() => window.location.replace('/login?reset=success')}
               style={primaryBtnStyle}
               onMouseEnter={primaryHoverIn}
               onMouseLeave={primaryHoverOut}

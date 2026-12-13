@@ -577,3 +577,85 @@ def test_tier2_fly_host_export_routes_separate_agent_vms_linked_to_host_and_guar
         f"UPDATE public.projects SET agent_collab_mode='fly_host_export' WHERE id='{env['project']}'; "
         f"COMMIT;"
     )
+
+
+def test_personal_agent_vm_isolation_and_worker_lost_suspend_on_real_postgres(pg):
+    """Real PostgreSQL 17 regression test for Personal BYO Agent VMs:
+    1. Zero-allocation status (`personal_agent_get`) returns NULL before open.
+    2. `personal_agent` provisions one isolated Tier-2 row per project member
+       linked to the project default Host VM (`workbench_kind='personal_agent'`).
+    3. `cloud_workbench_suspend` (used by `WorkerLost` self-healing) claims a
+       running Personal Agent row into `pausing` and transitions cleanly to
+       `paused` so the next open recreates compute on the persistent home disk.
+    """
+    env = seed_project(pg, extra_members=[("member_b", "editor")])
+    host = make_running_workbench(pg, env["owner"], env["project"])
+
+    # 1. Zero-allocation read returns NULL before lazy creation
+    assert pg.wb_rpc("personal_agent_get", user=env["owner"], project=env["project"]) is None
+    assert pg.wb_rpc("personal_agent_get", user=env["member_b"], project=env["project"]) is None
+
+    # 2. Each member gets their own strictly isolated Personal Agent VM row
+    alice = pg.wb_rpc("personal_agent", user=env["owner"], project=env["project"])
+    bob = pg.wb_rpc("personal_agent", user=env["member_b"], project=env["project"])
+    assert alice["id"] != bob["id"]
+    assert alice["user_id"] == env["owner"]
+    assert bob["user_id"] == env["member_b"]
+    assert alice["workbench_kind"] == "personal_agent"
+    assert bob["workbench_kind"] == "personal_agent"
+    assert alice["collaboration_mode"] == "fly_host_export"
+    assert alice["host_workbench_id"] == host["id"]
+    assert alice["internet_access"] is True
+
+    # Idempotent lookup returns the exact same row for each member
+    alice_again = pg.wb_rpc("personal_agent_get", user=env["owner"], project=env["project"])
+    assert alice_again["id"] == alice["id"]
+
+    # 3. Acquire -> transition running -> simulate WorkerLost suspend -> transition paused
+    claimed = pg.wb_rpc(
+        "acquire",
+        workbench=alice["id"],
+        user=env["owner"],
+        project=env["project"],
+        binding={"provider": "docker", "profile": "personal_agent", "artifact": "pinned-artifact"},
+    )["workbench"]
+    running = pg.wb_rpc(
+        "transition",
+        workbench=claimed["id"],
+        generation=claimed["generation"],
+        version=claimed["version"],
+        operation=claimed["operation_id"],
+        state="running",
+        resource={
+            "provider": "docker",
+            "resource_id": "pa-alice-1",
+            "image_id": "pinned-artifact",
+            "workbench_id": claimed["id"],
+            "workbench_generation": claimed["generation"],
+            "allocation_pending": False,
+            "project_id": env["project"],
+        },
+    )
+    assert running["state"] == "running"
+
+    suspended = pg.wb_rpc(
+        "suspend",
+        workbench=running["id"],
+        generation=running["generation"],
+        version=running["version"],
+    )
+    assert suspended["acquired"] is True
+    pausing = suspended["workbench"]
+    assert pausing["state"] == "pausing"
+
+    paused = pg.wb_rpc(
+        "transition",
+        workbench=pausing["id"],
+        generation=pausing["generation"],
+        version=pausing["version"],
+        operation=pausing["operation_id"],
+        state="paused",
+        resource=pausing["resource"],
+    )
+    assert paused["state"] == "paused"
+    assert pg.wb_rpc("personal_agent_get", user=env["owner"], project=env["project"])["state"] == "paused"

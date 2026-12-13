@@ -66,6 +66,62 @@ class RuntimeBillingFactsRepository:
         return int(failed.count or 0) + int(expired.count or 0) + int(stale_pending.count or 0)
 
 
+class ComputerUsageRepository:
+    """Per-computer hours from the meter rows Cloud keeps for each compute epoch."""
+
+    TABLE = "runtime_billing_runs"
+    PREFIX = "cloud-workbench:"
+
+    def __init__(self, supabase_client: SupabaseClient | None = None) -> None:
+        self._client = (supabase_client or SupabaseClient()).get_client()
+
+    def for_org(self, org_id: str, *, since: datetime) -> list[dict]:
+        rows = (
+            self._client.table(self.TABLE)
+            .select(
+                "run_id,runtime_kind,compute_profile,status,actual_units,started_at,"
+                "updated_at,metadata"
+            )
+            .eq("org_id", org_id)
+            .like("run_id", self.PREFIX + "%")
+            .gte("updated_at", since.isoformat())
+            .order("updated_at", desc=True)
+            .limit(1000)
+            .execute()
+        ).data or []
+        return summarize_computer_usage(rows)
+
+
+def summarize_computer_usage(rows: list[dict]) -> list[dict]:
+    """Group meter rows by computer: units charged so far and whether it is on.
+
+    A run that started in an earlier month is counted whole; the month split
+    lives in PuppyPay's usage events.
+    """
+    computers: dict[str, dict] = {}
+    for row in rows:
+        parts = str(row.get("run_id") or "").split(":")
+        if len(parts) < 2 or not parts[1]:
+            continue
+        item = computers.setdefault(
+            parts[1],
+            {
+                "computer_id": parts[1],
+                "kind": row.get("runtime_kind"),
+                "profile": row.get("compute_profile"),
+                "units": 0,
+                "running": False,
+                "state": None,
+            },
+        )
+        item["units"] += max(0, int(row.get("actual_units") or 0))
+        if row.get("status") in {"reserved", "running"}:
+            item["running"] = True
+            metadata = row.get("metadata") or {}
+            item["state"] = metadata.get("billing_state") or "ok"
+    return sorted(computers.values(), key=lambda item: (-item["units"], item["computer_id"]))
+
+
 class BillingFactsService:
     def __init__(
         self,

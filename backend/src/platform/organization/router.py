@@ -1,7 +1,7 @@
 import os
 from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 
 from src.common_schemas import ApiResponse
 from src.config import settings
@@ -269,20 +269,28 @@ def transfer_ownership(
 def remove_member(
     org_id: str,
     target_user_id: str,
+    background_tasks: BackgroundTasks,
     org_service: OrganizationService = Depends(get_org_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    from src.utils.member_offboarding import notify_org_member_removed
+
     org_service.remove_member(org_id, target_user_id, current_user.user_id)
+    background_tasks.add_task(notify_org_member_removed, org_id, target_user_id)
     return ApiResponse.success(message="Member removed")
 
 
 @router.post("/{org_id}/leave", response_model=ApiResponse[None])
 def leave_organization(
     org_id: str,
+    background_tasks: BackgroundTasks,
     org_service: OrganizationService = Depends(get_org_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    from src.utils.member_offboarding import notify_org_member_removed
+
     org_service.leave(org_id, current_user.user_id)
+    background_tasks.add_task(notify_org_member_removed, org_id, current_user.user_id)
     return ApiResponse.success(message="Left organization")
 
 

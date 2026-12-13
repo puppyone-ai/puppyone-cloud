@@ -29,6 +29,11 @@ class _Repository:
         )
         return self.rows[run_id]
 
+    def update_if_running(self, run_id: str, values):
+        if self.rows[run_id].status not in {"reserved", "running"}:
+            return None
+        return self.update(run_id, values)
+
     def claim_reservation_retry(
         self,
         *,
@@ -73,6 +78,8 @@ class _Gateway:
     def __init__(self, reserve_error: BillingGatewayError | None = None) -> None:
         self.reserve_error = reserve_error
         self.calls: list[tuple[str, str, dict]] = []
+        self.checkpoints: list[int] = []
+        self.checkpoint_state = "ok"
 
     async def request(self, method: str, path: str, **kwargs):
         self.calls.append((method, path, kwargs))
@@ -89,6 +96,15 @@ class _Gateway:
             return {"status": "released", "released_units": 5}
         if path.endswith("/heartbeat"):
             return {"expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat()}
+        if path.endswith("/checkpoint"):
+            body = kwargs["body"]
+            self.checkpoints.append(body["runtime_seconds_total"])
+            return {
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "runtime_seconds_total": body["runtime_seconds_total"],
+                "charged_units": -(-body["runtime_seconds_total"] // 60),
+                "state": self.checkpoint_state,
+            }
         raise AssertionError(path)
 
 

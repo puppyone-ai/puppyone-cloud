@@ -1,0 +1,10 @@
+{
+  "scope": "Shared project group chat adds only optional session_visibility ('private' | 'project') to SubmitRun. Null/absent preserves the legacy submission digest and private default.",
+  "paths": {},
+  "schemas": {
+    "SubmitRun": {
+      "before": "dbb4fb8c970829a00e457ff8f3862e1aeeb5083ef7251dd7575e8fddbc5d8151",
+      "after": "548af1da47e7122d862892a71eca0aa5c6128e96f079e0120010aa6683c37ca3"
+    }
+  }
+}

@@ -13,7 +13,9 @@ import {
   getGmailStatus,
   disconnectGmail,
   getGoogleCalendarStatus,
+  disconnectGoogleCalendar,
   getGoogleDriveStatus,
+  disconnectGoogleDrive,
   getGoogleDocsStatus,
   disconnectGoogleDocs,
   openOAuthPopup,
@@ -24,6 +26,8 @@ import { instantiateTemplate } from '../lib/templatesApi';
 import { useOrganization } from '@/contexts/OrganizationContext';
 import { PageLoading, SkeletonBlock } from './loading';
 import { ThemeToggle } from './theme/ThemeToggle';
+import { ExperimentalViewSettings } from './settings/ExperimentalViewSettings';
+import { AdeAppearanceSettings } from './settings/AdeAppearanceSettings';
 import { ActionButton } from './ui/ActionButton';
 import { ToggleSwitch } from './ui/ToggleSwitch';
 import { ModalPortal } from './ui/ModalPortal';
@@ -64,7 +68,15 @@ interface UserMenuPanelProps {
   initialTab?: UserMenuTab;
 }
 
-export type UserMenuTab = 'account' | 'appearance' | 'integrations' | 'about';
+export type UserMenuTab = 'account' | 'appearance' | 'experimental' | 'integrations' | 'about';
+
+const USER_MENU_TAB_TITLES: Record<UserMenuTab, string> = {
+  account: 'Account',
+  appearance: 'Appearance',
+  experimental: 'Experimental',
+  integrations: 'Integrations',
+  about: 'About',
+};
 
 // Platform types for integrations tab
 type PlatformId = 'github' | 'google-sheets' | 'google-docs' | 'gmail' | 'google-calendar' | 'google-drive';
@@ -358,8 +370,10 @@ export default function UserMenuPanel({
         await disconnectGmail();
         setGmailStatus({ connected: false });
       } else if (platformId === 'google-calendar') {
+        await disconnectGoogleCalendar();
         setGoogleCalendarStatus({ connected: false });
       } else if (platformId === 'google-drive') {
+        await disconnectGoogleDrive();
         setGoogleDriveStatus({ connected: false });
       }
 
@@ -750,6 +764,28 @@ export default function UserMenuPanel({
                 }
               />
               <NavBtn
+                id='experimental'
+                label='Experimental'
+                icon={
+                  <svg
+                    width='16'
+                    height='16'
+                    viewBox='0 0 24 24'
+                    fill='none'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                  >
+                    <path d='M10 2v7.31' />
+                    <path d='M14 9.3V1.99' />
+                    <path d='M8.5 2h7' />
+                    <path d='M14 9.3a6.5 6.5 0 1 1-4 0' />
+                    <path d='M5.52 16h12.96' />
+                  </svg>
+                }
+              />
+              <NavBtn
                 id='integrations'
                 label='Integrations'
                 icon={
@@ -823,13 +859,7 @@ export default function UserMenuPanel({
                   letterSpacing: '-0.005em',
                 }}
               >
-                {activeTab === 'account'
-                  ? 'Account'
-                  : activeTab === 'appearance'
-                  ? 'Appearance'
-                  : activeTab === 'integrations'
-                  ? 'Integrations'
-                  : 'About'}
+                {USER_MENU_TAB_TITLES[activeTab]}
               </div>
             </div>
 
@@ -1043,12 +1073,43 @@ export default function UserMenuPanel({
                     />
                     <div
                       style={{
-                        fontSize: 12,
-                        color: T.text2,
-                        lineHeight: 1.6,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        flexWrap: 'wrap',
                       }}
                     >
-                      View the authoritative plan, usage, and billing settings in the Desktop app.
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: T.text2,
+                          lineHeight: 1.6,
+                        }}
+                      >
+                        Manage your plan, cloud computer quota, and invoices.
+                      </div>
+                      <button
+                        type='button'
+                        onClick={() => {
+                          onClose();
+                          router.push('/billing');
+                        }}
+                        style={{
+                          height: 30,
+                          padding: '0 10px',
+                          borderRadius: 6,
+                          border: `1px solid ${T.border}`,
+                          background: 'transparent',
+                          color: T.text1,
+                          fontSize: 12,
+                          fontWeight: 500,
+                          fontFamily: T.fontSans,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Open billing
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1103,8 +1164,13 @@ export default function UserMenuPanel({
                   </div>
                   <ThemeToggle />
                 </div>
+
+                <AdeAppearanceSettings />
               </div>
             )}
+
+            {/* Experimental Tab */}
+            {activeTab === 'experimental' && <ExperimentalViewSettings />}
 
             {/* Integrations Tab */}
             {activeTab === 'integrations' && (

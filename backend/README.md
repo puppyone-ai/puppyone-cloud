@@ -51,7 +51,7 @@ uv run pytest -q -m 'not e2e and not integration and not network'
 
 ## Read more
 
-- [Developer setup](../docs/getting-started.md)
-- [Version Engine](../docs/architecture/01-version-engine.md)
-- [Concurrency boundary](../docs/architecture/18-concurrency-boundary.md)
-- [Database release rules](../docs/architecture/13-database-release-governance.md)
+- [Cloud architecture (`puppy-docs`)](https://github.com/puppyone-ai/puppy-docs/tree/main/puppyone/architecture-new/cloud)
+- [Version Engine](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/version-engine/README.md)
+- [Concurrency boundary](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/concurrency.md)
+- [Database release & operations](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md)

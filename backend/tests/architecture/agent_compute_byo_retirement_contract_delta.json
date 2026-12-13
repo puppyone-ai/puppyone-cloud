@@ -1,0 +1,40 @@
+{
+  "paths": {
+    "added": {},
+    "changed": {},
+    "removed": {
+      "/api/v1/projects/{project_id}/agent-compute/agents": "2f4bc3129311e74c8b60170004ce780757a9b2fb23ea296d2ee9633d49a5fab9",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}": "5b59fafc5f0a56ac5a455a2c19111205e33539e58274e207e37b1d1c29909fdf",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}/auth/callback": "a8fd42a5dc769c4155217dd8b2a25d7177900fab9f18211cdcc515c767eeb1f8",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}/auth/logout": "251e3e22fedf9d5b3da1d12c454f42c69719ac437ec5ad351dc94047bba4102f",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}/auth/start": "e22af1d5436ad6f0c96570de2eeea0fed5cb8a1e905d5ddadd4a3201761bf3e2",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}/auth/status": "e4952e2b4a79e03132e4ffd3196fd32cc393196af88a7e426cf66c53fa699f4d",
+      "/api/v1/projects/{project_id}/agent-compute/agents/{agent_id}/install": "e4260a23ae85bf73f53af73c77d34d542016bf255ea38fa0ab4ae293ce9b2855",
+      "/api/v1/projects/{project_id}/agent-compute/exec/ticket": "39eccab9337c0caf329795ba5ac7eba71cfc73135d52d065b5fc0c6a8f942215",
+      "/api/v1/projects/{project_id}/agent-compute/runs": "85f2b16a81c4c106de18ef8630b9253380918b7c6925b33b7def2fc8790bca24",
+      "/api/v1/projects/{project_id}/agent-compute/runs/{run_id}/stop": "b85c6b8731e4885c844dbfeae31cea70bb22621baef4a667a45ab62733a302e9",
+      "/api/v1/projects/{project_id}/agent-compute/sessions": "6d93bdc40e8aa7d283222a2d616523010cd593dab550dfe7b98630d3ea8d3bb0",
+      "/api/v1/projects/{project_id}/agent-compute/sessions/{session_id}": "edd77427e11c782c8e97c18c134d445aeb4ab4e43b3967786dddc8566fbfeb27",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents": "f5d7e7b0cadf0d5c80eefaf515cdc813e881571ce5d2fea83625d8c4478dda8d",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}": "abe819aae93c809f5ebfee4962b1f7904286cd673e9d3a23798958b982338825",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/callback": "b18013117fa18fef4a9b46ec6d1c16eef7c44936ce1ee1d1d9a9fec6a307e43a",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/logout": "6f344d9de92be8e34a94e06077b6966c13562b836e47a9fe9d8727eaf3554cb6",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/start": "f85b24c97350d77d01370e1d19bece6a31efd285de394e410cdfd9e69227abce",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/auth/status": "9cdeb19f9d07dd86dfca04df9baa99818870bd6dfa87bf78bc88f9b84b932fa2",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/agents/{agent_id}/install": "248707de83166b4cd72e6f8b0329c747d46f45f47436c0faf7936ae7b3419c19",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/exec/ticket": "37b33a88151a8cc54dd70afae26dc1ea6b02d1b2e29f35a89d17872535483f06",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/runs": "ba80fb1cefea74e697c529c5e25ecfb33af511cd317bf403ba618233c79dfbaf",
+      "/api/v1/projects/{project_id}/workbench/personal-agent/runs/{run_id}/stop": "b31553b6f8a929891b0782ecec1c956ea248a9a4616d81327f1a239303a0fc1d"
+    }
+  },
+  "schemas": {
+    "added": {},
+    "changed": {},
+    "removed": {
+      "PersonalAgentAuthCallbackRequest": "4b5b797b52a51e4e937037df586119caa05d2cdac20e9cb5396ced79887482b7",
+      "PersonalAgentAuthStartRequest": "311e23be139dd19c0d6eff465b52d70ceee6ca3d1bfab67479e9fb896572273a",
+      "PersonalAgentRunRequest": "fa999470857eee7c7648e642cf8c77c2d680b8cd2834069419cc496a07e212fb",
+      "PersonalAgentSessionUpsert": "88e074ec271440482b2d000b6f151c1ce31b1e42ea617935c9690d2da8eea2b0"
+    }
+  }
+}

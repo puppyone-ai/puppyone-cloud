@@ -2,13 +2,20 @@
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
-from src.platform.sandbox import runtime_provider, validate_settings, workspace_stage
+from src.platform.sandbox import (
+    HOST_EXPORT_COLLABORATION_MODE,
+    SINGLE_HOST_COLLAB_ERROR_CODE,
+    row_capabilities,
+    runtime_provider,
+    validate_settings,
+    workspace_stage,
+)
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel, WorkbenchChannels
 from src.platform.workspace.execution.worker_port import WorkerDisconnected, WorkerLost
 from src.platform.workspace.filesystem.port import FilesystemError, FilesystemPort, GitTransport
@@ -16,6 +23,7 @@ from src.shared_types.grants import ProjectAction
 
 from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
+from .desktop_access import check_desktop_entitled
 from .errors import WorkspaceError
 from .lifecycle import WorkbenchLifecycle, meter_id
 from .opening import WorkspaceOpening, same_runtime
@@ -24,6 +32,12 @@ from .sync import WorkspaceGit
 
 logger = logging.getLogger(__name__)
 MUTATIONS = frozenset({"write", "mkdir", "move", "remove"})
+
+
+def host_enrollment_deployment() -> str | None:
+    """The Cloud API base a cloud computer's Host enrolls with and belongs to."""
+    base = (settings.PUBLIC_URL or "").strip().rstrip("/")
+    return f"{base}/api/v1" if base else None
 
 
 async def _staged(stage, awaitable):
@@ -67,6 +81,15 @@ def _is_shared_default(row: dict | None) -> bool:
     return bool(row and row.get("is_default") and not row.get("agent_registration_id"))
 
 
+def _is_personal_agent(row: dict | None) -> bool:
+    return bool(
+        row
+        and row.get("workbench_kind") == "personal_agent"
+        and not row.get("agent_registration_id")
+        and not row.get("is_default")
+    )
+
+
 def _user_override(row: dict, user: str | None) -> dict[str, str]:
     if user and user != row["user_id"]:
         return {"user": user}
@@ -92,22 +115,54 @@ class WorkbenchAdmission:
         return context, grant
 
     def admit(self, context, identity=None):
+        """Admit an interactive Agent run onto the caller's Personal Agent VM,
+        or onto the Project Host Sprite when this Project runs on Sprites 1.0
+        single-host mode.
+
+        On Fly and Sprites 2, the Project Host VM (``is_default=True``) is pure
+        thin storage / Live Files / NFSv4.1 export / Git backup and MUST NEVER
+        run any Agent harness. Legacy callers passing ``identity=None`` or the
+        Project Host VM ID are transparently routed to the caller's own Personal
+        Agent VM.
+        """
         if identity is None:
-            row = self.repository.default(
-                context.user_id, context.project_id, context.policy["revision"]
-            )
+            default_fn = getattr(self.repository, "default", None)
+            policy = getattr(context, "policy", None)
+            if callable(default_fn) and isinstance(policy, dict) and "revision" in policy:
+                host_row = default_fn(context.user_id, context.project_id, policy["revision"])
+                if (
+                    isinstance(host_row, dict)
+                    and host_row.get("project_id") == context.project_id
+                    and host_row.get("owner_deleted_at") is None
+                    and row_capabilities(host_row).topology == "single_host"
+                ):
+                    return host_row
+            row = self.repository.personal_agent(context.user_id, context.project_id)
         else:
             row = self.repository.get(identity)
+            if (
+                not row
+                or row["project_id"] != context.project_id
+                or row["owner_deleted_at"] is not None
+            ):
+                raise WorkspaceError(404, {"code": "workbench_not_found"})
+            if _is_shared_default(row):
+                if row_capabilities(row).topology == "single_host":
+                    return row
+                row = self.repository.personal_agent(context.user_id, context.project_id)
+            else:
+                if row["user_id"] != context.user_id or row.get("agent_registration_id"):
+                    raise WorkspaceError(404, {"code": "workbench_not_found"})
+                if not _is_personal_agent(row):
+                    raise WorkspaceError(409, {"code": "interactive_workspace_required"})
         if (
             not row
             or row["project_id"] != context.project_id
+            or row["user_id"] != context.user_id
             or row["owner_deleted_at"] is not None
+            or not _is_personal_agent(row)
         ):
             raise WorkspaceError(404, {"code": "workbench_not_found"})
-        if not _is_shared_default(row) and row["user_id"] != context.user_id:
-            raise WorkspaceError(404, {"code": "workbench_not_found"})
-        if not row["is_default"]:
-            raise WorkspaceError(409, {"code": "interactive_workspace_required"})
         return row
 
     def automation(self, context, request):
@@ -145,6 +200,7 @@ class WorkbenchService(WorkbenchAdmission):
         self.git = WorkspaceGit(self)
         # Completion/rejection audits run off the reply path; close() drains them.
         self.audits: set[asyncio.Task] = set()
+        self._failed_image_refreshes: dict[tuple[str, str], float] = {}
 
     async def current(self, user, project):
         context, _ = await run_blocking(
@@ -170,12 +226,67 @@ class WorkbenchService(WorkbenchAdmission):
             return None
         return await run_blocking(getter, project)
 
-    async def set_sandbox_settings(self, user, project, value):
-        """Merge the owner's choices. ``desktop`` takes effect when the next
-        computer is created; runtime toggles apply immediately.
-        ``isolated_agent_sandboxes`` updates the project's collaboration mode
-        between ``fly_host_export`` (Tier 2) and ``shared_machine`` (Tier 1)
-        and requires project management authority."""
+    async def host_enrollment(self, owner: str | None, machine: str | None) -> dict | None:
+        """What a new cloud computer's Host enrolls with (ADR-025 decision A):
+        the Cloud's API base and a fresh one-time code, or ``None`` once the
+        machine has its Host (or where devices are off)."""
+        deployment = host_enrollment_deployment()
+        if not settings.HOST_DEVICES_ENABLED or not deployment or not owner or not machine:
+            return None
+        from src.platform.hosts.enrollment import HostEnrollments
+
+        code = await run_blocking(HostEnrollments().issue, owner, machine)
+        return {"deployment": deployment, "code": code} if code else None
+
+    async def desktop_entitled(self, user: str, org_id: str | None) -> tuple[bool, str]:
+        return await check_desktop_entitled(user_id=user, org_id=org_id)
+
+    async def desktop_entitled_for_project(self, user: str, project: str) -> bool | None:
+        try:
+            _, grant = await run_blocking(
+                self.context, user, project, ProjectAction.CONTENT_READ
+            )
+            entitled, _ = await self.desktop_entitled(user, getattr(grant, "org_id", None))
+            return entitled
+        except Exception:
+            return None
+
+    async def personal_agent_sandbox_row(self, user: str, project: str):
+        """Zero-allocation lookup of the caller's Personal Agent VM (or Sprites 1.0 single-host) for sandbox/screen status."""
+        snapshot = self.snapshots.get(user, project)
+        host_row = snapshot.get("workbench") if isinstance(snapshot, dict) else None
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            if host_row.get("state") != "retired" and host_row.get("binding"):
+                return host_row
+            return {
+                "workbench_kind": "personal_agent",
+                "state": "retired",
+                "binding": None,
+                "sandbox_settings": host_row.get("sandbox_settings") or {},
+            }
+        getter = getattr(self.repository, "personal_agent_get", None)
+        row = await run_blocking(getter, user, project) if callable(getter) else None
+        if row is not None and row.get("user_id") != user:
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        if row is not None:
+            return row
+        return {
+            "workbench_kind": "personal_agent",
+            "state": "retired",
+            "binding": None,
+            "sandbox_settings": {},
+        }
+
+    async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
+        """Merge the caller's Cloud Computer Screen choices on their own Personal Agent VM.
+
+        ``desktop`` requires a paid plan or paid credit top-up; when ``apply_now``
+        is true, an unprovisioned Personal Agent VM is opened and an existing one
+        is upgraded in place while preserving its persistent ``/home/node`` disk.
+        ``isolated_agent_sandboxes`` updates the project's external-Agent
+        collaboration mode between Tier 2 host-export and ``shared_machine``
+        (Tier 1) and requires project management authority.
+        """
         if not isinstance(value, dict):
             try:
                 value = dict(value)
@@ -191,7 +302,22 @@ class WorkbenchService(WorkbenchAdmission):
             workbench_choices = validate_settings(value)
         except ValueError as exc:
             raise WorkspaceError(422, {"code": "sandbox_settings_invalid"}) from exc
-        context, _ = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        context, grant = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        if workbench_choices.get("desktop") is True:
+            entitled, reason = await self.desktop_entitled(
+                user, getattr(grant, "org_id", None)
+            )
+            if not entitled:
+                raise WorkspaceError(
+                    402,
+                    {
+                        "code": "desktop_plan_required",
+                        "reason": reason,
+                        "message": "Upgrade your plan or top up credits to enable Cloud Computer Screen",
+                    },
+                )
+        host_row = context.get("workbench") if isinstance(context, dict) else None
+        single_host = row_capabilities(host_row).topology == "single_host"
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -200,7 +326,15 @@ class WorkbenchService(WorkbenchAdmission):
                 user,
                 ProjectAction.PROJECT_MANAGE,
             )
-            target_mode = "fly_host_export" if isolated else "shared_machine"
+            if isolated and single_host:
+                raise WorkspaceError(
+                    409,
+                    {
+                        "code": SINGLE_HOST_COLLAB_ERROR_CODE,
+                        "message": "Isolated per-Agent sandboxes require multi-host topology",
+                    },
+                )
+            target_mode = HOST_EXPORT_COLLABORATION_MODE if isolated else "shared_machine"
             get_agent_collaboration_router().require_ready(target_mode)
             setter = getattr(self.repository, "set_project_collab_mode", None)
             if not callable(setter):
@@ -211,18 +345,36 @@ class WorkbenchService(WorkbenchAdmission):
             collab_mode = await run_blocking(setter, project, target_mode)
         else:
             collab_mode = await self.project_collab_mode(project)
-        row = context["workbench"] or await run_blocking(
-            self.repository.default, user, project, context["revision"]
-        )
-        if workbench_choices or not has_isolated:
-            merged = {**(row.get("sandbox_settings") or {}), **workbench_choices}
-            row = await run_blocking(
-                self.repository.set_sandbox_settings,
-                row,
-                merged,
-                context["revision"],
-                **_user_override(row, user),
-            )
+
+        if workbench_choices or apply_now:
+            if single_host and isinstance(host_row, dict):
+                row = host_row
+            else:
+                row = await run_blocking(self.repository.personal_agent, user, project)
+                if not row or row.get("user_id") != user or not _is_personal_agent(row):
+                    raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+            if workbench_choices:
+                merged = {**(row.get("sandbox_settings") or {}), **workbench_choices}
+                row = await run_blocking(
+                    self.repository.set_sandbox_settings,
+                    row,
+                    merged,
+                    context["revision"],
+                    **_user_override(row, user),
+                )
+            if apply_now:
+                if row.get("state") == "retired" or row.get("resource") is None:
+                    row = (
+                        await self.request_open(user, project, row)
+                        if single_host
+                        else await self.open_personal_agent(user, project)
+                    )
+                else:
+                    row = await self.lifecycle.apply_profile(
+                        row, user=user, refresh_artifact=True
+                    )
+        else:
+            row = await self.personal_agent_sandbox_row(user, project)
         if isinstance(row, dict) and collab_mode is not None:
             row = {**row, "agent_collab_mode": collab_mode}
         return row
@@ -478,3 +630,51 @@ class WorkbenchService(WorkbenchAdmission):
                 await self.bound(user, project, generation)
                 # Preserve the public reset contract; path hints are additive.
                 yield {"generation": generation, "reset": True, "paths": frame.get("paths")}
+
+
+    def personal_agent_status(self, user: str, project: str):
+        """Zero-allocation status read for the caller's Personal Agent VM (or Sprites 1.0 single-host)."""
+        ctx, _ = self.context(user, project, ProjectAction.AGENT_RUN)
+        host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            return host_row
+        row = self.repository.personal_agent_get(user, project)
+        if row is not None and row.get("user_id") != user:
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        return row
+
+    REQUIRED_PERSONAL_AGENT_HOST_VERSION = 2
+
+    async def open_personal_agent(self, user: str, project: str):
+        """Lazily create and wake the caller's Personal Agent VM (or Sprites 1.0 single-host).
+
+        Never deletes or forcibly upgrades an existing running VM.
+        """
+        ctx, _ = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
+        host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
+        if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            if host_row.get("state") != "running":
+                host_row = await self.request_open(user, project, host_row)
+            return host_row
+        row = await run_blocking(self.repository.personal_agent, user, project)
+        if not row or row.get("user_id") != user or row.get("workbench_kind") != "personal_agent":
+            raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
+        host_id = row.get("host_workbench_id")
+        if host_id:
+            host_row = await run_blocking(self.repository.get, host_id)
+            if host_row and host_row.get("state") != "running" and not host_row.get("open_requested"):
+                await self.request_open(user, project, host_row)
+        if row.get("state") != "running":
+            row = await self.request_open(user, project, row)
+        return row
+
+    async def _pause_lost_personal_agent(self, row: dict) -> None:
+        """Pause a Personal Agent row whose compute vanished so the next open
+        cleanly recreates compute on the surviving persistent `/home/node` disk."""
+        claim_fn = getattr(self.repository, "lifecycle_claim", None)
+        pause_fn = getattr(getattr(self, "lifecycle", None), "pause", None)
+        if callable(claim_fn) and callable(pause_fn):
+            with suppress(Exception):
+                claimed = await run_blocking(claim_fn, row, suspend=True)
+                if claimed and claimed.get("acquired"):
+                    await pause_fn(claimed["workbench"])

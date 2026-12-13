@@ -2,10 +2,11 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { agentPath, nodeBin } from './platform/index.mjs';
 
 export function scriptedTask(slot, workbench, generation, { command, execution = randomUUID(), lease = 60000 } = {}) {
   if (typeof command !== 'string') throw new Error('A deterministic tool command is required');
-  const child = spawn('node', ['/opt/puppyone-agent/workbench-controller.mjs', String(slot), workbench, generation, execution],
+  const child = spawn(nodeBin, [agentPath('workbench-controller.mjs'), String(slot), workbench, generation, execution],
     { env: { ...process.env, PUPPYONE_WORKBENCH_TASK_LEASE_MS: String(lease) }, stdio: ['pipe','pipe','pipe'] });
   const waiting = new Map(), state = { ready: false, finished: false, errors: [], requests: 0, results: [] };
   let errors = '';

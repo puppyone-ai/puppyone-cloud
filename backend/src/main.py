@@ -71,11 +71,10 @@ from src.platform.agent.mcp.router import router as mcp_v3_router
 
 mcp_v3_router_duration = time.time() - mcp_v3_router_start
 
-agent_router_start = time.time()
+agent_config_router_start = time.time()
 from src.platform.agent.config.router import router as agent_config_router
-from src.platform.agent.router import router as agent_router
 
-agent_router_duration = time.time() - agent_router_start
+agent_config_router_duration = time.time() - agent_config_router_start
 
 context_publish_router_start = time.time()
 from src.context_publish.router import public_router as context_publish_public_router
@@ -130,6 +129,7 @@ database_import_router_duration = time.time() - database_import_router_start
 # Scheduler service import
 scheduler_start = time.time()
 from src.composition.agent import install_agent
+from src.composition.host_publish import install_host_device_publisher
 from src.composition.project import install_project_entry_points
 from src.composition.scheduled_jobs import scheduled_jobs
 from src.infra.scheduler.config import scheduler_settings
@@ -164,7 +164,7 @@ routers_duration = (
     table_router_duration
     + tool_router_duration
     + mcp_v3_router_duration
-    + agent_router_duration
+    + agent_config_router_duration
     + context_publish_router_duration
     + ingest_router_duration
     + project_router_duration
@@ -188,7 +188,7 @@ def _log_import_times() -> None:
     log_info(f"  │  ├─ table_router: {table_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ tool_router: {tool_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ mcp_router(v3): {mcp_v3_router_duration * 1000:.2f}ms")
-    log_info(f"  │  ├─ agent_router: {agent_router_duration * 1000:.2f}ms")
+    log_info(f"  │  ├─ agent_config_router: {agent_config_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ context_publish_router: {context_publish_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ ingest_router: {ingest_router_duration * 1000:.2f}ms")
     log_info(f"  │  ├─ project_router: {project_router_duration * 1000:.2f}ms")
@@ -560,9 +560,6 @@ def create_app() -> FastAPI:
     from src.utils.middleware import RequestContextMiddleware
 
     app.add_middleware(RequestContextMiddleware)
-    from src.platform.agent.runtime.control.telemetry import AgentDatabaseTelemetry
-
-    app.add_middleware(AgentDatabaseTelemetry)
 
     # Keep lifecycle admission outside Version Engine internals while making
     # every FastAPI Product command hold a renewable Project write lease.
@@ -578,7 +575,6 @@ def create_app() -> FastAPI:
     app.include_router(table_router, prefix="/api/v1", tags=["tables"])
     app.include_router(tool_router, prefix="/api/v1", tags=["tools"])
     app.include_router(mcp_v3_router, prefix="/api/v1", tags=["mcp"])
-    app.include_router(agent_router, prefix="/api/v1", tags=["agents"])
     app.include_router(agent_config_router, prefix="/api/v1", tags=["agent-config"])
     app.include_router(context_publish_router, prefix="/api/v1", tags=["publishes"])
     # public short link: /p/{publish_key}
@@ -644,9 +640,6 @@ def create_app() -> FastAPI:
     from src.platform.access.adapters.ssh.hosted_router import router as hosted_ssh_router
 
     app.include_router(hosted_ssh_router)
-    from src.platform.access.lifecycle_router import router as access_lifecycle_router
-
-    app.include_router(access_lifecycle_router)
     from src.platform.access.agent_link_router import (
         instructions_router as agent_instructions_router,
     )
@@ -657,9 +650,23 @@ def create_app() -> FastAPI:
     from src.platform.access.adapters.api.workbench_router import router as workbench_router
 
     app.include_router(workbench_router)
+    from src.platform.agent_compute.router import (
+        legacy_router as agent_compute_legacy_router,
+        router as agent_compute_router,
+    )
+
+    app.include_router(agent_compute_router)
+    app.include_router(agent_compute_legacy_router)
+    from src.platform.agent.web_host_router import router as web_host_router
+
+    app.include_router(web_host_router)
     from src.platform.hosts.router import router as hosts_router
 
+    install_host_device_publisher()
     app.include_router(hosts_router)
+    from src.composition.computer_tunnel_router import api_router as computer_tunnel_router
+
+    app.include_router(computer_tunnel_router)
     from src.platform.access.adapters.api.host_directory_router import (
         router as host_directory_router,
     )
@@ -671,6 +678,11 @@ def create_app() -> FastAPI:
     from src.platform.onboarding.router import router as onboarding_router
 
     app.include_router(onboarding_router, prefix="/api/v1", tags=["auth"])
+    from src.platform.chat_apps.router import router as chat_apps_router
+    from src.platform.chat_apps.webhook_router import router as chat_apps_webhook_router
+
+    app.include_router(chat_apps_router, prefix="/api/v1")
+    app.include_router(chat_apps_webhook_router, prefix="/api/v1")
     app.include_router(profile_router, tags=["profile"])
     app.include_router(imports_router, prefix="/api/v1", tags=["imports"])
     app.include_router(activity_public_router, prefix="/api/v1", tags=["activity"])
@@ -698,6 +710,11 @@ def create_app() -> FastAPI:
 
     app.include_router(public_access_router, prefix="/api/v1")
     app.include_router(public_project_access_router, prefix="/api/v1")
+    # After the Access surface routers: its `/projects/{project_id}/access/{collection}`
+    # catch-all would otherwise take `/access/surfaces` and answer 422.
+    from src.platform.access.lifecycle_router import router as access_lifecycle_router
+
+    app.include_router(access_lifecycle_router)
     from src.platform.provider_accounts.accounts_router import router as gateway_router
 
     app.include_router(gateway_router, prefix="/api/v1", tags=["gateways"])
@@ -714,6 +731,7 @@ def create_app() -> FastAPI:
     exception_handler_start = time.time()
     from src.exception_handler import execution_capacity_handler
     from src.infra.execution.admission import ExecutionCapacityError
+
     app.add_exception_handler(ExecutionCapacityError, execution_capacity_handler)
     app.add_exception_handler(AppException, app_exception_handler)  # type: ignore
     from src.platform.access.adapters.api.workbench_router import workspace_error_handler
@@ -749,7 +767,6 @@ async def _build_readiness_report(mcp_service) -> dict:
         "supabase_configured": bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY")),
         "s3_configured": bool(os.getenv("S3_BUCKET_NAME")),
         "mineru_configured": bool(os.getenv("MINERU_API_KEY")),
-        "anthropic_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "e2b_configured": bool(os.getenv("E2B_API_KEY")),
         "internal_api_secret_configured": bool((settings.INTERNAL_API_SECRET or "").strip()),
     }

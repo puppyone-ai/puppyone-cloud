@@ -1,0 +1,18 @@
+{
+  "id": "windows-computer-use",
+  "version": 1,
+  "needs": [
+    "windows-system-base"
+  ],
+  "feature": "desktop",
+  "when": "create",
+  "network": [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com"
+  ],
+  "timeout_seconds": 240,
+  "platforms": [
+    "windows"
+  ]
+}

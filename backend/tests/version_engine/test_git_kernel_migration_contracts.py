@@ -72,10 +72,8 @@ ACTIVE_RUNTIME_SCAN_ROOTS = (
     "backend/tests/conflicts",
     "backend/tests/mcp_service",
     "backend/tests/version_engine",
-    # The puppyone CLI scans its own sources in puppyone-ai/puppyone-cli.
-    "docs/README.md",
-    "docs/architecture",
-    "docs/cli",
+    # The puppyone CLI scans its own sources in puppyone-ai/puppyone-cli;
+    # durable Cloud documentation lives in puppyone-ai/puppy-docs (no in-repo docs/).
     "frontend/lib",
     "frontend/app/(main)/projects/[projectId]",
     "frontend/components",

@@ -5,6 +5,7 @@ Defines business domain models for Project
 """
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +26,10 @@ class Project(BaseModel):
             "ref for clients cloning the project. Doesn't affect existing "
             "bindings (each binding stores its own branch)."
         ),
+    )
+    appearance: dict[str, Any] | None = Field(
+        default=None,
+        description="Extensible Cloud Machine appearance metadata (shape, color, banner).",
     )
     created_by: str | None = Field(None, description="Creator user ID")
     created_at: datetime = Field(..., description="Creation time")

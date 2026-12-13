@@ -1,0 +1,14 @@
+{
+  "description": "Step 17g: owner-only non-waking chat history read endpoints (device-level and project-level).",
+  "added_paths": {
+    "/api/v1/hosts/devices/{device_id}/chat-history/sessions": "9a8082db610372062f57e80f22d211b1012f5508104ff8f41321894406be3865",
+    "/api/v1/hosts/devices/{device_id}/chat-history/sessions/{session_id}/events": "797330cc413f7b4b11b951f8f986f9fb3374a280e160d8e03667c27a6bad8da3",
+    "/api/v1/projects/{project_id}/host/sessions/{session_id}/events": "b573bd01169025d35a28d5ed3b9c35218055f3de775f263f4b78be725d36014c"
+  },
+  "changed_paths": {
+    "/api/v1/projects/{project_id}/host/sessions": {
+      "before": "17fae1ed87e822fa871f5aa217a8d742d92aba91c293d7e995ff27df97d6cffa",
+      "after": "884b5f16ce1c5421f5240995947a89e4c1eaced1e79c8813a4f35f94f215f191"
+    }
+  }
+}

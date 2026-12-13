@@ -140,3 +140,67 @@ def test_device_request_for_a_revoked_device_is_403():
         HostConnectionAuth(repository).issue_for_device(OWNER, DEVICE, 100, signed(private, 100), now=100)
     assert denied.value.status_code == 403
     assert denied.value.detail == {"code": "device_revoked"}
+
+
+class CallerRepository:
+    """host_caller_key / host_caller_bind with a set of retired sign-in sessions."""
+
+    def __init__(self, public_key, retired=()):
+        self.key = public_key
+        self.retired = set(retired)
+        self.calls = []
+
+    def command(self, name, **params):
+        self.calls.append((name, params))
+        if name == "host_caller_key":
+            if params["p_session"] in self.retired:
+                raise DatabaseDenial("PT403")
+            return {"public_key": self.key.hex(), "revision": 1}
+        if name == "host_caller_bind":
+            return True
+        raise AssertionError(name)
+
+
+def _caller_proof(key, scope="statuses", target="*", timestamp=1_000):
+    from src.platform.hosts.connection_auth import caller_request_message
+
+    signature = base64.b64encode(key.sign(caller_request_message(OWNER, DEVICE, scope, target, timestamp)))
+    return str(DEVICE), str(timestamp), signature.decode()
+
+
+def test_caller_session_is_bound_once_and_only_after_a_valid_signature():
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    repository = CallerRepository(public)
+    auth = HostConnectionAuth(repository)
+    session = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+    forged = _caller_proof(Ed25519PrivateKey.generate())
+    with pytest.raises(HTTPException) as refused:
+        auth.verify_caller(OWNER, *forged, scope="statuses", target="*", session_id=session, now=1_000)
+    assert refused.value.status_code == 401
+    assert [name for name, _ in repository.calls] == ["host_caller_key"]
+
+    for _ in range(2):
+        assert auth.verify_caller(OWNER, *_caller_proof(key), scope="statuses", target="*",
+                                  session_id=session, now=1_000) == DEVICE
+    binds = [params for name, params in repository.calls if name == "host_caller_bind"]
+    assert binds == [{"p_owner": OWNER, "p_device": str(DEVICE), "p_session": session}]
+
+
+def test_retired_session_is_refused_as_session_revoked_and_odd_session_ids_are_ignored():
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    retired = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    auth = HostConnectionAuth(CallerRepository(public, retired={retired}))
+    with pytest.raises(HTTPException) as refused:
+        auth.verify_caller(OWNER, *_caller_proof(key), scope="statuses", target="*",
+                           session_id=retired, now=1_000)
+    assert (refused.value.status_code, refused.value.detail) == (403, {"code": "session_revoked"})
+
+    repository = CallerRepository(public)
+    auth = HostConnectionAuth(repository)
+    assert auth.verify_caller(OWNER, *_caller_proof(key), scope="statuses", target="*",
+                              session_id="not-a-uuid", now=1_000) == DEVICE
+    assert repository.calls == [("host_caller_key",
+                                 {"p_owner": OWNER, "p_device": str(DEVICE), "p_session": None})]

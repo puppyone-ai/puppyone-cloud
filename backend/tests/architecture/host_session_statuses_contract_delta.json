@@ -1,0 +1,15 @@
+{
+  "added_paths": {
+    "/api/v1/hosts/devices/{device_id}/sessions/snapshot": "dc1ce44f7a05283f009a3459d2e8883b8fa8e3423aa74fa09cb669455306daf4",
+    "/api/v1/hosts/devices/{device_id}/sessions/status": "450572a4a4332249829fd5ffb260fb253baab2636c7b74ec0ca16085a37c0255",
+    "/api/v1/hosts/devices/{device_id}/window/heartbeat": "be7cd88e9f4a2dc64ece621f00e59e1e2d7efbf35f91806d452524b450b360ac",
+    "/api/v1/hosts/statuses": "0bc74d243e1194865f6871f74462f4b0c52f269ee1e033b7c5b8c176d21fd2d1",
+    "/api/v1/hosts/statuses/stream": "9ea1fd5a220e8b000563d7eecabb86244810877ff28ddbdc10eeb5d32afa5cff"
+  },
+  "added_schemas": {
+    "SessionStatusReport": "054bd6d3a229ec8dbc79dd4ba067884b7072ff25e15cd0347636121ceb7d2dc8",
+    "SessionStatusSnapshotEntry": "2a414746e80243791e61377b2f127e27921f7ee29cc0c770298b5831b5edac08",
+    "SessionStatusSnapshotRequest": "b6639ec3c68214ef19f113cf0774c5c669b56a63bdfbbccedcf9ed7c586d2769",
+    "WindowHeartbeatRequest": "5882e62fc6900371d156b3180ea03d646d7de84ae4f2cf842587a8a02cda62ff"
+  }
+}

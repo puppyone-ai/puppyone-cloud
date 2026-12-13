@@ -1,0 +1,46 @@
+[
+  {
+    "os_version": "ubuntu-26.04",
+    "arch": "x86_64",
+    "api_version": "v1",
+    "image": {
+      "kind": "bundle",
+      "ref": "bundle:sprites_v1"
+    },
+    "regions": [
+      "auto"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  },
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "api_version": "v2",
+    "image": {
+      "kind": "oci",
+      "ref": "setting:CLOUD_AGENT_SPRITES_IMAGE",
+      "fallback_sha256_setting": "CLOUD_AGENT_SPRITES_SHA256",
+      "profile_refs": {
+        "desktop": "setting:CLOUD_AGENT_SPRITES_IMAGE"
+      }
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]
