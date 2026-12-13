@@ -62,3 +62,99 @@ test('while the Cloud has not handed over its deployment the Host waits, then st
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a spawn error without an exit event retries the repaired launcher', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'host-supervisor-'));
+  const launcher = join(root, 'start');
+  const log = join(root, 'runs');
+  await writeFile(launcher, '#!/missing/puppyone-interpreter\n', { mode: 0o755 });
+  const originalError = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args.join(' '));
+  const host = superviseHost({launcher, user: null, backoffMs: 30});
+  try {
+    await until('spawn error', () => errors.length > 0);
+    await writeFile(launcher, '#!/bin/sh\necho started >> "' + log + '"\nexec sleep 15\n');
+    await until('recovery without restarting the VM', async () => (await lines(log)).length > 0, 4000);
+    assert.deepEqual(await lines(log), ['started']);
+  } finally {
+    console.error = originalError;
+    host.stop();
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('stop while checking a launcher prevents any launch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'host-stop-'));
+  const launcher = join(root, 'start');
+  const log = join(root, 'runs');
+  try {
+    await writeFile(launcher, '#!/bin/sh\necho started >> "' + log + '"\n', {mode: 0o755});
+    const host = superviseHost({launcher, user: null});
+    host.stop();
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.deepEqual(await lines(log), []);
+  } finally {
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('only personal computers with the Host feature supervise a Host', async () => {
+  const { superviseComputerHost } = await import('./host-supervisor.mjs');
+  const calls = [];
+  const run = env => superviseComputerHost(env, () => calls.push('start'));
+  const env = {PUPPYONE_WORKBENCH_KIND: 'personal_agent', PUPPYONE_SANDBOX_FEATURES: 'browser,puppyone_host'};
+  run({...env, PUPPYONE_WORKBENCH_KIND:'project_host'});
+  run({...env, PUPPYONE_WORKBENCH_KIND:'external_agent'});
+  run({...env, PUPPYONE_SANDBOX_FEATURES:'browser'});
+  run({});
+  assert.deepEqual(calls, []);
+  run(env);
+  assert.deepEqual(calls, ['start']);
+});
+
+test('a layered Sprites v1 single computer keeps its Host', async () => {
+  const {superviseComputerHost} = await import('./host-supervisor.mjs');
+  const env = {
+    PUPPYONE_SPRITES_API_VERSION: 'v1',
+    PUPPYONE_WORKBENCH_KIND: 'project_host',
+    PUPPYONE_SANDBOX_FEATURES: 'puppyone_host',
+  };
+  let starts = 0;
+  superviseComputerHost(env, () => {starts++;});
+  assert.equal(starts, 1);
+});
+
+test('Fly, Sprites and Docker boot through the same role-aware supervisor', async () => {
+  for (const entry of ['fly-init', 'sprites-init', 'workbench-machine']) {
+    const source = await readFile(new URL('./' + entry + '.mjs', import.meta.url), 'utf8');
+    assert.match(source, /from '\.\/host-supervisor\.mjs'/);
+    assert.ok(source.indexOf('superviseComputerHost(') > source.indexOf('await superviseFiles()'));
+  }
+});
+
+test('split image only admits a Host with a launcher, personal role, network and mount', async () => {
+  const {prepareImageHost, markHostMounted, imageHostReady} = await import('./host-supervisor.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'po-host-boot-'));
+  try {
+    const env = {PUPPYONE_WORKBENCH_KIND:'personal_agent', PUPPYONE_TASK_INTERNET:'open',
+      PUPPYONE_SANDBOX_FEATURES:'puppyone_host'};
+    const mounted = [];
+    const deps = {root, launcher: join(root,'launcher'), mount: async dir => mounted.push(dir)};
+    assert.equal(await prepareImageHost(env, '/data/host', deps), false);
+    await writeFile(deps.launcher, '#!/bin/sh\n', {mode:0o755});
+    for (const overrides of [{PUPPYONE_TASK_INTERNET:'sealed'}, {PUPPYONE_WORKBENCH_KIND:'external_agent'},
+      {PUPPYONE_WORKBENCH_KIND:'project_host'}, {PUPPYONE_SANDBOX_FEATURES:''}]) {
+      assert.equal(await prepareImageHost({...env,...overrides}, '/data/host', deps), false);
+    }
+    assert.deepEqual(mounted, []);
+    assert.equal(await markHostMounted(root), false);
+    assert.equal(await prepareImageHost(env, '/data/host', deps), true);
+    assert.deepEqual(mounted, ['/data/host']);
+    assert.equal(await imageHostReady(root), false);
+    assert.equal(await markHostMounted(root), true);
+    assert.equal(await imageHostReady(root), true);
+  } finally {
+    await rm(root, {recursive:true,force:true});
+  }
+});

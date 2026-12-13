@@ -108,3 +108,42 @@ def test_the_host_enrolls_with_the_clouds_public_api(monkeypatch):
     assert host_enrollment_deployment() == "https://api.puppyone.ai/api/v1"
     monkeypatch.setattr(settings, "PUBLIC_URL", "")
     assert host_enrollment_deployment() is None
+
+
+async def test_ready_desktop_does_not_skip_retrying_a_missing_host():
+    service, issued = _service(Runtime(), [dict(ENROLLMENT)])
+    resource = dict(ROW["resource"], layers={"desktop": {"state": "ready"}})
+    await schedule_post_ready_provisioning(
+        service, dict(ROW, resource=resource), only_if_missing_desktop=True
+    )
+    await _settle()
+    assert issued == [(ROW["user_id"], ROW["id"])]
+
+
+@pytest.mark.parametrize("provider", ["fly", "sprites"])
+async def test_split_vm_enrolls_only_with_an_explicit_personal_mount_receipt(provider):
+    runtime = Runtime()
+    service, issued = _service(runtime, [dict(ENROLLMENT)])
+    channel = SimpleNamespace(connect=AsyncMock(), close=AsyncMock(), control=AsyncMock())
+    service.channel_factory = lambda row: channel
+    row = dict(
+        ROW,
+        binding=dict(ROW["binding"], provider=provider),
+        resource={"provider": provider, "host_export": {"host_bootstrap": 1}},
+        workbench_kind="personal_agent",
+        state="running",
+    )
+    for other in [
+        dict(row, workbench_kind="project_host"),
+        dict(row, workbench_kind="external_agent"),
+        dict(row, resource={"host_export": {}}),
+        dict(row, host_device_id="enrolled"),
+    ]:
+        await schedule_post_ready_provisioning(service, other)
+    assert not issued
+    await schedule_post_ready_provisioning(service, row)
+    await _settle()
+    assert issued == [(ROW["user_id"], ROW["id"])]
+    channel.control.assert_awaited_once_with("host-enrollment", ENROLLMENT, timeout=30)
+    channel.close.assert_awaited_once()
+    assert "code" not in str(row)

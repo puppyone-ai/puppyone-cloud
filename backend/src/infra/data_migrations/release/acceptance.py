@@ -15,6 +15,9 @@ LEFTOVER_NAME = re.compile(r"Release acceptance [0-9a-f]{8}")
 # Initial allocation budget for a first workspace (machine, volume, checkout).
 WORKBENCH_START_SECONDS = 240
 API_READY_SECONDS = 60
+# The first turn on a new computer waits server-side for its Host to install and
+# enroll (DEFAULT_HOST_WAIT_SECONDS, 120 s); the request must outlive that wait.
+HOST_TURN_SECONDS = 180
 
 
 def wait_api_ready(client, *, timeout_seconds=API_READY_SECONDS, clock=time.monotonic, sleep=time.sleep):
@@ -209,6 +212,7 @@ def accept(config: dict) -> dict:
             run = call(
                 "POST",
                 f"/projects/{project_id}/host/turns",
+                timeout=HOST_TURN_SECONDS,
                 json={
                     "request_id": str(uuid4()),
                     "prompt": "Read release-check.md and reply with its exact content. Do not modify any files.",

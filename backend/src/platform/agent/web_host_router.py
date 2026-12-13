@@ -157,21 +157,29 @@ async def get_host_capabilities(
     """Read the owner's cloud computer Host capabilities (providers, models, auth state)."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, state, remaining = await runner.resolve_target_status(owner, project_id, wake=wake)
+    target, state, remaining, stage = await runner.host_readiness(owner, project_id, wake=wake)
     if target is None:
-        return {"online": False, "machine_state": state, "capabilities": None}
+        return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
+    stage = "connection"
     try:
         async with runner._connect(target, wait_seconds=remaining if wake else 0.0) as client:
+            stage = "engine"
             caps = await client.capabilities()
     except HostAgentError as exc:
         if not wake:
-            return {"online": False, "machine_state": state, "capabilities": None}
+            return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
         raise _http_error_from_host(exc) from exc
     except HTTPException as exc:
         if not wake and exc.status_code == 503:
-            return {"online": False, "machine_state": state, "capabilities": None}
+            return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
         raise
-    return {"online": True, "machine_state": "running", "capabilities": caps}
+    # A reachable Host with no runnable provider isn't an admission guarantee.
+    return {
+        "online": True,
+        "machine_state": "running",
+        "capabilities": caps,
+        "stage": "ready" if caps.get("providers") else "engine",
+    }
 
 
 @router.get("/sessions")
@@ -287,19 +295,17 @@ async def submit_host_turn(
         }
         for att in body.attachments
     ]
-    try:
-        async with runner._connect(target, wait_seconds=remaining) as client:
-            run = await client.submit(
-                request_id=str(body.request_id),
-                prompt=body.prompt,
-                session_id=body.session_id,
-                provider_id=provider_id,
-                model_id=model_id,
-                effort=effort,
-                attachments=attachments,
-            )
-    except HostAgentError as exc:
-        raise _http_error_from_host(exc) from exc
+    run = await runner.submit_to_host(
+        target,
+        remaining,
+        request_id=str(body.request_id),
+        prompt=body.prompt,
+        session_id=body.session_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        effort=effort,
+        attachments=attachments,
+    )
     return durable_run_to_web_run(
         run, project_id=project_id, owner_user_id=owner, agent_id=body.agent_id
     )
@@ -414,6 +420,7 @@ async def stream_host_run_events(
                             and str(state_run.get("state") or "") in TERMINAL_RUN_STATES
                         ):
                             saw_terminal = True
+                            break
                     if emitted_any:
                         last_send = loop.time()
                     if saw_terminal:

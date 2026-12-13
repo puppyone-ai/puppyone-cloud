@@ -8,8 +8,9 @@
  * other exit is a Host that stopped, started again with a growing pause. The
  * Host runs as the Agent user (UID 1000), never as root.
  */
-import { spawn } from 'node:child_process';
-import { access, constants } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { access, constants, mkdir, chmod, chown, writeFile, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 export const HOST_LAUNCHER = '/usr/local/bin/puppyone-host-start';
@@ -21,6 +22,7 @@ export function superviseHost({
   user = HOST_USER,
   lookAgainMs = 15_000,
   backoffMs = 250,
+  ready = null,
 } = {}) {
   let child = null;
   let timer = null;
@@ -35,11 +37,16 @@ export function superviseHost({
   const start = async () => {
     if (stopping) return;
     try {
+      if (ready && !await ready()) {
+        later(1000);
+        return;
+      }
       await access(launcher, constants.X_OK);
     } catch {
       later(lookAgainMs);
       return;
     }
+    if (stopping) return;
     const started = Date.now();
     const options = { stdio: ['ignore', 'inherit', 'inherit'] };
     if (user) {
@@ -47,12 +54,7 @@ export function superviseHost({
       options.gid = user.gid;
       options.env = { ...process.env, HOME: user.home, USER: 'node' };
     }
-    const running = spawn(launcher, [], options);
-    child = running;
-    running.once('error', (error) => {
-      console.error('PuppyOne Host could not start:', error.message);
-    });
-    running.once('exit', (code) => {
+    const restart = (code) => {
       child = null;
       if (stopping) return;
       if (code === WAITING) {
@@ -62,17 +64,100 @@ export function superviseHost({
       }
       failures = Date.now() - started > 30_000 ? 0 : failures + 1;
       later(Math.min(30_000, backoffMs * 2 ** Math.min(failures, 7)));
-    });
+    };
+    try {
+      const running = spawn(launcher, [], options);
+      child = running;
+      // Node emits close after exit *or* a failed spawn. One scheduling
+      // point also prevents an error + exit pair from starting two Hosts.
+      running.once('error', error => {
+        console.error('PuppyOne Host could not start:', error.message);
+      });
+      running.once('close', restart);
+    } catch (error) {
+      console.error('PuppyOne Host could not start:', error.message);
+      restart(null);
+    }
   };
 
   void start();
   return {
     stop() {
+      if (stopping) return;
       stopping = true;
       clearTimeout(timer);
       if (child) child.kill('SIGTERM');
     },
   };
+}
+
+// Only a split personal machine carries these root-owned, per-boot receipts.
+// Keep device keys on its private volume, outside the shared project mount.
+const BOOT_DIR = '/run/puppyone-host';
+async function mountHostData(source) {
+  const target = '/var/lib/puppyone-host';
+  await mkdir(source, {recursive: true, mode: 0o700});
+  await chmod(source, 0o700);
+  await chown(source, HOST_USER.uid, HOST_USER.gid);
+  await mkdir(target, {recursive: true, mode: 0o700});
+  execFileSync('mount', ['--bind', source, target]);
+}
+
+async function hasReceipt(root, name) {
+  try {
+    await access(join(root, name));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareImageHost(env, source, {
+  root = BOOT_DIR, launcher = HOST_LAUNCHER, mount = mountHostData,
+} = {}) {
+  if (env.PUPPYONE_WORKBENCH_KIND !== 'personal_agent' ||
+      env.PUPPYONE_TASK_INTERNET !== 'open' || !hostEnabled(env)) return false;
+  try {
+    await access(launcher, constants.X_OK);
+    await mkdir(root, {recursive: true, mode: 0o700});
+    await rm(join(root, 'mounted'), {force: true});
+    await rm(join(root, 'prepared'), {force: true});
+    await mount(source);
+    await writeFile(join(root, 'prepared'), '', {mode: 0o600});
+    return true;
+  } catch (error) {
+    // Older images and missing optional Host assets must not block files.
+    console.warn('PuppyOne Host bootstrap unavailable', error.code);
+    return false;
+  }
+}
+
+export async function markHostMounted(root = BOOT_DIR) {
+  if (!await hasReceipt(root, 'prepared')) return false;
+  await writeFile(join(root, 'mounted'), '', {mode: 0o600});
+  return true;
+}
+
+export async function imageHostReady(root = BOOT_DIR) {
+  return await hasReceipt(root, 'prepared') && await hasReceipt(root, 'mounted');
+}
+
+function hostEnabled(env) {
+  return (env.PUPPYONE_SANDBOX_FEATURES || '').split(',').some(s => s.trim() === 'puppyone_host');
+}
+
+// A Sprites v1 project computer is also its owner's execution machine.
+// In split deployments the project file server must never run an Agent.
+export function superviseComputerHost(env = process.env, start = superviseHost) {
+  const kind = env.PUPPYONE_WORKBENCH_KIND;
+  const single = env.PUPPYONE_SPRITES_API_VERSION === 'v1' && kind === 'project_host';
+  if ((!single && kind !== 'personal_agent') || !hostEnabled(env)) return null;
+  const host = start(single ? {} : {ready: imageHostReady});
+  if (host?.stop) {
+    process.once('SIGTERM', host.stop);
+    process.once('SIGINT', host.stop);
+  }
+  return host;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

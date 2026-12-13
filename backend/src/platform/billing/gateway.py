@@ -32,6 +32,7 @@ _ALLOWED_PATHS = (
     re.compile(r"^/api/v1/billing/organizations/[^/?#]+/add-ons/[a-z][a-z0-9_-]{0,63}$"),
     re.compile(r"^/internal/v1/billing/seat-proposals$"),
     re.compile(r"^/internal/v1/billing/organizations/provision$"),
+    re.compile(r"^/internal/v1/billing/runtime/computer-meters$"),
     re.compile(r"^/internal/v1/billing/runtime/reservations$"),
     re.compile(
         r"^/internal/v1/billing/runtime/reservations/[^/?#]+/"

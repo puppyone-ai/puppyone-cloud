@@ -38,15 +38,15 @@ RUN set -eu; \
 
 # The headless PuppyOne Host every new cloud computer carries (ADR-025 decision A),
 # built for Linux by puppyone-ai/puppyone (.github/workflows/host-linux.yml) and
-# pinned here by version and sha256. Without a version the image carries no Host:
-# the `host` layer then fails without harming the computer (it is a background
-# layer), so a deployment holds the feature back
-# (CLOUD_AGENT_SANDBOX_DISABLED_FEATURES=puppyone_host) until the pins are set.
+# pinned here by version and sha256 (the GitHub release must be published, not a
+# draft, so this stage can download it). An image built without a version
+# carries no Host, and the release gate (scripts/sandbox_image_release.py)
+# refuses to pin it for any profile that declares `puppyone_host`.
 FROM debian:bookworm-slim AS host-fetcher
 ARG TARGETARCH
-ARG PUPPYONE_HOST_VERSION=
-ARG PUPPYONE_HOST_SHA256_AMD64=
-ARG PUPPYONE_HOST_SHA256_ARM64=
+ARG PUPPYONE_HOST_VERSION=0.1.3
+ARG PUPPYONE_HOST_SHA256_AMD64=ef8e66d09fab64c9d0b3d587969a3704caeca9d833662bf4d8db2d9c2e97f456
+ARG PUPPYONE_HOST_SHA256_ARM64=6d5627ef393fabbec832e9035d3fa2731dd548696ce30b265ee37af42fec64a9
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
@@ -123,6 +123,10 @@ RUN chmod 755 /opt/puppyone-agent/screen/install.sh /opt/puppyone-agent/screen/i
     && node /opt/puppyone-agent/screen/verify.mjs --installed
 COPY git-gate.sh /usr/local/bin/git
 RUN chmod 755 /usr/local/bin/git
+# Personal Fly and Sprites 2 images use the same pinned launcher as the v1 layer.
+RUN if [ -x /opt/puppyone-agent/host/bin/puppyone-host ]; then \
+      /opt/puppyone-agent/layers/host/install.sh; \
+    fi
 RUN node write-runtime-manifest.mjs
 RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
 USER root

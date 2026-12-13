@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
-import { runActive } from '@/features/agent/runtime/types';
+import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
@@ -238,7 +238,7 @@ function derivePaneSessionFlags(
   const lastRun = transcript.runs.at(-1);
   const isRunning = runActive(lastRun);
   const isBusy = transcript.submitting || transcript.waking;
-  const isStopping = Boolean(lastRun?.stop_requested || transcript.resolving === 'stop');
+  const isStopping = runStopping(lastRun, transcript.resolving);
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? session.ownerUserId;
   const isTeammateOwned = !isBlank && Boolean(effectiveOwnerId) && effectiveOwnerId !== userId;
   return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned };

@@ -118,10 +118,26 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
         tools.append(raw_tool)
 
     for event in events:
+        if state.get("state") in TERMINAL_RUN_STATES:
+            break
+        run_id = event.get("runId") or event.get("run_id")
+        if run_id and run_id != state.get("id"):
+            continue
         kind = event.get("kind") or {}
         etype = kind.get("type")
-        if etype in ("reset", "terminal") and isinstance(kind.get("run"), dict):
-            state = copy.deepcopy(kind["run"])
+        snapshot = etype in ("reset", "terminal") and isinstance(kind.get("run"), dict)
+        if event.get("seq") is not None:
+            seq = int(event["seq"])
+            cursor = int(state.get("sequence") or 0)
+            if seq < cursor or (seq == cursor and not snapshot):
+                continue
+        if snapshot:
+            replacement = kind["run"]
+            session = state.get("sessionId") or state.get("session_id")
+            incoming = replacement.get("sessionId") or replacement.get("session_id")
+            if replacement.get("id") != state.get("id") or session != incoming:
+                continue
+            state = copy.deepcopy(replacement)
             tools = list(state.get("tools") or [])
         elif etype == "text_delta":
             state["assistantText"] = str(state.get("assistantText") or "") + str(
@@ -133,10 +149,11 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
         elif etype == "state_changed":
             if kind.get("state"):
                 state["state"] = kind["state"]
-            if "error_code" in kind and kind["error_code"] is not None:
-                state["errorCode"] = kind["error_code"]
-            elif "errorCode" in kind and kind["errorCode"] is not None:
-                state["errorCode"] = kind["errorCode"]
+            state.pop("error_code", None)
+            state.pop("errorCode", None)
+            code = kind.get("error_code") or kind.get("errorCode")
+            if code is not None:
+                state["errorCode"] = code
         if event.get("seq") is not None:
             state["sequence"] = max(int(state.get("sequence") or 0), int(event["seq"]))
     state["tools"] = tools
@@ -287,9 +304,12 @@ def durable_run_to_snapshot(
         "id": str(merged.get("id") or ""),
         "session_id": str(merged.get("sessionId") or merged.get("session_id") or ""),
         "request_id": str(merged.get("requestId") or merged.get("request_id") or ""),
-        "provider_id": merged.get("providerId") or merged.get("provider_id") or BUILT_IN_PROVIDER_ID,
+        "provider_id": merged.get("providerId")
+        or merged.get("provider_id")
+        or BUILT_IN_PROVIDER_ID,
         "state": str(merged.get("state") or "failed"),
         "sequence": int(merged.get("sequence") or 0),
+        "stop_requested": bool(merged.get("stopRequested") or merged.get("stop_requested")),
         "prompt": str(merged.get("prompt") or ""),
         "sender_name": merged.get("senderName") or merged.get("sender_name"),
         "snapshot": {
@@ -324,6 +344,29 @@ class _RunBinding:
 _NO_HOURS_ERRORS = frozenset({"workbench_hours_exhausted"})
 
 
+def _machine_stage(machine: dict[str, Any]) -> str:
+    """A new cloud computer starts first and installs its Host afterwards, in the
+    background (provisioning layer ``host``); the Host then enrolls itself and the
+    row gains ``host_device_id``. Until then the computer is running without a
+    Host, and a turn should wait for it. A computer from before the Host has no
+    such layer, and one whose layer failed will not get a Host by waiting.
+    """
+    if machine.get("state") != "running":
+        return "machine"
+    if machine.get("host_device_id"):
+        return "connection"
+    from src.platform.sandbox.provisioning import image_host_ready
+
+    if image_host_ready(machine):
+        return "enrollment"
+    resource = machine.get("resource")
+    layers = resource.get("layers") if isinstance(resource, dict) else None
+    host = layers.get("host") if isinstance(layers, dict) else None
+    if isinstance(host, dict) and host.get("state") != "failed":
+        return "enrollment"
+    return "unsupported"
+
+
 async def _default_machine_resolver(owner: str, project_id: str, wake: bool) -> dict[str, Any]:
     """Look up (or wake) the owner's cloud computer for ``project_id``."""
     from src.infra.execution.runner import run_blocking
@@ -353,7 +396,27 @@ _HOST_ERROR_STATUS = {
 
 def _http_error_from_host(exc: HostAgentError) -> HTTPException:
     status = _HOST_ERROR_STATUS.get(exc.code, 503)
+    # The log bridge keeps only the message text, so the Host's words go in it.
+    logger.warning(
+        "Host Agent error %s (retryable=%s) -> HTTP %s: %s",
+        exc.code,
+        exc.retryable,
+        status,
+        exc.message[:500],
+    )
     return HTTPException(status, {"code": exc.code, "message": exc.message})
+
+
+# A Host that says it cannot take a turn *yet* (its Agent engine is still
+# starting, e.g. a cloud computer that enrolled seconds ago) did not start a
+# run, so the same request may be sent again within the turn's wait budget.
+_ENGINE_NOT_READY = frozenset({"unavailable", "app_not_running"})
+SUBMIT_RETRY_INITIAL = 1.0
+SUBMIT_RETRY_MAX = 8.0
+
+
+def _engine_not_ready(exc: HostAgentError) -> bool:
+    return exc.retryable and exc.code in _ENGINE_NOT_READY
 
 
 class HostAgentRunner:
@@ -419,10 +482,17 @@ class HostAgentRunner:
         deadline = loop.time() + budget
         delay = max(0.01, self._poll_initial)
 
+        stage = "machine"
         while True:
-            machine = self._machine_resolver(owner, project_id, wake)
-            if inspect.isawaitable(machine):
-                machine = await machine
+            try:
+                async with asyncio.timeout_at(deadline if budget > 0 else None):
+                    machine = self._machine_resolver(owner, project_id, wake)
+                    if inspect.isawaitable(machine):
+                        machine = await machine
+            except TimeoutError as exc:
+                raise HTTPException(
+                    503, {"code": "cloud_computer_host_timeout", "stage": stage}
+                ) from exc
             if not isinstance(machine, dict):
                 raise HTTPException(409, {"code": "cloud_computer_no_host"})
             machine_owner = machine.get("user_id")
@@ -446,50 +516,42 @@ class HostAgentRunner:
                         "message": "The cloud computer's hours have run out.",
                     },
                 )
-            raw_device = machine.get("host_device_id")
-            if raw_device:
+            stage = _machine_stage(machine)
+            if stage == "connection":
                 try:
                     target = resolve_host_target(
-                        owner, raw_device, repository=self._host_repository
+                        owner, machine["host_device_id"], repository=self._host_repository
                     )
-                    remaining = max(0.0, deadline - loop.time())
-                    return target, remaining
+                    return target, max(0.0, deadline - loop.time())
                 except HTTPException as exc:
                     detail = exc.detail if isinstance(exc.detail, dict) else {}
                     if (
-                        budget > 0
-                        and exc.status_code in (404, 503)
-                        and detail.get("code") == "device_unavailable"
+                        budget <= 0
+                        or exc.status_code not in (404, 503)
+                        or detail.get("code") != "device_unavailable"
                     ):
-                        remaining = deadline - loop.time()
-                        if remaining <= 0:
-                            raise HTTPException(
-                                503,
-                                {
-                                    "code": "cloud_computer_host_timeout",
-                                    "message": "Cloud computer Host did not come online in time.",
-                                },
-                            ) from exc
-                        await asyncio.sleep(min(delay, remaining))
-                        delay = min(delay * 1.5, max(delay, self._poll_max))
-                        continue
-                    raise
-            # A waking/allocating cloud computer may still be enrolling its Host; wait within budget.
-            if wake and budget > 0 and state in ("allocating", "resuming", "paused", "starting"):
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise HTTPException(
-                        503,
-                        {
-                            "code": "cloud_computer_host_timeout",
-                            "message": "Cloud computer Host did not come online in time.",
-                        },
-                    )
-                await asyncio.sleep(min(delay, remaining))
-                delay = min(delay * 1.5, max(delay, self._poll_max))
-                continue
-            # Decision A: legacy cloud computers without a Host are not upgraded in place.
-            raise HTTPException(409, {"code": "cloud_computer_no_host"})
+                        raise
+            elif not (
+                wake
+                and budget > 0
+                and (
+                    stage == "enrollment"
+                    or state in ("allocating", "resuming", "paused", "starting")
+                )
+            ):
+                raise HTTPException(409, {"code": "cloud_computer_no_host", "stage": stage})
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise HTTPException(
+                    503,
+                    {
+                        "code": "cloud_computer_host_timeout",
+                        "stage": stage,
+                        "message": "Cloud computer Host did not come online in time.",
+                    },
+                )
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 1.5, max(delay, self._poll_max))
 
     async def resolve_target_status(
         self,
@@ -499,18 +561,31 @@ class HostAgentRunner:
         wake: bool = False,
         wait_seconds: float | None = None,
     ) -> tuple[HostTarget | None, str, float]:
+        target, state, remaining, _ = await self.host_readiness(
+            owner, project_id, wake=wake, wait_seconds=wait_seconds
+        )
+        return target, state, remaining
+
+    async def host_readiness(
+        self,
+        owner: str,
+        project_id: str,
+        *,
+        wake: bool = False,
+        wait_seconds: float | None = None,
+    ) -> tuple[HostTarget | None, str, float, str]:
         """Resolve the owner's cloud computer Host; when ``wake=False`` and the computer
-        is sleeping or absent, returns ``(None, state, 0.0)`` without waking it."""
+        is sleeping or absent, reports the machine stage without waking it."""
         if wake:
             target, remaining = await self._resolve_target(
                 owner, project_id, wake=True, wait_seconds=wait_seconds
             )
-            return target, "running", remaining
+            return target, "running", remaining, "connection"
         machine = self._machine_resolver(owner, project_id, False)
         if inspect.isawaitable(machine):
             machine = await machine
         if not isinstance(machine, dict) or not machine:
-            return None, "absent", 0.0
+            return None, "absent", 0.0, "machine"
         machine_owner = machine.get("user_id")
         if machine_owner is not None and str(machine_owner) != str(owner):
             raise HTTPException(
@@ -522,17 +597,18 @@ class HostAgentRunner:
             )
         state = str(machine.get("state") or "paused")
         raw_device = machine.get("host_device_id")
-        if not raw_device:
-            if state == "running":
-                raise HTTPException(409, {"code": "cloud_computer_no_host"})
-            return None, state, 0.0
+        stage = _machine_stage(machine)
+        if stage == "unsupported":
+            raise HTTPException(409, {"code": "cloud_computer_no_host", "stage": stage})
+        if stage != "connection":
+            return None, state, 0.0, stage
         try:
             target = resolve_host_target(owner, raw_device, repository=self._host_repository)
-            return target, state, 0.0
+            return target, state, 0.0, stage
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             if exc.status_code in (404, 503) and detail.get("code") == "device_unavailable":
-                return None, state, 0.0
+                return None, state, 0.0, stage
             raise
 
     def _connect(self, target: HostTarget, *, wait_seconds: float = 0.0):
@@ -544,6 +620,71 @@ class HostAgentRunner:
             poll_initial=self._poll_initial,
             poll_max=self._poll_max,
         )
+
+    async def submit_to_host(
+        self, target: HostTarget, remaining: float, *, request_id: str, **turn: Any
+    ) -> dict[str, Any]:
+        """One admission policy for web, scheduled tasks and chat apps.
+
+        Retry only a pre-admission refusal. After a lost acknowledgement the
+        only safe automatic operation is a receipt lookup on a fresh channel.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + remaining
+        delay = SUBMIT_RETRY_INITIAL
+        while True:
+            sent = False
+            try:
+                async with asyncio.timeout_at(deadline):
+                    async with self._connect(
+                        target, wait_seconds=max(0.0, deadline - loop.time())
+                    ) as client:
+                        sent = True
+                        return await client.submit(request_id=request_id, **turn)
+            except TimeoutError as exc:
+                if sent:
+                    raise HTTPException(
+                        503,
+                        {
+                            "code": "outcome_unknown",
+                            "stage": "receipt",
+                            "request_id": request_id,
+                        },
+                    ) from exc
+                raise HTTPException(
+                    503, {"code": "cloud_computer_host_timeout", "stage": "connection"}
+                ) from exc
+            except HostAgentError as exc:
+                if sent and exc.code in {"Timeout", "Disconnected", "ProtocolError"}:
+                    if loop.time() < deadline:
+                        try:
+                            async with asyncio.timeout(deadline - loop.time()):
+                                async with self._connect(target, wait_seconds=0) as fresh:
+                                    receipt = await fresh.receipt(request_id)
+                                    if (
+                                        isinstance(receipt, dict)
+                                        and receipt.get("id")
+                                        and (
+                                            receipt.get("requestId")
+                                            or receipt.get("request_id")
+                                            or request_id
+                                        )
+                                        == request_id
+                                    ):
+                                        return receipt
+                        except (HostAgentError, HTTPException, TimeoutError, OSError):
+                            pass
+                    raise HTTPException(
+                        503,
+                        {"code": "outcome_unknown", "stage": "receipt", "request_id": request_id},
+                    ) from exc
+                if not sent or not _engine_not_ready(exc) or deadline - loop.time() <= delay:
+                    error = _http_error_from_host(exc)
+                    error.detail["stage"] = "engine" if sent else "connection"
+                    raise error from exc
+                logger.info("Host Agent engine not ready (%s), retrying in %ss", exc.code, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, SUBMIT_RETRY_MAX)
 
     async def submit_async(
         self,
@@ -564,20 +705,17 @@ class HostAgentRunner:
             }
             for att in (request.attachments or ())
         ]
-        try:
-            async with self._connect(target, wait_seconds=remaining) as client:
-                run = await client.submit(
-                    request_id=str(request.request_id),
-                    prompt=request.prompt,
-                    session_id=request.session_id,
-                    provider_id=request.provider_id or BUILT_IN_PROVIDER_ID,
-                    model_id=request.model_id,
-                    effort=request.effort,
-                    attachments=attachments,
-                )
-        except HostAgentError as exc:
-            raise _http_error_from_host(exc) from exc
-
+        run = await self.submit_to_host(
+            target,
+            remaining,
+            request_id=str(request.request_id),
+            prompt=request.prompt,
+            session_id=request.session_id,
+            provider_id=request.provider_id or BUILT_IN_PROVIDER_ID,
+            model_id=request.model_id,
+            effort=request.effort,
+            attachments=attachments,
+        )
         snap = durable_run_to_snapshot(run)
         binding = _RunBinding(
             owner=owner,

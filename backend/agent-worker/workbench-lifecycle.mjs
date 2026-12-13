@@ -1,4 +1,4 @@
-/** Workspace creation channel: Git initialization and Tier 2 host-export control only. */
+/** Workspace creation channel: Git, Tier 2 mounts and private Host enrollment. */
 import { channel } from './protocol.mjs';
 import { runtimeManifest } from './runtime-contract.mjs';
 import { requireWorkspace } from './workbench-state.mjs';
@@ -60,6 +60,15 @@ control.dispatch(frame => {
         result = await ensureClientKey();
       } else if (frame.action === 'host-export-mount') {
         result = await mountHostExport({ ...(frame.value || {}), workbench, generation });
+        const { markHostMounted } = await import('./host-supervisor.mjs');
+        if (await markHostMounted()) result = {...result, host_bootstrap: 1};
+      } else if (frame.action === 'host-enrollment') {
+        await requireWorkspace({ workbench, generation });
+        const { imageHostReady } = await import('./host-supervisor.mjs');
+        if (!await imageHostReady()) throw new Error('This computer is not ready for Host enrollment');
+        const { writeHostEnrollment } = await import('./layers/run.mjs');
+        await writeHostEnrollment(frame.value);
+        result = {};
       } else if (frame.action === 'host-export-unmount') {
         result = await unmountHostExport();
       } else {
