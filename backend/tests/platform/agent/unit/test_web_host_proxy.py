@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import asyncssh
@@ -229,6 +230,7 @@ class _WebHostChannel1Session(asyncssh.SSHServerSession):
         if op == "control":
             run = self._state["runs"][req["run_id"]]
             action = req["action"]
+            self._state.setdefault('controls', []).append(action)
             if action["action"] == "resolve_approval":
                 run["state"] = "succeeded" if action["allow"] else "failed"
                 if run["tools"]:
@@ -553,6 +555,144 @@ def test_legacy_cloud_computer_without_host_returns_409():
             )
             assert resp.status_code == 409
             assert resp.json()["detail"]["code"] == "cloud_computer_no_host"
+    finally:
+        asyncio.run(ws.close())
+
+
+@pytest.mark.parametrize('resource,key', [('approvals', 'call_id'), ('questions', 'request_id')])
+def test_opaque_interaction_id_reaches_host_intact(resource, key):
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner, user_id=OWNER, project_role='editor')) as client:
+            base = f'/api/v1/projects/{PROJECT}/host'
+            receipt = client.post(f'{base}/turns', json={
+                'request_id': str(uuid4()), 'prompt': 'approve review',
+            }).json()
+            rid = receipt['id']
+            state['runs'][rid]['tools'][0]['callId'] = 'call/1#check'
+            body = {'decision_id': str(uuid4()), 'allow': False} if key == 'call_id' else {'rejected': True}
+            path = f'{base}/runs/{rid}/{resource}/'
+            response = client.post(path + 'call%2F1%23check', json=body)
+            assert response.status_code == 200
+            assert client.post(path, json=body).status_code == 404
+            assert [action[key] for action in state['controls']] == ['call/1#check']
+    finally:
+        asyncio.run(ws.close())
+
+
+@pytest.mark.parametrize('channel', ['snapshot', 'events'])
+def test_explicit_session_is_a_boundary_not_a_hint(channel):
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner, user_id=OWNER, project_role='editor')) as client:
+            base = f'/api/v1/projects/{PROJECT}/host'
+            run = client.post(f'{base}/turns', json={
+                'request_id': str(uuid4()), 'prompt': 'Only in A',
+            }).json()
+            rid = run['id']
+            state['events'][rid] = [{'runId': rid, 'seq': 2, 'kind': {
+                'type': 'terminal', 'run': {**state['runs'][rid], 'state': 'succeeded'},
+            }}]
+            path = f'{base}/runs/{rid}'
+            if channel == 'snapshot':
+                assert client.get(f'{path}?session_id=other').status_code == 404
+                assert client.get(path).json()['id'] == rid  # legacy unscoped lookup
+            else:
+                response = client.get(f'{path}/events?session_id=other')
+                assert not _parse_sse(response.text)
+    finally:
+        asyncio.run(ws.close())
+
+
+@pytest.mark.parametrize('final', ['stopped', 'failed', 'outcome_unknown', 'conflict', 'succeeded'])
+def test_sse_does_not_forward_a_late_event_after_terminal(final):
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner, user_id=OWNER, project_role='editor')) as client:
+            base = f'/api/v1/projects/{PROJECT}/host'
+            run = client.post(f'{base}/turns', json={
+                'request_id': str(uuid4()), 'prompt': 'finish first',
+            }).json()
+            rid = run['id']
+            terminal = {**state['runs'][rid], 'state': final, 'sequence': 4}
+            def delta(seq, text):
+                return {'runId': rid, 'seq': seq, 'kind': {'type': 'text_delta', 'delta': text}}
+
+            state['events'][rid] = [
+                delta(2, 'first'), delta(2, 'duplicate'), delta(3, 'second'),
+                {'runId': rid, 'seq': 4, 'kind': {'type': 'terminal', 'run': terminal}},
+                delta(5, 'late'),
+            ]
+            frames = _parse_sse(client.get(f'{base}/runs/{rid}/events?after=1').text)
+            assert [f['id'] for f in frames] == [2, 3, 4]
+            assert [f['data']['delta'] for f in frames[:2]] == ['first', 'second']
+            assert frames[-1]['data']['state'] == final
+    finally:
+        asyncio.run(ws.close())
+
+
+def test_ade_browser_fixture_is_the_actual_host_proxy_stream():
+    """Rust's pinned request stream -> real ASGI proxy -> Vitest's exact input bytes."""
+    root = Path(__file__).resolve().parents[5]
+    replies = json.loads((root / 'contracts/host-agent-session-v2.json').read_text())['responses']
+    fixture = json.loads((root / 'frontend/tests/agent/host-stream.generated.json').read_text())
+    runner, state, ws = _build_host_fixture()
+    try:
+        run = replies['run']['result']['run']
+        state['runs'][run['id']] = run
+        path = f"/api/v1/projects/{PROJECT}/host/runs/{run['id']}"
+        with TestClient(_make_app(runner)) as client:
+            assert client.get(path).json() == fixture['start']
+            state['events'][run['id']] = replies['events_stream']['result']['events']
+            response = client.get(f"{path}/events?after=0&session_id={run['sessionId']}")
+            assert response.text == ''.join(fixture['sse'])
+    finally:
+        asyncio.run(ws.close())
+
+
+@pytest.mark.parametrize('bad', ['foreign-run', 'foreign-reset', 'foreign-session'])
+def test_sse_rejects_foreign_events_before_they_advance_the_cursor(bad):
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner)) as client:
+            base = f'/api/v1/projects/{PROJECT}/host'
+            receipt = client.post(f'{base}/turns', json={'request_id': str(uuid4()), 'prompt': 'read'}).json()
+            rid = receipt['id']
+            run = state['runs'][rid]
+            foreign = {'runId': 'foreign', 'seq': 2, 'kind': {'type': 'text_delta', 'delta': 'foreign'}}
+            if bad != 'foreign-run':
+                field = 'sessionId' if bad == 'foreign-session' else 'id'
+                foreign = {'runId': rid, 'seq': 2, 'kind': {'type': 'reset', 'run': {**run, field: 'foreign'}}}
+            state['events'][rid] = [foreign,
+                {'runId': rid, 'seq': 2, 'kind': {'type': 'text_delta', 'delta': 'right'}},
+                {'runId': rid, 'seq': 3, 'kind': {'type': 'terminal', 'run': {**run, 'state': 'succeeded'}}},
+            ]
+            frames = _parse_sse(client.get(f"{base}/runs/{rid}/events?after=1&session_id={run['sessionId']}").text)
+            assert frames[0]['data'] == {'delta': 'right'}
+            assert [f['id'] for f in frames] == [2, 3]
+    finally:
+        asyncio.run(ws.close())
+
+
+@pytest.mark.parametrize('phase', ['running', 'succeeded'])
+def test_sse_never_relabels_a_newer_snapshot_as_an_older_frame(phase):
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner)) as client:
+            base = f'/api/v1/projects/{PROJECT}/host'
+            receipt = client.post(f'{base}/turns', json={'request_id': str(uuid4()), 'prompt': 'resume'}).json()
+            rid = receipt['id']
+            run = state['runs'][rid]
+            run.update(sequence=3, state=phase, assistantText='already here')
+            state['events'][rid] = [
+                {'runId': rid, 'seq': 2, 'kind': {'type': 'state_changed', 'state': 'running'}},
+                {'runId': rid, 'seq': 3, 'kind': {'type': 'text_delta', 'delta': 'already here'}},
+                {'runId': rid, 'seq': 4, 'kind': {'type': 'state_changed', 'state': 'succeeded'}},
+            ]
+            frames = _parse_sse(client.get(f"{base}/runs/{rid}/events?after=1&session_id={run['sessionId']}").text)
+            assert [f['id'] for f in frames] == ([3] if phase == 'succeeded' else [3, 4])
+            assert frames[-1]['data']['snapshot']['text'] == 'already here'
+            assert frames[-1]['data']['state'] == 'succeeded'
     finally:
         asyncio.run(ws.close())
 

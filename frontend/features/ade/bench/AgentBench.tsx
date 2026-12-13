@@ -8,6 +8,7 @@ import { DrawerToggleChip } from '../drawer/ContextDrawerHeader';
 import { AdePane } from './AdePane';
 import type { AdeCard, PaneNode } from '../types';
 import { useAdeI18n } from '../i18n';
+import { isComposingKey } from '../keys';
 
 const MIN_PANE_WIDTH = 280;
 const MIN_PANE_HEIGHT = 260;
@@ -32,10 +33,14 @@ function SplitTreeView({
   const firstRef = useRef<HTMLDivElement>(null);
   const secondRef = useRef<HTMLDivElement>(null);
   const [draggingSash, setDraggingSash] = useState(false);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  React.useLayoutEffect(() => () => { cancelDrag.current?.(); }, [card.id, node]);
 
   const handleSashMouseDown = useCallback(
     (axis: 'horizontal' | 'vertical', event: React.MouseEvent) => {
+      if (event.button !== 0) return;
       event.preventDefault();
+      cancelDrag.current?.();
       const el = containerRef.current;
       if (!el || node.kind !== 'split') return;
       setDraggingSash(true);
@@ -65,6 +70,8 @@ function SplitTreeView({
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('blur', cancel);
+        cancelDrag.current = null;
         if (commit) {
           library.setSplitRatio(card.id, path, latestRatio);
         } else {
@@ -82,9 +89,12 @@ function SplitTreeView({
         if (!rafId) rafId = window.requestAnimationFrame(applyFlex);
       };
       const onUp = () => cleanup(true);
+      const cancel = () => cleanup(false);
       const onKeyDown = (keyEvent: KeyboardEvent) => {
-        if (keyEvent.key === 'Escape') cleanup(false);
+        if (keyEvent.key === 'Escape' && !keyEvent.defaultPrevented && !isComposingKey(keyEvent)) cancel();
       };
+      cancelDrag.current = cancel;
+      window.addEventListener('blur', cancel);
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
       window.addEventListener('keydown', onKeyDown);
@@ -97,6 +107,7 @@ function SplitTreeView({
     if (!session) return null;
     return (
       <AdePane
+        key={session.id}
         card={card}
         session={session}
         paneCount={paneCount}

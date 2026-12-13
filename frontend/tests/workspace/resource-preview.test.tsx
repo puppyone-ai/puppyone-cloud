@@ -39,7 +39,8 @@ function preview(path = 'note.md') {
 
 it('reads a deep-linked file once and lists its tree in parallel, even in Strict Mode', async () => {
   preview();
-  expect(await screen.findByText(/Hello workspace/)).toBeTruthy();
+  // The first Markdown view is lazy-loaded; a cold parallel run can spend >1s importing it.
+  expect(await screen.findByText(/Hello workspace/, {}, { timeout: 4_000 })).toBeTruthy();
   expect(mocks.read).toHaveBeenCalledTimes(2);
   expect(mocks.read).toHaveBeenCalledWith(id, 'note.md', undefined, undefined);
   expect(screen.getByRole('link', { name: 'Download Puppyone' }).getAttribute('href')).toContain('/download');
@@ -109,8 +110,9 @@ it('renders Markdown as read-only content with Workspace image rendering while k
   mocks.read.mockImplementation((_id, path) => Promise.resolve(!path ? rootDirectory : { ...resource, content_text: '# Safe\n<script>alert(1)</script>\n![tracking](https://evil.test/pixel)\n[bad](javascript:alert(1))', truncated: true }));
   const view = preview();
   await screen.findByText(/Safe/);
+  // The heading can paint before the Markdown image widget is mounted.
+  await waitFor(() => expect(view.container.querySelector('img[src]')?.getAttribute('src')).toBe('https://evil.test/pixel'));
   expect(view.container.querySelector('script')).toBeNull();
-  expect(view.container.querySelector('img[src]')?.getAttribute('src')).toBe('https://evil.test/pixel');
   expect(view.container.querySelector('a[href^="javascript:"]')).toBeNull();
   expect(screen.getByText(/This preview is limited/)).toBeTruthy();
 });

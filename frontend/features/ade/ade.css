@@ -1246,6 +1246,8 @@
 
 .ade-split-sash {
   position: relative;
+  /* Keep the full 8px hit area above both panes, including fractional edges. */
+  z-index: 3;
   flex-shrink: 0;
   background: var(--po-divider);
 }
@@ -3144,6 +3146,17 @@
   font-size: 13px;
   font-weight: 500;
   color: var(--po-text);
+}
+
+.ade-approval-queue-badge {
+  margin-inline-start: 6px;
+  color: var(--po-text-muted);
+  font-size: 12px;
+}
+
+.ade-approval-sub,
+.ade-approval-reason {
+  overflow-wrap: anywhere;
 }
 
 .ade-approval-sub {

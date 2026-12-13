@@ -112,6 +112,9 @@ export type AgentEvent = { id: number; event: string; data: unknown };
 export const runActive = (run?: AgentRun) => Boolean(run &&
   ['queued', 'running', 'waiting_approval', 'publishing'].includes(run.state));
 
+export const runCanApprove = (run?: AgentRun) => Boolean(run && !run.stop_requested &&
+  (run.state === 'waiting_approval' || run.state === 'running'));
+
 export const runStopping = (run: AgentRun | undefined, resolving: string | null) =>
   Boolean(run?.stop_requested || resolving === 'stop');
 

@@ -11,6 +11,7 @@ import {
 const mocks = vi.hoisted(() => ({
   apiRaw: vi.fn(),
   apiStream: vi.fn(),
+  deleteProject: vi.fn(),
   publishedListDir: vi.fn(),
   publishedReadFile: vi.fn(),
   projects: [
@@ -21,7 +22,7 @@ const mocks = vi.hoisted(() => ({
       description: 'Test cloud computer',
       visibility: 'private',
       updated_at: '2026-12-05T10:00:00Z',
-      permissions: ['project.read', 'project.write', 'project.settings.manage', 'project.delete'],
+      capabilities: ['project.read', 'content.write', 'agent.run', 'project.settings.manage', 'project.delete'],
     },
   ],
 }));
@@ -63,6 +64,10 @@ vi.mock('@/lib/apiClient', async importOriginal => {
     apiStreamRequest: mocks.apiStream,
   };
 });
+vi.mock('@/lib/projectsApi', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/projectsApi')>()),
+  deleteProject: mocks.deleteProject,
+}));
 vi.mock('@/lib/contentTreeApi', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/contentTreeApi')>();
   return {
@@ -71,6 +76,8 @@ vi.mock('@/lib/contentTreeApi', async importOriginal => {
     readFile: (...args: unknown[]) => mocks.publishedReadFile(...args),
   };
 });
+// jsdom has no canvas; the banner is decorative, not part of the interaction under test.
+vi.mock('@/features/ade/livery/LiveryBanner', () => ({ LiveryBanner: () => null }));
 vi.mock('@/components/UserMenuPanel', () => ({
   default: () => null,
 }));
@@ -80,6 +87,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     window.localStorage.clear();
     mocks.apiRaw.mockReset();
     mocks.apiStream.mockReset();
+    mocks.deleteProject.mockReset();
     mocks.publishedListDir.mockReset();
     mocks.publishedReadFile.mockReset();
     Element.prototype.scrollIntoView = vi.fn();
@@ -88,6 +96,80 @@ describe('Web ADE Shell End-to-End Interactions', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each(['editor', 'terminal', 'input', 'composer', 'dialog', 'menu', 'remote screen', 'handled', 'repeat', 'IME', 'Safari IME', 'workspace'])(
+    'respects keyboard ownership: %s', async surface => {
+      mocks.apiRaw.mockResolvedValue([]);
+      mocks.publishedListDir.mockResolvedValue({ nodes: [] });
+      setWorkspaceViewMode('ade');
+      const { container } = render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+      const composer = container.querySelector('textarea')!;
+      expect(composer).toBeTruthy();
+      const target = surface === 'composer' ? composer : document.createElement(surface === 'input' ? 'input' : 'div');
+      if (target !== composer) container.append(target);
+      if (surface === 'editor') target.setAttribute('contenteditable', 'true');
+      if (surface === 'terminal') target.className = 'xterm';
+      if (surface === 'remote screen') target.setAttribute('role', 'application');
+      if (surface === 'menu' || surface === 'dialog') target.setAttribute('role', surface);
+      if (surface === 'handled') target.addEventListener('keydown', event => event.preventDefault());
+      const press = (key: string, modifiers: KeyboardEventInit) => fireEvent.keyDown(target, {
+        key, ...modifiers, repeat: surface === 'repeat', isComposing: surface === 'IME', keyCode: surface === 'Safari IME' ? 229 : 0,
+      });
+      press('ArrowRight', { altKey: true, shiftKey: true });
+      expect(container.querySelectorAll('.ade-composer-textarea')).toHaveLength(surface === 'workspace' ? 2 : 1);
+      press('a', { ctrlKey: true, shiftKey: true });
+      expect(getWorkspacePreferences().workspaceView).toBe(surface === 'workspace' ? 'ide' : 'ade');
+    },
+  );
+
+  async function requestMachineDeletion() {
+    mocks.apiRaw.mockResolvedValue([]);
+    mocks.publishedListDir.mockResolvedValue({ nodes: [] });
+    render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+    const header = document.querySelector('[data-ade-machine-header="proj-alpha"]')!;
+    fireEvent.contextMenu(header);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Delete computer/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Alpha Machine');
+    expect(dialog.textContent).toContain('permanently removed');
+    expect(mocks.deleteProject).not.toHaveBeenCalled();
+    return dialog;
+  }
+
+  it.each(['cancel', 'backdrop', 'Escape'])('does not delete the cloud computer on %s', async action => {
+    const dialog = await requestMachineDeletion();
+    if (action === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+    else fireEvent.click(action === 'cancel' ? within(dialog).getByText('Cancel') : dialog.parentElement!);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.deleteProject).not.toHaveBeenCalled();
+  });
+
+  it('deletes exactly the confirmed machine once and locks dismissal until the request settles', async () => {
+    let finish!: () => void;
+    mocks.deleteProject.mockReturnValueOnce(new Promise<void>(done => { finish = done; }));
+    const dialog = await requestMachineDeletion();
+    const confirm = within(dialog).getByRole('button', { name: 'Delete computer' }) as HTMLButtonElement;
+    fireEvent.click(confirm);
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    fireEvent.click(within(dialog).getByText('Cancel'));
+    fireEvent.click(dialog.parentElement!);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(mocks.deleteProject.mock.calls).toEqual([['proj-alpha']]);
+    finish();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('keeps the computer and confirmation available after deletion fails', async () => {
+    mocks.deleteProject.mockRejectedValueOnce(new Error('Delete unavailable'));
+    const dialog = await requestMachineDeletion();
+    fireEvent.click(within(dialog).getByText('Delete computer'));
+    expect(await screen.findByText('Delete unavailable')).toBeTruthy();
+    expect(document.querySelector('[data-ade-machine-header="proj-alpha"]')).not.toBeNull();
+    fireEvent.click(within(dialog).getByText('Cancel'));
+    expect(mocks.deleteProject).toHaveBeenCalledTimes(1);
   });
 
   it('defaults the workspace view to IDE like the desktop and switches cleanly to ADE and back', () => {

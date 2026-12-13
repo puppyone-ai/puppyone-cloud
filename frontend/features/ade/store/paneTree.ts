@@ -64,6 +64,7 @@ export function removePane(node: PaneNode, sessionId: string): PaneNode | null {
 }
 
 export function setRatioAtPath(node: PaneNode, path: readonly number[], ratio: number): PaneNode {
+  if (!Number.isFinite(ratio)) return node;
   const clamped = Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
   if (node.kind === 'leaf') return node;
   if (path.length === 0) {
@@ -97,7 +98,7 @@ export function movePaneToEdge(
   targetSessionId: string,
   edge: DropEdge,
 ): PaneNode {
-  if (sourceSessionId === targetSessionId) return node;
+  if (sourceSessionId === targetSessionId || !containsSession(node, sourceSessionId) || !containsSession(node, targetSessionId)) return node;
   const { axis, placeFirst } = edgeToSplit(edge);
   if (isAlreadyAdjacentSibling(node, sourceSessionId, targetSessionId, axis, placeFirst)) {
     return node;
@@ -135,7 +136,8 @@ export function attachTreeAtEdge(
 ): PaneNode | null {
   if (countLeaves(base) + countLeaves(incoming) > MAX_CARD_PANES) return null;
   const { axis, placeFirst } = edgeToSplit(edge);
-  if (!targetSessionId || !containsSession(base, targetSessionId)) {
+  if (targetSessionId && !containsSession(base, targetSessionId)) return null;
+  if (!targetSessionId) {
     return {
       kind: 'split',
       axis,

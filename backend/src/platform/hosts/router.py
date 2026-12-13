@@ -570,19 +570,23 @@ async def stream_host_events(
     async def sse():
         yield ": connected\n\n"
         stream = broadcaster.subscribe(user.user_id, client_device_id=str(caller_device))
+        # A heartbeat must not cancel anext(): that closes the subscription.
+        pending = asyncio.create_task(anext(stream))
         try:
-            while True:
-                if await request.is_disconnected():
-                    return
-                try:
-                    event = await asyncio.wait_for(anext(stream), timeout=SSE_HEARTBEAT_SECONDS)
-                except TimeoutError:
+            while not await request.is_disconnected():
+                ready, _ = await asyncio.wait({pending}, timeout=SSE_HEARTBEAT_SECONDS)
+                if not ready:
                     yield ": keepalive\n\n"
                     continue
+                try:
+                    event = pending.result()
                 except StopAsyncIteration:
                     return
                 yield f"event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
+                pending = asyncio.create_task(anext(stream))
         finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
             await stream.aclose()
 
     return StreamingResponse(

@@ -265,6 +265,20 @@ def test_terminal_run_states_match_the_host():
     assert not set(states["active"]) & TERMINAL_RUN_STATES
 
 
+@pytest.mark.parametrize('cursor', range(10))
+def test_replaying_an_overlapping_prefix_converges_to_the_same_host_receipt(cursor):
+    from src.platform.agent.host_runner import _apply_events
+
+    events = _result('events_stream')['events']
+    partial = _apply_events(_result('run')['run'], events[:cursor])
+    receipt = _result('receipt')['run']
+    replay = durable_run_to_web_run(partial, project_id='project', owner_user_id='me', events=events)
+    assert replay['snapshot']['text'] == receipt['assistantText']
+    assert replay['sequence'] == receipt['sequence']
+    assert replay['state'] == receipt['state']
+    assert [tool['state'] for tool in replay['tools']] == ['completed']
+
+
 def test_chat_app_snapshot_folds_the_host_event_stream():
     admitted = _result("run")["run"]
     events = _result("events_stream")["events"]

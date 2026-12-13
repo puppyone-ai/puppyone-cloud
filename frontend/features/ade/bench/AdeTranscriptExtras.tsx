@@ -66,7 +66,8 @@ export function AdeSyntaxCode({ code, language }: { code: string; language?: str
   const lines = useMemo(() => code.split('\n'), [code]);
   const highlight = Boolean(language && language !== 'text' && language !== 'plaintext');
 
-  if (!highlight) {
+  // Very large pastes should not mount tens of thousands of spans on each delta.
+  if (!highlight || code.length > 32_768) {
     return <code>{code}</code>;
   }
 
@@ -104,33 +105,34 @@ export function WorkspaceMarkdownImage({
 }) {
   const { t } = useAdeI18n();
   const { files } = useWorkspaceFiles();
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [image, setImage] = useState<{ key: string; url: string | null } | null>(null);
 
   const rawSrc = (src ?? '').trim();
   const isExternal = /^(https?:|data:|blob:)/i.test(rawSrc);
-  const cleanWorkspacePath = rawSrc.replace(/^file:\/\//i, '').replace(/^\.\//, '').replace(/^\/+/, '');
+  const cleanWorkspacePath = decodePath(rawSrc.replace(/^file:\/\//i, '').replace(/^\.\//, '').replace(/^\/+/, ''));
+  const key = JSON.stringify([projectId, cleanWorkspacePath]);
+  const blobUrl = image?.key === key ? image.url : undefined;
 
   useEffect(() => {
     if (!rawSrc || isExternal || !cleanWorkspacePath) return;
     const ctrl = new AbortController();
     let createdUrl: string | null = null;
-    setFailed(false);
+    setImage(null);
     void files
       .fetchRawBlob(projectId, cleanWorkspacePath, { signal: ctrl.signal })
       .then(blob => {
         if (ctrl.signal.aborted) return;
         createdUrl = URL.createObjectURL(blob);
-        setBlobUrl(createdUrl);
+        setImage({ key, url: createdUrl });
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) setFailed(true);
+        if (!ctrl.signal.aborted) setImage({ key, url: null });
       });
     return () => {
       ctrl.abort();
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [cleanWorkspacePath, files, isExternal, projectId, rawSrc]);
+  }, [cleanWorkspacePath, files, isExternal, projectId, rawSrc, key]);
 
   if (!rawSrc) return null;
   if (isExternal) {
@@ -138,7 +140,7 @@ export function WorkspaceMarkdownImage({
       <img src={rawSrc} alt={alt ?? ''} className="ade-md-image" loading="lazy" />
     );
   }
-  if (failed) {
+  if (blobUrl === null) {
     return (
       <button
         type="button"
@@ -160,9 +162,14 @@ export function WorkspaceMarkdownImage({
       title={t('tr.open', { path: cleanWorkspacePath })}
       onClick={() => onOpenFile(cleanWorkspacePath)}
     >
-      <img src={blobUrl} alt={alt ?? cleanWorkspacePath} className="ade-md-image" />
+      <img src={blobUrl} alt={alt ?? cleanWorkspacePath} className="ade-md-image"
+        onError={() => setImage({ key, url: null })} />
     </button>
   );
+}
+
+function decodePath(path: string) {
+  try { return decodeURIComponent(path); } catch { return path; }
 }
 
 /** Routes markdown links: workspace paths open in Preview Drawer; external links open safely in new tab. */
@@ -216,7 +223,7 @@ export function WorkspaceMarkdownLink({
     <button
       type="button"
       className="ade-inline-file-chip ade-md-file-link"
-      onClick={() => onOpenFile(cleanPath)}
+      onClick={() => onOpenFile(decodePath(cleanPath))}
     >
       <FileText size={11.5} strokeWidth={1.75} />
       <span>{children}</span>

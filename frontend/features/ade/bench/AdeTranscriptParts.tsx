@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useCopyFeedback } from './useCopyFeedback';
 import {
-  Check,
   ChevronRight,
   Compass,
-  Copy,
   FilePlus2,
   FileText,
   Folder,
@@ -171,22 +170,16 @@ function extractToolDetailMeta(tool: AgentTool, output: string) {
 }
 
 function ToolCommandHeader({ commandStr }: { commandStr: string }) {
-  const { t } = useAdeI18n();
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const copy = useCopyFeedback(commandStr, 'tr.copyCommand');
   return (
     <div className="ade-tool-cmd-head">
       <span className="ade-tool-cmd-prompt">$ {commandStr}</span>
       <button
         type="button"
         className="ade-artifact-copy-btn"
-        aria-label={t('tr.copyCommand')}
-        onClick={() => {
-          void navigator.clipboard?.writeText(commandStr);
-          setCopiedCmd(true);
-          window.setTimeout(() => setCopiedCmd(false), 1400);
-        }}
+        {...copy.props}
       >
-        {copiedCmd ? <Check size={11} strokeWidth={2} /> : <Copy size={11} strokeWidth={1.8} />}
+        {copy.icon(11)}
       </button>
     </div>
   );
@@ -275,10 +268,12 @@ function ToolExpandedDetail({
 export function ToolStepRow({
   tool,
   nested = false,
+  active = true,
   onOpenFile,
 }: {
   tool: AgentTool;
   nested?: boolean;
+  active?: boolean;
   onOpenFile?: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -286,7 +281,7 @@ export function ToolStepRow({
     .filter(p => p.type === 'text')
     .map(p => p.text ?? '')
     .join('\n');
-  const isRunning = tool.state === 'executing' || tool.state === 'approved';
+  const isRunning = active && (tool.state === 'executing' || tool.state === 'approved');
   const subject = summarizeToolSubject(tool);
 
   return (
@@ -408,9 +403,11 @@ function SemanticToolGroupRow({
 
 export function SemanticToolList({
   tools,
+  active = true,
   onOpenFile,
 }: {
   tools: readonly AgentTool[];
+  active?: boolean;
   onOpenFile?: (path: string) => void;
 }) {
   const chunks = buildSemanticToolChunks(tools);
@@ -418,7 +415,7 @@ export function SemanticToolList({
     <div className="ade-tool-group">
       {chunks.map(chunk =>
         chunk.kind === 'single' ? (
-          <ToolStepRow key={chunk.tool.call_id} tool={chunk.tool} onOpenFile={onOpenFile} />
+          <ToolStepRow key={chunk.tool.call_id} tool={chunk.tool} active={active} onOpenFile={onOpenFile} />
         ) : (
           <SemanticToolGroupRow
             key={chunk.id}
@@ -445,11 +442,10 @@ export function AssistantCodeBlock({
   streaming: boolean;
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
-  const { t } = useAdeI18n();
-  const [copied, setCopied] = useState(false);
   const langMatch = /language-([\w-]+)/.exec(className || '');
   const lang = (langMatch?.[1] ?? '').toLowerCase();
   const code = String(children ?? '').replace(/\n$/, '');
+  const copy = useCopyFeedback(code, 'copy');
 
   if (!streaming && (lang === 'html' || lang === 'htm' || lang === 'svg')) {
     return (
@@ -474,14 +470,10 @@ export function AssistantCodeBlock({
       <button
         type="button"
         className="ade-code-copy"
-        onClick={() => {
-          void navigator.clipboard?.writeText(code);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1600);
-        }}
+        {...copy.props}
       >
-        {copied ? <Check size={11.5} strokeWidth={2} /> : <Copy size={11.5} strokeWidth={1.85} />}
-        <span>{copied ? t('copied') : t('copy')}</span>
+        {copy.icon(11.5)}
+        <span>{copy.label}</span>
       </button>
       <pre className="ade-code-pre">
         {isDiff ? (

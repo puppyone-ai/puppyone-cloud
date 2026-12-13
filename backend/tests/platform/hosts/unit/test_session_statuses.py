@@ -351,15 +351,33 @@ async def test_broadcaster_isolates_owners_relays_redis_and_closes_revoked_devic
 
 @pytest.mark.asyncio
 async def test_sse_stream_pushes_status_device_heartbeat_and_reconciles_after_reconnect(monkeypatch):
-    monkeypatch.setattr(hosts_router, "SSE_HEARTBEAT_SECONDS", 0.05)
-    app, _repo, broadcaster, key_a, key_b = make_app()
-    transport = httpx.ASGITransport(app=app)
+    from src.config import settings
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    monkeypatch.setattr(settings, "NOTIFICATIONS_REDIS_URL", "")
+    monkeypatch.setattr(hosts_router, "SSE_HEARTBEAT_SECONDS", 0.01)
+    app, _repo, broadcaster, key_a, key_b = make_app()
+
+    # ASGITransport buffers the whole response. Publish only after two actual idle
+    # heartbeats, then end the stream via device revocation, not a timing race.
+    async def observe_stream(scope, receive, send):
+        idle = 0
+
+        async def observe(message):
+            nonlocal idle
+            await send(message)
+            if message.get("body") == b": keepalive\n\n":
+                idle += 1
+                if idle == 2:
+                    await publish_after_idle()
+                    await broadcaster.revoke_device(DEVICE_B)
+
+        await app(scope, receive, observe)
+
+    transport = httpx.ASGITransport(app=observe_stream)
+    async with asyncio.timeout(5), httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         frames = []
 
-        async def publish_soon():
-            await asyncio.sleep(0.02)
+        async def publish_after_idle():
             r = await client.post(
                 f"/api/v1/hosts/devices/{DEVICE}/sessions/status",
                 headers=_sign(OWNER, DEVICE, key_a, "session-status", DEVICE),
@@ -375,7 +393,6 @@ async def test_sse_stream_pushes_status_device_heartbeat_and_reconciles_after_re
             assert r.status_code == 200
             await broadcaster.publish_device(OWNER, DEVICE, online=True, window_online=True, occurred_at=NOW)
 
-        producer = asyncio.create_task(publish_soon())
         async with client.stream(
             "GET",
             "/api/v1/hosts/statuses/stream",
@@ -398,9 +415,8 @@ async def test_sse_stream_pushes_status_device_heartbeat_and_reconciles_after_re
                     and any(k == "comment" and "keepalive" in v for k, v in frames)
                 ):
                     break
-        await producer
-
-        assert frames[0] == ("comment", ": connected")
+        assert frames[:3] == [("comment", ": connected"), ("comment", ": keepalive"), ("comment", ": keepalive")]
+        assert not broadcaster._subscribers and not broadcaster._device_subscribers
         status_events = [d for k, d in frames if k == "status"]
         device_events = [d for k, d in frames if k == "device"]
         assert status_events[0]["session_id"] == "s-live"

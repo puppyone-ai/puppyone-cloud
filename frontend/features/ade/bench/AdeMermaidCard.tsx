@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, GitBranch } from 'lucide-react';
+import { GitBranch } from 'lucide-react';
+import { useCopyFeedback } from './useCopyFeedback';
 import { useAdeI18n } from '../i18n';
 
 interface ParsedEdge {
@@ -146,19 +147,13 @@ function layoutMermaidNodes(
 export function AdeMermaidCard({ code }: { code: string }) {
   const { t } = useAdeI18n();
   const [showSource, setShowSource] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const copy = useCopyFeedback(code, 'card.copyDiagram');
 
   const parsed = useMemo(() => parseMermaidGraph(code), [code]);
   const layout = useMemo(
     () => (parsed ? layoutMermaidNodes(parsed.nodes, parsed.edges, parsed.direction) : null),
     [parsed],
   );
-
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
 
   return (
     <div className="ade-artifact-card ade-mermaid-card">
@@ -183,11 +178,9 @@ export function AdeMermaidCard({ code }: { code: string }) {
           <button
             type="button"
             className="ade-artifact-copy-btn"
-            aria-label={copied ? t('copied') : t('card.copyDiagram')}
-            title={copied ? t('copied') : t('copy')}
-            onClick={handleCopy}
+            {...copy.props}
           >
-            {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}
+            {copy.icon(12)}
           </button>
         </div>
       </div>

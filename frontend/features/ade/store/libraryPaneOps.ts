@@ -34,7 +34,7 @@ export function buildCombineCardsResult(params: {
     .filter(c => c.id !== sourceCardId)
     .map(c =>
       c.id === targetCardId
-        ? { ...c, sessions: mergedSessions, layout: combined, updatedAt: Date.now() }
+        ? { ...c, sessions: mergedSessions, layout: combined, focusedSessionId: source.focusedSessionId, updatedAt: Date.now() }
         : c,
     );
 

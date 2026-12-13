@@ -105,6 +105,18 @@ def _project_tool(tool: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _event_belongs_to_run(event: dict[str, Any], run_id: str, session_id: str | None) -> bool:
+    if (event.get('runId') or event.get('run_id') or run_id) != run_id:
+        return False
+    kind = event.get('kind') or {}
+    if kind.get('type') not in ('reset', 'terminal'):
+        return True
+    snapshot = kind.get('run')
+    if not isinstance(snapshot, dict) or snapshot.get('id') != run_id:
+        return False
+    return not session_id or (snapshot.get('sessionId') or snapshot.get('session_id')) == session_id
+
+
 def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
     state = copy.deepcopy(run)
     tools: list[dict[str, Any]] = list(state.get("tools") or [])
@@ -118,9 +130,20 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
         tools.append(raw_tool)
 
     for event in events:
+        if not _event_belongs_to_run(event, state.get('id', ''), state.get('sessionId') or state.get('session_id')):
+            continue
         kind = event.get("kind") or {}
         etype = kind.get("type")
-        if etype in ("reset", "terminal") and isinstance(kind.get("run"), dict):
+        seq = event.get('seq')
+        cursor = int(state.get('sequence') or 0)
+        replacement = etype in ('reset', 'terminal')
+        if seq is not None and (int(seq) < cursor or (int(seq) == cursor and not replacement)):
+            continue
+        if state.get('state') in TERMINAL_RUN_STATES and (
+            not replacement or kind['run'].get('state') not in TERMINAL_RUN_STATES
+        ):
+            continue
+        if replacement:
             state = copy.deepcopy(kind["run"])
             tools = list(state.get("tools") or [])
         elif etype == "text_delta":

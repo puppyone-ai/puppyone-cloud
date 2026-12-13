@@ -40,6 +40,13 @@ export function projectHostEndpoint(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/host`;
 }
 
+function validRunContent(run: AgentRun) {
+  if (!run.snapshot || typeof run.snapshot !== 'object') return false;
+  if ([run.snapshot.text, run.snapshot.reasoning, run.snapshot.thinking].some(v => v != null && typeof v !== 'string')) return false;
+  return run.tools == null || (Array.isArray(run.tools) && run.tools.every(t =>
+    t && typeof t.call_id === 'string' && typeof t.name === 'string' && t.input && typeof t.input === 'object'));
+}
+
 export interface HostCapabilitiesResponse {
   online: boolean;
   machine_state: string;
@@ -67,12 +74,13 @@ export class WebAgentClient {
   owned(run: AgentRun): AgentRun {
     if (
       !run ||
-      typeof run.id !== 'string' ||
-      typeof run.session_id !== 'string' ||
+      typeof run.id !== 'string' || !run.id ||
+      typeof run.session_id !== 'string' || !run.session_id ||
+      typeof run.created_at !== 'string' || typeof run.prompt !== 'string' ||
       typeof run.request_id !== 'string' ||
       !Number.isSafeInteger(run.sequence) ||
       run.sequence < 0 ||
-      !run.snapshot ||
+      !validRunContent(run) ||
       ![
         'queued',
         'running',
@@ -133,6 +141,7 @@ export class WebAgentClient {
     const raw = await apiRawRequest<AgentRun>(`${this.base}/runs/${encodeURIComponent(id)}${query}`, { signal });
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
     if (run.id !== id) throw new AgentProtocolError('Cloud Agent returned a different run.');
+    if (sessionId && run.session_id !== sessionId) throw new AgentProtocolError('Cloud Agent returned a different session.');
     return run;
   }
 

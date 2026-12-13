@@ -61,7 +61,13 @@ async function processImageFiles(
       errors.push(t('composer.imageLimit', { count: MAX_ATTACHMENTS }));
       break;
     }
-    const dataBase64 = await readFileAsBase64(file);
+    let dataBase64: string;
+    try {
+      dataBase64 = await readFileAsBase64(file);
+    } catch {
+      errors.push(t('composer.readImageFailed'));
+      continue;
+    }
     accepted.push({
       id: crypto.randomUUID(),
       name: file.name,
@@ -76,11 +82,11 @@ async function processImageFiles(
 }
 
 function extractFileMentions(draft: string): string[] {
-  const matches = draft.matchAll(/(?:^|\s)@([A-Za-z0-9._/-]+\.[A-Za-z0-9]{1,12})/g);
+  const matches = draft.matchAll(/(?:^|\s)@(?:"([^"\r\n]+)"|([^\s@"]+\.[A-Za-z0-9]{1,12}))(?=\s|$)/g);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const match of matches) {
-    const rel = match[1];
+    const rel = match[1] ?? match[2];
     if (rel && !seen.has(rel)) {
       seen.add(rel);
       out.push(rel);
@@ -89,9 +95,13 @@ function extractFileMentions(draft: string): string[] {
   return out;
 }
 
+function mentionToken(path: string) {
+  return /\s/.test(path) ? `@"${path}"` : `@${path}`;
+}
+
 function removeFileMention(draft: string, relPath: string): string {
-  const escaped = relPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return draft.replace(new RegExp(`(^|\\s)@${escaped}(?=\\s|$)`, 'g'), '$1').replace(/\s{2,}/g, ' ').trimStart();
+  const escaped = mentionToken(relPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return draft.replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'g'), '$1');
 }
 
 function ComposerPrimaryButton({
@@ -119,7 +129,7 @@ function ComposerPrimaryButton({
         data-stopping={isStopping ? 'true' : 'false'}
         aria-label={t('composer.stop')}
         title={t('composer.stop')}
-        disabled={isStopping}
+        disabled={isStopping || isBusy}
         onClick={onStop}
       >
         {isStopping ? <AdeSpinner size={13} ariaLabel={t('composer.stopping')} /> : <span className="ade-stop-square" />}
@@ -289,7 +299,7 @@ function useHostedAgents(projectId: string | undefined, open: boolean) {
 }
 
 function shouldSubmitTextarea(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean {
-  return e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey) && !isComposingKey(e);
+  return e.key === 'Enter' && !e.repeat && (!e.shiftKey || e.metaKey || e.ctrlKey) && !isComposingKey(e);
 }
 
 function ComposerToolbarRow({
@@ -362,6 +372,7 @@ function ComposerToolbarRow({
       <div className="ade-composer-toolbar-left">
         <input
           ref={fileInputRef}
+          disabled={disabled}
           type="file"
           accept="image/png,image/jpeg,image/gif,image/webp"
           multiple
@@ -498,6 +509,7 @@ export function AdeComposer(props: AdeComposerProps) {
 
   const ingestImageFiles = useCallback(
     async (fileList: FileList | File[]) => {
+      if (disabled) return;
       const { accepted, rejectedReason } = await processImageFiles(
         Array.from(fileList),
         attachments.length,
@@ -507,7 +519,7 @@ export function AdeComposer(props: AdeComposerProps) {
       onNoticeChange?.(rejectedReason);
       if (accepted.length > 0) onAddAttachments(accepted);
     },
-    [attachments.length, onAddAttachments, onNoticeChange, t],
+    [attachments.length, disabled, onAddAttachments, onNoticeChange, t],
   );
 
   const insertWorkspaceMention = useCallback(
@@ -519,7 +531,7 @@ export function AdeComposer(props: AdeComposerProps) {
         return;
       }
       const prefix = draft.length > 0 && !/\s$/.test(draft) ? `${draft} ` : draft;
-      onDraftChange(`${prefix}@${clean} `);
+      onDraftChange(`${prefix}${mentionToken(clean)} `);
       textareaRef.current?.focus();
     },
     [draft, mentions, onDraftChange],
@@ -529,6 +541,7 @@ export function AdeComposer(props: AdeComposerProps) {
     (event: React.DragEvent) => {
       event.preventDefault();
       setDragOver(false);
+      if (disabled) return;
       const workspacePath = event.dataTransfer.getData('application/x-puppyone-ade-file');
       if (workspacePath) {
         insertWorkspaceMention(workspacePath);
@@ -536,7 +549,7 @@ export function AdeComposer(props: AdeComposerProps) {
       }
       if (event.dataTransfer.files?.length) void ingestImageFiles(event.dataTransfer.files);
     },
-    [ingestImageFiles, insertWorkspaceMention],
+    [disabled, ingestImageFiles, insertWorkspaceMention],
   );
 
   const handlePaste = useCallback(
@@ -549,7 +562,7 @@ export function AdeComposer(props: AdeComposerProps) {
     [ingestImageFiles],
   );
 
-  const canSend = !disabled && !isBusy && (draft.trim().length > 0 || attachments.length > 0);
+  const canSend = !disabled && !isBusy && !isRunning && (draft.trim().length > 0 || attachments.length > 0);
   const hasShelfItems = attachments.length > 0 || mentions.length > 0;
 
   return (
@@ -570,7 +583,7 @@ export function AdeComposer(props: AdeComposerProps) {
         data-disabled={disabled ? 'true' : 'false'}
         onDragOver={e => {
           e.preventDefault();
-          setDragOver(true);
+          if (!disabled) setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={handleDrop}
@@ -578,8 +591,8 @@ export function AdeComposer(props: AdeComposerProps) {
         <ComposerAttachmentShelf
           attachments={attachments}
           mentions={mentions}
-          onRemoveAttachment={onRemoveAttachment}
-          onRemoveMention={relPath => onDraftChange(removeFileMention(draft, relPath))}
+          onRemoveAttachment={id => { if (!disabled) onRemoveAttachment(id); }}
+          onRemoveMention={relPath => { if (!disabled) onDraftChange(removeFileMention(draft, relPath)); }}
         />
 
         <textarea
