@@ -213,8 +213,8 @@ def test_usage_groups_meter_rows_by_computer():
 async def test_preflight_checks_live_catalog_with_no_reservation(rolling):
     import httpx
 
-    from src.platform.billing.computer_preflight import check_computer_meters
     from src.platform.billing.gateway import PuppyPayGateway
+    from src.platform.workspace.computer_preflight import check_computer_meters
 
     response = {"kinds": ["computer.personal"], "profiles": ["standard"]}
 

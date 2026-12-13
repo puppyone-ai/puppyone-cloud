@@ -1,4 +1,4 @@
-"""Read-only rolling deployment check. Run with python -m src.platform.billing.computer_preflight."""
+"""Read-only rolling deployment check. Run with python -m src.platform.workspace.computer_preflight."""
 
 from __future__ import annotations
 

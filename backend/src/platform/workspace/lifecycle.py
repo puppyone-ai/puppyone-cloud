@@ -14,7 +14,6 @@ from src.config import settings
 from src.exceptions import NotFoundException
 from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
-from src.platform.billing.computer_preflight import compute_profile_id
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
@@ -40,6 +39,7 @@ from src.platform.sandbox import (
 )
 from src.shared_types.grants import ProjectAction
 
+from .computer_preflight import compute_profile_id
 from .errors import WorkspaceError, access_failure, context_changed
 from .execution.runtime_contract import WorkspaceUnavailable, validate_runtime
 from .execution.worker_port import WorkerDisconnected, WorkerLost
