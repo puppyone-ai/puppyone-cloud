@@ -1,4 +1,4 @@
-"""Every HTTP API route called by `frontend/` must exist in the same-commit backend OpenAPI.
+"""Every required HTTP API route called by `frontend/` must exist in the same-commit backend OpenAPI.
 
 Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
 (excluding tests and build output) and checks every `(method, path)` against
@@ -7,7 +7,9 @@ Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -16,6 +18,7 @@ import pytest
 
 from tests.architecture.openapi_support import (
     HTTP_METHODS,
+    canonical_path,
     index_openapi_operations,
     match_operation,
 )
@@ -597,16 +600,58 @@ def test_frontend_missing_endpoint_checker_detects_removed_routes():
     assert missing == [("POST", "/api/v1/does/not/exist", ["frontend/lib/broken.ts:12"])]
 
 
-def test_every_frontend_api_endpoint_exists_in_backend_openapi():
+def _retired_calls() -> Counter[tuple[str, str]]:
+    # Only the exact existing call sites for reviewed removals are tracked
+    # separately. New files, methods and additional callers must still fail.
+    root = Path(__file__).parent
+    retired_paths = set()
+    for name in ("native_engine", "synchronize", "sandbox_endpoint"):
+        delta = json.loads((root / f"{name}_retirement_contract_delta.json").read_text())
+        retired_paths.update(canonical_path(path) for path in delta["paths"]["removed"])
+    inventory = json.loads((root / "retired_frontend_calls.json").read_text())
+    calls = Counter()
+    for source, operations in inventory.items():
+        for operation in operations:
+            _, path = operation.split(" ", 1)
+            assert canonical_path(path) in retired_paths, f"Not a reviewed retirement: {operation}"
+            calls[source, operation] += 1
+    return calls
+
+
+def _unaccounted_calls(missing, retired):
+    remaining = retired.copy()
+    unexpected = []
+    for method, path, sources in missing:
+        for source in sources:
+            file = source.rsplit(":", 1)[0]
+            key = (file, f"{method} {path}")
+            if remaining[key]:
+                remaining[key] -= 1
+            else:
+                unexpected.append((method, path, source))
+    return unexpected, +remaining
+
+
+def test_retired_calls_do_not_exempt_another_file_method_or_extra_caller():
+    known = Counter({("old.ts", "GET /old"): 1})
+    missing = [("GET", "/old", ["old.ts:1", "old.ts:2", "new.ts:1"]), ("POST", "/old", ["old.ts:3"])]
+    unexpected, stale = _unaccounted_calls(missing, known)
+    assert [row[2] for row in unexpected] == ["old.ts:2", "new.ts:1", "old.ts:3"]
+    assert not stale
+    assert _unaccounted_calls([], known) == ([], known)
+
+
+def test_every_required_frontend_endpoint_exists_in_backend_openapi():
     from src.main import app
 
     usage = extract_frontend_api_usage(FRONTEND_ROOT)
-    assert len(usage) >= 50, f"Expected broad frontend API coverage, found only {len(usage)} endpoints"
+    # machinePool disables this optional heartbeat on 404/405. A different
+    # caller must establish its own fallback or require a server route.
+    presence = ("POST", "/api/v1/projects/{param}/workbench/presence")
+    if [ref.rsplit(":", 1)[0] for ref in usage.get(presence, [])] == ["frontend/features/ade/store/machinePool.ts"]:
+        del usage[presence]
     missing = find_missing_frontend_endpoints(usage, app.openapi())
-    assert missing == [], (
-        f"{len(missing)} frontend API call(s) do not exist in backend OpenAPI:\n"
-        + "\n".join(
-            f"  - {method:6s} {path}  ({', '.join(sources)})"
-            for method, path, sources in missing
-        )
-    )
+    assert len(usage) - len(missing) >= 50, "Expected broad coverage of current frontend API calls"
+    unexpected, stale = _unaccounted_calls(missing, _retired_calls())
+    assert not unexpected, f"Frontend calls missing from OpenAPI: {unexpected}"
+    assert not stale, f"Remove obsolete entries from retired_frontend_calls.json: {stale}"

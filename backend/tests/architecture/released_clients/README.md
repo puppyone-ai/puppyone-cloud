@@ -1,5 +1,15 @@
 # Released Desktop Client Compatibility Manifests
 
+The active checks use the current Desktop candidate in `../desktop-qubits.json`
+and the stable manifests directly in this directory. The candidate records the
+Desktop commit, required HTTP operations and WebSocket routes. Regenerate it
+from the Desktop API usage manifest and the matching Cloud OpenAPI when that
+contract changes. Optional presence probes fall back locally on HTTP 404 or 405.
+
+The major upgrade ends support for Desktop 0.5.0 and 0.5.1. Their original
+manifests remain under `archive/` for reference. Neither CI nor deployment
+acceptance loads that directory.
+
 Each `desktop-<version>.json` file in this directory captures the Cloud HTTP and
 WebSocket endpoints (along with baseline required query/header/body parameters)
 called by a shipped Desktop stable release.

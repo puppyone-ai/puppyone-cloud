@@ -1,0 +1,49 @@
+{
+  "frontend/contexts/AgentContext.tsx": [
+    "POST /api/v1/sandbox-endpoints"
+  ],
+  "frontend/lib/conflictApi.ts": [
+    "GET /api/v1/content/{param}/conflicts/pending",
+    "GET /api/v1/content/{param}/conflicts/{param}",
+    "POST /api/v1/content/{param}/conflicts/{param}/resolve"
+  ],
+  "frontend/packages/cloud-core/src/endpoints/sandboxEndpoints.ts": [
+    "GET /api/v1/sandbox-endpoints",
+    "POST /api/v1/sandbox-endpoints",
+    "GET /api/v1/sandbox-endpoints/by-path/{param}",
+    "DELETE /api/v1/sandbox-endpoints/{param}",
+    "GET /api/v1/sandbox-endpoints/{param}",
+    "PUT /api/v1/sandbox-endpoints/{param}",
+    "POST /api/v1/sandbox-endpoints/{param}/regenerate-key"
+  ],
+  "frontend/packages/cloud-core/src/endpoints/synchronize.ts": [
+    "GET /api/v1/synchronize/bindings",
+    "POST /api/v1/synchronize/bindings",
+    "DELETE /api/v1/synchronize/bindings/{param}",
+    "PATCH /api/v1/synchronize/bindings/{param}",
+    "POST /api/v1/synchronize/bindings/{param}/pause",
+    "POST /api/v1/synchronize/bindings/{param}/refresh",
+    "POST /api/v1/synchronize/bindings/{param}/resume",
+    "GET /api/v1/synchronize/bindings/{param}/runs",
+    "PATCH /api/v1/synchronize/bindings/{param}/trigger",
+    "POST /api/v1/synchronize/bootstrap",
+    "GET /api/v1/synchronize/failed-runs",
+    "GET /api/v1/synchronize/providers",
+    "GET /api/v1/synchronize/providers/{param}/resources",
+    "POST /api/v1/synchronize/pull",
+    "POST /api/v1/synchronize/push/{param}",
+    "GET /api/v1/synchronize/runs/{param}",
+    "GET /api/v1/synchronize/status"
+  ],
+  "frontend/packages/cloud-core/src/endpoints/synchronizeGithub.ts": [
+    "DELETE /api/v1/projects/{param}/synchronize/github/binding",
+    "GET /api/v1/projects/{param}/synchronize/github/binding",
+    "PATCH /api/v1/projects/{param}/synchronize/github/binding",
+    "POST /api/v1/projects/{param}/synchronize/github/binding",
+    "GET /api/v1/projects/{param}/synchronize/github/branches",
+    "GET /api/v1/projects/{param}/synchronize/github/logs",
+    "POST /api/v1/projects/{param}/synchronize/github/pull",
+    "POST /api/v1/projects/{param}/synchronize/github/push",
+    "GET /api/v1/projects/{param}/synchronize/github/repos"
+  ]
+}

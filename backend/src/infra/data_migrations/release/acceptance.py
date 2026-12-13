@@ -134,12 +134,15 @@ def _expand_openapi_paths(path: str, path_item: dict, operation: dict) -> list[s
 
 
 def default_openapi_contract_paths(root: Path | None = None) -> list[Path]:
-    """Locate checked-in released client manifests (4.3) for deployment verification."""
+    """The current integration client and supported stable clients only."""
     repo_root = root if root is not None else Path(__file__).resolve().parents[5]
-    manifest_dir = repo_root / "backend" / "tests" / "architecture" / "released_clients"
-    if not manifest_dir.is_dir():
-        return []
-    return sorted(manifest_dir.glob("desktop-*.json"))
+    architecture = repo_root / "backend" / "tests" / "architecture"
+    # Keep the candidate mandatory even before the first release of this line.
+    # Archived client contracts are historical records, never deployment inputs.
+    return [
+        architecture / "desktop-qubits.json",
+        *sorted((architecture / "released_clients").glob("desktop-*.json")),
+    ]
 
 
 def accept_login_page(

@@ -1,4 +1,4 @@
-"""Every released Desktop stable version stays supported by the backend API.
+"""Check the current Desktop candidate and supported stable versions.
 
 Each file under ``released_clients/desktop-<version>.json`` records the endpoints
 (and baseline required parameters) used by a shipped Desktop stable release.
@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from src.infra.data_migrations.release.acceptance import default_openapi_contract_paths
 from tests.architecture.openapi_support import (
     canonical_path,
     extract_required_contract,
@@ -89,7 +90,7 @@ def find_released_client_incompatibilities(
 
 
 def _released_manifest_paths() -> list[Path]:
-    return sorted(RELEASED_CLIENTS_DIR.glob("desktop-*.json"))
+    return default_openapi_contract_paths()
 
 
 def _app_websocket_paths(app) -> set[str]:
@@ -104,7 +105,8 @@ def _app_websocket_paths(app) -> set[str]:
 
 def test_released_client_manifests_exist():
     manifests = _released_manifest_paths()
-    assert manifests, f"Expected at least one desktop-*.json manifest in {RELEASED_CLIENTS_DIR}"
+    assert RELEASED_CLIENTS_DIR.parent / "desktop-qubits.json" in manifests
+    assert {"desktop-0.5.0.json", "desktop-0.5.1.json"}.isdisjoint(p.name for p in manifests)
     for path in manifests:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data.get("version"), f"{path.name} must record a version"
