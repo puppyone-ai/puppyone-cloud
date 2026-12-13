@@ -98,8 +98,8 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
     ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}"): _human(ProjectAction.AGENT_READ),
     ("GET", "/api/v1/projects/{project_id}/host/runs/{run_id}/events"): _human(ProjectAction.AGENT_READ),
     ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/stop"): _human(ProjectAction.AGENT_RUN),
-    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id}"): _human(ProjectAction.AGENT_RUN),
-    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id}"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id:path}"): _human(ProjectAction.AGENT_RUN),
+    ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id:path}"): _human(ProjectAction.AGENT_RUN),
 
     # PuppyOne Host status reporting + read-only chat history (device owner) and cloud computer
     # chat-record persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
