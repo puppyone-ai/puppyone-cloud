@@ -96,6 +96,7 @@ jobs:
           done
           # Boot the real virtual display (Xvnc + XFCE4) and verify zero failsafe dialogs + RFB handshake.
           docker run --rm --network=none --entrypoint node \
+            --mount "type=bind,src=$PWD/agent-worker/screen/tests,dst=/opt/puppyone-agent/screen/tests,readonly" \
             -e PUPPYONE_SCREEN_DOCKER_TEST=1 \
             puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/screen/tests/boot.docker.test.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
