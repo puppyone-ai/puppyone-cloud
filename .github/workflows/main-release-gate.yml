@@ -18,6 +18,7 @@ on:
 permissions:
   actions: read
   contents: read
+  deployments: read
   pull-requests: read
 
 jobs:
@@ -89,6 +90,61 @@ jobs:
                 `Reviewed SHA: ${latestOwnerReview?.commit_id || 'none'}.`,
                 `Current SHA: ${pr.head.sha}.`,
               ].join('\n')
+            );
+
+      - name: Require promoted commit to match accepted staging deployment
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const deployments = await github.paginate(github.rest.repos.listDeployments, {
+              ...context.repo,
+              environment: 'staging',
+              task: 'puppyone-release',
+              per_page: 100,
+            });
+
+            let latestAccepted = null;
+            for (const deployment of deployments) {
+              const statuses = await github.paginate(github.rest.repos.listDeploymentStatuses, {
+                ...context.repo,
+                deployment_id: deployment.id,
+                per_page: 100,
+              });
+              const hasSuccess = statuses.some(s => s.state === 'success');
+              const hasFailure = statuses.some(
+                s => s.state === 'failure' || s.state === 'error'
+              );
+              if (hasSuccess && !hasFailure) {
+                latestAccepted = deployment;
+                break;
+              }
+            }
+
+            if (!latestAccepted) {
+              core.setFailed(
+                [
+                  'No accepted staging deployment (`environment=staging`, `task=puppyone-release`) was found.',
+                  `Promoted PR head SHA ${pr.head.sha} cannot be promoted to main until staging deploys and passes acceptance.`,
+                ].join('\n')
+              );
+              return;
+            }
+
+            if (latestAccepted.sha !== pr.head.sha) {
+              core.setFailed(
+                [
+                  'PR head SHA does not match the commit currently accepted on staging.',
+                  `Promoted PR head SHA: ${pr.head.sha}`,
+                  `Latest accepted staging SHA: ${latestAccepted.sha} (deployment #${latestAccepted.id})`,
+                  'Wait for staging to deploy and accept this exact commit, or update the PR to match staging.',
+                ].join('\n')
+              );
+              return;
+            }
+
+            core.info(
+              `Staging acceptance gate passed: PR head ${pr.head.sha} matches latest accepted staging deployment #${latestAccepted.id}.`
             );
 
       - name: Require exact Qubits database attestation

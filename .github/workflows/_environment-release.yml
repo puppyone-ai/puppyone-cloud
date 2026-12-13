@@ -416,6 +416,7 @@ jobs:
           RAILWAY_SSH_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}
           RAILWAY_CHAT_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_CHAT_GATEWAY_SERVICE_ID }}
           RELEASE_BILLING_READS_REQUIRED: ${{ vars.RELEASE_BILLING_READS_REQUIRED }}
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
         run: python3 supabase/releases/github_actions.py
       - name: Record an environment release attempt
         id: attempt

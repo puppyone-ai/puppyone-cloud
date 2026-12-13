@@ -175,10 +175,12 @@ class DatabaseTarget:
     def complete(self, source: str) -> None:
         self.journal.finish("accepted", "accepted")
 
-    def fail(self, phase: str, error_type: str) -> None:
-        self.journal.checkpoint("failure", {"phase": phase, "error_type": error_type})
+    def fail(self, phase: str, error_type: str, diagnostics: dict | None = None) -> None:
+        payload: dict = {"phase": phase, "error_type": error_type}
+        event: dict = {"release_phase": phase, "state": "failed", "error_type": error_type}
+        if diagnostics:
+            payload["diagnostics"] = diagnostics
+            event["diagnostics"] = diagnostics
+        self.journal.checkpoint("failure", payload)
         self.journal.finish("failed", phase)
-        print(
-            json.dumps({"release_phase": phase, "state": "failed", "error_type": error_type}),
-            flush=True,
-        )
+        print(json.dumps(event), flush=True)
