@@ -20,12 +20,15 @@ vi.mock('next/navigation', () => ({
 import { SupabaseAuthProvider, useAuth } from '@/contexts/SupabaseAuthProvider';
 
 function SignOutProbe() {
-  const { session, userId, isAuthReady, signOut, getAccessToken } = useAuth();
+  const { session, userId, isAuthReady, signOut, endRecoverySession, getAccessToken } = useAuth();
   return (
     <div>
       <span data-testid="ready">{String(isAuthReady)}</span>
       <span data-testid="user">{userId ?? 'none'}</span>
       <span data-testid="email">{session?.user?.email ?? 'none'}</span>
+      <button type="button" onClick={() => void endRecoverySession()}>
+        End recovery
+      </button>
       <button type="button" onClick={() => void signOut()}>
         Sign out
       </button>
@@ -100,6 +103,23 @@ afterEach(() => {
 });
 
 describe('Web sign-out', () => {
+  it('ends the recovery session without navigating away from the confirmation', async () => {
+    locationState.pathname = '/reset-password';
+    locationState.href = locationState.origin + locationState.pathname;
+    render(
+      <SupabaseAuthProvider>
+        <SignOutProbe />
+      </SupabaseAuthProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('user-42'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'End recovery' }));
+    });
+    expect(mocks.signOut).toHaveBeenCalledExactlyOnceWith({ scope: 'local' });
+    expect(screen.getByTestId('user').textContent).toBe('none');
+    expect(locationState.href).toBe('http://localhost:3000/reset-password');
+  });
+
   it('revokes only the local session, clears React auth state, and redirects to /login', async () => {
     render(
       <SupabaseAuthProvider>

@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  replace: vi.fn(),
   updatePassword: vi.fn(),
-  signOut: vi.fn(),
+  endRecoverySession: vi.fn(),
   auth: {
     session: null as { user?: { email?: string } } | null,
     isAuthReady: false,
@@ -21,7 +22,7 @@ vi.mock('@/contexts/SupabaseAuthProvider', () => ({
     session: mocks.auth.session,
     isAuthReady: mocks.auth.isAuthReady,
     updatePassword: mocks.updatePassword,
-    signOut: mocks.signOut,
+    endRecoverySession: mocks.endRecoverySession,
   }),
 }));
 
@@ -41,16 +42,18 @@ function mount() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('location', { replace: mocks.replace });
   sessionStorage.clear();
   mocks.auth = {
     session: { user: { email: 'alice@example.test' } },
     isAuthReady: true,
   };
   mocks.updatePassword.mockResolvedValue(undefined);
-  mocks.signOut.mockResolvedValue(undefined);
+  mocks.endRecoverySession.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   sessionStorage.clear();
 });
@@ -87,7 +90,7 @@ describe('/reset-password page', () => {
 
     expect(await screen.findByText('Passwords do not match.')).toBeTruthy();
     expect(mocks.updatePassword).not.toHaveBeenCalled();
-    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(mocks.endRecoverySession).not.toHaveBeenCalled();
   });
 
   it('rejects passwords shorter than 6 characters before calling updatePassword', async () => {
@@ -106,7 +109,7 @@ describe('/reset-password page', () => {
   it('updates password, stashes email, signs out, stays on confirmation even after session clears, and auto-redirects', async () => {
     vi.useFakeTimers();
     let rerenderPage!: () => void;
-    mocks.signOut.mockImplementation(async () => {
+    mocks.endRecoverySession.mockImplementation(async () => {
       // Simulate Supabase firing SIGNED_OUT before navigation finishes.
       mocks.auth = { session: null, isAuthReady: true };
       rerenderPage();
@@ -130,22 +133,22 @@ describe('/reset-password page', () => {
     });
 
     expect(mocks.updatePassword).toHaveBeenCalledExactlyOnceWith('updated-secret-99');
-    expect(mocks.signOut).toHaveBeenCalledOnce();
+    expect(mocks.endRecoverySession).toHaveBeenCalledOnce();
     expect(sessionStorage.getItem('puppyone:reset-email')).toBe('alice@example.test');
 
     // Terminal success card must not flip back to "Invalid or Expired Link" when session becomes null.
     expect(screen.getByText('Password Updated')).toBeTruthy();
     expect(screen.queryByText('Invalid or Expired Link')).toBeNull();
-    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.replace).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/login?reset=success');
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/login?reset=success');
   });
 
-  it('keeps success state if post-reset signOut throws and allows manual navigation to /login', async () => {
-    mocks.signOut.mockRejectedValueOnce(new Error('network blip'));
+  it('keeps success state if post-reset endRecoverySession throws and allows manual navigation to /login', async () => {
+    mocks.endRecoverySession.mockRejectedValueOnce(new Error('network blip'));
     mount();
 
     fireEvent.change(await screen.findByPlaceholderText('At least 6 characters'), {
@@ -158,7 +161,7 @@ describe('/reset-password page', () => {
 
     expect(await screen.findByText('Password Updated')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Continue to Sign In/i }));
-    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/login?reset=success');
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/login?reset=success');
   });
 
   it('surfaces backend updatePassword failure without clearing the form into success', async () => {
@@ -179,7 +182,7 @@ describe('/reset-password page', () => {
       await screen.findByText('New password should be different from the old password.')
     ).toBeTruthy();
     expect(screen.queryByText('Password Updated')).toBeNull();
-    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(mocks.endRecoverySession).not.toHaveBeenCalled();
     expect(sessionStorage.getItem('puppyone:reset-email')).toBeNull();
   });
 });
