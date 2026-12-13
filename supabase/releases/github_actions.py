@@ -16,6 +16,7 @@ OPTIONAL_ROLES = {"ssh_gateway", "device_gateway", "chat_gateway"}
 # environment-scoped Railway service id.
 GATEWAY_BINDINGS = {
     "ssh_gateway": ("RAILWAY_SSH_GATEWAY_SERVICE_ID", "SSH gateway"),
+    "device_gateway": ("RAILWAY_DEVICE_GATEWAY_SERVICE_ID", "Device gateway"),
     "chat_gateway": ("RAILWAY_CHAT_GATEWAY_SERVICE_ID", "Chat gateway"),
 }
 
