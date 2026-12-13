@@ -1,7 +1,7 @@
 import { apiRawRequest } from '@/lib/apiClient';
 import { workspaceEndpoint } from '@/lib/workspaceFiles';
 import { WebAgentClient } from '@/features/agent/runtime/client';
-import { runActive, type AgentEvent, type AgentRun } from '@/features/agent/runtime/types';
+import { AgentProtocolError, runActive, type AgentEvent, type AgentRun } from '@/features/agent/runtime/types';
 import type { ComputeState } from '../types';
 import {
   delay,
@@ -31,48 +31,59 @@ export function isWorkbenchUnrecoverable(ws: WorkbenchStatusPayload['workspace']
 export async function runWorkbenchWakeFlow(params: {
   projectId: string;
   prevCompute: ComputeState;
+  signal: AbortSignal;
   recordPayload: (payload: WorkbenchStatusPayload) => WorkbenchStatusPayload['workspace'];
   setCompute: (state: ComputeState) => void;
 }): Promise<string | null> {
-  const { projectId, prevCompute, recordPayload, setCompute } = params;
+  const { projectId, prevCompute, recordPayload, setCompute, signal } = params;
   const endpoint = workspaceEndpoint(projectId);
+  const read = async (url: string, method?: 'POST') => {
+    const payload = await apiRawRequest<WorkbenchStatusPayload>(url, { signal, method });
+    signal.throwIfAborted();
+    const ws = recordPayload(payload);
+    if (isWorkbenchUnrecoverable(ws)) throw new Error(adeT('run.needsRecovery'));
+    return ws;
+  };
   const gen = prevCompute.status === 'connecting' ? prevCompute.generation + 1 : 1;
   setCompute({ status: 'connecting', generation: gen, detail: 'Checking machine…' });
 
   try {
-    const initial = await apiRawRequest<WorkbenchStatusPayload>(endpoint);
-    const ws = recordPayload(initial);
+    const ws = await read(endpoint);
     if (ws?.state === 'running') return ws.id;
-    if (isWorkbenchUnrecoverable(ws)) {
-      setCompute({ status: 'failed', message: adeT('run.needsRecovery') });
-      return null;
-    }
     if (!isWorkbenchTransitioning(ws)) {
       setCompute({ status: 'connecting', generation: gen, detail: 'Starting Cloud Computer…' });
-      const started = await apiRawRequest<WorkbenchStatusPayload>(endpoint, { method: 'POST' });
-      const startedWs = recordPayload(started);
+      const startedWs = await read(endpoint, 'POST');
       if (startedWs?.state === 'running') return startedWs.id;
     }
 
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
-      const next = await apiRawRequest<WorkbenchStatusPayload>(`${endpoint}?wait_seconds=10`);
-      const cur = recordPayload(next);
+      const cur = await read(`${endpoint}?wait_seconds=10`);
       if (cur?.state === 'running') return cur.id;
-      if (isWorkbenchUnrecoverable(cur)) {
-        setCompute({ status: 'failed', message: adeT('run.needsRecoveryShort') });
-        return null;
-      }
       const phase = cur?.operation?.phase || cur?.state || 'starting';
       setCompute({ status: 'connecting', generation: gen, detail: `Waking (${phase})…` });
-      await delay(500);
+      await delay(500, signal);
+      if (signal.aborted) return null;
     }
     setCompute({ status: 'failed', message: adeT('run.wakeTimeout') });
     return null;
   } catch (error) {
-    setCompute({ status: 'failed', message: formatError(error) });
+    if (!signal.aborted) setCompute({ status: 'failed', message: formatError(error) });
     return null;
   }
+}
+
+function nextTextFrame(run: AgentRun, event: AgentEvent) {
+  return event.id === run.sequence + 1 && (event.event === 'text' || event.event === 'text_reset');
+}
+
+function applyText(run: AgentRun, event: AgentEvent): AgentRun {
+  const payload = event.data as { delta?: string; text?: string };
+  const reset = event.event === 'text_reset';
+  const value = reset ? payload?.text : payload?.delta;
+  if (typeof value !== 'string') throw new AgentProtocolError('Cloud Agent returned invalid text.');
+  const text = reset ? value : ((run.snapshot.text ?? '') + value).slice(-200_000);
+  return { ...run, sequence: event.id, snapshot: { ...run.snapshot, text } };
 }
 
 async function applyEventBatch(params: {
@@ -87,33 +98,38 @@ async function applyEventBatch(params: {
   const { client, runId, batch, cursor, signal, getRun, acceptRun } = params;
   let run = getRun();
   if (!run) return cursor;
-  let nextCursor = cursor;
   for (const event of batch) {
-    if (event.event === 'reset') {
-      run = client.owned(event.data as AgentRun);
-      nextCursor = run.sequence;
-      continue;
-    }
+    // The parser can yield several frames from a single network chunk.
+    if (!runActive(run)) break;
     if (event.id <= run.sequence) continue;
-    if (event.id !== run.sequence + 1 || (event.event !== 'text' && event.event !== 'text_reset')) {
-      run = await client.snapshot(runId, signal);
-      nextCursor = run.sequence;
+    if (event.event === 'reset') {
+      const next = client.owned(event.data as AgentRun);
+      if (next.id !== runId || next.session_id !== run.session_id || next.sequence !== event.id) {
+        throw new AgentProtocolError('Cloud Agent reset identity changed.');
+      }
+      run = next;
       continue;
     }
-    const payload = event.data as { delta?: string; text?: string };
-    const nextText: string =
-      event.event === 'text_reset'
-        ? (payload?.text ?? '')
-        : ((run.snapshot.text ?? '') + (payload?.delta ?? '')).slice(-200_000);
-    run = { ...run, sequence: event.id, snapshot: { ...run.snapshot, text: nextText } };
-    nextCursor = event.id;
+    if (!nextTextFrame(run, event)) {
+      const snap = await client.snapshot(runId, signal, run.session_id);
+      if (signal.aborted) return cursor;
+      if (snap.sequence < run.sequence) throw new Error('Cloud Agent snapshot is behind the live stream.');
+      run = snap;
+      if (!runActive(run) || event.id <= run.sequence) continue;
+      // The read may cover exactly the missing prefix. Apply the current frame once.
+      if (!nextTextFrame(run, event)) {
+        throw new Error('Cloud Agent snapshot has not caught up yet.');
+      }
+    }
+    run = applyText(run, event);
   }
   acceptRun(run);
-  return nextCursor;
+  return getRun()?.sequence ?? cursor;
 }
 
 export async function runSseObservationLoop(params: {
   projectId: string;
+  remoteSessionId: string;
   runId: string;
   initialSequence: number;
   signal: AbortSignal;
@@ -125,6 +141,7 @@ export async function runSseObservationLoop(params: {
 }): Promise<void> {
   const {
     projectId,
+    remoteSessionId,
     runId,
     initialSequence,
     signal,
@@ -140,18 +157,24 @@ export async function runSseObservationLoop(params: {
 
   while (!signal.aborted) {
     try {
-      for await (const batch of client.events(runId, cursor, signal)) {
+      for await (const batch of client.events(runId, cursor, signal, remoteSessionId)) {
         if (signal.aborted) break;
         cursor = await applyEventBatch({ client, runId, batch, cursor, signal, getRun, acceptRun });
+        if (signal.aborted) return;
         setReconnecting(false);
+        if (!runActive(getRun())) {
+          onFinished();
+          return;
+        }
         failures = 0;
       }
       if (signal.aborted) break;
-      const snap = await client.snapshot(runId, signal);
+      const snap = await client.snapshot(runId, signal, remoteSessionId);
+      if (signal.aborted) return;
       acceptRun(snap);
-      cursor = snap.sequence;
+      cursor = getRun()?.sequence ?? cursor;
       setReconnecting(false);
-      if (!runActive(snap)) {
+      if (!runActive(getRun())) {
         onFinished();
         break;
       }
@@ -159,7 +182,7 @@ export async function runSseObservationLoop(params: {
     } catch (error) {
       if (signal.aborted) break;
       const status = getErrorStatus(error);
-      if (status === 401 || status === 403 || status === 404) {
+      if (error instanceof AgentProtocolError || status === 401 || status === 403 || status === 404) {
         setError(formatError(error));
         setReconnecting(false);
         break;

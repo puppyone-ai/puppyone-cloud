@@ -39,7 +39,9 @@ jobs:
           python -m pip install "uv==0.5.11"
           uv sync --locked
       - name: Layout, import layers, public contract and hosts unit + contract tests
-        run: uv run pytest -q tests/architecture tests/platform/hosts -m "not native"
+        run: >-
+          uv run pytest -q tests/architecture tests/platform/hosts
+          tests/platform/agent/unit/test_web_host_proxy.py -m "not native"
       - name: Billing, entitlement and managed AI unit + contract tests
         run: >-
           uv run pytest -q tests/platform/billing tests/platform/entitlements

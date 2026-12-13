@@ -520,7 +520,7 @@ export function ByoStatusStrip({
     error: project.lastError ? byoErrorText(project.lastError, lang) : null,
     params: { agent: entry.label, account: entry.account, computer: computerName?.trim() || t('byo.thisComputer') },
   };
-  const dismissable = queued && onDismissQueued && (readiness.kind === 'failed' || readiness.kind === 'not_offered');
+  const dismissable = queued && onDismissQueued;
   return (
     <div className="ade-byo-setup-card" role="status" data-readiness={readiness.kind}>
       <StripBody ctx={ctx} readiness={readiness} />

@@ -105,6 +105,21 @@ def _project_tool(tool: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _event_belongs_to_run(event: dict[str, Any], run_id: str, session_id: str | None) -> bool:
+    if (event.get("runId") or event.get("run_id") or run_id) != run_id:
+        return False
+    event_session = event.get("sessionId") or event.get("session_id")
+    if session_id and event_session and event_session != session_id:
+        return False
+    kind = event.get("kind") or {}
+    if kind.get("type") not in ("reset", "terminal"):
+        return True
+    snapshot = kind.get("run")
+    if not isinstance(snapshot, dict) or snapshot.get("id") != run_id:
+        return False
+    return not session_id or (snapshot.get("sessionId") or snapshot.get("session_id")) == session_id
+
+
 def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
     state = copy.deepcopy(run)
     tools: list[dict[str, Any]] = list(state.get("tools") or [])
@@ -117,25 +132,30 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
                 return
         tools.append(raw_tool)
 
+    run_id = state.get("id", "")
+    session_id = state.get("sessionId") or state.get("session_id")
     for event in events:
-        if state.get("state") in TERMINAL_RUN_STATES:
-            break
-        run_id = event.get("runId") or event.get("run_id")
-        if run_id and run_id != state.get("id"):
+        if not _event_belongs_to_run(event, run_id, session_id):
             continue
         kind = event.get("kind") or {}
         etype = kind.get("type")
-        snapshot = etype in ("reset", "terminal") and isinstance(kind.get("run"), dict)
-        if event.get("seq") is not None:
-            seq = int(event["seq"])
-            cursor = int(state.get("sequence") or 0)
-            if seq < cursor or (seq == cursor and not snapshot):
-                continue
+        snapshot = etype in ("reset", "terminal")
+        seq = int(event["seq"]) if event.get("seq") is not None else None
+        cursor = int(state.get("sequence") or 0)
+        if seq is not None and (seq < cursor or (seq == cursor and not snapshot)):
+            continue
+        # A reset can report a failure before the Host sends the final result.
+        # Only a newer terminal snapshot may correct it. Never reopen a closed run.
+        if state.get("state") in TERMINAL_RUN_STATES and (
+            etype != "terminal"
+            or seq is None
+            or seq <= cursor
+            or kind["run"].get("state") not in TERMINAL_RUN_STATES
+        ):
+            continue
         if snapshot:
             replacement = kind["run"]
-            session = state.get("sessionId") or state.get("session_id")
-            incoming = replacement.get("sessionId") or replacement.get("session_id")
-            if replacement.get("id") != state.get("id") or session != incoming:
+            if (replacement.get("sessionId") or replacement.get("session_id")) != session_id:
                 continue
             state = copy.deepcopy(replacement)
             tools = list(state.get("tools") or [])
@@ -154,8 +174,8 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
             code = kind.get("error_code") or kind.get("errorCode")
             if code is not None:
                 state["errorCode"] = code
-        if event.get("seq") is not None:
-            state["sequence"] = max(int(state.get("sequence") or 0), int(event["seq"]))
+        if seq is not None:
+            state["sequence"] = max(int(state.get("sequence") or 0), seq)
     state["tools"] = tools
     return state
 

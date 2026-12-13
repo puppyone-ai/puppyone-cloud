@@ -174,6 +174,7 @@ export interface TranscriptSessionState {
   submitting: boolean;
   waking: boolean;
   resolving: string | null;
+  controlError?: { runId: string; key: string; message: string } | null;
   reconnecting: boolean;
   hasEarlier: boolean;
   error: string | null;
@@ -220,6 +221,7 @@ export interface CloudMachineCatalogItem {
   canManage: boolean;
   /** `content.write`: files on this computer can be edited and saved. */
   canWrite: boolean;
+  canRun: boolean;
   isTeamSpace: boolean;
   sessions: AgentSession[];
   sessionsLoaded: boolean;

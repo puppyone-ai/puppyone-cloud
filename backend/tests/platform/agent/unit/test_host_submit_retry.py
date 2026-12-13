@@ -155,6 +155,27 @@ def test_replay_never_duplicates_output_or_undoes_a_confirmed_terminal():
     assert host_runner._apply_events(run, events)["state"] == "stopped"
 
 
+def test_only_a_newer_terminal_snapshot_for_this_session_can_correct_a_failed_reset():
+    failed = dict(RUN, state="failed", sequence=2)
+    final = dict(RUN, state="succeeded", sequence=9, assistantText="done")
+    ignored = [
+        {"seq": 2, "kind": {"type": "terminal", "run": final}},
+        {"seq": 3, "kind": {"type": "reset", "run": final}},
+        {"seq": 4, "kind": {"type": "terminal", "run": dict(final, sessionId="other")}},
+        {"seq": 5, "kind": {"type": "terminal", "run": dict(final, id="other")}},
+        {"seq": 6, "kind": {"type": "terminal", "run": RUN}},
+        {"kind": {"type": "terminal", "run": final}},
+    ]
+    assert host_runner._apply_events(failed, ignored) == dict(failed, tools=[])
+    events = [
+        {"seq": 2, "kind": {"type": "reset", "run": failed}},
+        *ignored,
+        {"seq": 9, "kind": {"type": "terminal", "run": final}},
+        {"seq": 10, "kind": {"type": "text_delta", "delta": "late"}},
+    ]
+    assert host_runner._apply_events(RUN, events) == dict(final, tools=[])
+
+
 async def test_web_submit_uses_the_same_readiness_budget_and_request_id(monkeypatch):
     from fastapi import Response
 

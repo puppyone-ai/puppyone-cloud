@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useCopyFeedback } from './useCopyFeedback';
+import { useTranscriptScroll } from './useTranscriptScroll';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
@@ -8,7 +10,6 @@ import {
   ArrowDown,
   Check,
   CircleAlert,
-  Copy,
   FileText,
   LockKeyhole,
   ShieldAlert,
@@ -18,6 +19,7 @@ import { AdeLoadingArea, AdeLoadingMark, AdeSpinner } from '../loading/AdeLoadin
 import { DisclosureReveal } from '../motion/motionPrimitives';
 import {
   runActive,
+  runCanApprove,
   type AgentRun,
   type AgentTool,
   type SessionVisibility,
@@ -48,13 +50,13 @@ export interface AdeTranscriptProps {
   transcript: TranscriptSessionState;
   currentUserId: string | null;
   isTeamSpace: boolean;
+  canRun?: boolean;
   ownerUserId: string | null;
   ownerName: string | null;
   visibility: SessionVisibility;
   footerComposer?: React.ReactNode;
   onLoadEarlier: () => void;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
-  onTakeover: () => Promise<boolean> | void;
   onFork: () => void;
   onOpenFile: (path: string) => void;
   onOpenUrl?: (url: string) => void;
@@ -89,6 +91,8 @@ function resolveTaskStatus(
   if (transcript.waking) return { kind: 'waking', label: adeT('tr.waking') };
   if (waitingTool) return { kind: 'waiting', label: adeT('tr.waitingApproval') };
   if (runActive(lastRun) || transcript.submitting) return { kind: 'working', label: adeT('tr.working') };
+  if (lastRun?.state === 'conflict') return { kind: 'failed', label: adeT('tr.conflict') };
+  if (lastRun?.state === 'outcome_unknown') return { kind: 'failed', label: adeT('tr.outcomeUnknown') };
   if (lastRun?.state === 'failed') return { kind: 'failed', label: adeT('tr.failed') };
   if (lastRun?.state === 'stopped') return { kind: 'stopped', label: adeT('tr.stopped') };
   return { kind: 'done', label: adeT('tr.done') };
@@ -109,11 +113,10 @@ function AssistantRunBlock({
   onOpenUrl?: (url: string) => void;
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
-  const { t } = useAdeI18n();
-  const [copied, setCopied] = useState(false);
   const tools = useMemo(() => run.tools ?? [], [run.tools]);
   const touchedFiles = useMemo(() => extractTouchedFiles(tools), [tools]);
   const { reasoning, cleanText: text } = useMemo(() => extractReasoningFromRun(run), [run]);
+  const copy = useCopyFeedback(text, 'tr.copyResponse');
   const active = runActive(run);
   const durationSec = Math.max(
     0,
@@ -121,10 +124,10 @@ function AssistantRunBlock({
   );
 
   return (
-    <div className="ade-assistant-turn" data-copied={copied ? 'true' : 'false'}>
+    <div className="ade-assistant-turn" data-copied={copy.copied ? 'true' : 'false'}>
       <TurnTimelineRibbon run={run} active={active} />
       {reasoning && <ThinkingBlock reasoning={reasoning} durationSec={durationSec} />}
-      {tools.length > 0 && <SemanticToolList tools={tools} onOpenFile={onOpenFile} />}
+      {tools.length > 0 && <SemanticToolList tools={tools} active={active} onOpenFile={onOpenFile} />}
 
       {text && (
         <div className="ade-assistant-prose">
@@ -216,25 +219,16 @@ function AssistantRunBlock({
         </div>
       )}
 
-      <div className="ade-msg-footer" data-visible={copied ? 'true' : 'false'}>
+      <div className="ade-msg-footer" data-visible={copy.visible ? 'true' : 'false'}>
         {!active && (
           <>
             {text && (
               <button
                 type="button"
                 className="ade-msg-copy-btn"
-                aria-label={t('tr.copyResponse')}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(text);
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1600);
-                }}
+                {...copy.props}
               >
-                {copied ? (
-                  <Check size={13} strokeWidth={2} style={{ color: 'var(--po-success)' }} />
-                ) : (
-                  <Copy size={13} strokeWidth={1.7} />
-                )}
+                {copy.icon(13)}
               </button>
             )}
             <span className="ade-msg-time">{formatMessageTimestamp(run.updated_at)}</span>
@@ -318,7 +312,8 @@ function TranscriptApprovalDock({
   const { t } = useAdeI18n();
   const tool = waitingTools[0]!;
   const pendingCount = waitingTools.length;
-  const isResolving = resolving === tool.call_id;
+  const isResolving = resolving !== null;
+  const status = resolving === 'stop' ? t('composer.stopping') : t('tr.resolving');
   const cwd = typeof tool.input?.cwd === 'string' ? tool.input.cwd : null;
   const reason = typeof tool.input?.reason === 'string' ? tool.input.reason : null;
   const grantRoot = typeof tool.input?.grant_root === 'string' ? tool.input.grant_root : null;
@@ -336,11 +331,11 @@ function TranscriptApprovalDock({
           </div>
           <div className="ade-approval-sub">
             {tool.name}
-            {cwd ? ` · In ${cwd}` : ''}
-            {grantRoot ? ` · Scope ${grantRoot}` : ''}
+            {cwd ? ` · ${t('tr.cwd', { path: cwd })}` : ''}
+            {grantRoot ? ` · ${t('tr.scope', { path: grantRoot })}` : ''}
           </div>
         </div>
-        <span className="ade-approval-status">{isResolving ? 'Resolving…' : 'Waiting'}</span>
+        <span role="status" className="ade-approval-status">{isResolving ? status : t('tr.waiting')}</span>
       </div>
       {reason && <div className="ade-approval-reason">{reason}</div>}
       <pre className="ade-approval-preview">
@@ -374,25 +369,12 @@ function TranscriptReadOnlyDock({
   ownerId,
   ownerName,
   onFork,
-  onTakeover,
 }: {
   ownerId: string | null;
   ownerName: string;
   onFork: () => void;
-  onTakeover: () => Promise<boolean> | void;
 }) {
   const { t } = useAdeI18n();
-  const [takingOver, setTakingOver] = useState(false);
-
-  const handleTakeover = async () => {
-    if (takingOver) return;
-    setTakingOver(true);
-    try {
-      await onTakeover();
-    } finally {
-      setTakingOver(false);
-    }
-  };
 
   return (
     <div className="ade-readonly-dock">
@@ -404,21 +386,12 @@ function TranscriptReadOnlyDock({
           {memberAvatarInitial(ownerName, null)}
         </span>
         <span>
-          This shared task is owned by <strong>{ownerName}</strong>. Start your own task or take
-          over to continue here.
+          {t('tr.readOnlyTask', { owner: ownerName })}
         </span>
       </div>
       <div className="ade-readonly-actions">
-        <button type="button" className="ade-btn ade-btn-secondary" disabled={takingOver} onClick={onFork}>
+        <button type="button" className="ade-btn ade-btn-secondary" onClick={onFork}>
           {t('tr.startOwn')}
-        </button>
-        <button
-          type="button"
-          className="ade-btn ade-btn-primary"
-          disabled={takingOver}
-          onClick={() => void handleTakeover()}
-        >
-          {takingOver ? t('tr.takingOver') : t('tr.takeOver')}
         </button>
       </div>
     </div>
@@ -511,7 +484,7 @@ function TranscriptTurnPair({
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
   const { t } = useAdeI18n();
-  const [copiedUser, setCopiedUser] = useState(false);
+  const copy = useCopyFeedback(run.prompt, 'tr.copyMessage');
   const isOwnMsg = !run.user_id || run.user_id === currentUserId;
 
   return (
@@ -521,7 +494,7 @@ function TranscriptTurnPair({
           <span>{handoffBy} took over this task</span>
         </div>
       )}
-      <div className="ade-user-turn" data-copied={copiedUser ? 'true' : 'false'}>
+      <div className="ade-user-turn" data-copied={copy.copied ? 'true' : 'false'}>
         {!isOwnMsg && (
           <div className="ade-user-speaker">
             <span
@@ -550,23 +523,14 @@ function TranscriptTurnPair({
             <div className="ade-user-text">{run.prompt}</div>
           </div>
         </div>
-        <div className="ade-msg-footer ade-msg-footer-user" data-visible={copiedUser ? 'true' : 'false'}>
+        <div className="ade-msg-footer ade-msg-footer-user" data-visible={copy.visible ? 'true' : 'false'}>
           <span className="ade-msg-time">{formatMessageTimestamp(run.created_at)}</span>
           <button
             type="button"
             className="ade-msg-copy-btn"
-            aria-label={t('tr.copyMessage')}
-            onClick={() => {
-              void navigator.clipboard?.writeText(run.prompt);
-              setCopiedUser(true);
-              window.setTimeout(() => setCopiedUser(false), 1600);
-            }}
+            {...copy.props}
           >
-            {copiedUser ? (
-              <Check size={13} strokeWidth={2} style={{ color: 'var(--po-success)' }} />
-            ) : (
-              <Copy size={13} strokeWidth={1.7} />
-            )}
+            {copy.icon(13)}
           </button>
         </div>
       </div>
@@ -591,11 +555,13 @@ function deriveTranscriptMeta(
   visibility: SessionVisibility,
 ) {
   const lastRun = transcript.runs.at(-1);
-  const waitingTools = (lastRun?.tools ?? []).filter(t => t.state === 'waiting');
+  const waitingTools = runCanApprove(lastRun)
+    ? (lastRun?.tools ?? []).filter(t => t.state === 'waiting')
+    : [];
   const waitingTool = waitingTools[0] ?? null;
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? ownerUserId;
   const effectiveOwnerName = lastRun?.session_owner_name ?? ownerName ?? adeT('tr.teammate');
-  const isOwner = !effectiveOwnerId || !currentUserId || effectiveOwnerId === currentUserId;
+  const isOwner = !effectiveOwnerId || effectiveOwnerId === currentUserId;
   const effectiveVis: SessionVisibility = lastRun?.session_visibility ?? visibility;
   const status = resolveTaskStatus(transcript, lastRun, waitingTool);
   return {
@@ -629,22 +595,33 @@ function resolveTurnHandoff(
   return run.sender_name || adeT('tr.teammate');
 }
 
+// A keystroke changes the composer, not every historical Markdown tree.
+// During streaming only the replaced run (or a changed handoff) needs to paint.
+const StableTurn = React.memo(TranscriptTurnPair);
+const TranscriptHistory = React.memo(function TranscriptHistory({ runs, ...props }: Pick<AdeTranscriptProps,
+  'projectId' | 'currentUserId' | 'onOpenFile' | 'onOpenUrl' | 'onOpenHtmlArtifact'> & {
+    runs: readonly AgentRun[]; dark: boolean;
+  }) {
+  return runs.map((run, idx) => (
+    <StableTurn key={run.id} {...props} run={run}
+      handoffBy={resolveTurnHandoff(idx > 0 ? runs[idx - 1] : null, run, props.currentUserId)} />
+  ));
+});
+
 function TranscriptBottomDock({
   meta,
   resolving,
   footerComposer,
   onApprove,
   onFork,
-  onTakeover,
 }: {
   meta: ReturnType<typeof deriveTranscriptMeta>;
   resolving: string | null;
   footerComposer?: React.ReactNode;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
   onFork: () => void;
-  onTakeover: () => void;
 }) {
-  const showApprovals = Boolean(meta.lastRun && meta.waitingTools.length > 0);
+  const showApprovals = meta.isOwner && Boolean(meta.lastRun && meta.waitingTools.length > 0);
   const showReadOnly = !meta.isOwner && meta.hasRuns;
   if (!showApprovals && !showReadOnly && !footerComposer) return null;
 
@@ -653,6 +630,7 @@ function TranscriptBottomDock({
       <div className="ade-chat-dock-inner">
         {showApprovals && meta.lastRun && (
           <TranscriptApprovalDock
+            key={JSON.stringify([meta.lastRun.id, meta.waitingTools[0]!.call_id])}
             runId={meta.lastRun.id}
             waitingTools={meta.waitingTools}
             resolving={resolving}
@@ -665,7 +643,6 @@ function TranscriptBottomDock({
             ownerId={meta.effectiveOwnerId}
             ownerName={meta.effectiveOwnerName}
             onFork={onFork}
-            onTakeover={onTakeover}
           />
         ) : (
           footerComposer
@@ -680,13 +657,13 @@ export function AdeTranscript({
   transcript,
   currentUserId,
   isTeamSpace,
+  canRun = true,
   ownerUserId,
   ownerName,
   visibility,
   footerComposer,
   onLoadEarlier,
   onApprove,
-  onTakeover,
   onFork,
   onOpenFile,
   onOpenUrl,
@@ -696,36 +673,10 @@ export function AdeTranscript({
 }: AdeTranscriptProps) {
   const { t } = useAdeI18n();
   const { dark } = useAdeRuntime();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
-  const [unreadWhileScrolled, setUnreadWhileScrolled] = useState(0);
-  const [fadeOpacity, setFadeOpacity] = useState(0);
+
   const meta = deriveTranscriptMeta(transcript, currentUserId, ownerUserId, ownerName, visibility);
-  const lastRunTextLen = meta.lastRun?.snapshot.text?.length ?? 0;
-
-  const scrollToBottom = useCallback((smooth = false) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
-    setUnreadWhileScrolled(0);
-  }, []);
-
-  useEffect(() => {
-    if (atBottom) scrollToBottom(false);
-    else if (lastRunTextLen > 0) setUnreadWhileScrolled(n => n + 1);
-  }, [atBottom, scrollToBottom, transcript.runs.length, lastRunTextLen]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAtBottom(prev => {
-      const next = prev ? distanceFromBottom < 96 : distanceFromBottom < 24;
-      if (next) setUnreadWhileScrolled(0);
-      return next;
-    });
-    setFadeOpacity(Math.min(1, Math.max(0, el.scrollTop / 24)));
-  };
+  const tail = meta.lastRun;
+  const { scrollRef, handleScroll, scrollToBottom, atBottom, unreadWhileScrolled, fadeOpacity } = useTranscriptScroll(tail);
 
   return (
     <div className="ade-transcript-host">
@@ -740,7 +691,11 @@ export function AdeTranscript({
         />
       )}
 
+      {!isTeamSpace && (tail?.state === 'conflict' || tail?.state === 'outcome_unknown') && (
+        <div role="status" className="ade-status-card" data-tone="danger">{meta.statusLabel}</div>
+      )}
       <TranscriptStatusBand
+        key={transcript.error ?? ''}
         transcript={transcript}
         onRetry={onRetry}
         onDismissError={onDismissError}
@@ -771,19 +726,15 @@ export function AdeTranscript({
               </div>
             )}
 
-            {transcript.runs.map((run, idx) => (
-              <TranscriptTurnPair
-                key={run.id}
-                projectId={projectId}
-                run={run}
-                handoffBy={resolveTurnHandoff(idx > 0 ? transcript.runs[idx - 1] : null, run, currentUserId)}
-                dark={dark}
-                currentUserId={currentUserId}
-                onOpenFile={onOpenFile}
-                onOpenUrl={onOpenUrl}
-                onOpenHtmlArtifact={onOpenHtmlArtifact}
-              />
-            ))}
+            <TranscriptHistory
+              projectId={projectId}
+              runs={transcript.runs}
+              dark={dark}
+              currentUserId={currentUserId}
+              onOpenFile={onOpenFile}
+              onOpenUrl={onOpenUrl}
+              onOpenHtmlArtifact={onOpenHtmlArtifact}
+            />
           </div>
         </div>
 
@@ -797,17 +748,16 @@ export function AdeTranscript({
           onClick={() => scrollToBottom(true)}
         >
           <ArrowDown size={14} strokeWidth={1.8} />
-          {unreadWhileScrolled > 0 && <span className="ade-jump-unread-dot" aria-hidden="true" />}
+          {unreadWhileScrolled && <span className="ade-jump-unread-dot" aria-hidden="true" />}
         </button>
       </div>
 
       <TranscriptBottomDock
-        meta={meta}
+        meta={canRun ? meta : { ...meta, waitingTools: [] }}
         resolving={transcript.resolving}
         footerComposer={footerComposer}
         onApprove={onApprove}
         onFork={onFork}
-        onTakeover={onTakeover}
       />
     </div>
   );

@@ -1,12 +1,14 @@
 'use client';
 
 import { getWorkspacePreferences } from '@/lib/workspacePreferences';
+import { leafNode, MAX_CARD_PANES, removePane } from './paneTree';
 import type {
   ActiveContext,
   AdeCard,
   AdeDrawerState,
   AdeSpace,
   ComputerIdentity,
+  PaneNode,
 } from '../types';
 
 export const LIBRARY_STORAGE_KEY = 'puppyone_ade_library_v1';
@@ -86,7 +88,8 @@ function loadPersisted(storageKey: string): Partial<PersistedLibrary> {
   try {
     const raw = window.localStorage.getItem(storageKey);
     if (!raw) return {};
-    return JSON.parse(raw) as Partial<PersistedLibrary>;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
   }
@@ -110,9 +113,59 @@ export function deduplicateCardThreads(cards: readonly AdeCard[]): AdeCard[] {
       return true;
     });
     if (kept.length === 0) continue;
-    result.push(kept.length === card.sessions.length ? card : { ...card, sessions: kept });
+    if (kept.length === card.sessions.length) {
+      result.push(card);
+      continue;
+    }
+    let layout = card.layout;
+    for (const session of card.sessions) {
+      if (!kept.includes(session)) layout = removePane(layout, session.id) ?? layout;
+    }
+    const focusedSessionId = kept.find(s => s.id === card.focusedSessionId)?.id ?? kept[0]!.id;
+    result.push({ ...card, layout, focusedSessionId, sessions: kept });
   }
   return result;
+}
+
+// Validate before recursing into cached trees. Older schemas or one damaged
+// branch should cost a split ratio, never the other conversations.
+function validTree(node: PaneNode, remaining: Set<string>, depth = 0): boolean {
+  if (!node || depth >= MAX_CARD_PANES) return false;
+  if (node.kind === 'leaf') return remaining.delete(node.sessionId);
+  if (node.kind !== 'split' || !['vertical', 'horizontal'].includes(node.axis)) return false;
+  return Number.isFinite(node.ratio) && node.ratio > 0 && node.ratio < 1 &&
+    validTree(node.first, remaining, depth + 1) && validTree(node.second, remaining, depth + 1);
+}
+
+function repairLayout(card: AdeCard, ids: string[]) {
+  const remaining = new Set(ids);
+  if (validTree(card.layout, remaining) && !remaining.size) return card.layout;
+  return ids.slice(1).map(leafNode).reduce<PaneNode>((first, second) => ({
+    kind: 'split', axis: 'horizontal', ratio: 0.5, first, second,
+  }), leafNode(ids[0]!));
+}
+
+function recoverCards(saved: AdeCard[]) {
+  const seen = new Set<string>();
+  const result: AdeCard[] = [];
+  for (const card of saved) {
+    if (!card || typeof card.projectId !== 'string' || !Array.isArray(card.sessions)) continue;
+    const valid = card.sessions.filter(s => s && s.projectId === card.projectId &&
+      (s.remoteSessionId === null || typeof s.remoteSessionId === 'string'));
+    for (let i = 0; i < valid.length; i += MAX_CARD_PANES) {
+      const sessions = valid.slice(i, i + MAX_CARD_PANES).map(s => {
+        const id = typeof s.id === 'string' && s.id && !seen.has(s.id) ? s.id : makeLibraryId('sess');
+        seen.add(id);
+        return { ...s, id };
+      });
+      const ids = sessions.map(s => s.id);
+      const id = typeof card.id === 'string' && card.id && !seen.has(card.id) ? card.id : makeLibraryId('card');
+      seen.add(id);
+      result.push({ ...card, id, sessions, title: typeof card.title === 'string' ? card.title : null,
+        focusedSessionId: ids.includes(card.focusedSessionId) ? card.focusedSessionId : ids[0]!, layout: repairLayout(card, ids) });
+    }
+  }
+  return deduplicateCardThreads(result.filter(isCardListed));
 }
 
 export function hydrateLibraryState(storageKey: string): AdeLibraryState {
@@ -123,10 +176,8 @@ export function hydrateLibraryState(storageKey: string): AdeLibraryState {
     : [];
   return {
     ...base,
-    spaces: Array.isArray(saved.spaces) ? saved.spaces : [],
-    cards: Array.isArray(saved.cards)
-      ? deduplicateCardThreads(saved.cards.filter(isCardListed))
-      : [],
+    spaces: Array.isArray(saved.spaces) ? saved.spaces.filter(s => typeof s?.id === 'string' && typeof s.name === 'string' && typeof s.projectId === 'string') : [],
+    cards: Array.isArray(saved.cards) ? recoverCards(saved.cards) : [],
     identities: saved.identities && typeof saved.identities === 'object' ? saved.identities : {},
     foldedMachines:
       saved.foldedMachines && typeof saved.foldedMachines === 'object' ? saved.foldedMachines : {},

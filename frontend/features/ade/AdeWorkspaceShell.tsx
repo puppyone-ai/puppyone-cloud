@@ -17,6 +17,7 @@ import { NewCloudMachineModal } from './bench/NewCloudMachineModal';
 import type { AdeNotice } from './types';
 import './ade.css';
 import { useAdeI18n } from './i18n';
+import { isComposingKey } from './keys';
 
 function AdeNoticeStack({
   notices,
@@ -111,6 +112,12 @@ function useAdeGlobalShortcuts() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || isComposingKey(event)) return;
+      if (event.target instanceof Element && event.target.closest(
+        'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="application"],.xterm,.cm-editor,.ade-screen-viewport',
+      )) return;
+      // Portalled menus and modals may not have taken keyboard focus yet.
+      if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],dialog[open]')) return;
       const mod = event.metaKey || event.ctrlKey;
       let handled = false;
       if (mod && !event.altKey) {

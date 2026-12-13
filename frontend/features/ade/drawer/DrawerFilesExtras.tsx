@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -219,6 +219,15 @@ export function DeleteFileConfirmModal({
   onConfirm: () => Promise<void>;
 }) {
   const { t } = useAdeI18n();
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      if (!deleting) onCancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [deleting, onCancel]);
   return (
     <div className="ade-modal-backdrop" onClick={() => !deleting && onCancel()}>
       <div

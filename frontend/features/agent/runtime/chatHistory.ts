@@ -37,6 +37,8 @@ const TERMINAL_EVENT_FALLBACKS: Record<string, RunState> = {
   'turn.stopped': 'stopped',
   'turn.cancelled': 'stopped',
   'turn.interrupted': 'stopped',
+  'turn.conflict': 'conflict',
+  'turn.outcome_unknown': 'outcome_unknown',
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -299,17 +301,22 @@ export function projectChatHistoryToRuns(
     return builder;
   };
 
+  const finished = new Set<string>();
+  let previousSequence: number | undefined;
   for (const event of sorted) {
+    if (event.sequence === previousSequence) continue;
+    previousSequence = event.sequence;
     const envelope = asRecord(event.envelope);
     const payload = extractPayload(event);
     const kind = event.kind || asString(envelope.type);
     const turnId = firstNonEmpty(event.turn_id, envelope.turnId, payload.turnId);
-    if (!turnId) continue;
+    if (!turnId || finished.has(turnId)) continue;
 
     const builder = ensureTurn(turnId, event, payload);
     builder.run.sequence = Math.max(builder.run.sequence, event.sequence);
     if (event.emitted_at) builder.run.updated_at = event.emitted_at;
     applyTurnEvent(builder, event, payload, kind);
+    if (Object.hasOwn(TERMINAL_EVENT_FALLBACKS, kind)) finished.add(turnId);
   }
 
   const runs = turnOrder.map(id => turns.get(id)!.run);

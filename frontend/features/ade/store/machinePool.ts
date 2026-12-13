@@ -1,16 +1,19 @@
 'use client';
 
 import { apiRawRequest } from '@/lib/apiClient';
+import { adeT } from '../i18n';
 import { workspaceEndpoint, type LiveWorkspace } from '@/lib/workspaceFiles';
 import { WebAgentClient } from '@/features/agent/runtime/client';
 import {
+  AgentProtocolError,
   runActive,
+  runCanApprove,
   type AgentRun,
   type AgentSession,
-  type CloudImageAttachment,
   type SessionVisibility,
 } from '@/features/agent/runtime/types';
 import type {
+  AdeSessionRef,
   ComputeState,
   MachinePresence,
   StagedImageAttachment,
@@ -29,18 +32,21 @@ import {
   isWorkbenchStaleError,
   loadByoPrefs,
   loadModelPrefs,
-  loadPersistedDrafts,
   loadPersistedSwrCache,
   mergeRun,
+  remainingDraft,
+  submissionAttempt,
+  turnPayload,
+  type SendMessage,
+  type SubmissionAttempt, type SubmissionTarget, type SentDraft,
   saveByoPrefs,
   saveModelPrefs,
-  savePersistedDraft,
   savePersistedSwrCache,
-  sortRuns,
   type MachinePoolSnapshot,
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
 import { runSseObservationLoop, runWorkbenchWakeFlow } from './machinePoolNetwork';
+import { controlFeedback, decisionKey, LiveApprovalQueue, readSessionRuns, sendRunControl } from './machinePoolRun';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
 
 export { byoSummaryToSession } from './byoChats';
@@ -68,18 +74,29 @@ export class AdeMachinePool {
     revision: 0,
   };
   private transcriptLru = loadPersistedSwrCache();
-  private persistedDrafts = loadPersistedDrafts();
   private wakeInFlight = new Map<string, Promise<string | null>>();
   private peekInFlight = new Map<string, Promise<string | null>>();
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sseControllers = new Map<string, AbortController>();
+  private readonly failedSubmissions = new Map<string, SubmissionAttempt>();
+  private readonly approvals = new Map<string, LiveApprovalQueue>();
+  private readonly historyLoads = new Map<string, AbortController>();
   private publishedRuns = new Set<string>();
+  private readonly wakeControllers = new Map<string, AbortController>();
+  private disposed = false;
+  private unsubMachine: () => void;
   private presenceUnsupported = false;
   private currentUserId: string | null = null;
   private onCommittedCallbacks = new Set<(projectId: string) => void>();
   private unsubRemovedSessions: () => void;
 
   constructor(private readonly library: AdeLibraryStore) {
+    this.unsubMachine = library.onMachineRemoved(project => {
+      clearTimeout(this.typingTimers.get(project));
+      this.typingTimers.delete(project);
+      this.wakeControllers.get(project)?.abort();
+      this.setCompute(project, { status: 'cold' });
+    });
     this.unsubRemovedSessions = library.onSessionsRemoved(ids => {
       this.abortSessions(ids);
     });
@@ -94,6 +111,11 @@ export class AdeMachinePool {
     let changed = false;
     const nextTranscripts = { ...this.snapshot.transcripts };
     for (const id of sessionLocalIds) {
+      this.failedSubmissions.delete(id);
+      this.library.recovery.remove(id);
+      this.approvals.delete(id);
+      this.historyLoads.get(id)?.abort();
+      this.historyLoads.delete(id);
       const ctrl = this.sseControllers.get(id);
       if (ctrl) {
         ctrl.abort();
@@ -129,14 +151,28 @@ export class AdeMachinePool {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.unsubRemovedSessions();
+    this.unsubMachine();
+    for (const ctrl of this.wakeControllers.values()) ctrl.abort();
+    for (const tr of Object.values(this.snapshot.transcripts)) {
+      for (const att of tr.attachments) {
+        if (att.previewUrl.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
+      }
+    }
     for (const timer of this.typingTimers.values()) clearTimeout(timer);
     this.typingTimers.clear();
     for (const ctrl of this.sseControllers.values()) ctrl.abort();
     this.sseControllers.clear();
+    for (const ctrl of this.historyLoads.values()) ctrl.abort();
+    this.historyLoads.clear();
+    this.failedSubmissions.clear();
+    this.approvals.clear();
   }
 
   private emit(patch: Partial<Omit<MachinePoolSnapshot, 'revision'>>) {
+    if (this.disposed) return;
     this.snapshot = {
       ...this.snapshot,
       ...patch,
@@ -146,11 +182,15 @@ export class AdeMachinePool {
   }
 
   private patchTranscript(localSessionId: string, patch: Partial<TranscriptSessionState>) {
-    const prev = this.snapshot.transcripts[localSessionId] ?? createEmptyTranscript();
+    const prev = this.getTranscript(localSessionId);
+    const next = { ...prev, ...patch };
+    if ('draft' in patch || 'attachments' in patch) {
+      this.library.setDraftPresent(localSessionId, Boolean(next.draft || next.attachments.length));
+    }
     this.emit({
       transcripts: {
         ...this.snapshot.transcripts,
-        [localSessionId]: { ...prev, ...patch },
+        [localSessionId]: next,
       },
     });
   }
@@ -161,11 +201,15 @@ export class AdeMachinePool {
     });
   }
 
-  private cacheRuns(remoteSessionId: string, runs: AgentRun[]) {
-    if (this.transcriptLru.has(remoteSessionId)) {
-      this.transcriptLru.delete(remoteSessionId);
-    }
-    this.transcriptLru.set(remoteSessionId, runs);
+  // sessionStorage survives sign-out. Session ids alone are not globally unique.
+  private transcriptKey(projectId: string, remoteSessionId: string) {
+    return JSON.stringify([this.currentUserId, projectId, remoteSessionId]);
+  }
+
+  private cacheRuns(projectId: string, remoteSessionId: string, runs: AgentRun[]) {
+    const key = this.transcriptKey(projectId, remoteSessionId);
+    this.transcriptLru.delete(key);
+    this.transcriptLru.set(key, runs);
     if (this.transcriptLru.size > TRANSCRIPT_LRU_MAX) {
       const oldest = this.transcriptLru.keys().next().value;
       if (oldest) this.transcriptLru.delete(oldest);
@@ -176,7 +220,7 @@ export class AdeMachinePool {
   getTranscript(localSessionId: string): TranscriptSessionState {
     const existing = this.snapshot.transcripts[localSessionId];
     if (existing) return existing;
-    const savedDraft = this.persistedDrafts[localSessionId];
+    const savedDraft = this.library.recovery.draft(localSessionId);
     const base = createEmptyTranscript();
     return savedDraft ? { ...base, draft: savedDraft } : base;
   }
@@ -186,8 +230,8 @@ export class AdeMachinePool {
   }
 
   setDraft(localSessionId: string, projectId: string, draft: string) {
-    this.persistedDrafts[localSessionId] = draft;
-    savePersistedDraft(localSessionId, draft);
+    const card = this.library.getSnapshot().cards.find(c => c.projectId === projectId && c.sessions.some(s => s.id === localSessionId));
+    this.library.recovery.setDraft(localSessionId, draft, card?.sessions.find(s => s.id === localSessionId));
     this.patchTranscript(localSessionId, { draft });
     if (draft.trim().length > 0) {
       this.notifyTypingIntent(projectId);
@@ -251,8 +295,12 @@ export class AdeMachinePool {
 
   addAttachments(localSessionId: string, incoming: StagedImageAttachment[]) {
     const current = this.getTranscript(localSessionId).attachments;
-    const merged = [...current, ...incoming].slice(0, 4);
-    this.patchTranscript(localSessionId, { attachments: merged });
+    const exists = !this.disposed && this.library.getSnapshot().cards.some(c => c.sessions.some(s => s.id === localSessionId));
+    const accepted = exists ? incoming.slice(0, Math.max(0, 4 - current.length)) : [];
+    for (const att of incoming.slice(accepted.length)) {
+      if (att.previewUrl.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
+    }
+    if (accepted.length) this.patchTranscript(localSessionId, { attachments: [...current, ...accepted] });
   }
 
   removeAttachment(localSessionId: string, attachmentId: string) {
@@ -267,12 +315,13 @@ export class AdeMachinePool {
   }
 
   clearError(localSessionId: string) {
+    this.failedSubmissions.delete(localSessionId);
     this.patchTranscript(localSessionId, { error: null });
   }
 
   /** Plane 1: Session sync via owner-only Host proxy — 0 sandbox wake, never loops on error. */
   async syncMachineSessions(projectId: string, force = false): Promise<AgentSession[]> {
-    if (this.snapshot.sessionsLoading[projectId]) return [];
+    if (this.disposed || this.library.machineRemoved(projectId) || this.snapshot.sessionsLoading[projectId]) return [];
     if (!force && this.snapshot.sessionsLoaded[projectId]) return [];
     this.emit({
       sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: true },
@@ -281,8 +330,9 @@ export class AdeMachinePool {
       const client = new WebAgentClient(projectId);
       const [agentIds, hostSessions] = await Promise.all([
         client.projectAgents().catch(() => [] as string[]),
-        client.projectSessions().catch(() => [] as AgentSession[]),
+        client.projectSessions(),
       ]);
+      if (this.disposed || this.library.machineRemoved(projectId)) return [];
       const defaultAgentId = agentIds[0] ?? null;
       const deduped = new Map<string, AgentSession>();
       for (const item of hostSessions) deduped.set(item.id, item);
@@ -303,44 +353,34 @@ export class AdeMachinePool {
     }
   }
 
+  private sessionBusy(id: string) {
+    const current = this.snapshot.transcripts[id];
+    return this.disposed || this.sseControllers.has(id) || current?.submitting || current?.resolving;
+  }
+
   /** Plane 1: 0ms SWR hydration + remote Host runs fetch + active SSE observation. */
   async loadSession(localSessionId: string, projectId: string, remoteSessionId: string) {
-    const cached = this.transcriptLru.get(remoteSessionId);
-    if (cached) {
-      this.patchTranscript(localSessionId, {
-        sessionId: remoteSessionId,
-        runs: cached,
-        loading: false,
-        error: null,
-      });
-    } else {
-      this.patchTranscript(localSessionId, {
-        sessionId: remoteSessionId,
-        loading: true,
-        error: null,
-      });
-    }
+    // A pane remount is not a reconnect. A delayed history read must not replace live output.
+    if (this.sessionBusy(localSessionId) || this.library.machineRemoved(projectId)) return;
+    this.failedSubmissions.delete(localSessionId);
+    this.historyLoads.get(localSessionId)?.abort();
+    const load = new AbortController();
+    this.historyLoads.set(localSessionId, load);
+    const cached = this.transcriptLru.get(this.transcriptKey(projectId, remoteSessionId));
+    this.patchTranscript(localSessionId, {
+      sessionId: remoteSessionId, runs: cached ?? [], loading: !cached, reconnecting: false, error: null,
+    });
 
     try {
-      const client = new WebAgentClient(projectId);
-      const runs = sortRuns(await client.runs(remoteSessionId));
-      const latest = runs.at(-1);
-      let finalRuns = runs;
-      if (latest && runActive(latest)) {
-        try {
-          const snap = await client.snapshot(latest.id);
-          finalRuns = mergeRun(runs, snap);
-        } catch {
-          // Keep list runs if snapshot fails transiently.
-        }
-      }
+      const finalRuns = await readSessionRuns(projectId, remoteSessionId, load.signal);
+      if (load.signal.aborted) return;
       const detectedCli = parseCliAgentId(finalRuns[0]?.provider_id ?? finalRuns[0]?.agent_id);
-      this.cacheRuns(remoteSessionId, finalRuns);
+      this.cacheRuns(projectId, remoteSessionId, finalRuns);
       this.patchTranscript(localSessionId, {
         sessionId: remoteSessionId,
         runs: finalRuns,
         loading: false,
-        hasEarlier: runs.length === 100,
+        hasEarlier: finalRuns.length === 100,
         error: null,
         ...(detectedCli ? { providerKind: 'byo' as const, personalAgentId: detectedCli } : {}),
       });
@@ -349,36 +389,53 @@ export class AdeMachinePool {
         this.observeRun(localSessionId, projectId, remoteSessionId, tail.id, tail.sequence);
       }
     } catch (error) {
-      this.patchTranscript(localSessionId, {
-        loading: false,
-        error: formatError(error),
-      });
+      if (!load.signal.aborted) {
+        const denied = [401, 403, 404].includes(getErrorStatus(error) ?? 0);
+        if (denied) {
+          this.transcriptLru.delete(this.transcriptKey(projectId, remoteSessionId));
+          savePersistedSwrCache(this.transcriptLru);
+        }
+        this.patchTranscript(localSessionId, { loading: false, error: formatError(error), ...(denied ? { runs: [] } : {}) });
+      }
+    } finally {
+      if (this.historyLoads.get(localSessionId) === load) this.historyLoads.delete(localSessionId);
     }
   }
 
   async loadEarlierRuns(localSessionId: string, projectId: string, remoteSessionId: string) {
     const current = this.getTranscript(localSessionId);
+    if (this.disposed || current.sessionId !== remoteSessionId || current.runs[0]?.project_id !== projectId) return;
     const oldest = current.runs[0]?.created_at;
     if (!oldest || current.loading || !current.hasEarlier) return;
+    const load = new AbortController();
+    this.historyLoads.set(localSessionId, load);
     this.patchTranscript(localSessionId, { loading: true });
     try {
       const client = new WebAgentClient(projectId);
-      const earlier = await client.runs(remoteSessionId, undefined, oldest);
-      let merged = current.runs;
+      const earlier = await client.runs(remoteSessionId, load.signal, oldest);
+      if (load.signal.aborted) return;
+      const latest = this.snapshot.transcripts[localSessionId];
+      if (latest?.sessionId !== remoteSessionId) return;
+      let merged = latest.runs;
       for (const run of earlier) merged = mergeRun(merged, run);
-      this.cacheRuns(remoteSessionId, merged);
+      this.cacheRuns(projectId, remoteSessionId, merged);
       this.patchTranscript(localSessionId, {
         runs: merged,
         loading: false,
         hasEarlier: earlier.length === 100,
       });
     } catch (error) {
-      this.patchTranscript(localSessionId, { loading: false, error: formatError(error) });
+      if (!load.signal.aborted && this.snapshot.transcripts[localSessionId]?.sessionId === remoteSessionId) {
+        this.patchTranscript(localSessionId, { loading: false, error: formatError(error) });
+      }
+    } finally {
+      if (this.historyLoads.get(localSessionId) === load) this.historyLoads.delete(localSessionId);
     }
   }
 
   /** Plane 2: Debounced 400ms typing intent wake (IntentWakeRouter). */
   notifyTypingIntent(projectId: string) {
+    if (this.disposed || this.library.machineRemoved(projectId)) return;
     const state = this.getComputeState(projectId);
     if (state.status === 'live' || state.status === 'connecting') return;
     const prev = this.typingTimers.get(projectId);
@@ -394,18 +451,18 @@ export class AdeMachinePool {
     projectId: string,
     payload: WorkbenchStatusPayload | WorkbenchStatusPayload['workspace'] | null | undefined,
   ) {
+    if (this.disposed || this.library.machineRemoved(projectId)) return null;
     let ws: WorkbenchStatusPayload['workspace'] = null;
     if (payload && 'workspace' in payload) {
       ws = payload.workspace ?? null;
     } else if (payload && 'id' in payload && 'state' in payload) {
       ws = payload;
     }
-    const sandbox =
-      ws?.sandbox ?? (payload && 'sandbox' in payload ? payload.sandbox ?? null : null);
-    const nextCompute: ComputeState =
-      ws?.state === 'running'
-        ? { status: 'live', workbenchId: ws.id, generation: ws.generation }
-        : this.getComputeState(projectId);
+    if (ws?.project_id && ws.project_id !== projectId) throw new AgentProtocolError('Cloud computer identity changed.');
+    const sandbox = ws?.sandbox ?? payload?.sandbox ?? null;
+    let nextCompute = this.getComputeState(projectId);
+    if (ws?.state === 'running') nextCompute = { status: 'live', workbenchId: ws.id, generation: ws.generation };
+    else if (nextCompute.status === 'live') nextCompute = { status: 'cold' };
     this.emit({
       workspaces: { ...this.snapshot.workspaces, [projectId]: ws },
       sandbox: sandbox !== null ? { ...this.snapshot.sandbox, [projectId]: sandbox } : this.snapshot.sandbox,
@@ -480,15 +537,19 @@ export class AdeMachinePool {
 
   /** Plane 2: Single-flight workbench wake matching Rust `ensure_workbench`. */
   ensureWorkbench(projectId: string): Promise<string | null> {
+    if (this.disposed || this.library.machineRemoved(projectId)) return Promise.resolve(null);
     const existing = this.wakeInFlight.get(projectId);
     if (existing) return existing;
 
+    const ctrl = new AbortController();
+    this.wakeControllers.set(projectId, ctrl);
     const task = runWorkbenchWakeFlow({
-      projectId,
+      projectId, signal: ctrl.signal,
       prevCompute: this.getComputeState(projectId),
       recordPayload: payload => this.recordWorkbenchPayload(projectId, payload),
       setCompute: state => this.setCompute(projectId, state),
     }).finally(() => {
+      this.wakeControllers.delete(projectId);
       this.wakeInFlight.delete(projectId);
     });
     this.wakeInFlight.set(projectId, task);
@@ -500,7 +561,7 @@ export class AdeMachinePool {
     if (compute.status === 'live') return compute.workbenchId;
     this.patchTranscript(localSessionId, { waking: true });
     const workbenchId = await this.ensureWorkbench(projectId);
-    this.patchTranscript(localSessionId, { waking: false });
+    if (this.snapshot.transcripts[localSessionId]) this.patchTranscript(localSessionId, { waking: false });
     return workbenchId;
   }
 
@@ -510,147 +571,183 @@ export class AdeMachinePool {
     localSessionId: string,
     buildPayload: (wbId: string | null) => Parameters<WebAgentClient['submit']>[0],
   ): Promise<AgentRun> {
-    const workbenchId = await this.resolveActiveWorkbench(projectId, localSessionId);
+    const submit = async () => {
+      const workbenchId = await this.resolveActiveWorkbench(projectId, localSessionId);
+      if (this.disposed || !this.snapshot.transcripts[localSessionId]?.submitting) throw new Error('Submission cancelled.');
+      if (!workbenchId) {
+        const compute = this.getComputeState(projectId);
+        throw new Error(compute.status === 'failed' ? compute.message : 'Cloud computer unavailable.');
+      }
+      return client.submit(buildPayload(workbenchId));
+    };
     try {
-      return await client.submit(buildPayload(workbenchId));
+      return await submit();
     } catch (firstErr) {
       if (!isWorkbenchStaleError(firstErr)) throw firstErr;
       this.setCompute(projectId, { status: 'cold' });
-      const refreshed = await this.resolveActiveWorkbench(projectId, localSessionId);
-      return await client.submit(buildPayload(refreshed));
+      return submit();
     }
   }
 
-  private async submitTurn(params: {
-    localSessionId: string;
-    projectId: string;
-    remoteSessionId: string | null;
-    agentId: string | null;
-    requestId: string;
-    prompt: string;
-    state: TranscriptSessionState;
-    attachments: CloudImageAttachment[];
-  }): Promise<AgentRun> {
+  private async submitTurn(params: SubmissionAttempt, prompt: string): Promise<AgentRun> {
     const { state } = params;
-    const isByo = state.providerKind === 'byo' && Boolean(state.personalAgentId);
-    const providerId = isByo && state.personalAgentId ? state.personalAgentId : 'puppyone-agent';
-    const resolvedAgentId = isByo
-      ? state.personalAgentId
-      : (params.agentId ?? this.snapshot.defaultAgentIds[params.projectId] ?? null);
-    const client = new WebAgentClient(params.projectId, isByo ? '' : (resolvedAgentId ?? ''));
-    const buildSubmission = (wbId: string | null) => ({
-      request_id: params.requestId,
-      prompt: params.prompt,
-      provider_id: providerId,
-      ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
-      ...(resolvedAgentId ? { agent_id: resolvedAgentId } : {}),
-      ...(wbId ? { workbench_id: wbId } : {}),
-      ...(state.model ? { model: state.model } : {}),
-      ...(state.reasoningEffort ? { reasoning_effort: state.reasoningEffort } : {}),
-      ...(params.attachments.length > 0 ? { attachments: params.attachments } : {}),
-    });
-    if (isByo) {
-      return client.submit(buildSubmission(null));
-    }
-    return this.submitRunWithStaleRetry(
-      client,
-      params.projectId,
-      params.localSessionId,
-      buildSubmission,
-    );
+    const byo = state.providerKind === 'byo' && Boolean(state.personalAgentId);
+    const client = new WebAgentClient(params.projectId, byo ? '' : params.agentId ?? '');
+    const build = (wb: string | null) => {
+      this.library.recovery.remember(params);
+      return turnPayload(params, prompt, wb);
+    };
+    if (byo) return client.submit(build(null));
+    return this.submitRunWithStaleRetry(client, params.projectId, params.localSessionId, build);
   }
 
-  /** Submits a prompt with automatic workbench wake + single retry on stale workbench. */
-  async sendMessage(params: {
-    cardId: string;
-    localSessionId: string;
-    projectId: string;
-    remoteSessionId: string | null;
-    agentId: string | null;
-    prompt: string;
-    isTeamProject: boolean;
-  }): Promise<boolean> {
-    const trimmed = params.prompt.trim();
-    const state = this.getTranscript(params.localSessionId);
-    if (state.submitting || runActive(state.runs.at(-1))) return false;
-    if (!trimmed && state.attachments.length === 0) return false;
-
-    const effectivePrompt = trimmed || 'Analyze the attached image(s).';
-    const requestId = crypto.randomUUID();
-    const wireAttachments: CloudImageAttachment[] = state.attachments.map(a => ({
-      kind: 'image',
-      name: a.name,
-      mime_type: a.mimeType,
-      data_base64: a.dataBase64,
-    }));
-
-    this.patchTranscript(params.localSessionId, { submitting: true, error: null });
-
+  /** After a reload only reconcile the original receipt. Never replay a POST from storage. */
+  async restoreSubmission(session: AdeSessionRef) {
+    const { id, projectId, remoteSessionId } = session;
+    const requestId = this.library.recovery.pending(session);
+    if (!requestId || this.disposed || this.failedSubmissions.has(id)) return false;
+    const current = this.getTranscript(id);
+    if (current.submitting || current.loading || current.resolving) return true;
+    const target = { localSessionId: id, projectId, remoteSessionId };
+    if (!this.owningCard(target)) return false;
+    this.library.setSubmitting(id, true);
+    this.patchTranscript(id, { submitting: true });
     try {
-      const run = await this.submitTurn({
-        localSessionId: params.localSessionId,
-        projectId: params.projectId,
-        remoteSessionId: params.remoteSessionId,
-        agentId: params.agentId,
-        requestId,
-        prompt: effectivePrompt,
-        state,
-        attachments: wireAttachments,
-      });
-
-      for (const att of state.attachments) {
-        if (att.previewUrl.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
+      const run = await this.recoverReceipt({ projectId, remoteSessionId, requestId });
+      if (!this.owningCard(target)) return true;
+      if (!run) {
+        this.library.recovery.missing(session);
+        this.patchTranscript(id, { submitting: false, error: adeT('tr.outcomeUnknown') });
+        return true;
       }
-
-      const nextRuns = mergeRun(this.getTranscript(params.localSessionId).runs, run);
-      this.cacheRuns(run.session_id, nextRuns);
-      delete this.persistedDrafts[params.localSessionId];
-      savePersistedDraft(params.localSessionId, '');
-      this.patchTranscript(params.localSessionId, {
-        sessionId: run.session_id,
-        runs: nextRuns,
-        draft: '',
-        attachments: [],
-        submitting: false,
-        waking: false,
-        error: null,
-      });
-
-      this.library.bindRemoteSession(params.cardId, params.localSessionId, {
-        remoteSessionId: run.session_id,
-        agentId: run.agent_id,
-        title: effectivePrompt.slice(0, 80),
-        visibility: run.session_visibility ?? state.draftVisibility,
-        ownerUserId: run.session_owner_user_id ?? run.user_id ?? null,
-        ownerName: run.session_owner_name ?? run.sender_name ?? null,
-      });
-
-      if (runActive(run)) {
-        this.observeRun(params.localSessionId, params.projectId, run.session_id, run.id, run.sequence);
-      }
-      return true;
+      const known = this.getTranscript(id).runs.find(r => r.id === run.id);
+      const latest = known && !runActive(known) ? known : run;
+      const state = { draft: run.prompt, draftVisibility: current.draftVisibility, attachments: [] };
+      return this.acceptSubmission({ ...target, state }, latest, run.prompt);
     } catch (error) {
-      this.patchTranscript(params.localSessionId, {
-        submitting: false,
-        waking: false,
-        error: formatError(error),
-      });
+      if (this.owningCard(target)) this.patchTranscript(id, { submitting: false, error: formatError(error) });
+      return true;
+    } finally { this.library.setSubmitting(id, false); }
+  }
+
+  async retry(session: AdeSessionRef) {
+    const current = this.getTranscript(session.id);
+    if (this.disposed || current.loading || current.submitting || current.resolving) return;
+    if (this.library.recovery.pending(session) && await this.restoreSubmission(session)) return;
+    const attempt = this.failedSubmissions.get(session.id);
+    if (attempt) {
+      await this.sendAttempt(attempt, true);
+    } else if (session.remoteSessionId) {
+      // A history, control or stream error must never replay an old instruction.
+      this.sseControllers.get(session.id)?.abort();
+      this.sseControllers.delete(session.id);
+      await this.loadSession(session.id, session.projectId, session.remoteSessionId);
+    }
+  }
+
+  async sendMessage(params: SendMessage): Promise<boolean> {
+    const state = this.getTranscript(params.localSessionId);
+    if (!params.prompt.trim() && state.attachments.length === 0) return false;
+    const last = this.failedSubmissions.get(params.localSessionId);
+    const ref = this.owningCard(params)?.sessions.find(s => s.id === params.localSessionId);
+    if (!last && ref && this.library.recovery.pending(ref)) {
+      await this.restoreSubmission(ref);
       return false;
     }
+    const agentId = params.agentId ?? this.snapshot.defaultAgentIds[params.projectId] ?? null;
+    const attempt = submissionAttempt({ ...params, agentId }, state, last);
+    return this.sendAttempt(attempt, attempt === last);
+  }
+
+  private owningCard({ localSessionId, projectId, remoteSessionId }: SubmissionTarget) {
+    if (this.disposed || this.library.machineRemoved(projectId)) return undefined;
+    return this.library.getSnapshot().cards.find(card => card.sessions.some(s =>
+      s.id === localSessionId && s.projectId === projectId && s.remoteSessionId === remoteSessionId,
+    ));
+  }
+
+  private async recoverReceipt(attempt: Pick<SubmissionAttempt, 'projectId' | 'remoteSessionId' | 'requestId'>) {
+    try {
+      const run = await new WebAgentClient(attempt.projectId).receipt(attempt.requestId);
+      if (attempt.remoteSessionId && run.session_id !== attempt.remoteSessionId) {
+        throw new AgentProtocolError('Cloud Agent returned a different session.');
+      }
+      return run;
+    } catch (error) {
+      if (getErrorStatus(error) === 404) return null;
+      throw error;
+    }
+  }
+
+  private async sendAttempt(params: SubmissionAttempt, retry: boolean): Promise<boolean> {
+    const { localSessionId } = params;
+    const current = this.getTranscript(localSessionId);
+    const tail = current.runs.at(-1);
+    const owner = tail?.session_owner_user_id ?? this.owningCard(params)?.sessions.find(s => s.id === localSessionId)?.ownerUserId;
+    if (current.submitting || current.loading || current.resolving || runActive(tail) || !this.owningCard(params) ||
+        (owner && owner !== this.currentUserId)) return false;
+    const effectivePrompt = params.prompt.trim() || 'Analyze the attached image(s).';
+
+    this.historyLoads.get(localSessionId)?.abort();
+    this.library.setSubmitting(localSessionId, true);
+    this.failedSubmissions.delete(localSessionId);
+    this.patchTranscript(localSessionId, { submitting: true, error: null });
+
+    try {
+      const receipt = retry ? await this.recoverReceipt(params) : null;
+      if (retry && !this.owningCard(params)) return false;
+      const run = receipt ?? await this.submitTurn(params, effectivePrompt);
+
+      return this.acceptSubmission(params, run, effectivePrompt);
+    } catch (error) {
+      if (!this.owningCard(params)) return false;
+      this.failedSubmissions.set(localSessionId, params);
+      this.patchTranscript(localSessionId, { submitting: false, waking: false, error: formatError(error) });
+      return false;
+    } finally {
+      this.library.setSubmitting(localSessionId, false);
+    }
+  }
+
+  private acceptSubmission(attempt: SubmissionTarget & { state: SentDraft }, run: AgentRun, prompt: string) {
+    // A pane may have moved to another card while waiting. Only its original session owns the receipt.
+    const card = this.owningCard(attempt);
+    if (!card) return false;
+    const { localSessionId, projectId, state } = attempt;
+    const latest = this.getTranscript(localSessionId);
+    const runs = mergeRun(latest.runs, run);
+    this.cacheRuns(projectId, run.session_id, runs);
+    const { draft, attachments } = remainingDraft(latest, state);
+    this.library.recovery.forget(localSessionId);
+    if (!draft) this.library.recovery.setDraft(localSessionId, '');
+    this.patchTranscript(localSessionId, {
+      sessionId: run.session_id, runs, draft, attachments, submitting: false, waking: false, error: null,
+    });
+    this.library.bindRemoteSession(card.id, localSessionId, {
+      remoteSessionId: run.session_id,
+      agentId: run.agent_id,
+      title: prompt.slice(0, 80),
+      visibility: run.session_visibility ?? state.draftVisibility,
+      ownerUserId: run.session_owner_user_id ?? run.user_id ?? null,
+      ownerName: run.session_owner_name ?? run.sender_name ?? null,
+    });
+    if (runActive(run)) this.observeRun(localSessionId, projectId, run.session_id, run.id, run.sequence);
+    return true;
   }
 
   async stopRun(localSessionId: string, projectId: string, runId: string) {
-    this.patchTranscript(localSessionId, { resolving: 'stop', error: null });
-    try {
-      const client = new WebAgentClient(projectId);
-      const run = await client.stop(runId);
-      const snap = await client.snapshot(run.id, undefined, run.session_id);
-      this.acceptObservedRun(localSessionId, snap);
-    } catch (error) {
-      this.patchTranscript(localSessionId, { error: formatError(error) });
-    } finally {
-      this.patchTranscript(localSessionId, { resolving: null });
-    }
+    const state = this.getTranscript(localSessionId);
+    const latest = state.runs.at(-1);
+    if (state.resolving || latest?.id !== runId || latest.project_id !== projectId ||
+        !runActive(latest) || latest.stop_requested || !this.canControl(localSessionId, latest)) return;
+    return this.controlRun(localSessionId, latest, 'stop', client => client.stop(runId));
+  }
+
+  private canControl(id: string, run: AgentRun) {
+    const session = this.library.getSnapshot().cards.find(c => c.projectId === run.project_id &&
+      c.sessions.some(s => s.id === id && s.remoteSessionId === run.session_id))?.sessions.find(s => s.id === id);
+    const owner = run.session_owner_user_id ?? session?.ownerUserId;
+    return !this.disposed && Boolean(session) && (!owner || owner === this.currentUserId);
   }
 
   async approveTool(
@@ -660,16 +757,32 @@ export class AdeMachinePool {
     callId: string,
     allow: boolean,
   ) {
-    this.patchTranscript(localSessionId, { resolving: callId, error: null });
+    const state = this.getTranscript(localSessionId);
+    const latest = state.runs.at(-1);
+    if (state.resolving || latest?.id !== runId || latest.project_id !== projectId || !runCanApprove(latest) ||
+        !this.canControl(localSessionId, latest) || !latest.tools?.some(t => t.call_id === callId && t.state === 'waiting')) return;
+    const token = this.library.recovery.decision(localSessionId, latest, callId, allow);
+    return this.controlRun(localSessionId, latest, decisionKey(callId), client => client.approve(runId, callId, token, allow));
+  }
+
+  private async controlRun(
+    id: string, target: AgentRun, resolving: string, send: (client: WebAgentClient) => Promise<AgentRun>,
+  ) {
+    this.historyLoads.get(id)?.abort();
+    this.patchTranscript(id, { resolving, loading: false, error: null, controlError: null });
+    const pending = () => !this.disposed && this.snapshot.transcripts[id]?.resolving === resolving &&
+      this.snapshot.transcripts[id]?.runs.at(-1)?.id === target.id;
     try {
-      const client = new WebAgentClient(projectId);
-      const run = await client.approve(runId, callId, crypto.randomUUID(), allow);
-      const snap = await client.snapshot(run.id, undefined, run.session_id);
-      this.acceptObservedRun(localSessionId, snap);
+      await sendRunControl(target, resolving, send, pending, run => {
+        this.acceptObservedRun(id, run);
+        if (runActive(this.snapshot.transcripts[id]?.runs.at(-1))) return;
+        this.sseControllers.get(id)?.abort();
+        this.sseControllers.delete(id);
+      });
     } catch (error) {
-      this.patchTranscript(localSessionId, { error: formatError(error) });
-    } finally {
-      this.patchTranscript(localSessionId, { resolving: null });
+      if (!pending()) return;
+      const message = formatError(error);
+      this.patchTranscript(id, { error: message, resolving: null, controlError: { runId: target.id, key: resolving, message } });
     }
   }
 
@@ -683,22 +796,20 @@ export class AdeMachinePool {
     return false;
   }
 
-  /** Cloud computer sessions are owner-only (ADR-025 Decision D). */
-  async takeoverSession(
-    _localSessionId: string,
-    _projectId: string,
-    _remoteSessionId: string,
-    _currentUserId: string | null,
-    _currentUserName: string | null,
-  ): Promise<boolean> {
-    return false;
-  }
-
-  private acceptObservedRun(localSessionId: string, run: AgentRun) {
-    const current = this.getTranscript(localSessionId);
-    const merged = mergeRun(current.runs, run);
-    this.cacheRuns(run.session_id, merged);
-    this.patchTranscript(localSessionId, { runs: merged });
+  private acceptObservedRun(localSessionId: string, next: AgentRun) {
+    const current = this.snapshot.transcripts[localSessionId];
+    if (this.disposed || current?.sessionId !== next.session_id) return;
+    const approvals = this.approvals.get(localSessionId) ?? new LiveApprovalQueue();
+    const run = approvals.reconcile(current.runs.at(-1), next);
+    if (!run) return;
+    if (runActive(run)) this.approvals.set(localSessionId, approvals);
+    else {
+      this.approvals.delete(localSessionId);
+      this.library.recovery.forget(localSessionId);
+    }
+    const merged = [...current.runs.slice(0, -1), run];
+    this.cacheRuns(run.project_id, run.session_id, merged);
+    this.patchTranscript(localSessionId, { runs: merged, reconnecting: false, ...controlFeedback(current, run) });
     if (run.publication?.status === 'committed' && !this.publishedRuns.has(run.id)) {
       this.publishedRuns.add(run.id);
       for (const cb of this.onCommittedCallbacks) cb(run.project_id);
@@ -717,6 +828,7 @@ export class AdeMachinePool {
     this.sseControllers.set(localSessionId, controller);
     void runSseObservationLoop({
       projectId,
+      remoteSessionId,
       runId,
       initialSequence,
       signal: controller.signal,
@@ -734,7 +846,6 @@ export class AdeMachinePool {
       if (this.sseControllers.get(localSessionId) === controller) {
         this.sseControllers.delete(localSessionId);
       }
-      void remoteSessionId;
     });
   }
 
