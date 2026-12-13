@@ -11,16 +11,13 @@ import {
   FolderUp,
   Pencil,
   RefreshCw,
-  Shield,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { NodeInfo } from '@/lib/contentTreeApi';
-import { AdeFileTileIcon } from './AdeFileTileIcon';
+import { FileKindGlyph } from './FileKindGlyph';
 import { AdeSubmenu } from '../menu/AdeSubmenu';
 import { AdeFloatingMenu, AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
-import { ComputerMark } from '../computer/ComputerMark';
-import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
 
 export interface CrumbItem {
@@ -28,14 +25,6 @@ export interface CrumbItem {
   path: string;
   current?: boolean;
   nonInteractive?: boolean;
-}
-
-/** The path starts at the computer: its mark before its name (the drawer band no longer names it). */
-function RootCrumbMark() {
-  const { activeMachine, getIdentity, dark } = useAdeRuntime();
-  if (!activeMachine) return null;
-  const identity = getIdentity(activeMachine.id);
-  return <ComputerMark shape={identity.shape} color={identity.color} size={14} dark={dark} />;
 }
 
 /** Exact port of Rust `collapse_breadcrumbs`: collapses when total crumbs (including root) > 3. */
@@ -106,18 +95,10 @@ export function DrawerBreadcrumbBar({
             <button
               type="button"
               className="ade-crumb"
-              data-root={item.path === '' ? 'true' : undefined}
               data-current={item.current ? 'true' : 'false'}
               onClick={() => onNavigate(item.path)}
             >
-              {item.path === '' ? (
-                <>
-                  <RootCrumbMark />
-                  <span className="ade-crumb-label">{item.label}</span>
-                </>
-              ) : (
-                item.label
-              )}
+              {item.label}
             </button>
           )}
         </React.Fragment>
@@ -136,81 +117,90 @@ export const FILE_CREATE_TEMPLATES = [
     fileName: 'index.html',
     content: '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n',
   },
+  {
+    id: 'whiteboard',
+    label: 'Whiteboard',
+    ext: '.excalidraw',
+    fileName: 'untitled.excalidraw',
+    // Desktop `Entry::Whiteboard.initial_text()`: an empty board.
+    content:
+      '{\n  "type": "excalidraw",\n  "version": 2,\n  "source": "https://excalidraw.com",\n  "elements": [],\n  "appState": {\n    "viewBackgroundColor": "#ffffff"\n  },\n  "files": {}\n}\n',
+  },
   { id: 'json', label: 'JSON', ext: '.json', fileName: 'data.json', content: '{\n  \n}\n' },
   { id: 'txt', label: 'Text', ext: '.txt', fileName: 'notes.txt', content: '' },
 ] as const;
 
-/** Exact port of Rust `files_browser/empty_state.rs` (268px centered onboarding card + read-only guard). */
+type FileCreateTemplate = (typeof FILE_CREATE_TEMPLATES)[number];
+
+/** A template's menu label: the format's own name, words where it has none. */
+function templateLabel(tpl: FileCreateTemplate, t: ReturnType<typeof useAdeI18n>['t']): string {
+  if (tpl.id === 'txt') return t('dr.text');
+  if (tpl.id === 'whiteboard') return t('dr.kindWhiteboard');
+  return tpl.label;
+}
+
+/** The desktop's default `+ New` main entries (`MenuSettings::default`), Folder after them. */
+const EMPTY_FOLDER_TEMPLATE_IDS: readonly FileCreateTemplate['id'][] = ['md', 'csv', 'html', 'whiteboard'];
+
+/**
+ * Exact port of Rust `files_browser/empty_state.rs`: a 268px column of menu
+ * rows — heading, one row per file kind plus Folder, a hairline, Upload files,
+ * the drop hint — every label on one vertical line after an 18px icon slot.
+ * A read-only folder shows the heading alone.
+ */
 export function EmptyFolderOnboardingCard({
-  dark,
   canEdit = true,
   onCreateFile,
   onCreateFolder,
   onUploadClick,
-  onUploadFolderClick,
-  onConnectAgent,
 }: {
-  dark: boolean;
   canEdit?: boolean;
   onCreateFile: (fileName: string, content: string) => void;
   onCreateFolder: () => void;
   onUploadClick: () => void;
-  onUploadFolderClick?: () => void;
-  onConnectAgent?: () => void;
 }) {
   const { t } = useAdeI18n();
   if (!canEdit) {
     return (
       <div className="ade-empty-folder-stage">
-        <div className="ade-empty-folder-card">
-          <div className="ade-empty-folder-title">{t('dr.emptyFolder')}</div>
-          <div className="ade-empty-folder-hint">{t('dr.readOnly')}</div>
+        <div className="ade-empty-folder-list" data-readonly="true">
+          <div className="ade-empty-folder-heading">{t('dr.emptyFolder')}</div>
         </div>
       </div>
     );
   }
+  const templates = FILE_CREATE_TEMPLATES.filter(tpl => EMPTY_FOLDER_TEMPLATE_IDS.includes(tpl.id));
   return (
     <div className="ade-empty-folder-stage">
-      <div className="ade-empty-folder-card">
-        <div className="ade-empty-folder-title">{t('dr.emptyFolder')}</div>
-        <div className="ade-empty-folder-list">
-          {FILE_CREATE_TEMPLATES.map(tpl => (
-            <button
-              key={tpl.id}
-              type="button"
-              className="ade-empty-folder-row"
-              onClick={() => onCreateFile(tpl.fileName, tpl.content)}
-            >
-              <AdeFileTileIcon name={tpl.fileName} type="file" dark={dark} size={18} />
-              <span className="ade-empty-folder-label">{tpl.id === 'txt' ? t('dr.text') : tpl.label}</span>
-              <span className="ade-empty-folder-ext">{tpl.ext}</span>
-            </button>
-          ))}
-          <button type="button" className="ade-empty-folder-row" onClick={onCreateFolder}>
-            <AdeFileTileIcon name="folder" type="folder" childrenCount={0} dark={dark} size={18} />
-            <span className="ade-empty-folder-label">{t('dr.folder')}</span>
+      <div className="ade-empty-folder-list">
+        <div className="ade-empty-folder-heading">{t('dr.emptyFolder')}</div>
+        {templates.map(tpl => (
+          <button
+            key={tpl.id}
+            type="button"
+            className="ade-empty-folder-row"
+            data-kind={tpl.id}
+            onClick={() => onCreateFile(tpl.fileName, tpl.content)}
+          >
+            <span className="ade-empty-folder-icon">
+              <FileKindGlyph name={tpl.fileName} />
+            </span>
+            <span className="ade-empty-folder-label">{templateLabel(tpl, t)}</span>
           </button>
-        </div>
-        <div className="ade-menu-divider" />
-        <button type="button" className="ade-empty-folder-row" onClick={onUploadClick}>
-          <Upload size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
+        ))}
+        <button type="button" className="ade-empty-folder-row" data-kind="folder" onClick={onCreateFolder}>
+          <span className="ade-empty-folder-icon">
+            <FileKindGlyph name="folder" folder />
+          </span>
+          <span className="ade-empty-folder-label">{t('dr.folder')}</span>
+        </button>
+        <div className="ade-empty-folder-rule" />
+        <button type="button" className="ade-empty-folder-row" data-kind="upload" onClick={onUploadClick}>
+          <span className="ade-empty-folder-icon">
+            <Upload size={14} strokeWidth={1.6} className="ade-empty-folder-upload-icon" />
+          </span>
           <span className="ade-empty-folder-label">{t('dr.uploadFiles')}</span>
         </button>
-        {onUploadFolderClick && (
-          <button type="button" className="ade-empty-folder-row" onClick={onUploadFolderClick}>
-            <FolderUp size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
-            <span className="ade-empty-folder-label">{t('dr.uploadFolder')}</span>
-          </button>
-        )}
-        {onConnectAgent && (
-          <>
-            <div className="ade-menu-divider" />
-            <button type="button" className="ade-empty-folder-row" onClick={onConnectAgent}>
-              <Shield size={14} strokeWidth={1.7} style={{ color: 'var(--po-text-muted)' }} />
-              <span className="ade-empty-folder-label">{t('dr.connectAgent')}</span>
-            </button>
-          </>
-        )}
         <div className="ade-empty-folder-hint">{t('dr.dropHint')}</div>
       </div>
     </div>
@@ -409,9 +399,7 @@ export function FileBrowserContextMenu({
                   onClose();
                 }}
               >
-                <span className="ade-menu-item-label">
-                  {tpl.id === 'txt' ? t('dr.text') : tpl.label}
-                </span>
+                <span className="ade-menu-item-label">{templateLabel(tpl, t)}</span>
                 <span className="ade-menu-item-detail">{tpl.ext}</span>
               </button>
             ))}

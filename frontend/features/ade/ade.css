@@ -889,10 +889,37 @@
   color: var(--po-text-subtle);
 }
 
-.ade-agent-brand-icon {
-  display: block;
-  opacity: 0.85;
+/* Agent marks (agentMarks.tsx, desktop `agent_brand_mark.rs`). A picture may
+   be drawn larger than its slot (tile_optical_scale), so preflight's
+   max-width must not clamp it. */
+.ade-agent-slot,
+.ade-agent-launcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+}
+
+.ade-agent-launcher {
+  overflow: hidden;
+}
+
+.ade-agent-mask {
+  display: block;
+  flex-shrink: 0;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+.ade-agent-picture {
+  display: block;
+  max-width: none;
+  flex-shrink: 0;
+  object-fit: contain;
   pointer-events: none;
   user-select: none;
 }
@@ -1338,6 +1365,10 @@
 .ade-pane-grip:hover {
   background: var(--po-hover);
   color: var(--po-text);
+}
+
+.ade-pane-mark-rest {
+  display: flex;
 }
 
 .ade-pane-mark-hover {
@@ -3293,15 +3324,77 @@
   min-width: 0;
 }
 
-/* Row 1: the 48px band, no divider (the three bands read as one line);
-   the toggle keeps the window's right edge at 12px. */
+/* Row 1: desktop `context_drawer/header.rs` at the web's 48px chrome
+   height — computer chip, Files / Screen, ⋯, over a 1px divider. */
 .ade-drawer-header {
   height: var(--po-ade-chrome-h);
-  padding: 0 12px 0 10px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--po-divider);
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.ade-drawer-computer-chip {
+  height: 28px;
+  min-width: 18px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 1;
+  overflow: hidden;
+  cursor: default;
+}
+
+.ade-drawer-computer-chip:hover {
+  background: var(--po-ade-tab-hover);
+}
+
+.ade-drawer-chip-icon {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.ade-drawer-chip-mark,
+.ade-drawer-chip-collapse {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ade-drawer-chip-collapse {
+  visibility: hidden;
+  color: var(--po-text-muted);
+}
+
+.ade-drawer-computer-chip:hover .ade-drawer-chip-mark {
+  visibility: hidden;
+}
+
+.ade-drawer-computer-chip:hover .ade-drawer-chip-collapse {
+  visibility: visible;
+}
+
+.ade-drawer-chip-name {
+  min-width: 0;
+  max-width: 140px;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--po-ade-font-text);
+  line-height: var(--po-ade-font-line);
+  font-weight: 500;
+  color: var(--po-text);
 }
 
 .ade-drawer-tabs {
@@ -3479,19 +3572,6 @@
   color: var(--po-text);
 }
 
-.ade-crumb[data-root='true'] {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.ade-crumb-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .ade-crumb[data-current='true'] {
   max-width: 160px;
   font-weight: 500;
@@ -3578,75 +3658,95 @@
   outline-offset: -3px;
 }
 
+/* Fills the drawer body (desktop `size_full`), so the column centres in it. */
 .ade-empty-folder-stage {
-  flex: 1;
-  min-height: 260px;
-  padding: 24px 16px;
+  min-height: 100%;
+  padding: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.ade-empty-folder-card {
-  width: 268px;
-  padding: 10px 6px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--po-divider);
-  background: var(--po-ade-chat-tint);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ade-empty-folder-title {
-  padding: 2px 10px 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--po-text-muted);
-}
-
+/* Desktop `files_browser/empty_state.rs`: a bare 268px menu column (no
+   card), Medium ADE type — rows ui.control 14px on the 18px left line,
+   the hint ui.meta 13px on the 17px caption line. */
 .ade-empty-folder-list {
+  width: 268px;
+  max-width: 100%;
+  margin-top: -36px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+}
+
+.ade-empty-folder-heading {
+  padding: 0 8px 10px;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--po-text);
+}
+
+.ade-empty-folder-list[data-readonly='true'] .ade-empty-folder-heading {
+  padding-bottom: 0;
+  font-weight: 400;
+  color: var(--po-text-subtle);
 }
 
 .ade-empty-folder-row {
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 8px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--po-text);
   font-family: var(--po-font-sans);
-  font-size: 12.5px;
+  font-size: 14px;
+  line-height: 18px;
   display: flex;
   align-items: center;
   gap: 8px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .ade-empty-folder-row:hover {
   background: var(--po-hover);
 }
 
-.ade-empty-folder-label {
-  flex: 1;
+.ade-empty-folder-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.ade-empty-folder-ext {
-  font-family: var(--po-font-mono);
-  font-size: 11px;
-  color: var(--po-text-subtle);
+.ade-empty-folder-upload-icon {
+  color: var(--po-text-muted);
+}
+
+.ade-empty-folder-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-empty-folder-rule {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--po-divider);
 }
 
 .ade-empty-folder-hint {
-  padding: 4px 10px 2px;
-  font-size: 11.5px;
+  margin-top: 12px;
+  padding: 0 8px;
+  font-size: 13px;
+  line-height: 17px;
   color: var(--po-text-subtle);
-  text-align: center;
 }
 
 /* Files Browser Views (82px Icons Grid, 30px List, Outline) */
@@ -6932,6 +7032,11 @@ body.ade-pane-resizing {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: var(--po-text-muted);
+}
+
+.ade-session-model-row[data-active='true'] .ade-session-model-mark {
+  color: var(--po-text);
 }
 
 .ade-session-model-row:disabled {

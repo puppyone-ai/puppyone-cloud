@@ -445,8 +445,6 @@ export function FilesBody({
   onCreateFile,
   onCreateFolder,
   onUploadClick,
-  onUploadFolderClick,
-  onConnectAgent,
 }: {
   projectId: string;
   entries: readonly NodeInfo[];
@@ -466,8 +464,6 @@ export function FilesBody({
   onCreateFile: (fileName: string, content: string) => void;
   onCreateFolder: () => void;
   onUploadClick: () => void;
-  onUploadFolderClick: () => void;
-  onConnectAgent: () => void;
 }) {
   const { t } = useAdeI18n();
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null);
@@ -494,13 +490,10 @@ export function FilesBody({
     if (searchQuery) return <div className="ade-drawer-empty"><span>{t('dr.noMatchingFiles')}</span></div>;
     return (
       <EmptyFolderOnboardingCard
-        dark={dark}
         canEdit={canEdit}
         onCreateFile={onCreateFile}
         onCreateFolder={onCreateFolder}
         onUploadClick={onUploadClick}
-        onUploadFolderClick={onUploadFolderClick}
-        onConnectAgent={onConnectAgent}
       />
     );
   }

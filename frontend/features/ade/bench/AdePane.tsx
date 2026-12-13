@@ -13,6 +13,8 @@ import { useAdeI18n } from '../i18n';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
 import { useByoProject } from '../byo/byoStore';
 import { cliReadiness } from '../byo/readiness';
+import { AgentMonoMark } from '../agentMarks';
+import { providerOf, type CardProvider } from '../sidebar/sidebarHelpers';
 
 const MIN_SPLIT_RIGHT_WIDTH = 561;
 const MIN_SPLIT_DOWN_HEIGHT = 521;
@@ -47,7 +49,7 @@ function PaneHeaderBar({
   paneCount,
   canSplitRight,
   canSplitDown,
-  dark,
+  brand,
   trailingChrome,
   onRequestClose,
 }: {
@@ -58,15 +60,12 @@ function PaneHeaderBar({
   paneCount: number;
   canSplitRight: boolean;
   canSplitDown: boolean;
-  dark: boolean;
+  brand: CardProvider;
   trailingChrome?: React.ReactNode;
   onRequestClose: () => void;
 }) {
   const { t } = useAdeI18n();
   const { library } = useAdeRuntime();
-  const brandSrc = dark
-    ? '/icons/agents/built-in-agent-dark.svg'
-    : '/icons/agents/built-in-agent.svg';
 
   return (
     <header
@@ -88,15 +87,9 @@ function PaneHeaderBar({
               );
             }}
           >
-            <img
-              src={brandSrc}
-              alt=""
-              width={17}
-              height={17}
-              draggable={false}
-              className="ade-pane-mark-rest ade-agent-brand-icon"
-              style={{ width: 17, height: 17 }}
-            />
+            <span className="ade-pane-mark-rest">
+              <AgentMonoMark brand={brand} />
+            </span>
             <GripVertical size={14} strokeWidth={1.8} className="ade-pane-mark-hover" />
           </div>
           <span className="ade-pane-title">{paneTitle}</span>
@@ -227,6 +220,15 @@ function PaneLauncherStage({
       </div>
     </div>
   );
+}
+
+/** The chat's Agent, as its sidebar row names it; a CLI picked in the composer wins. */
+function paneBrandOf(
+  session: AdeSessionRef,
+  transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
+): CardProvider {
+  const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
+  return cli ?? providerOf(session.agentId);
 }
 
 function derivePaneSessionFlags(
@@ -464,6 +466,7 @@ export function AdePane({
   const canSplitRight = canSplitCount && paneSize.w >= MIN_SPLIT_RIGHT_WIDTH;
   const canSplitDown = canSplitCount && paneSize.h >= MIN_SPLIT_DOWN_HEIGHT;
   const effectiveAgentId = selectedAgentOverride ?? session.agentId;
+  const paneBrand = paneBrandOf(session, transcript);
 
   const sendPrompt = (prompt: string, agentId: string | null) => {
     void pool.sendMessage({
@@ -550,7 +553,7 @@ export function AdePane({
         paneCount={paneCount}
         canSplitRight={canSplitRight}
         canSplitDown={canSplitDown}
-        dark={dark}
+        brand={paneBrand}
         trailingChrome={trailingChrome}
         onRequestClose={handleRequestClose}
       />
