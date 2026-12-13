@@ -3,6 +3,7 @@ import { mkdir, chmod, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { egressRules, PUBLIC_DNS } from './fly-egress.mjs';
 import { mountWorkspace } from './fly-mount.mjs';
+import { prepareImageHost, superviseComputerHost } from './host-supervisor.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 // Fly supports native nftables but not the iptables xt_owner kernel match.
@@ -34,6 +35,7 @@ execFileSync('mount', ['--bind', '/data/home', '/home/node']);
 // Machine "started" precedes application readiness. A boot-specific receipt
 // prevents SSH channels from racing disk mounts or trusting an earlier boot.
 await superviseFiles();
+if (await prepareImageHost(process.env, '/data/puppyone-host')) superviseComputerHost();
 await writeFile('/run/puppyone-fly-ready', await readFile('/proc/sys/kernel/random/boot_id'), {mode: 0o600});
 // Screen lazy-starts on first entitled viewer/GUI access (0 MB RAM when idle).
 if (screenAutostart()) await superviseScreen();

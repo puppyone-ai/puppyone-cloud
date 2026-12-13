@@ -397,6 +397,7 @@ export function AgentSidebar() {
     activeMachine,
     searchRequestTick,
     deleteCloudMachine,
+    pushNotice,
   } = useAdeRuntime();
   const { leftSidebarCardMark, leftSidebarLayout } = useWorkspacePreferences();
 
@@ -667,6 +668,8 @@ export function AgentSidebar() {
           try {
             await deleteCloudMachine(deleteTarget.id);
             setDeleteTarget(null);
+          } catch (error) {
+            pushNotice(error instanceof Error ? error.message : t('dr.deleteMachineFailed'), 'error');
           } finally {
             setDeleting(false);
           }

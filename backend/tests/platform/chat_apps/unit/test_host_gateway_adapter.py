@@ -33,6 +33,10 @@ FOLDER = UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
 EPOCH = UUID("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
 
 
+def _running_machine(_owner, _project, _wake):
+    return {"state": "running", "user_id": OWNER, "host_device_id": str(DEVICE)}
+
+
 class _HostRepo:
     def __init__(self, pub_hex: str):
         self.pub_hex = pub_hex
@@ -383,7 +387,7 @@ async def test_slack_message_flows_through_gateway_to_host_and_relays_reply_and_
     host_gateway.connections[DEVICE] = DeviceConnection(DEVICE, EPOCH, ws, owner=OWNER)
 
     runner = HostAgentRunner(
-        machine_resolver=lambda _owner, _project, _wake: {"host_device_id": str(DEVICE)},
+        machine_resolver=_running_machine,
         host_repository=host_repo,
         gateway=host_gateway,
         authority=authority,
@@ -694,7 +698,7 @@ async def test_gateway_restart_with_fresh_runner_can_relay_approve_stop_and_clea
 
     def make_runner():
         return HostAgentRunner(
-            machine_resolver=lambda _owner, _project, _wake: {"host_device_id": str(DEVICE)},
+            machine_resolver=_running_machine,
             host_repository=host_repo,
             gateway=host_gateway,
             authority=authority,

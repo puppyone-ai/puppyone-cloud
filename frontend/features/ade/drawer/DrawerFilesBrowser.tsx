@@ -179,14 +179,22 @@ function FilesUploadInputs({
 
 /** Exact port of Rust `right_sidebar/files_browser/views.rs` (38px nav, 82px Icons, 30px List, 32px Outline). */
 export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
+  const { userId, activeMachine, libraryState } = useAdeRuntime();
+  const canEdit = activeMachine?.id === projectId && activeMachine.canWrite;
+  // A destructive confirmation is scoped to one user, directory and write grant.
+  const key = JSON.stringify([userId, projectId, libraryState.drawer.currentDir, canEdit]);
+  return <ScopedFilesBrowser key={key} projectId={projectId} canEdit={canEdit} />;
+}
+
+function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, pool, dark, activeMachine, getIdentity } = useAdeRuntime();
+  const { library, libraryState, pool, dark, activeMachine, getIdentity, userId } = useAdeRuntime();
   const { files, identity, revision, workspace } = useWorkspaceFiles();
   const { mode: filesSourceMode, retryLive } = useAdeFilesStatus();
   const { currentDir, dirHistory, dirHistoryIndex, forwardFile, filesView } = libraryState.drawer;
 
   const targetPath = filesView === 'outline' ? '' : currentDir;
-  const cacheKey = `${projectId}:${identity}:${targetPath}`;
+  const cacheKey = JSON.stringify([userId, projectId, identity, targetPath]);
   const filesRef = useRef(files);
   filesRef.current = files;
 
@@ -217,7 +225,12 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
   const uploadFolderInputRef = useRef<HTMLInputElement>(null);
 
   const isLiveWorkspace = Boolean(workspace && workspace.state === 'running');
-  const canEdit = activeMachine ? activeMachine.canManage !== false : true;
+  const scope = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    scope.current = ctrl;
+    return () => ctrl.abort();
+  }, []);
 
   const { searchResults, searching } = useRecursiveWorkspaceSearch({
     projectId,
@@ -236,7 +249,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
 
   // The open menu dismisses itself (AdeMenu); Escape otherwise closes the search.
   useEffect(() => {
-    if (contextMenu || !searchOpen) return;
+    if (contextMenu || deleteTarget || !searchOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       setSearchOpen(false);
@@ -244,7 +257,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [contextMenu, searchOpen]);
+  }, [contextMenu, searchOpen, deleteTarget]);
 
   const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const segments = useMemo(() => (currentDir ? currentDir.split('/').filter(Boolean) : []), [currentDir]);
@@ -258,10 +271,12 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
   };
 
   const runMutation = async (op: () => Promise<void>, fallbackMsg: string, label?: string) => {
+    const signal = scope.current?.signal;
+    if (!canEdit || !signal || signal.aborted) return;
     setBusyLabel(label ?? (isLiveWorkspace ? null : t('dr.connectingComputer')));
     try {
       await op();
-      await loadEntries();
+      if (!signal.aborted) await loadEntries(signal);
     } catch (err) {
       setError(err instanceof Error ? err.message : fallbackMsg);
     } finally {
@@ -285,7 +300,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
     void runMutation(
       async () => {
         await files.writeFile(projectId, fullPath, content);
-        library.openPreview({ projectId, path: fullPath, name: safeName, startEditing: true });
+        if (!scope.current?.signal.aborted) library.openPreview({ projectId, path: fullPath, name: safeName, startEditing: true });
       },
       t('dr.createFileFailed'),
       isLiveWorkspace ? t('dr.creatingFile', { name: safeName }) : undefined,
@@ -299,7 +314,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
       onDragOver={e => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          setDragHover(true);
+          if (canEdit) setDragHover(true);
         }
       }}
       onDragLeave={e => {
@@ -307,17 +322,18 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
       }}
       onDrop={e => {
         if (!e.dataTransfer.types.includes('Files')) return;
-        const snapshot = snapshotDataTransfer(e.nativeEvent);
         e.preventDefault();
+        if (!canEdit) return;
+        const snapshot = snapshotDataTransfer(e.nativeEvent);
         setDragHover(false);
         void resolveDataTransferSnapshot(snapshot).then(list => handleUploadFileArray(list));
       }}
     >
-      <FilesUploadInputs
+      {canEdit && <FilesUploadInputs
         uploadInputRef={uploadInputRef}
         uploadFolderInputRef={uploadFolderInputRef}
         onFilesSelected={list => void handleUploadFileArray(list)}
-      />
+      />}
 
       <FilesSubbar
         rootName={rootName}
@@ -434,8 +450,6 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
           onCreateFile={handleCreateTemplateFile}
           onCreateFolder={() => setCreatingFolder(true)}
           onUploadClick={() => uploadInputRef.current?.click()}
-          onUploadFolderClick={() => uploadFolderInputRef.current?.click()}
-          onConnectAgent={() => library.openDrawerSurface('access')}
         />
       </div>
 

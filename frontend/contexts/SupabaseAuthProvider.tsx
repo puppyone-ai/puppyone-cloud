@@ -29,6 +29,8 @@ type AuthContextValue = {
   resendConfirmation: (email: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
+  /** The reset page owns the success countdown and the return to login. */
+  endRecoverySession: () => Promise<void>;
   signOut: () => Promise<void>;
   getAccessToken: () => Promise<string | null>;
 };
@@ -232,22 +234,17 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     }
   };
 
+  const revokeLocalSession = async () => {
+    if (!supabase) return;
+    // Revoke the browser refresh token without affecting independent Desktop sessions.
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    if (error) throw error;
+  };
+
   const signOut = async () => {
-    // We hard-redirect to /login in ``finally`` even if Supabase fails
-    // or hangs. Soft-routing via ``router.push`` leaves stale identity
-    // state in memory in components that read it directly off
-    // ``window`` / module-level caches; a full reload nukes that,
-    // re-runs middleware against the now-cookieless request, and lands
-    // the user on /login deterministically. The cookie-clear races
-    // against the navigation but middleware re-checks the session
-    // server-side, so the outcome is safe either way.
+    // A full reload clears cached identity even when session revocation fails.
     try {
-      if (supabase) {
-        // Revoke this Supabase session, including its refresh token, without
-        // revoking independent sessions such as Desktop. This makes a network
-        // request; it is not merely a local cookie deletion.
-        await supabase.auth.signOut({ scope: 'local' });
-      }
+      await revokeLocalSession();
     } catch (err) {
       console.error('signOut failed (continuing to /login anyway):', err);
     } finally {
@@ -281,6 +278,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       resendConfirmation,
       resetPassword,
       updatePassword,
+      endRecoverySession: revokeLocalSession,
       signOut,
       getAccessToken,
     }),

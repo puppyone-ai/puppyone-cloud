@@ -1,0 +1,60 @@
+name: ADE chat regressions
+
+on:
+  pull_request:
+    branches: [qubits, main]
+    paths:
+      - 'frontend/**'
+      - 'contracts/host-agent-session-v2.json'
+      - 'backend/src/platform/agent/host_runner.py'
+      - 'backend/src/platform/agent/web_host_router.py'
+      - 'e2e/ade/**'
+      - 'e2e/package*.json'
+      - '.github/workflows/ade-chat.yml'
+  workflow_dispatch:
+    inputs:
+      soak:
+        type: boolean
+        description: Run a two-hour six-pane retention check
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-chat-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.soak && 150 || 15 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run test:unit -- tests/ade/ tests/agent/
+        working-directory: frontend
+      - name: Check layout, tab recovery, input latency and resource retention in Chromium
+        working-directory: e2e
+        env:
+          ADE_SOAK_HOURS: ${{ inputs.soak && '2' || '0' }}
+          PLAYWRIGHT_HTML_OPEN: never
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --config ade/playwright.config.mjs --workers=1 --reporter=list,html
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-browser-results
+          path: e2e/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7

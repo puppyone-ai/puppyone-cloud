@@ -308,10 +308,18 @@ class FlyRuntimeProvider:
         env = {"PUPPYONE_TASK_INTERNET": "open"} if internet else {}
         features = getattr(host, "sandbox_features", ())
         if features:
+            env["PUPPYONE_WORKBENCH_KIND"] = getattr(host, "workbench_kind", "project_host")
             # fly-init.mjs starts in-machine services for the enabled Features.
             env["PUPPYONE_SANDBOX_FEATURES"] = ",".join(features)
         mount_env = getattr(host, "workspace_mount_env", None) or {}
         for key, value in mount_env.items():
+            if key in {
+                "PUPPYONE_WORKBENCH_KIND",
+                "PUPPYONE_SANDBOX_FEATURES",
+                "PUPPYONE_SPRITES_API_VERSION",
+                "PUPPYONE_TASK_INTERNET",
+            }:
+                continue
             if key.startswith("PUPPYONE_") and key not in env and isinstance(value, str) and value:
                 env[key] = value
         machine = await self._request(

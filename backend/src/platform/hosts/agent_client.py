@@ -360,6 +360,7 @@ class HostAgentClient:
                             503,
                             {
                                 "code": "cloud_computer_host_timeout",
+                                "stage": "connection",
                                 "message": "Cloud computer Host did not come online in time.",
                             },
                         ) from exc
@@ -397,27 +398,41 @@ class HostAgentClient:
             payload = json.dumps({"id": req_id, "request": request}, ensure_ascii=False) + "\n"
             if len(payload.encode("utf-8")) > MAX_AGENT_SESSION_LINE_BYTES:
                 raise HostAgentError("payload_too_large", "Channel 1 request exceeds frame limit.")
-            self._process.stdin.write(payload)
-            await self._process.stdin.drain()
             try:
-                line = await asyncio.wait_for(self._process.stdout.readline(), timeout=self._rpc_timeout)
+                async with asyncio.timeout(self._rpc_timeout):
+                    self._process.stdin.write(payload)
+                    await self._process.stdin.drain()
+                    line = await self._process.stdout.readline()
             except TimeoutError as exc:
-                raise HostAgentError("Timeout", "Host Channel 1 request timed out.", retryable=True) from exc
+                raise HostAgentError(
+                    "Timeout", "Host Channel 1 request timed out.", retryable=True
+                ) from exc
+            except (OSError, asyncssh.Error) as exc:
+                raise HostAgentError(
+                    "Disconnected", "Host Channel 1 transport closed.", retryable=True
+                ) from exc
             if not line:
                 raise HostAgentError("Disconnected", "Host Channel 1 closed before replying.", retryable=True)
             if len(line.encode("utf-8")) > MAX_AGENT_SESSION_LINE_BYTES:
                 raise HostAgentError("ProtocolError", "Host Channel 1 response exceeded frame limit.")
-            wire = json.loads(line)
-            if wire.get("id") != req_id:
+            try:
+                wire = json.loads(line)
+            except ValueError as exc:
+                raise HostAgentError("ProtocolError", "Invalid Channel 1 response.") from exc
+            if not isinstance(wire, dict) or wire.get("id") != req_id:
                 raise HostAgentError("ProtocolError", "Host Channel 1 response id mismatch.")
             if wire.get("error"):
                 err = wire["error"]
+                if not isinstance(err, dict):
+                    raise HostAgentError("ProtocolError", "Invalid Channel 1 error response.")
                 raise HostAgentError(
                     str(err.get("code") or "internal"),
                     str(err.get("message") or "Host Channel 1 error"),
                     retryable=bool(err.get("retryable")),
                 )
             result = wire.get("result") or {}
+            if not isinstance(result, dict):
+                raise HostAgentError("ProtocolError", "Invalid Channel 1 response payload.")
             if result.get("kind") != expected_kind:
                 raise HostAgentError(
                     "ProtocolError",
@@ -471,7 +486,12 @@ class HostAgentClient:
         if effort:
             turn["effort"] = effort
         res = await self._rpc({"op": "submit", "turn": turn}, "run")
-        return res["run"]
+        run = res.get("run")
+        if not isinstance(run, dict) or not run.get("id"):
+            raise HostAgentError("ProtocolError", "Missing Channel 1 submit receipt.")
+        if (run.get("requestId") or run.get("request_id") or request_id) != request_id:
+            raise HostAgentError("ProtocolError", "Mismatched Channel 1 submit receipt.")
+        return run
 
     async def receipt(self, request_id: str) -> dict[str, Any] | None:
         res = await self._rpc({"op": "receipt", "request_id": str(request_id)}, "receipt")

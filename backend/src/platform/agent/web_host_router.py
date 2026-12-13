@@ -27,6 +27,7 @@ from src.platform.agent.host_runner import (
     HostAgentRunner,
     ImageAttachment,
     _apply_events,
+    _event_belongs_to_run,
     _http_error_from_host,
     chat_record_session_to_web_session,
     durable_run_to_web_run,
@@ -125,9 +126,8 @@ async def _find_run_on_host(
 ) -> dict[str, Any] | None:
     if session_id:
         runs = await client.get_runs(session_id)
-        match = next((r for r in runs if str(r.get("id")) == str(run_id)), None)
-        if match is not None:
-            return match
+        # A scoped request must never fall back to a different conversation.
+        return next((r for r in runs if str(r.get("id")) == str(run_id)), None)
     sessions = await client.list_sessions(limit=50)
     for session in sessions:
         sid = str(session.get("id") or "")
@@ -157,21 +157,29 @@ async def get_host_capabilities(
     """Read the owner's cloud computer Host capabilities (providers, models, auth state)."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, state, remaining = await runner.resolve_target_status(owner, project_id, wake=wake)
+    target, state, remaining, stage = await runner.host_readiness(owner, project_id, wake=wake)
     if target is None:
-        return {"online": False, "machine_state": state, "capabilities": None}
+        return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
+    stage = "connection"
     try:
         async with runner._connect(target, wait_seconds=remaining if wake else 0.0) as client:
+            stage = "engine"
             caps = await client.capabilities()
     except HostAgentError as exc:
         if not wake:
-            return {"online": False, "machine_state": state, "capabilities": None}
+            return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
         raise _http_error_from_host(exc) from exc
     except HTTPException as exc:
         if not wake and exc.status_code == 503:
-            return {"online": False, "machine_state": state, "capabilities": None}
+            return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
         raise
-    return {"online": True, "machine_state": "running", "capabilities": caps}
+    # A reachable Host with no runnable provider isn't an admission guarantee.
+    return {
+        "online": True,
+        "machine_state": "running",
+        "capabilities": caps,
+        "stage": "ready" if caps.get("providers") else "engine",
+    }
 
 
 @router.get("/sessions")
@@ -287,19 +295,17 @@ async def submit_host_turn(
         }
         for att in body.attachments
     ]
-    try:
-        async with runner._connect(target, wait_seconds=remaining) as client:
-            run = await client.submit(
-                request_id=str(body.request_id),
-                prompt=body.prompt,
-                session_id=body.session_id,
-                provider_id=provider_id,
-                model_id=model_id,
-                effort=effort,
-                attachments=attachments,
-            )
-    except HostAgentError as exc:
-        raise _http_error_from_host(exc) from exc
+    run = await runner.submit_to_host(
+        target,
+        remaining,
+        request_id=str(body.request_id),
+        prompt=body.prompt,
+        session_id=body.session_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        effort=effort,
+        attachments=attachments,
+    )
     return durable_run_to_web_run(
         run, project_id=project_id, owner_user_id=owner, agent_id=body.agent_id
     )
@@ -378,13 +384,18 @@ async def stream_host_run_events(
         try:
             async with runner._connect(target, wait_seconds=remaining) as client:
                 state_run = await _find_run_on_host(client, run_id, session_id=session_id)
+                if session_id and state_run is None:
+                    return
                 while loop.time() < deadline:
                     if await request.is_disconnected():
                         return
                     events = await client.poll_events(run_id, after_seq=cursor)
                     saw_terminal = False
                     emitted_any = False
-                    for ev in events:
+                    for index, ev in enumerate(events):
+                        sid = session_id or (state_run or {}).get('sessionId') or (state_run or {}).get('session_id')
+                        if not _event_belongs_to_run(ev, run_id, sid):
+                            continue
                         seq = int(ev.get("seq") or 0)
                         if seq <= cursor:
                             continue
@@ -393,32 +404,44 @@ async def stream_host_run_events(
                         etype = kind.get("type")
                         if state_run is not None:
                             state_run = _apply_events(state_run, [ev])
-                            state_run["sequence"] = seq
                         if etype == "text_delta":
                             delta = str(kind.get("delta") or "")
                             yield _sse_frame(seq, "text", {"delta": delta})
                             emitted_any = True
                         else:
-                            if etype in ("reset", "terminal") and isinstance(kind.get("run"), dict):
+                            if state_run is None and etype in ("reset", "terminal"):
                                 state_run = dict(kind["run"])
-                                state_run["sequence"] = seq
+                                state_run["sequence"] = max(seq, int(state_run.get('sequence') or 0))
                             if state_run is not None:
+                                # Deliver a final correction in this batch before closing the stream.
+                                if state_run.get("state") in TERMINAL_RUN_STATES and index + 1 < len(events):
+                                    state_run = _apply_events(state_run, events[index + 1 :])
                                 projected = durable_run_to_web_run(
                                     state_run, project_id=project_id, owner_user_id=owner
                                 )
-                                projected["sequence"] = seq
-                                yield _sse_frame(seq, "reset", projected)
+                                # A fresh snapshot can cover the next few polled events.
+                                # Its cursor must travel with its text, or the client will
+                                # append those same deltas a second time after reconnect.
+                                cursor = max(seq, int(projected['sequence']))
+                                projected['sequence'] = cursor
+                                yield _sse_frame(cursor, "reset", projected)
                                 emitted_any = True
-                        if etype == "terminal" or (
-                            state_run is not None
+                        # A plain text delta hasn't delivered the terminal snapshot.
+                        if (
+                            etype != "text_delta"
+                            and state_run is not None
                             and str(state_run.get("state") or "") in TERMINAL_RUN_STATES
                         ):
                             saw_terminal = True
+                            break
                     if emitted_any:
                         last_send = loop.time()
                     if saw_terminal:
                         return
-                    if not events:
+                    if not emitted_any:
+                        if events:
+                            # No usable frame: don't advance the cursor or spin on a corrupt batch.
+                            return
                         if state_run is None:
                             state_run = await _find_run_on_host(
                                 client, run_id, session_id=session_id
@@ -466,7 +489,9 @@ async def stop_host_run(
     return durable_run_to_web_run(run, project_id=project_id, owner_user_id=owner)
 
 
-@router.post("/runs/{run_id}/approvals/{call_id}")
+# ASGI decodes %2F before matching. The opaque provider ID occupies the entire
+# last segment, and is passed unchanged to the Host (never a filesystem path).
+@router.post("/runs/{run_id}/approvals/{call_id:path}")
 async def resolve_host_approval(
     project_id: str,
     run_id: str,
@@ -478,6 +503,8 @@ async def resolve_host_approval(
     runner: HostAgentRunner = Depends(get_web_host_runner),
 ):
     """Approve or decline one waiting tool call on the owner's cloud computer Host."""
+    if not call_id:
+        raise HTTPException(status_code=404, detail="Approval not found.")
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_RUN)
     target, remaining = await runner._resolve_target(owner, project_id, wake=True)
@@ -495,7 +522,7 @@ async def resolve_host_approval(
     return durable_run_to_web_run(run, project_id=project_id, owner_user_id=owner)
 
 
-@router.post("/runs/{run_id}/questions/{question_id}")
+@router.post("/runs/{run_id}/questions/{question_id:path}")
 async def resolve_host_question(
     project_id: str,
     run_id: str,
@@ -507,6 +534,8 @@ async def resolve_host_question(
     runner: HostAgentRunner = Depends(get_web_host_runner),
 ):
     """Answer or reject one waiting question on the owner's cloud computer Host."""
+    if not question_id:
+        raise HTTPException(status_code=404, detail="Question not found.")
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_RUN)
     target, remaining = await runner._resolve_target(owner, project_id, wake=True)

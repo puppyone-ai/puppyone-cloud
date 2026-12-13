@@ -36,9 +36,8 @@ def _ensure_uid_1000():
             ["useradd", "-u", "1000", "-g", "1000", "-d", "/home/node", "-s", "/bin/bash", "-M", "node"],
             check=False,
         )
-    Path("/home/node/.pi").mkdir(parents=True, exist_ok=True)
+    Path("/home/node").mkdir(parents=True, exist_ok=True)
     os.chown("/home/node", 1000, 1000)
-    os.chown("/home/node/.pi", 1000, 1000)
 
 
 def _find_sprites_nvm_node_bin():

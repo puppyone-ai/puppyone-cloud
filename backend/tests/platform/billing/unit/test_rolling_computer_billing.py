@@ -207,3 +207,32 @@ def test_usage_groups_meter_rows_by_computer():
         "state": "low",
     }
     assert usage[1]["computer_id"] == "wb-2" and usage[1]["running"] is False
+
+
+@pytest.mark.asyncio
+async def test_preflight_checks_live_catalog_with_no_reservation(rolling):
+    import httpx
+
+    from src.platform.billing.gateway import PuppyPayGateway
+    from src.platform.workspace.computer_preflight import check_computer_meters
+
+    response = {"kinds": ["computer.personal"], "profiles": ["standard"]}
+
+    def handle(request):
+        assert request.method == "GET"
+        assert request.url.path == "/internal/v1/billing/runtime/computer-meters"
+        assert request.headers["X-Internal-Secret"] == "internal-test"
+        return httpx.Response(200, json=response)
+
+    gateway = PuppyPayGateway(
+        base_url="https://example.invalid",
+        internal_secret="internal-test",
+        transport=httpx.MockTransport(handle),
+    )
+    with pytest.raises(ValueError) as error:
+        await check_computer_meters(gateway)
+    assert "computer.project" in str(error.value)
+    assert "linux-2c2g" in str(error.value)
+    response["kinds"].append("computer.project")
+    response["profiles"].append("linux-2c2g")
+    await check_computer_meters(gateway)

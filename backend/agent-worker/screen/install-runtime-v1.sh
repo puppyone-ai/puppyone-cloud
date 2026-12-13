@@ -75,8 +75,8 @@ fi
 if ! getent passwd 1000 >/dev/null 2>&1; then
   useradd -u 1000 -g 1000 -d /home/node -s /bin/bash -M node || true
 fi
-mkdir -p /home/node/.pi
-chown 1000:1000 /home/node /home/node/.pi
+mkdir -p /home/node
+chown 1000:1000 /home/node
 
 export DEBIAN_FRONTEND=noninteractive
 : > "$INSTALL_LOG"

@@ -273,6 +273,17 @@ async def deliver_host_enrollment(host: Any, runtime: Any, enrollment: Mapping[s
     await runtime.run_layers(host, ["host-enrollment"], stdin=payload, timeout=30.0)
 
 
+def image_host_ready(row: Mapping[str, Any]) -> bool:
+    """Only a personal machine whose current image confirmed the private mount."""
+    resource = row.get("resource") or {}
+    receipt = resource.get("host_export") if isinstance(resource, Mapping) else None
+    return (
+        row.get("workbench_kind") == "personal_agent"
+        and isinstance(receipt, Mapping)
+        and receipt.get("host_bootstrap") == 1
+    )
+
+
 def schedule_host_enrollment(
     row: Mapping[str, Any],
     channel_factory: Callable[[Any], Any],
@@ -285,16 +296,29 @@ def schedule_host_enrollment(
         return None
 
     async def _deliver() -> None:
-        host = channel_factory(row)
+        host = None
+        image = image_host_ready(row)
         try:
-            await deliver_host_enrollment(host, host.runtime, enrollment)
+            host = channel_factory(row)
+            if image:
+                # This authenticated lifecycle channel is bound to the workbench
+                # generation. The one-time payload never enters argv or the row.
+                async with asyncio.timeout(30):
+                    await host.connect()
+                    await host.control("host-enrollment", enrollment, timeout=30)
+            else:
+                await deliver_host_enrollment(host, host.runtime, enrollment)
         except Exception as exc:
             logger.warning(
                 "provisioning_host_enrollment_not_delivered",
-                extra={"task_key": key, "error": str(exc)[:200]},
+                extra={"task_key": key, "error": type(exc).__name__},
             )
         finally:
-            with suppress(Exception):
-                await host.runtime.aclose()
+            if host is not None:
+                with suppress(Exception):
+                    if image:
+                        await host.close()
+                    else:
+                        await host.runtime.aclose()
 
     return asyncio.create_task(_deliver())

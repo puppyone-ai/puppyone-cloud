@@ -72,5 +72,5 @@ def test_certificates_match_the_transport_contract():
 @pytest.mark.skipif(not os.environ.get("PUPPYONE_DESKTOP_ROOT"),
                     reason="cross-repository pin needs PUPPYONE_DESKTOP_ROOT")
 def test_desktop_pins_the_same_contract_bytes():
-    pinned = Path(os.environ["PUPPYONE_DESKTOP_ROOT"]) / "tests/fixtures/cloud/contracts/host-file-protocol-v1.json"
+    pinned = Path(os.environ["PUPPYONE_DESKTOP_ROOT"]) / "contracts/host-file-protocol-v1.json"
     assert pinned.read_bytes() == CONTRACT_PATH.read_bytes()

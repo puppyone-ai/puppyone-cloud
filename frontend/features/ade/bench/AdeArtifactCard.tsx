@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, Check, Copy, Globe2, Image as ImageIcon } from 'lucide-react';
+import { ArrowUpRight, Globe2, Image as ImageIcon } from 'lucide-react';
+import { useCopyFeedback } from './useCopyFeedback';
 import { AdeFileTileIcon } from '../drawer/AdeFileTileIcon';
 import { AdeSyntaxCode } from './AdeTranscriptExtras';
 import { useAdeI18n, adeT, type AdeMessageKey } from '../i18n';
@@ -75,7 +76,7 @@ export function AdeArtifactCard({
 }: AdeArtifactCardProps) {
   const { t } = useAdeI18n();
   const [showSource, setShowSource] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const copy = useCopyFeedback(code, 'card.copySource');
 
   const isSvg = language === 'svg';
   const extractedTitle = useMemo(() => (isSvg ? null : extractHtmlTitle(code)), [code, isSvg]);
@@ -84,12 +85,6 @@ export function AdeArtifactCard({
     () => (isSvg ? buildSandboxedSvgSrcDoc(code, dark) : buildSandboxedSrcDoc(code, dark)),
     [code, dark, isSvg],
   );
-
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
 
   let stageContent: React.ReactNode;
   if (showSource) {
@@ -154,11 +149,9 @@ export function AdeArtifactCard({
           <button
             type="button"
             className="ade-artifact-copy-btn"
-            aria-label={copied ? t('copied') : t('card.copySource')}
-            title={copied ? t('copied') : t('copy')}
-            onClick={handleCopy}
+            {...copy.props}
           >
-            {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}
+            {copy.icon(12)}
           </button>
         </div>
       </div>

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
-import { runActive } from '@/features/agent/runtime/types';
+import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
@@ -10,9 +10,12 @@ import { AdeComposer } from './AdeComposer';
 import { AdeTranscript } from './AdeTranscript';
 import type { AdeCard, AdeSessionRef } from '../types';
 import { useAdeI18n } from '../i18n';
+import { isComposingKey } from '../keys';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
 import { useByoProject } from '../byo/byoStore';
 import { cliReadiness } from '../byo/readiness';
+import { AgentMonoMark } from '../agentMarks';
+import { providerOf, type CardProvider } from '../sidebar/sidebarHelpers';
 
 const MIN_SPLIT_RIGHT_WIDTH = 561;
 const MIN_SPLIT_DOWN_HEIGHT = 521;
@@ -47,7 +50,7 @@ function PaneHeaderBar({
   paneCount,
   canSplitRight,
   canSplitDown,
-  dark,
+  brand,
   trailingChrome,
   onRequestClose,
 }: {
@@ -58,15 +61,12 @@ function PaneHeaderBar({
   paneCount: number;
   canSplitRight: boolean;
   canSplitDown: boolean;
-  dark: boolean;
+  brand: CardProvider;
   trailingChrome?: React.ReactNode;
   onRequestClose: () => void;
 }) {
   const { t } = useAdeI18n();
   const { library } = useAdeRuntime();
-  const brandSrc = dark
-    ? '/icons/agents/built-in-agent-dark.svg'
-    : '/icons/agents/built-in-agent.svg';
 
   return (
     <header
@@ -88,15 +88,9 @@ function PaneHeaderBar({
               );
             }}
           >
-            <img
-              src={brandSrc}
-              alt=""
-              width={17}
-              height={17}
-              draggable={false}
-              className="ade-pane-mark-rest ade-agent-brand-icon"
-              style={{ width: 17, height: 17 }}
-            />
+            <span className="ade-pane-mark-rest">
+              <AgentMonoMark brand={brand} />
+            </span>
             <GripVertical size={14} strokeWidth={1.8} className="ade-pane-mark-hover" />
           </div>
           <span className="ade-pane-title">{paneTitle}</span>
@@ -229,6 +223,15 @@ function PaneLauncherStage({
   );
 }
 
+/** The chat's Agent, as its sidebar row names it; a CLI picked in the composer wins. */
+function paneBrandOf(
+  session: AdeSessionRef,
+  transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
+): CardProvider {
+  const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
+  return cli ?? providerOf(session.agentId);
+}
+
 function derivePaneSessionFlags(
   session: AdeSessionRef,
   transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
@@ -237,11 +240,12 @@ function derivePaneSessionFlags(
   const isBlank = session.remoteSessionId === null && transcript.runs.length === 0;
   const lastRun = transcript.runs.at(-1);
   const isRunning = runActive(lastRun);
-  const isBusy = transcript.submitting || transcript.waking;
-  const isStopping = Boolean(lastRun?.stop_requested || transcript.resolving === 'stop');
+  const isBusy = transcript.submitting || transcript.waking || transcript.loading || Boolean(transcript.resolving);
+  const isStopping = runStopping(lastRun, transcript.resolving);
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? session.ownerUserId;
   const isTeammateOwned = !isBlank && Boolean(effectiveOwnerId) && effectiveOwnerId !== userId;
-  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned };
+  const canRetry = !isBusy && !isTeammateOwned;
+  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry };
 }
 
 function computePaneDropState(
@@ -292,6 +296,22 @@ function applyPaneOrCardDrop(params: {
   }
 }
 
+function useCloseConfirmation(running: boolean, run: { id: string } | undefined, focused: boolean) {
+  const [closingRun, setClosingRun] = useState<string | null>(null);
+  const confirmCloseOpen = running && closingRun === run?.id;
+  useEffect(() => {
+    if (!confirmCloseOpen || !focused) return;
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || isComposingKey(e)) return;
+      e.preventDefault();
+      setClosingRun(null);
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [confirmCloseOpen, focused]);
+  return { confirmCloseOpen, setClosingRun };
+}
+
 function PaneCloseConfirmBar({
   onKeepOpen,
   onConfirmClose,
@@ -319,22 +339,23 @@ function useLoadRemoteSessionOnce(
   pool: ReturnType<typeof useAdeRuntime>['pool'],
   session: AdeSessionRef,
 ) {
+  // Binding a newly submitted launcher already populated the transcript. Do not replace
+  // its live stream with an eventually consistent (often empty) history response.
   const loadedRemoteKeyRef = useRef<string | null>(null);
+  const launcher = useRef<string | null>(null);
   useEffect(() => {
     if (!session.remoteSessionId) {
+      launcher.current = session.id;
       loadedRemoteKeyRef.current = null;
+      void pool.restoreSubmission(session);
       return;
     }
     const key = `${session.id}:${session.remoteSessionId}`;
     if (loadedRemoteKeyRef.current === key) return;
     loadedRemoteKeyRef.current = key;
-    void pool.loadSession(session.id, session.projectId, session.remoteSessionId);
-  }, [pool, session.id, session.projectId, session.remoteSessionId]);
-}
-
-function findRetryPrompt(transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>): string {
-  const failedRun = [...transcript.runs].reverse().find(r => r.state === 'failed' || r.state === 'conflict');
-  return failedRun?.prompt || transcript.draft;
+    if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) return;
+    void pool.loadSession(session.id, session.projectId, session.remoteSessionId).then(() => pool.restoreSubmission(session));
+  }, [pool, session]);
 }
 
 function buildPaneComposerProps(opts: {
@@ -417,23 +438,26 @@ function useByoSendQueue(
   projectId: string,
   transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
   send: () => void,
+  canRun: boolean,
 ) {
   const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
   const project = useByoProject(cli ? projectId : null, Boolean(cli));
   const ready = !cli || cliReadiness(project, cli).kind === 'ready';
-  const [queued, setQueued] = useState(false);
-  const sendRef = useRef(send);
-  sendRef.current = send;
-  useEffect(() => setQueued(false), [cli, projectId]);
+  // Only the exact inputs confirmed by Enter may auto-send. In particular,
+  // editing a queued prompt must not silently authorize the replacement.
+  const { draft, attachments, draftVisibility, model, reasoningEffort, sessionId } = transcript;
+  const target = JSON.stringify([projectId, sessionId, cli, model, reasoningEffort, draftVisibility]);
+  const [queued, setQueued] = useState<{ target: string; draft: string; attachments: typeof attachments } | null>(null);
+  const confirmed = canRun && queued?.target === target && queued.draft === draft && queued.attachments === attachments;
   useEffect(() => {
-    if (!queued || !ready) return;
-    setQueued(false);
-    sendRef.current();
-  }, [queued, ready]);
+    if (!queued || (confirmed && !ready)) return;
+    setQueued(null);
+    if (confirmed) send();
+  }, [queued, confirmed, ready, send]);
   return {
-    byoQueued: queued && Boolean(cli),
-    dismissByoQueued: () => setQueued(false),
-    submit: () => (ready ? send() : setQueued(true)),
+    byoQueued: confirmed,
+    dismissByoQueued: () => setQueued(null),
+    submit: () => (ready ? send() : setQueued({ target, draft, attachments })),
   };
 }
 
@@ -446,26 +470,30 @@ export function AdePane({
   trailingChrome,
 }: AdePaneProps) {
   const { t } = useAdeI18n();
-  const { library, pool, dark, machines, userId, userName } = useAdeRuntime();
+  const { library, pool, dark, machines, userId } = useAdeRuntime();
   const paneRef = useRef<HTMLElement>(null);
   const paneSize = usePaneDimensions(paneRef);
   const [dropState, setDropState] = useState<{ edge: DropEdge; refused: boolean } | null>(null);
   const [launcherNotice, setLauncherNotice] = useState<string | null>(null);
-  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [selectedAgentOverride, setSelectedAgentOverride] = useState<string | null>(null);
   const transcript = pool.getTranscript(session.id);
-  const machine = machines.find(m => m.id === session.projectId) ?? machines[0] ?? null;
-  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned } =
+  const machine = machines.find(m => m.id === session.projectId);
+  const canRun = Boolean(machine?.canRun);
+  const isTeamSpace = Boolean(machine?.isTeamSpace);
+  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry } =
     derivePaneSessionFlags(session, transcript, userId);
 
   useLoadRemoteSessionOnce(pool, session);
+  const { confirmCloseOpen, setClosingRun } = useCloseConfirmation(isRunning, lastRun, focused);
 
   const canSplitCount = paneCount < MAX_CARD_PANES;
   const canSplitRight = canSplitCount && paneSize.w >= MIN_SPLIT_RIGHT_WIDTH;
   const canSplitDown = canSplitCount && paneSize.h >= MIN_SPLIT_DOWN_HEIGHT;
   const effectiveAgentId = selectedAgentOverride ?? session.agentId;
+  const paneBrand = paneBrandOf(session, transcript);
 
   const sendPrompt = (prompt: string, agentId: string | null) => {
+    if (!canRun) return;
     void pool.sendMessage({
       cardId: card.id,
       localSessionId: session.id,
@@ -473,7 +501,7 @@ export function AdePane({
       remoteSessionId: session.remoteSessionId,
       agentId,
       prompt,
-      isTeamProject: Boolean(machine?.isTeamSpace),
+      isTeamProject: isTeamSpace,
     });
   };
 
@@ -481,7 +509,7 @@ export function AdePane({
     byoQueued,
     dismissByoQueued,
     submit: submitOrQueue,
-  } = useByoSendQueue(session.projectId, transcript, () => sendPrompt(transcript.draft, effectiveAgentId));
+  } = useByoSendQueue(session.projectId, transcript, () => sendPrompt(transcript.draft, effectiveAgentId), canRun);
 
   const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
     const next = computePaneDropState(e, paneCount);
@@ -497,21 +525,27 @@ export function AdePane({
   };
 
   const handleRequestClose = () => {
-    if (isRunning) setConfirmCloseOpen(true);
+    if (isRunning && lastRun) setClosingRun(lastRun.id);
     else library.closeSessionPane(card.id, session.id);
   };
 
   const handleFork = () => {
     const created = library.createBlankCard(session.projectId, card.spaceId);
-    const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
-    pool.setDraft(created.focusedSessionId, session.projectId, label);
+    const personal = pool.getTranscript(created.focusedSessionId);
+    if (!personal.draft && !personal.attachments.length && !personal.error) {
+      const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
+      pool.setDraft(created.focusedSessionId, session.projectId, label);
+    }
   };
 
-  const handleRetry = () => {
-    const retryPrompt = findRetryPrompt(transcript);
-    pool.clearError(session.id);
-    if (retryPrompt.trim()) sendPrompt(retryPrompt, session.agentId);
-  };
+  const handleRetry = () => void pool.retry(session);
+  const navigation = React.useMemo(() => ({
+    onOpenFile: (path: string) => library.openPreview({ projectId: session.projectId, path, name: path.split('/').pop() || path }),
+    onOpenUrl: (url: string) => library.openBrowserUrl(url),
+    onOpenHtmlArtifact: (html: string, title: string) => library.openPreview({
+      projectId: session.projectId, path: `${title}.html`, name: title, inlineHtml: html,
+    }),
+  }), [library, session.projectId]);
 
   const composerCommon = buildPaneComposerProps({
     session,
@@ -550,16 +584,16 @@ export function AdePane({
         paneCount={paneCount}
         canSplitRight={canSplitRight}
         canSplitDown={canSplitDown}
-        dark={dark}
+        brand={paneBrand}
         trailingChrome={trailingChrome}
         onRequestClose={handleRequestClose}
       />
 
       {confirmCloseOpen && (
         <PaneCloseConfirmBar
-          onKeepOpen={() => setConfirmCloseOpen(false)}
+          onKeepOpen={() => setClosingRun(null)}
           onConfirmClose={() => {
-            setConfirmCloseOpen(false);
+            setClosingRun(null);
             library.closeSessionPane(card.id, session.id);
           }}
         />
@@ -568,11 +602,11 @@ export function AdePane({
       {isBlank ? (
         <PaneLauncherStage
           projectId={session.projectId}
-          isTeamSpace={Boolean(machine?.isTeamSpace)}
+          isTeamSpace={isTeamSpace}
           visibility={transcript.draftVisibility}
           error={transcript.error}
           notice={launcherNotice}
-          composerProps={composerCommon}
+          composerProps={{ ...composerCommon, disabled: !canRun }}
           sessionId={session.id}
           focused={focused}
           onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
@@ -584,7 +618,8 @@ export function AdePane({
             projectId={session.projectId}
             transcript={transcript}
             currentUserId={userId}
-            isTeamSpace={Boolean(machine?.isTeamSpace)}
+            canRun={canRun}
+            isTeamSpace={isTeamSpace}
             ownerUserId={session.ownerUserId}
             ownerName={session.ownerName}
             visibility={session.visibility}
@@ -596,32 +631,15 @@ export function AdePane({
             onApprove={(runId, callId, allow) =>
               void pool.approveTool(session.id, session.projectId, runId, callId, allow)
             }
-            onTakeover={() => {
-              if (session.remoteSessionId) {
-                void pool.takeoverSession(session.id, session.projectId, session.remoteSessionId, userId, userName);
-              }
-            }}
             onFork={handleFork}
-            onOpenFile={relPath => {
-              const name = relPath.split('/').pop() || relPath;
-              library.openPreview({ projectId: session.projectId, path: relPath, name });
-            }}
-            onOpenUrl={url => library.openBrowserUrl(url)}
-            onOpenHtmlArtifact={(html, title) =>
-              library.openPreview({
-                projectId: session.projectId,
-                path: `${title}.html`,
-                name: title,
-                inlineHtml: html,
-              })
-            }
+            {...navigation}
             onDismissError={() => pool.clearError(session.id)}
-            onRetry={handleRetry}
+            onRetry={canRetry && canRun ? handleRetry : undefined}
             footerComposer={
-              !isTeammateOwned ? (
+              canRun && !isTeammateOwned ? (
                 <AdeComposer
                   {...composerCommon}
-                  isEmptyTeamDraft={Boolean(machine?.isTeamSpace && transcript.runs.length === 0)}
+                  isEmptyTeamDraft={isTeamSpace && transcript.runs.length === 0}
                   visibility={session.visibility}
                 />
               ) : null

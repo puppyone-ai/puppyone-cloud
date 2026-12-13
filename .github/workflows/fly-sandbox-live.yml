@@ -1,0 +1,49 @@
+name: Fly Sandbox Live Lifecycle
+
+# Production creates Cloud Computers on Fly while staging creates Sprites.
+# This nightly / manual workflow exercises the real Fly lifecycle
+# (create -> connect -> write/read file -> delete) using dedicated test
+# credentials stored only in the `sandbox-live` GitHub Environment.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-sandbox-live
+  cancel-in-progress: false
+
+jobs:
+  fly-lifecycle:
+    name: Fly Cloud Computer lifecycle (create, connect, file R/W, delete)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: sandbox-live
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install flyctl
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - name: Install locked backend dependencies
+        run: |
+          python -m pip install "uv==0.5.11"
+          uv sync --locked
+      - name: Run Fly live lifecycle test
+        env:
+          FLY_LIVE_TEST_TOKEN: ${{ secrets.FLY_LIVE_TEST_TOKEN }}
+          FLY_LIVE_TEST_APP: ${{ secrets.FLY_LIVE_TEST_APP }}
+          FLY_LIVE_TEST_IMAGE: ${{ secrets.FLY_LIVE_TEST_IMAGE }}
+          FLY_LIVE_TEST_REGION: ${{ vars.FLY_LIVE_TEST_REGION }}
+        run: uv run pytest -v -m live tests/platform/sandbox/live/test_fly_lifecycle.py

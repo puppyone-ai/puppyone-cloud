@@ -113,3 +113,49 @@ async def test_a_computer_that_will_not_get_a_host_says_so_at_once(host_layer):
     assert raised.value.status_code == 409
     assert raised.value.detail["code"] == "cloud_computer_no_host"
     assert len(seen) == 1
+
+
+async def test_read_only_status_does_not_wake_or_misclassify_a_host_enrolling():
+    runner, seen = _runner([_running({"state": "installing"})])
+    target, state, remaining = await runner.resolve_target_status(OWNER, "proj-1")
+    assert (target, state, remaining) == (None, "running", 0)
+    assert len(seen) == 1
+
+
+async def test_vm_starting_with_old_device_binding_is_not_ready():
+    runner, seen = _runner(
+        [
+            dict(_running(None, DEVICE), state="starting"),
+            _running(None, DEVICE),
+        ]
+    )
+    target, _ = await runner._resolve_target(OWNER, "proj-1", wake=True)
+    assert target.device_id == DEVICE
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("state,stage", [("starting", "machine"), ("running", "enrollment")])
+async def test_timeout_identifies_the_readiness_stage(state, stage):
+    runner, _ = _runner([dict(_running({"state": "installing"}), state=state)], wait=0.02)
+    with pytest.raises(HTTPException) as raised:
+        await runner._resolve_target(OWNER, "proj-1", wake=True)
+    assert raised.value.detail["stage"] == stage
+
+
+async def test_personal_image_boot_receipt_waits_for_registration_without_a_layer():
+    machine = dict(
+        _running(None),
+        workbench_kind="personal_agent",
+        resource={"host_export": {"host_bootstrap": 1}},
+    )
+    runner, seen = _runner([machine, dict(machine, host_device_id=str(DEVICE))])
+    target, _ = await runner._resolve_target(OWNER, "proj-1", wake=True)
+    assert target and len(seen) == 2
+
+
+async def test_read_only_status_distinguishes_device_connection_from_enrollment():
+    machine = _running(None, device=UUID("dddddddd-dddd-4ddd-8ddd-dddddddddddd"))
+    runner, seen = _runner([machine])
+    target, state, _, stage = await runner.host_readiness(OWNER, "proj-1")
+    assert (target, state, stage) == (None, "running", "connection")
+    assert seen == [machine]

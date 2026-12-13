@@ -39,15 +39,18 @@ jobs:
           python -m pip install "uv==0.5.11"
           uv sync --locked
       - name: Layout, import layers, public contract and hosts unit + contract tests
-        run: uv run pytest -q tests/architecture tests/platform/hosts -m "not native"
+        run: >-
+          uv run pytest -q tests/architecture tests/platform/hosts
+          tests/platform/agent/unit/test_web_host_proxy.py -m "not native"
       - name: Billing, entitlement and managed AI unit + contract tests
         run: >-
           uv run pytest -q tests/platform/billing tests/platform/entitlements
           tests/platform/managed_ai -m "not native"
-      - name: Workspace, access and sandbox unit + contract tests
+      - name: Workspace, access, sandbox, chat apps and release acceptance unit + contract tests
         run: >-
           uv run pytest -q tests/platform/workspace tests/platform/access
-          tests/platform/sandbox -m "not native"
+          tests/platform/sandbox tests/platform/chat_apps
+          tests/infra/data_migrations/release/unit -m "not native and not live"
       - name: Agent-worker mount, Git gate, merge and tunnel unit tests
         run: >-
           node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs

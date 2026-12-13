@@ -28,8 +28,6 @@ export type LiveryPaintOptions = Readonly<{
   activityBuckets?: readonly number[];
   /** Live animation tick for signal livery. */
   tick?: number;
-  /** Horizontal free pixel span [left, right] between Header decals for stars constellation. */
-  freeSpan?: readonly [number, number] | null;
   /** When true, generate a lively sample waveform for static thumbnails/previews. */
   previewMode?: boolean;
 }>;
@@ -44,7 +42,28 @@ export type LiveryPaintMeta = Readonly<{
 }>;
 
 const DPR = 2;
-const MAX_CACHE_ENTRIES = 96;
+/** Pictures kept; each is at most 1920 x 96 pixels (~0.7 MB). */
+const MAX_CACHE_ENTRIES = 24;
+
+/**
+ * Every livery is painted once, this wide (CSS px), whatever the banner's
+ * width. Banners show the picture 1:1 and crop it, so resizing or dragging a
+ * pane never paints anything (desktop `workspace::cloud::livery`).
+ */
+export const LIVERY_CANVAS_WIDTH = 960;
+
+/** Where a banner holds the picture it crops. */
+export type LiveryAnchor = "center" | "end";
+
+/** Signal keeps its newest activity in view (right edge); the rest sit centred. */
+export function liveryAnchor(family: LiveryFamily): LiveryAnchor {
+  return family === "signal" ? "end" : "center";
+}
+
+/** Swatches and chips (28 px tall or less) show one bright star, not a constellation. */
+const STAR_CHIP_MAX_HEIGHT = 28;
+/** Signal samples one point every this many CSS px. */
+const SIGNAL_SAMPLE_STEP = 6;
 
 const CAMO_PALETTES = {
   woodland: ["#A99D72", "#5D6A3A", "#6A4E31", "#272720"],
@@ -408,8 +427,9 @@ function paintStars(
   }
 
   const liveStars: Array<readonly [number, number]> = [];
-  if (W <= 64) {
-    const x = W * 0.55;
+  if (H <= STAR_CHIP_MAX_HEIGHT) {
+    // Swatches see only the middle of the picture: one star just right of it.
+    const x = W / 2 + 1.5;
     const y = H * 0.45;
     const gl = ctx.createRadialGradient(x, y, 0, x, y, 7);
     gl.addColorStop(0, "rgba(255,236,180,.95)");
@@ -432,10 +452,12 @@ function paintStars(
           { id: "s2", here: false, working: false },
         ];
 
-  const [left, right] =
-    opt.freeSpan && opt.freeSpan[1] - opt.freeSpan[0] > 48
-      ? opt.freeSpan
-      : [W * 0.3, W * 0.72];
+  // Banners show the middle of the picture, between the label and the
+  // avatars; the constellation spreads with the banner's height (126 px
+  // either side on the 48 px composer banner).
+  const halfSpan = Math.max(8, H - 12) * 3.5;
+  const left = W / 2 - halfSpan;
+  const right = W / 2 + halfSpan;
   const minY = Math.max(6, H * 0.18);
   const spanY = Math.max(8, H * 0.64);
   const pts: Array<readonly [number, number]> = stars.map((member) => {
@@ -508,6 +530,94 @@ function paintTopo(ctx: CanvasRenderingContext2D, w: number, h: number, seed: nu
   return { accent: inkHex };
 }
 
+/**
+ * Crackle's cracks run where a pixel is about as near its second-nearest
+ * point as its nearest. Points are bucketed in a grid of ~2 per cell and
+ * looked up ring by ring, so a pixel checks a couple dozen points instead
+ * of hundreds; the answer is the same as checking all of them.
+ */
+export class NearestTwoGrid {
+  private readonly cell: number;
+  private readonly cols: number;
+  private readonly rows: number;
+  private readonly starts: Int32Array;
+  private readonly xs: Float64Array;
+  private readonly ys: Float64Array;
+
+  constructor(pts: readonly (readonly [number, number])[], width: number, height: number) {
+    this.cell = Math.max(1, Math.sqrt((2 * width * height) / Math.max(1, pts.length)));
+    this.cols = Math.max(1, Math.ceil(width / this.cell));
+    this.rows = Math.max(1, Math.ceil(height / this.cell));
+    const cellOf = (x: number, y: number) =>
+      Math.min(this.rows - 1, Math.max(0, Math.floor(y / this.cell))) * this.cols +
+      Math.min(this.cols - 1, Math.max(0, Math.floor(x / this.cell)));
+    this.starts = new Int32Array(this.cols * this.rows + 1);
+    for (const [x, y] of pts) this.starts[cellOf(x, y) + 1] = this.starts[cellOf(x, y) + 1]! + 1;
+    for (let i = 1; i < this.starts.length; i += 1) this.starts[i] = this.starts[i]! + this.starts[i - 1]!;
+    const fill = this.starts.slice(0, -1);
+    this.xs = new Float64Array(pts.length);
+    this.ys = new Float64Array(pts.length);
+    for (const [x, y] of pts) {
+      const c = cellOf(x, y);
+      const at = fill[c]!;
+      fill[c] = at + 1;
+      this.xs[at] = x;
+      this.ys[at] = y;
+    }
+  }
+
+  private d1 = 0;
+  private d2 = 0;
+
+  /** sqrt(second-nearest squared distance) - sqrt(nearest squared distance). */
+  gap(x: number, y: number): number {
+    const { cell, cols, rows } = this;
+    const cx = Math.min(cols - 1, Math.max(0, Math.floor(x / cell)));
+    const cy = Math.min(rows - 1, Math.max(0, Math.floor(y / cell)));
+    this.d1 = 1e9;
+    this.d2 = 1e9;
+    for (let ring = 0; ; ring += 1) {
+      if (ring === 0) {
+        this.visit(cx, cy, x, y);
+      } else {
+        for (let col = cx - ring; col <= cx + ring; col += 1) {
+          this.visit(col, cy - ring, x, y);
+          this.visit(col, cy + ring, x, y);
+        }
+        for (let row = cy - ring + 1; row <= cy + ring - 1; row += 1) {
+          this.visit(cx - ring, row, x, y);
+          this.visit(cx + ring, row, x, y);
+        }
+      }
+      const coversAll = cx - ring <= 0 && cy - ring <= 0 && cx + ring >= cols - 1 && cy + ring >= rows - 1;
+      // Any point not seen yet lies outside the searched square of cells.
+      const reach = Math.min(
+        x - (cx - ring) * cell,
+        (cx + ring + 1) * cell - x,
+        y - (cy - ring) * cell,
+        (cy + ring + 1) * cell - y,
+      );
+      if (coversAll || (reach > 0 && this.d2 <= reach * reach)) break;
+    }
+    return Math.sqrt(this.d2) - Math.sqrt(this.d1);
+  }
+
+  private visit(col: number, row: number, x: number, y: number): void {
+    if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) return;
+    const c = row * this.cols + col;
+    const end = this.starts[c + 1]!;
+    for (let i = this.starts[c]!; i < end; i += 1) {
+      const d = (this.xs[i]! - x) ** 2 + (this.ys[i]! - y) ** 2;
+      if (d < this.d1) {
+        this.d2 = this.d1;
+        this.d1 = d;
+      } else if (d < this.d2) {
+        this.d2 = d;
+      }
+    }
+  }
+}
+
 interface CrackleDims {
   W: number;
   H: number;
@@ -534,20 +644,8 @@ function paintCrackle(
     r() * W,
     r() * H,
   ] as const);
-  const two = (pts: readonly (readonly [number, number])[], x: number, y: number) => {
-    let d1 = 1e9;
-    let d2 = 1e9;
-    for (const [px, py] of pts) {
-      const d = (px - x) ** 2 + (py - y) ** 2;
-      if (d < d1) {
-        d2 = d1;
-        d1 = d;
-      } else if (d < d2) {
-        d2 = d;
-      }
-    }
-    return Math.sqrt(d2) - Math.sqrt(d1);
-  };
+  const bigGrid = new NearestTwoGrid(big, W, H);
+  const smallGrid = new NearestTwoGrid(small, W, H);
   const iron = hexToRgb("#3B372F");
   const gold = hexToRgb("#B98A3E");
   const img = ctx.createImageData(w, h);
@@ -563,11 +661,11 @@ function paintCrackle(
       const c2 = g0[2] + (g1[2] - g0[2]) * m;
       let a = 0;
       let ink = iron;
-      const db = two(big, wx, wy);
+      const db = bigGrid.gap(wx, wy);
       if (db < 0.75) {
         a = 0.78 * (1 - db / 0.75) + 0.2;
       } else {
-        const ds = two(small, wx, wy);
+        const ds = smallGrid.gap(wx, wy);
         if (ds < 0.45) {
           a = 0.55 * (1 - ds / 0.45);
           ink = gold;
@@ -609,7 +707,7 @@ function paintSignal(
     ctx.stroke();
   }
 
-  const N = 120;
+  const N = Math.floor(W / SIGNAL_SAMPLE_STEP) + 1;
   const tick = opt.tick ?? 0;
   const data: number[] = [];
   const buckets = opt.activityBuckets;
@@ -656,122 +754,93 @@ function paintSignal(
   return { accent: color };
 }
 
-type CacheEntry = Readonly<{
+/** A livery painted once at `LIVERY_CANVAS_WIDTH` x its banner's height, 2x. */
+export type LiveryPicture = Readonly<{
   canvas: HTMLCanvasElement;
   meta: LiveryPaintMeta;
 }>;
 
-const paintCache = new Map<string, CacheEntry>();
+export type LiveryPictureRequest = Readonly<{
+  family: LiveryFamily;
+  seed: number;
+  /** The banner's height in CSS px; its width never matters. */
+  height: number;
+  opt?: LiveryPaintOptions;
+}>;
 
-function buildCacheKey(
-  family: LiveryFamily,
-  seed: number,
-  width: number,
-  height: number,
-  opt: LiveryPaintOptions,
-): string {
-  const parts: Array<string | number> = [family, seed, width, height];
+const pictures = new Map<string, LiveryPicture>();
+
+/** What a picture is painted from: never the banner's width. */
+export function liveryPictureKey(request: LiveryPictureRequest): string {
+  const { family, opt = {} } = request;
+  const seed = Math.abs(Math.trunc(request.seed)) % LIVERY_SEED_MODULO;
+  const parts: Array<string | number> = [family, seed, Math.max(1, Math.round(request.height))];
   if (family === "stars") {
-    parts.push(
-      opt.members?.map((m) => `${m.id}:${m.here ? 1 : 0}${m.working ? 1 : 0}`).join(",") ?? "",
-      opt.freeSpan ? `${Math.round(opt.freeSpan[0])}-${Math.round(opt.freeSpan[1])}` : "",
-    );
+    parts.push(opt.members?.map((m) => `${m.id}:${m.here ? 1 : 0}${m.working ? 1 : 0}`).join(",") ?? "");
   } else if (family === "signal") {
     parts.push(
       opt.previewMode ? "p" : "l",
       opt.tick ?? 0,
       opt.activityBuckets ? opt.activityBuckets.map((v) => Math.round(v * 20)).join(",") : "",
+      opt.members?.filter((m) => m.working).length ?? 0,
     );
   }
   return parts.join("|");
 }
 
-function renderOffscreen(
-  family: LiveryFamily,
-  seed: number,
-  width: number,
-  height: number,
-  opt: LiveryPaintOptions,
-): CacheEntry | null {
-  if (typeof document === "undefined") return null;
-  const W = Math.max(1, Math.round(width));
-  const H = Math.max(1, Math.round(height));
-  const key = buildCacheKey(family, seed, W, H, opt);
-  const hit = paintCache.get(key);
+/**
+ * The livery's one picture, painted the first time it is asked for and kept.
+ * `null` where there is no canvas (server rendering, tests without one).
+ */
+export function liveryPicture(request: LiveryPictureRequest): LiveryPicture | null {
+  const key = liveryPictureKey(request);
+  const hit = pictures.get(key);
   if (hit) {
     // Refresh LRU order.
-    paintCache.delete(key);
-    paintCache.set(key, hit);
+    pictures.delete(key);
+    pictures.set(key, hit);
     return hit;
   }
+  if (typeof document === "undefined") return null;
 
-  const offscreen = document.createElement("canvas");
-  offscreen.width = Math.round(W * DPR);
-  offscreen.height = Math.round(H * DPR);
-  const ctx = offscreen.getContext("2d");
+  const { family, opt = {} } = request;
+  const seed = Math.abs(Math.trunc(request.seed)) % LIVERY_SEED_MODULO;
+  const W = LIVERY_CANVAS_WIDTH;
+  const H = Math.max(1, Math.round(request.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
   let meta: LiveryPaintMeta;
   switch (family) {
     case "camo":
-      meta = paintCamo(ctx, offscreen.width, offscreen.height, seed);
+      meta = paintCamo(ctx, canvas.width, canvas.height, seed);
       break;
     case "stars":
       meta = paintStars(ctx, W, H, seed, opt);
       break;
     case "tartan":
-      meta = paintTartan(ctx, offscreen.width, offscreen.height, seed);
+      meta = paintTartan(ctx, canvas.width, canvas.height, seed);
       break;
     case "topo":
-      meta = paintTopo(ctx, offscreen.width, offscreen.height, seed);
+      meta = paintTopo(ctx, canvas.width, canvas.height, seed);
       break;
     case "crackle":
-      meta = paintCrackle(ctx, { W, H, w: offscreen.width, h: offscreen.height }, seed);
+      meta = paintCrackle(ctx, { W, H, w: canvas.width, h: canvas.height }, seed);
       break;
     case "signal":
       meta = paintSignal(ctx, W, H, seed, opt);
       break;
   }
 
-  const entry: CacheEntry = { canvas: offscreen, meta };
-  paintCache.set(key, entry);
-  while (paintCache.size > MAX_CACHE_ENTRIES) {
-    const oldest = paintCache.keys().next().value;
-    if (oldest !== undefined) paintCache.delete(oldest);
-    else break;
+  const picture: LiveryPicture = { canvas, meta };
+  pictures.set(key, picture);
+  while (pictures.size > MAX_CACHE_ENTRIES) {
+    const oldest = pictures.keys().next().value;
+    if (oldest === undefined) break;
+    pictures.delete(oldest);
   }
-  return entry;
-}
-
-export interface PaintLiveryRequest {
-  family: LiveryFamily;
-  seed: number;
-  width: number;
-  height: number;
-  opt?: LiveryPaintOptions;
-}
-
-/** Paint a livery onto a target HTMLCanvasElement with DPR=2 crispness and LRU caching. */
-export function paintLiveryToCanvas(
-  target: HTMLCanvasElement,
-  request: PaintLiveryRequest,
-): LiveryPaintMeta {
-  const { family, seed, width, height, opt = {} } = request;
-  const safeSeed = Math.abs(Math.trunc(seed)) % LIVERY_SEED_MODULO;
-  const W = Math.max(1, Math.round(width));
-  const H = Math.max(1, Math.round(height));
-  target.width = Math.round(W * DPR);
-  target.height = Math.round(H * DPR);
-  target.style.width = `${W}px`;
-  target.style.height = `${H}px`;
-
-  const entry = renderOffscreen(family, safeSeed, W, H, opt);
-  if (!entry) return { accent: resolveLiveryAccent(family, safeSeed) };
-  const ctx = target.getContext("2d");
-  if (ctx) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, target.width, target.height);
-    ctx.drawImage(entry.canvas, 0, 0);
-  }
-  return entry.meta;
+  return picture;
 }

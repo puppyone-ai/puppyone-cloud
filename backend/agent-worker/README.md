@@ -47,10 +47,9 @@ Node 22.22.3, Git, ripgrep, fd-find (`fd` on PATH) and the runtime controller, G
 access and binds resources to execution/project metadata. E2B template creation
 and hosted behavior have **not** been verified by the local Docker tests.
 
-The image pins Node's base digest and Pi 0.85.1. Pi ships an npm shrinkwrap that
-prevents root overrides from replacing two nested dependencies; the build runs
-`patch-dependencies.mjs` to install checksum-verified undici 8.10.2 and
-brace-expansion 5.0.12 into those exact locations. It does not patch Pi source.
+The image pins Node's base digest and ships zero third-party npm dependencies
+(all runtime modules use Node.js built-ins only; built-in Agents run inside the
+in-machine PuppyOne Host rather than the retired Cloud Pi SDK).
 Production image configuration should use the built registry digest. Docker
 resolves and records its immutable image ID before allocating each execution.
 

@@ -1,11 +1,78 @@
 import type { LiveWorkspace } from '@/lib/workspaceFiles';
-import type { AgentRun, SessionVisibility } from '@/features/agent/runtime/types';
+import type { AgentRun, CloudImageAttachment, SessionVisibility } from '@/features/agent/runtime/types';
 import type {
   ComputeState,
   MachinePresence,
   TranscriptSessionState,
   WorkbenchSandboxInfo,
 } from '../types';
+
+export interface SendMessage {
+  cardId: string;
+  localSessionId: string;
+  projectId: string;
+  remoteSessionId: string | null;
+  agentId: string | null;
+  prompt: string;
+  isTeamProject: boolean;
+}
+
+// Keep the request inputs, never a reference to a whole conversation or its prior errors.
+export type SubmissionAttempt = SendMessage & {
+  requestId: string;
+  state: Pick<TranscriptSessionState,
+    'draft' | 'attachments' | 'draftVisibility' | 'model' | 'providerKind' | 'personalAgentId' | 'reasoningEffort'>;
+};
+
+export function submissionAttempt(
+  params: SendMessage,
+  state: TranscriptSessionState,
+  last?: SubmissionAttempt,
+): SubmissionAttempt {
+  const { draft, attachments, draftVisibility, model, providerKind, personalAgentId, reasoningEffort } = state;
+  if (last && last.projectId === params.projectId && last.remoteSessionId === params.remoteSessionId &&
+      last.prompt === params.prompt && last.agentId === params.agentId && last.state.attachments === attachments &&
+      last.state.personalAgentId === personalAgentId && last.state.model === model &&
+      last.state.reasoningEffort === reasoningEffort && last.state.providerKind === providerKind &&
+      last.state.draftVisibility === draftVisibility) return last;
+  return {
+    ...params,
+    requestId: crypto.randomUUID(),
+    state: { draft, attachments, draftVisibility, model, providerKind, personalAgentId, reasoningEffort },
+  };
+}
+
+export function turnPayload(params: SubmissionAttempt, prompt: string, wbId: string | null) {
+  const { state } = params;
+  const attachments: CloudImageAttachment[] = state.attachments.map(a => ({
+    kind: 'image', name: a.name, mime_type: a.mimeType, data_base64: a.dataBase64,
+  }));
+  const cli = state.providerKind === 'byo' ? state.personalAgentId : null;
+  const agent = cli ?? params.agentId;
+  return {
+    request_id: params.requestId, prompt, provider_id: cli ?? 'puppyone-agent',
+    ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
+    ...(agent ? { agent_id: agent } : {}),
+    ...(wbId ? { workbench_id: wbId } : {}),
+    ...(state.model ? { model: state.model } : {}),
+    ...(state.reasoningEffort ? { reasoning_effort: state.reasoningEffort } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+  };
+}
+
+export type SubmissionTarget = Pick<SendMessage, 'localSessionId' | 'projectId' | 'remoteSessionId'>;
+export type SentDraft = Pick<SubmissionAttempt['state'], 'draft' | 'attachments' | 'draftVisibility'>;
+
+export function remainingDraft(latest: TranscriptSessionState, sent: SentDraft) {
+  const sentIds = new Set(sent.attachments.map(att => att.id));
+  for (const att of latest.attachments) {
+    if (sentIds.has(att.id) && att.previewUrl.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
+  }
+  return {
+    draft: latest.draft === sent.draft ? '' : latest.draft,
+    attachments: latest.attachments.filter(att => !sentIds.has(att.id)),
+  };
+}
 
 export const TRANSCRIPT_LRU_MAX = 64;
 export const TYPING_WAKE_DEBOUNCE_MS = 400;
@@ -236,7 +303,8 @@ export function delay(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export function sortRuns(runs: AgentRun[]): AgentRun[] {
-  return [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  // Equal timestamps retain Host order. Random run IDs do not encode chronology.
+  return [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
 export function mergeRun(runs: AgentRun[], next: AgentRun): AgentRun[] {

@@ -1,12 +1,17 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  paintLiveryToCanvas,
+  LIVERY_CANVAS_WIDTH,
+  liveryAnchor,
+  liveryPicture,
   type LiveryFamily,
   type LiveryStarMember,
 } from './liveryEngine';
 import { liveryEdgeScrimGradient } from './liveryHelpers';
+
+// Layout effects only run in the browser; on the server there is nothing to paint.
+const useBrowserLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 export interface LiveryBannerProps {
   family: LiveryFamily;
@@ -15,10 +20,16 @@ export interface LiveryBannerProps {
   activityBuckets?: readonly number[];
   edgeScrim?: boolean;
   previewMode?: boolean;
-  freeSpanRatio?: readonly [number, number];
   className?: string;
 }
 
+/**
+ * A livery pasted on its banner: one picture per livery, painted once at
+ * `LIVERY_CANVAS_WIDTH` and shown 1:1, cropped by the banner. Resizing the
+ * banner (a pane drag, a window resize) only moves the crop; nothing is
+ * painted again. Only a new height or new live data (members, activity)
+ * paints a new picture.
+ */
 export function LiveryBanner({
   family,
   seed,
@@ -26,23 +37,21 @@ export function LiveryBanner({
   activityBuckets,
   edgeScrim = false,
   previewMode = false,
-  freeSpanRatio,
   className,
 }: LiveryBannerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [height, setHeight] = useState(0);
   const hasWorkingStar =
     family === 'stars' && !previewMode && Boolean(members?.some(member => member.working));
 
-  useEffect(() => {
+  // Banners have fixed heights; widths are ignored on purpose.
+  useBrowserLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.max(1, Math.round(rect.width));
-      const h = Math.max(1, Math.round(rect.height));
-      setSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }));
+      const h = Math.max(1, Math.round(el.getBoundingClientRect().height));
+      setHeight(prev => (prev === h ? prev : h));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -51,27 +60,23 @@ export function LiveryBanner({
     return () => obs.disconnect();
   }, []);
 
-  useEffect(() => {
+  const picture = useMemo(
+    () =>
+      height > 0
+        ? liveryPicture({ family, seed, height, opt: { members, activityBuckets, previewMode } })
+        : null,
+    [activityBuckets, family, height, members, previewMode, seed],
+  );
+
+  useBrowserLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || size.w <= 0 || size.h <= 0) return;
+    if (!canvas || !picture) return;
+    canvas.width = picture.canvas.width;
+    canvas.height = picture.canvas.height;
+    canvas.getContext('2d')?.drawImage(picture.canvas, 0, 0);
+  }, [picture]);
 
-    const freeSpan: readonly [number, number] | undefined = freeSpanRatio
-      ? [Math.round(size.w * freeSpanRatio[0]), Math.round(size.w * freeSpanRatio[1])]
-      : undefined;
-
-    paintLiveryToCanvas(canvas, {
-      family,
-      seed,
-      width: size.w,
-      height: size.h,
-      opt: {
-        members,
-        activityBuckets,
-        freeSpan,
-        previewMode,
-      },
-    });
-  }, [activityBuckets, family, freeSpanRatio, members, previewMode, seed, size.h, size.w]);
+  const anchor = liveryAnchor(family);
 
   return (
     <div
@@ -85,10 +90,23 @@ export function LiveryBanner({
       }}
       aria-hidden="true"
     >
-      <canvas
-        ref={canvasRef}
-        style={{ width: '100%', height: '100%', display: 'block' }}
-      />
+      {picture && (
+        <canvas
+          ref={canvasRef}
+          data-livery-anchor={anchor}
+          style={{
+            position: 'absolute',
+            top: 0,
+            height: '100%',
+            width: LIVERY_CANVAS_WIDTH,
+            // Only a banner wider than the picture stretches it.
+            minWidth: '100%',
+            maxWidth: 'none',
+            display: 'block',
+            ...(anchor === 'end' ? { right: 0 } : { left: '50%', transform: 'translateX(-50%)' }),
+          }}
+        />
+      )}
       {hasWorkingStar && <span className="ade-livery-star-twinkle" />}
       {edgeScrim && (
         <div

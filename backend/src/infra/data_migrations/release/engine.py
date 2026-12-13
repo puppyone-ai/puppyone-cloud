@@ -109,5 +109,12 @@ class Release:
                 except Exception:
                     pass
                 else:
-                    target.fail(phase_name, type(error).__name__)
+                    diagnostics = getattr(error, "diagnostics", None)
+                    if isinstance(diagnostics, dict):
+                        try:
+                            target.fail(phase_name, type(error).__name__, diagnostics=diagnostics)
+                        except TypeError:
+                            target.fail(phase_name, type(error).__name__)
+                    else:
+                        target.fail(phase_name, type(error).__name__)
                 raise

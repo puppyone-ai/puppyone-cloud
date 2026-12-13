@@ -130,6 +130,7 @@ function buildMachineCatalog(
         canDelete: projectAllows(project, 'project.delete'),
         canManage: projectAllows(project, 'project.settings.manage'),
         canWrite: projectAllows(project, 'content.write'),
+        canRun: projectAllows(project, 'agent.run'),
         isTeamSpace: isOrgTeamSpace(owningOrg),
         sessions: [],
         sessionsLoaded: Boolean(sessionsLoaded[project.id]),
@@ -144,7 +145,7 @@ function deriveSessionStatus(tr: TranscriptSessionState | undefined): SidebarSta
   const tail = tr.runs.at(-1);
   if (tail?.state === 'waiting_approval') return 'waiting';
   if (tr.submitting || tr.waking || runActive(tail)) return 'running';
-  if (tail?.state === 'failed' || tail?.state === 'conflict' || Boolean(tr.error)) return 'failed';
+  if (tail?.state === 'failed' || tail?.state === 'conflict' || tail?.state === 'outcome_unknown' || Boolean(tr.error)) return 'failed';
   return null;
 }
 
@@ -371,7 +372,16 @@ function useScopedAdeStores(scopeKey: string, userId: string | null) {
     storesRef.current = { key: scopeKey, library, pool };
   }
   storesRef.current.pool.setCurrentUserId(userId);
-  useEffect(() => () => { storesRef.current?.pool.dispose(); }, []);
+  // React StrictMode runs cleanup + setup synchronously on first mount. Only a
+  // real unmount should permanently dispose the pool and its subscriptions.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => { if (!mounted.current) storesRef.current?.pool.dispose(); });
+    };
+  }, []);
   return storesRef.current;
 }
 

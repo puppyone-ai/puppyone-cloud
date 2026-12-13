@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egressRules } from './fly-egress.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
-import { superviseHost } from './host-supervisor.mjs';
+import { prepareImageHost, superviseComputerHost } from './host-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
 
 export const LAYERS_RUN_SCRIPT = fileURLToPath(new URL('./layers/run.mjs', import.meta.url));
@@ -85,7 +85,7 @@ export function resolveSpritesLayout(env = process.env) {
 
 /**
  * Files installed into /home/node before the first boot (the computer-use skills,
- * ~/.cua-driver, ~/.pi) would be hidden by the bind mount of the persistent home.
+ * ~/.cua-driver) would be hidden by the bind mount of the persistent home.
  * Copy them into the mount source once, without overwriting anything there.
  */
 export function seedMountSource(item, { run = execFileSync, exists = existsSync, write = writeFileSync } = {}) {
@@ -181,17 +181,16 @@ export async function bootSpritesInit(env = process.env) {
   if (layout.prepareEmptyRepoMountpoint) {
     await mkdir('/workspace/repo', { recursive: true, mode: 0o755 });
   }
-  await mkdir('/home/node/.pi', { recursive: true });
-  execFileSync('chown', ['1000:1000', '/home/node', '/home/node/.pi']);
+  await mkdir('/home/node', { recursive: true });
+  execFileSync('chown', ['1000:1000', '/home/node']);
 
   await superviseFiles();
   if (shouldStartLayersHelper(env)) await startLayersHelper();
+  if (env.PUPPYONE_SPRITES_API_VERSION === 'v1' ||
+      await prepareImageHost(env, '/var/lib/puppyone/host')) superviseComputerHost(env);
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });
-  // Every new cloud computer carries a PuppyOne Host (ADR-025 decision A):
-  // kept running once its layer is installed, enrolled with the Cloud's code.
-  superviseHost();
 
   // Project Host Sprites never start GUI; Personal Agent Sprites lazy-start Screen on demand.
   if (screenAutostart()) await superviseScreen();

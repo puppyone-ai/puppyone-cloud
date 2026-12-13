@@ -95,9 +95,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/puppyone-agent
 COPY package.json ./
-COPY package-lock.json ./
-COPY patch-dependencies.mjs ./
-RUN npm ci --omit=dev --ignore-scripts && node patch-dependencies.mjs && npm cache clean --force
 COPY controller.mjs protocol.mjs git.mjs git-relay.mjs ./
 COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
@@ -126,8 +123,12 @@ RUN chmod 755 /opt/puppyone-agent/screen/install.sh /opt/puppyone-agent/screen/i
     && node /opt/puppyone-agent/screen/verify.mjs --installed
 COPY git-gate.sh /usr/local/bin/git
 RUN chmod 755 /usr/local/bin/git
+# Personal Fly and Sprites 2 images use the same pinned launcher as the v1 layer.
+RUN if [ -x /opt/puppyone-agent/host/bin/puppyone-host ]; then \
+      /opt/puppyone-agent/layers/host/install.sh; \
+    fi
 RUN node write-runtime-manifest.mjs
-RUN mkdir -p /workspace /home/node/.pi && chown node:node /workspace /home/node/.pi
+RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
 USER root
 WORKDIR /workspace
 ENV HOME=/home/node NODE_ENV=production \

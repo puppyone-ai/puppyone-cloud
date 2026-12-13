@@ -106,20 +106,6 @@ def test_real_http_role_matrix(team, person, read_status, write_status, admin_st
         t.request(person, "PUT", f"/projects/{t.project}", json={"name": "Reviewed workspace"}),
         admin_status,
     )
-    checked(
-        t.request(
-            person,
-            "POST",
-            "/agents/runs",
-            json={
-                "project_id": t.project,
-                "agent_id": t.agent,
-                "request_id": str(uuid4()),
-                "prompt": "Read these files",
-            },
-        ),
-        202 if write_status == 200 else write_status,
-    )
     # Every identity, including this org's Owner, is denied in another tenant.
     if person != "outsider":
         checked(

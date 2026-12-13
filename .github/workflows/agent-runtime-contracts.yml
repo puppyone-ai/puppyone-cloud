@@ -58,7 +58,7 @@ jobs:
           python -m pip install 'uv==0.5.11'
           cd backend
           uv sync --locked
-      - name: Build offline Pi tools and owned object storage
+      - name: Build offline agent-worker image and owned object storage
         run: |
           docker build -t puppyone-cloud-agent:workspace-v3 backend/agent-worker
           # Hosted SSH live cases run the same worker artifact under their own name.
@@ -87,7 +87,7 @@ jobs:
             --build-arg WORKBENCH_AGENT_IMAGE=puppyone-cloud-agent:workspace-v3 \
             -t puppyone-workbench-acceptance:local \
             -f agent-worker/WorkbenchAcceptance.Dockerfile agent-worker
-          for suite in workbench-process.docker.test.mjs workbench-git.docker.test.mjs workbench-shell.docker.test.mjs workbench-files.acceptance.mjs; do
+          for suite in workbench-git.docker.test.mjs workbench-shell.docker.test.mjs workbench-files.acceptance.mjs; do
             docker run --rm --network=none --cap-add=LINUX_IMMUTABLE \
               --mount type=volume,target=/workspace \
               -e PUPPYONE_WORKBENCH_ACCEPTANCE=1 \
@@ -96,6 +96,7 @@ jobs:
           done
           # Boot the real virtual display (Xvnc + XFCE4) and verify zero failsafe dialogs + RFB handshake.
           docker run --rm --network=none --entrypoint node \
+            --mount "type=bind,src=$PWD/agent-worker/screen/tests,dst=/opt/puppyone-agent/screen/tests,readonly" \
             -e PUPPYONE_SCREEN_DOCKER_TEST=1 \
             puppyone-cloud-agent:workspace-v3 --test /opt/puppyone-agent/screen/tests/boot.docker.test.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -48,9 +48,9 @@ coexist cleanly with zero DB migrations and zero breaking client API changes.
   runner never lets a second apt start and a cold wake never reads a stale pid as alive.
   Network failures are reported as failures (`cua-driver` exit `1`), never as "still
   being prepared".
-- **Truthful Four-State Agent Reporting**: Built-in Agents (`runner.py` -> `loop.mjs`)
-  and the in-machine PuppyOne Host (reading `layers/state.mjs` / `plan.json`)
-  always receive truthful computer-use state (`ready`, `preparing`, `failed`, or
+- **Truthful Four-State Agent Reporting**: The in-machine PuppyOne Host
+  (reading `layers/state.mjs` / `plan.json`)
+  always receives truthful computer-use state (`ready`, `preparing`, `failed`, or
   `not_enabled`) rather than silently dropping computer-use instructions or relying on
   env variables stripped by `sudo -n --`.
 - **Services & Keep-Awake**: Registers `puppyone-files` via Sprites 1 `{cmd, args, dir, env}`
