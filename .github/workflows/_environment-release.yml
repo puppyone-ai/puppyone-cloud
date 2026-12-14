@@ -414,6 +414,7 @@ jobs:
           RELEASE_FRONTEND_IMAGE: ${{ needs.images.outputs.frontend }}
           RELEASE_IMAGES_SOURCE: ${{ needs.images.outputs.enabled == 'true' && github.sha || '' }}
           RAILWAY_SSH_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}
+          RAILWAY_DEVICE_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_DEVICE_GATEWAY_SERVICE_ID }}
           RAILWAY_CHAT_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_CHAT_GATEWAY_SERVICE_ID }}
           RELEASE_BILLING_READS_REQUIRED: ${{ vars.RELEASE_BILLING_READS_REQUIRED }}
           NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}

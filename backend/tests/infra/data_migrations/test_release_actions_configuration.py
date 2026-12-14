@@ -214,6 +214,7 @@ def test_images_job_builds_once_and_publishes_with_the_workflow_token_only():
     configuration = next(s for s in jobs["release"]["steps"] if s.get("id") == "configuration")
     assert configuration["env"]["RELEASE_BACKEND_IMAGE"] == "${{ needs.images.outputs.backend }}"
     assert configuration["env"]["RAILWAY_SSH_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}"
+    assert configuration["env"]["RAILWAY_DEVICE_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_DEVICE_GATEWAY_SERVICE_ID }}"
     assert configuration["env"]["RAILWAY_CHAT_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_CHAT_GATEWAY_SERVICE_ID }}"
     assert configuration["env"]["RELEASE_BILLING_READS_REQUIRED"] == "${{ vars.RELEASE_BILLING_READS_REQUIRED }}"
 
@@ -313,7 +314,11 @@ def test_invalid_billing_acceptance_flag_fails_before_credentials_are_written(so
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
 
 
-GATEWAYS = [("ssh_gateway", "RAILWAY_SSH_GATEWAY_SERVICE_ID"), ("chat_gateway", "RAILWAY_CHAT_GATEWAY_SERVICE_ID")]
+GATEWAYS = [
+    ("ssh_gateway", "RAILWAY_SSH_GATEWAY_SERVICE_ID"),
+    ("device_gateway", "RAILWAY_DEVICE_GATEWAY_SERVICE_ID"),
+    ("chat_gateway", "RAILWAY_CHAT_GATEWAY_SERVICE_ID"),
+]
 
 
 @pytest.mark.parametrize("role,variable", GATEWAYS)
@@ -325,16 +330,18 @@ def test_each_gateway_binds_its_own_environment_service(source, role, variable):
     assert set(prepared["railway"]["services"]) == module.ROLES | {role}
 
 
-def test_ssh_and_chat_gateways_bind_together_to_different_services(source):
+def test_gateways_bind_together_to_different_services(source):
     source.update(
         RAILWAY_SSH_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000001",
         RAILWAY_CHAT_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000002",
+        RAILWAY_DEVICE_GATEWAY_SERVICE_ID="00000000-0000-0000-0000-000000000003",
     )
     services = json.loads(module.prepare(source).read_text())["railway"]["services"]
     assert services["ssh_gateway"]["id"].endswith("1") and services["chat_gateway"]["id"].endswith("2")
+    assert services["device_gateway"]["id"].endswith("3")
 
 
-@pytest.mark.parametrize("existing_role", ["api", "ssh_gateway"])
+@pytest.mark.parametrize("existing_role", ["api", "ssh_gateway", "device_gateway"])
 def test_chat_gateway_binding_cannot_alias_another_role(source, existing_role):
     service = "00000000-0000-0000-0000-000000000003"
     config = json.loads(source["RELEASE_CONFIG_JSON"])
