@@ -137,12 +137,20 @@ export async function dismissWelcomeModalIfPresent(page) {
   }
 }
 
+export function accountTrigger(page) {
+  return page
+    .locator('.ade-account-footer-btn')
+    .or(page.getByRole('button', { name: 'Account', exact: true }));
+}
+
 export async function signOutViaUi(page, webOrigin) {
   await dismissWelcomeModalIfPresent(page);
-  const accountBtn = page.getByRole('button', { name: 'Account', exact: true });
+  const accountBtn = accountTrigger(page);
   await expect(accountBtn).toBeVisible({ timeout: 20_000 });
   await accountBtn.click();
-  const signOutBtn = page.getByRole('button', { name: 'Sign out', exact: true });
+  const signOutBtn = page
+    .getByRole('menuitem', { name: 'Sign out', exact: true })
+    .or(page.getByRole('button', { name: 'Sign out', exact: true }));
   await expect(signOutBtn).toBeVisible({ timeout: 10_000 });
   await signOutBtn.click();
   await page.waitForURL((url) => url.origin === webOrigin && url.pathname === '/login', {

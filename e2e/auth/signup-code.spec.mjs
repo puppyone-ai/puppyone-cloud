@@ -1,6 +1,7 @@
 // 3.1: Email-code signup -> auto sign-in into /home -> sign-out.
 import { test, expect } from '@playwright/test';
 import {
+  accountTrigger,
   assertProtectedRouteRedirectsToLogin,
   dismissWelcomeModalIfPresent,
   extractOtpCode,
@@ -41,8 +42,10 @@ test('email verification code signup signs in automatically and signs out cleanl
   });
 
   await dismissWelcomeModalIfPresent(page);
-  await page.getByRole('button', { name: 'Account', exact: true }).click();
-  await expect(page.getByText(email)).toBeVisible();
+  const accountBtn = accountTrigger(page);
+  await expect(accountBtn).toBeVisible({ timeout: 20_000 });
+  await accountBtn.click();
+  await expect(page.getByText(email).first()).toBeVisible();
   await page.keyboard.press('Escape');
 
   await signOutViaUi(page, cfg.webOrigin);
