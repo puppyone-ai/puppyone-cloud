@@ -12,15 +12,16 @@ import React, {
   type ReactNode,
 } from 'react';
 import { useTheme } from 'next-themes';
+import { buildMachineCatalog, type MachineRow } from './machineCatalog';
+import { MachineCreationController, type MachineCreateInput } from './machineCreation';
 import { resolveTargetMachineId } from './machineSelection';
 import { useAuth } from '@/contexts/SupabaseAuthProvider';
 import { useOrganization } from '@/contexts/OrganizationContext';
 import { useCloudAppearanceSync } from './appearanceSync';
-import { refreshProjects, useProjects } from '@/lib/hooks/useData';
+import { refreshProjects, upsertProjectCache, useProjects } from '@/lib/hooks/useData';
 import {
   deleteProject,
   getProjects,
-  projectAllows,
   type ProjectInfo,
 } from '@/lib/projectsApi';
 import { getMembers, type OrgMember, type OrganizationInfo } from '@/lib/organizationsApi';
@@ -56,7 +57,9 @@ export interface AdeRuntimeContextValue {
   currentOrg: OrganizationInfo | null;
   switchOrg: (orgId: string) => void;
   refreshOrgs: () => Promise<void>;
+  /** Entry targets only. Render the full list from machineRows. */
   machines: CloudMachineCatalogItem[];
+  machineRows: MachineRow[];
   machinesLoading: boolean;
   machinesError: string | null;
   refreshMachines: () => Promise<void>;
@@ -69,8 +72,9 @@ export interface AdeRuntimeContextValue {
   newMachineOpen: boolean;
   setNewMachineOpen: (open: boolean) => void;
   creatingMachine: AdeCreatingMachine | null;
-  setCreatingMachine: React.Dispatch<React.SetStateAction<AdeCreatingMachine | null>>;
-  resumeCreatingMachine: () => void;
+  createMachine: (input: MachineCreateInput) => void;
+  retryMachineCreation: () => void;
+  dismissMachineError: () => void;
   notices: AdeNotice[];
   pushNotice: (message: string, tone?: AdeNotice['tone']) => void;
   dismissNotice: (id: string) => void;
@@ -97,47 +101,6 @@ function statusWeight(status: SidebarStatusPriority | null): number {
     default:
       return 0;
   }
-}
-
-function isOrgTeamSpace(org: OrganizationInfo | undefined): boolean {
-  return Boolean(org && ((org.member_count ?? 1) > 1 || org.type === 'team'));
-}
-
-function buildMachineCatalog(
-  projects: readonly ProjectInfo[],
-  orgs: readonly OrganizationInfo[],
-  fallbackOrgId: string,
-  sessionsLoaded: Record<string, boolean>,
-  sessionsLoading: Record<string, boolean>,
-): CloudMachineCatalogItem[] {
-  const orgById = new Map(orgs.map(o => [o.id, o]));
-  return [...projects]
-    .sort((a, b) => {
-      const at = a.updated_at ? Date.parse(a.updated_at) : 0;
-      const bt = b.updated_at ? Date.parse(b.updated_at) : 0;
-      return bt - at || a.name.localeCompare(b.name);
-    })
-    .map(project => {
-      const orgId = project.org_id ?? fallbackOrgId;
-      const owningOrg = orgById.get(orgId);
-      return {
-        id: project.id,
-        orgId,
-        name: project.name,
-        description: project.description,
-        visibility: project.visibility,
-        updatedAt: project.updated_at,
-        canDelete: projectAllows(project, 'project.delete'),
-        canManage: projectAllows(project, 'project.settings.manage'),
-        canWrite: projectAllows(project, 'content.write'),
-        canRun: projectAllows(project, 'agent.run'),
-        isTeamSpace: isOrgTeamSpace(owningOrg),
-        sessions: [],
-        sessionsLoaded: Boolean(sessionsLoaded[project.id]),
-        // Not loaded yet reads as loading: "Empty" is only said after the list came back.
-        sessionsLoading: Boolean(sessionsLoading[project.id]) || !sessionsLoaded[project.id],
-      };
-    });
 }
 
 function deriveSessionStatus(tr: TranscriptSessionState | undefined): SidebarStatusPriority | null {
@@ -248,6 +211,7 @@ function useMultiOrgProjects(args: {
   } = useProjects(hasSession ? currentOrgId : null);
   const [extraProjects, setExtraProjects] = useState<ProjectInfo[]>([]);
   const [extraTick, setExtraTick] = useState(0);
+  const publishExtra = useRef<((project: ProjectInfo) => void) | null>(null);
   /** The other-organization set whose projects have arrived (or failed). */
   const [extraSettledKey, setExtraSettledKey] = useState<string | null>(null);
 
@@ -264,18 +228,28 @@ function useMultiOrgProjects(args: {
       setExtraSettledKey(otherOrgKey);
       return;
     }
+    // A creation can finish after an org switch or during an older list read.
+    // Route it to the current org set, and merge it into that read if still pending.
     let cancelled = false;
+    let additions: ProjectInfo[] | null = [];
+    publishExtra.current = project => {
+      if (!project.org_id || !ids.includes(project.org_id)) return;
+      additions?.push(project);
+      setExtraProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
+    };
     void Promise.allSettled(ids.map(id => getProjects(id))).then(results => {
       if (cancelled) return;
       const merged: ProjectInfo[] = [];
       for (const r of results) {
         if (r.status === 'fulfilled' && Array.isArray(r.value)) merged.push(...r.value);
       }
-      setExtraProjects(merged);
+      setExtraProjects([...merged, ...(additions ?? [])]);
+      additions = null;
       setExtraSettledKey(otherOrgKey);
     });
     return () => {
       cancelled = true;
+      publishExtra.current = null;
     };
   }, [extraTick, hasSession, otherOrgKey]);
 
@@ -288,6 +262,13 @@ function useMultiOrgProjects(args: {
     return [...byId.values()];
   }, [currentOrgProjects, extraProjects]);
 
+  // Publish the server response instead of waiting for two list revalidations.
+  // Non-current organizations have their own list outside SWR.
+  const publishProject = useCallback((project: ProjectInfo) => {
+    void upsertProjectCache(project.org_id, project).catch(() => {});
+    publishExtra.current?.(project);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     await refreshCurrentProjects();
     setExtraTick(t => t + 1);
@@ -295,6 +276,7 @@ function useMultiOrgProjects(args: {
 
   return {
     projects: allProjects,
+    publishProject,
     isLoading: currentLoading,
     /** Every organization's computers have arrived, not only the current one's. */
     complete: !currentLoading && (!hasSession || extraSettledKey === otherOrgKey),
@@ -364,12 +346,15 @@ function useRecoveryLifecycle(args: {
 }
 
 function useScopedAdeStores(scopeKey: string, userId: string | null) {
-  const storesRef = useRef<{ key: string; library: AdeLibraryStore; pool: AdeMachinePool } | null>(null);
+  const storesRef = useRef<{
+    key: string; library: AdeLibraryStore; pool: AdeMachinePool; creation: MachineCreationController;
+  } | null>(null);
   if (!storesRef.current || storesRef.current.key !== scopeKey) {
+    storesRef.current?.creation.dispose();
     storesRef.current?.pool.dispose();
     const library = new AdeLibraryStore(scopeKey);
     const pool = new AdeMachinePool(library);
-    storesRef.current = { key: scopeKey, library, pool };
+    storesRef.current = { key: scopeKey, library, pool, creation: new MachineCreationController(library, pool) };
   }
   storesRef.current.pool.setCurrentUserId(userId);
   // React StrictMode runs cleanup + setup synchronously on first mount. Only a
@@ -379,7 +364,11 @@ function useScopedAdeStores(scopeKey: string, userId: string | null) {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      queueMicrotask(() => { if (!mounted.current) storesRef.current?.pool.dispose(); });
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        storesRef.current?.creation.dispose();
+        storesRef.current?.pool.dispose();
+      });
     };
   }, []);
   return storesRef.current;
@@ -406,6 +395,7 @@ export function AdeRuntimeProvider({
     complete: projectsComplete,
     error: projectsError,
     refreshAll: refreshProjectList,
+    publishProject,
   } = useMultiOrgProjects({
     hasSession: Boolean(session),
     orgs,
@@ -414,14 +404,15 @@ export function AdeRuntimeProvider({
 
   // Scope stores by userId only so switching orgs/machines never wipes open streams/splits.
   const scopeKey = userId ?? 'anon';
-  const { library, pool } = useScopedAdeStores(scopeKey, userId);
+  const { library, pool, creation } = useScopedAdeStores(scopeKey, userId);
   useCloudAppearanceSync(library, projects);
 
   const libraryState = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
   const poolState = useSyncExternalStore(pool.subscribe, pool.getSnapshot, pool.getSnapshot);
 
-  const [newMachineOpen, setNewMachineOpen] = useState(false);
-  const [creatingMachine, setCreatingMachine] = useState<AdeCreatingMachine | null>(null);
+  const { newMachineOpen, creatingMachine } = useSyncExternalStore(
+    creation.subscribe, creation.getSnapshot, creation.getSnapshot,
+  );
   const [notices, setNotices] = useState<AdeNotice[]>([]);
   const [searchRequestTick, setSearchRequestTick] = useState(0);
   const [orgMembersCache, setOrgMembersCache] = useState<Record<string, OrgMember[]>>({});
@@ -441,26 +432,29 @@ export function AdeRuntimeProvider({
     setNotices(prev => prev.filter(n => n.id !== id));
   }, []);
 
-  const resumeCreatingMachine = useCallback(() => {
-    setCreatingMachine(prev => (prev ? { ...prev, minimized: false } : null));
-    setNewMachineOpen(true);
-  }, []);
+  const createMachine = useCallback((input: MachineCreateInput) => {
+    creation.start(input, projects, {
+      publishProject,
+      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
+    });
+  }, [creation, projects, publishProject, pushNotice]);
 
   const requestSidebarSearch = useCallback(() => {
     library.setSidebarCollapsed(false);
     setSearchRequestTick(t => t + 1);
   }, [library]);
 
-  const machines = useMemo(
+  const { machines, machineRows } = useMemo(
     () =>
-      buildMachineCatalog(
+      buildMachineCatalog({
         projects,
         orgs,
-        currentOrg?.id ?? '',
-        poolState.sessionsLoaded,
-        poolState.sessionsLoading,
-      ),
-    [currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
+        fallbackOrgId: currentOrg?.id ?? '',
+        sessionsLoaded: poolState.sessionsLoaded,
+        sessionsLoading: poolState.sessionsLoading,
+        creation: creatingMachine,
+      }),
+    [creatingMachine, currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
   );
 
   const catalogSettled = projectsComplete && !orgsLoading;
@@ -616,6 +610,7 @@ export function AdeRuntimeProvider({
       switchOrg,
       refreshOrgs,
       machines,
+      machineRows,
       machinesLoading: !isAuthReady || !session || orgsLoading || projectsLoading,
       machinesError: orgsError ?? projectsError ?? null,
       refreshMachines,
@@ -626,10 +621,11 @@ export function AdeRuntimeProvider({
       getSessionStatus,
       getPresence,
       newMachineOpen,
-      setNewMachineOpen,
+      setNewMachineOpen: creation.setOpen,
       creatingMachine,
-      setCreatingMachine,
-      resumeCreatingMachine,
+      createMachine,
+      retryMachineCreation: creation.retry,
+      dismissMachineError: creation.dismissError,
       notices,
       pushNotice,
       dismissNotice,
@@ -643,9 +639,9 @@ export function AdeRuntimeProvider({
     [
       activeCard, activeMachine, creatingMachine, currentOrg, dark, deleteCloudMachine,
       dismissNotice, getIdentity, getMachineSummary, getPresence, getSessionStatus, isAuthReady,
-      library, libraryState, machines, newMachineOpen, notices, orgs, orgsError, orgsLoading,
+      library, libraryState, machines, machineRows, newMachineOpen, notices, orgs, orgsError, orgsLoading,
       pool, poolState, projectsError, projectsLoading, pushNotice, refreshMachines, refreshOrgs,
-      requestSidebarSearch, resumeCreatingMachine, searchRequestTick, session, settingsTab,
+      requestSidebarSearch, creation, createMachine, searchRequestTick, session, settingsTab,
       signOut, switchOrg, userAvatarUrl, userEmail, userId, userName,
     ],
   );

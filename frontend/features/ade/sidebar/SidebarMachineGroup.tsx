@@ -75,30 +75,23 @@ function FoldedStatusChips({
   );
 }
 
-export function CreatingMachineRow({
-  creating,
-  dark,
-  onResume,
-}: {
-  creating: AdeCreatingMachine;
-  dark: boolean;
-  onResume: () => void;
-}) {
+export function CreatingMachineRow({ creating }: { creating: AdeCreatingMachine }) {
   const { t } = useAdeI18n();
+  const { dark, setNewMachineOpen } = useAdeRuntime();
   return (
     <button
       type="button"
       className="ade-machine-header ade-machine-creating-row"
-      onClick={onResume}
+      onClick={() => setNewMachineOpen(true)}
       title={t('sb.bootProgress')}
     >
       <span className="ade-machine-mark-box">
-        <ComputerMark shape={creating.shape} color={creating.color} size={16} dark={dark} busy />
+        <ComputerMark shape={creating.shape} color={creating.color} size={16} dark={dark} busy={!creating.error} />
       </span>
       <span className="ade-machine-name ade-machine-creating-name">{creating.name}</span>
       <span className="ade-machine-creating-badge">
         {!creating.error && <AdeSpinner size={11} ariaLabel={t('place.creating')} />}
-        <span>{creating.error ? t('sb.failed') : 'Creating…'}</span>
+        <span>{creating.error ? t('sb.failed') : t('place.creatingMore')}</span>
       </span>
     </button>
   );
