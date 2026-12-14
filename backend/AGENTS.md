@@ -1,28 +1,9 @@
-<!-- OPENSPEC:START -->
-# OpenSpec Instructions
-
-These instructions are for AI assistants working in this project.
-
-Always open `@/openspec/AGENTS.md` when the request:
-- Mentions planning or proposals (words like proposal, spec, change, plan)
-- Introduces new capabilities, breaking changes, architecture shifts, or big performance/security work
-- Sounds ambiguous and you need the authoritative spec before coding
-
-Use `@/openspec/AGENTS.md` to learn:
-- How to create and apply change proposals
-- Spec format and conventions
-- Project structure and guidelines
-
-Keep this managed block so 'openspec update' can refresh the instructions.
-
-<!-- OPENSPEC:END -->
-
 # ContextBase Backend — AI Assistant Guide
 
 ## Documentation Authority
 
 - Current Cloud architecture, operations, and release documentation lives in `puppy-docs` (`puppyone-ai/puppy-docs`, under `puppyone/architecture-new/cloud/`).
-- This repository has **no `docs/` directory**. Do not create `docs/` or add architecture/runbook documents here; write them in `puppy-docs`.
+- This repository has **no `docs/` directory**. Do not create `docs/` or add architecture specifications, proposals or runbooks here; write them in `puppy-docs`.
 
 ## Current Version Engine contract (2026-10-07)
 

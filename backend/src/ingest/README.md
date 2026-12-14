@@ -1,45 +1,19 @@
-# Upload Module - File Upload and Processing Pipeline
+# Ingest compatibility routes
 
-## Overview
+`src/main.py` mounts [this router](router.py) at `/api/v1/ingest` for existing
+clients. The router reuses the [upload handlers](../platform/upload/handlers.py)
+and [legacy import routes](../platform/imports/legacy_router.py). It does not
+own a separate worker or queue.
 
-The `upload` module provides file upload and processing capabilities:
-- **File upload**: Local file uploads → File Worker (OCR, LLM extraction)
-- **Unified gateway**: Routes to file processing or SaaS sync (`src/sync/saas/`)
+- [IngestService](service.py) looks up, batches and cancels tasks by source
+  type. [Normalizers](shared/task/normalizers.py) adapt results to the
+  [compatibility schemas](schemas.py).
+- [Upload](../platform/upload/) owns local file jobs and the ETL worker.
+  [File processing](../infra/file_processing/) supplies OCR, MineRU and rules.
+- [Imports](../platform/imports/) owns one-time external snapshots.
+  [Synchronize](../platform/synchronize/) owns durable bindings and runs.
 
----
-
-## Directory Structure
-
-```
-src/upload/
-├── __init__.py              # Module exports
-├── router.py                # Unified entry point: /api/v1/ingest/*
-├── schemas.py               # Unified Request/Response schemas
-├── service.py               # Gateway service (routes to file/saas)
-├── dependencies.py          # FastAPI dependency injection
-├── config.py                # Module configuration
-│
-├── file/                    # File processing (ETL pipeline)
-│   ├── service.py           # ETLService
-│   ├── jobs/
-│   │   ├── worker.py        # File Worker configuration
-│   │   └── jobs.py          # ocr_job, postprocess_job
-│   ├── ocr/                 # OCR providers (MineRU, Reducto)
-│   ├── rules/               # ETL extraction rules
-│   └── ...
-│
-└── shared/                  # Shared components
-    └── task/normalizers.py  # Result normalization
-
-SaaS sync handlers: src/sync/saas/
-```
-
----
-
-## Worker Deployment
-
-| SERVICE_ROLE | Worker | Module Path |
-|--------------|--------|-------------|
-| `api` (default) | API Server | `src.main:app` |
-| `file_worker` | File Worker | `src.upload.file.jobs.worker.WorkerSettings` |
-| `mcp_server` | MCP Server | `mcp_service.server:app` |
+Change the owning service, not a second implementation here. When changing the
+compatibility surface, check [upload tests](../../tests/ingest/),
+[ETL tests](../../tests/etl/README.md) and the
+[public contract](../../tests/architecture/test_entrypoint_public_contract.py).
