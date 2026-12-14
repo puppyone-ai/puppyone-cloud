@@ -3,15 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Mail, Pencil, User, Users, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
-import { addProjectMember, createProject, updateProject } from '@/lib/projectsApi';
-import { formatHexColor } from '../computer/cloudAppearance';
+import { isTeamOrg } from '../store/machineCatalog';
 import {
   getMembers,
-  inviteMember,
   type OrgMember,
   type OrganizationInfo,
 } from '@/lib/organizationsApi';
-import { refreshProjects } from '@/lib/hooks/useData';
 import {
   CLOUD_PICKER_SHAPES,
   COMPUTER_COLORS,
@@ -23,7 +20,7 @@ import {
   uniqueDefaultComputerName,
 } from '../computer/computerShapes';
 import { ComputerMark } from '../computer/ComputerMark';
-import { memberAvatarColor, memberAvatarInitial, resolveSpaceLivery } from '../livery/liveryEngine';
+import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeCreatingMachine, ComputerShape } from '../types';
 import { useAdeI18n, adeT } from '../i18n';
@@ -48,8 +45,14 @@ function parseInviteEmails(raw: string): string[] {
     .filter(part => part.length > 3 && part.includes('@') && part.includes('.'));
 }
 
-function isTeamOrg(org: OrganizationInfo | undefined): boolean {
-  return Boolean(org && ((org.member_count ?? 1) > 1 || org.type === 'team'));
+const BOOT_STEP = { creating: 0, configuring: 1, starting: 2 } as const;
+
+function bootDetail(creating: AdeCreatingMachine, liveDetail: string | null) {
+  switch (creating.phase) {
+    case 'creating': return adeT('nm.creating');
+    case 'configuring': return adeT(creating.inviteCount ? 'nm.configuringTeam' : 'nm.settingUp');
+    case 'starting': return liveDetail || adeT('nm.startingSandbox');
+  }
 }
 
 function formatBootSubtitle(ownerChoice: OwnerChoice, collaboratorCount: number): string {
@@ -245,15 +248,16 @@ function MachineBootCard({
     return () => window.clearInterval(timer);
   }, [creating.error, creating.startedAt]);
 
-  const effectiveDetail = liveDetail || creating.detail;
+  const stepIndex = BOOT_STEP[creating.phase];
+  const effectiveDetail = bootDetail(creating, liveDetail);
 
   return (
     <div className="ade-boot-card">
       <div className="ade-boot-steps">
         {BOOT_STEPS.map((step, idx) => {
           const label = t(step);
-          const done = idx < creating.step;
-          const active = idx === creating.step && !creating.error;
+          const done = idx < stepIndex;
+          const active = idx === stepIndex && !creating.error;
           let stepState: 'done' | 'active' | 'waiting' = 'waiting';
           if (done) stepState = 'done';
           else if (active) stepState = 'active';
@@ -286,7 +290,7 @@ function MachineBootCard({
           {creating.error ? (
             <>
               <button type="button" className="ade-btn ade-btn-secondary" onClick={onDismissError}>
-                {t('nm.back')}
+                {t(creating.project ? 'close' : 'nm.back')}
               </button>
               <button type="button" className="ade-btn ade-btn-primary" onClick={onRetry}>
                 {t('retry')}
@@ -415,128 +419,6 @@ function MachineOwnerOptions({
       </div>
     </div>
   );
-}
-
-async function executeCloudMachineCreate(params: {
-  targetOrg: OrganizationInfo;
-  trimmedName: string;
-  shape: ComputerShape;
-  color: number;
-  ownerChoice: OwnerChoice;
-  selectedMemberIds: readonly string[];
-  allInvites: readonly string[];
-  idempotencyKey: string;
-  onIdempotencyConsumed: () => void;
-  isModalOpen: () => boolean;
-  runtime: ReturnType<typeof useAdeRuntime>;
-}): Promise<void> {
-  const {
-    targetOrg,
-    trimmedName,
-    shape,
-    color,
-    ownerChoice,
-    selectedMemberIds,
-    allInvites,
-    idempotencyKey,
-    onIdempotencyConsumed,
-    isModalOpen,
-    runtime,
-  } = params;
-  const { library, pool, refreshMachines, setCreatingMachine, setNewMachineOpen, pushNotice } =
-    runtime;
-  const totalCollabs = selectedMemberIds.length + allInvites.length;
-  setCreatingMachine({
-    projectId: null,
-    orgId: targetOrg.id,
-    name: trimmedName,
-    shape,
-    color,
-    ownerChoice,
-    inviteCount: totalCollabs,
-    step: 0,
-    detail: adeT('nm.creating'),
-    startedAt: Date.now(),
-    error: null,
-    minimized: false,
-  });
-
-  try {
-    const created = await createProject({
-      name: trimmedName,
-      description: '',
-      orgId: targetOrg.id,
-      idempotencyKey,
-      // Saved with the machine so the desktop draws it the same.
-      appearance: { version: 1, shape, color: formatHexColor(color) },
-    });
-    onIdempotencyConsumed();
-    const livery = resolveSpaceLivery({ id: created.id });
-    library.storeIdentity(created.id, {
-      name: trimmedName,
-      shape,
-      color,
-      banner: { kind: 'livery', family: livery.family, seed: livery.seed },
-    });
-
-    setCreatingMachine(prev =>
-      prev
-        ? {
-            ...prev,
-            projectId: created.id,
-            step: 1,
-            detail: totalCollabs > 0 ? adeT('nm.configuringTeam') : adeT('nm.settingUp'),
-          }
-        : null,
-    );
-
-    if (ownerChoice === 'personal' && isTeamOrg(targetOrg)) {
-      await updateProject(created.id, { visibility: 'private' }).catch(() => {});
-    } else if (ownerChoice === 'team') {
-      if (selectedMemberIds.length > 0) {
-        await updateProject(created.id, { visibility: 'private' }).catch(() => {});
-        await Promise.allSettled(
-          selectedMemberIds.map(uid => addProjectMember(created.id, uid, 'editor')),
-        );
-      }
-      if (allInvites.length > 0) {
-        await Promise.allSettled(allInvites.map(email => inviteMember(targetOrg.id, email, 'member')));
-      }
-    }
-
-    await refreshProjects(targetOrg.id);
-    await refreshMachines();
-    setCreatingMachine(prev =>
-      prev ? { ...prev, step: 2, detail: adeT('nm.startingSandbox') } : null,
-    );
-
-    const workbenchId = await pool.ensureWorkbench(created.id);
-    if (!workbenchId) {
-      const compute = pool.getComputeState(created.id);
-      const msg =
-        compute.status === 'failed' ? compute.message : 'Cloud Computer created but failed to wake.';
-      setCreatingMachine(prev => (prev ? { ...prev, error: msg } : null));
-      return;
-    }
-
-    library.markArrivedMachine(created.id);
-    if (isModalOpen()) {
-      library.createBlankCard(created.id, null);
-      setNewMachineOpen(false);
-    } else {
-      pushNotice(adeT('nm.ready', { name: trimmedName }), 'success');
-    }
-    setCreatingMachine(null);
-  } catch (error) {
-    setCreatingMachine(prev =>
-      prev
-        ? {
-            ...prev,
-            error: error instanceof Error ? error.message : adeT('nm.failed'),
-          }
-        : null,
-    );
-  }
 }
 
 function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
@@ -709,18 +591,12 @@ function NewMachineFormBody({
 export function NewCloudMachineModal() {
   const { t } = useAdeI18n();
   const runtime = useAdeRuntime();
-  const { newMachineOpen, setNewMachineOpen, creatingMachine, setCreatingMachine, poolState, dark } = runtime;
+  const { newMachineOpen, setNewMachineOpen, creatingMachine, createMachine,
+    retryMachineCreation, dismissMachineError, poolState, dark } = runtime;
   const form = useNewMachineForm(runtime);
-  const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
-  const modalOpenRef = useRef(newMachineOpen);
-  modalOpenRef.current = newMachineOpen;
 
   const handleClose = () => {
-    if (creatingMachine && !creatingMachine.error) {
-      setCreatingMachine(prev => (prev ? { ...prev, minimized: true } : null));
-    } else if (creatingMachine?.error) {
-      setCreatingMachine(null);
-    }
+    if (creatingMachine?.error) dismissMachineError();
     setNewMachineOpen(false);
     form.setAppearanceOpen(false);
   };
@@ -743,11 +619,11 @@ export function NewCloudMachineModal() {
   const collaboratorCount = creatingMachine
     ? creatingMachine.inviteCount
     : form.selectedMemberIds.length + form.inviteList.length;
-  const liveCompute = creatingMachine?.projectId
-    ? poolState.compute[creatingMachine.projectId]
+  const liveCompute = creatingMachine?.project
+    ? poolState.compute[creatingMachine.project.id]
     : undefined;
 
-  const handleCreate = async () => {
+  const handleCreate = () => {
     const trimmedName = form.name.trim();
     if (!form.targetOrg || !trimmedName) return;
     const pendingEmails = parseInviteEmails(form.inviteEmail);
@@ -756,24 +632,14 @@ export function NewCloudMachineModal() {
       form.setInviteList(allInvites);
       form.setInviteEmail('');
     }
-    const sig = `${form.targetOrg.id}:${trimmedName}`;
-    if (!idempotencyRef.current || idempotencyRef.current.sig !== sig) {
-      idempotencyRef.current = { sig, key: crypto.randomUUID() };
-    }
-    await executeCloudMachineCreate({
+    createMachine({
       targetOrg: form.targetOrg,
-      trimmedName,
+      name: trimmedName,
       shape: form.shape,
       color: form.color,
       ownerChoice: form.ownerChoice,
       selectedMemberIds: form.selectedMemberIds,
-      allInvites,
-      idempotencyKey: idempotencyRef.current.key,
-      onIdempotencyConsumed: () => {
-        idempotencyRef.current = null;
-      },
-      isModalOpen: () => modalOpenRef.current,
-      runtime,
+      invites: allInvites,
     });
   };
 
@@ -816,15 +682,15 @@ export function NewCloudMachineModal() {
               dark={dark}
               metaLabel={shapeLabel(activeShape)}
               onClose={handleClose}
-              onCreate={() => void handleCreate()}
+              onCreate={handleCreate}
             />
           ) : (
             <MachineBootCard
               creating={creatingMachine}
               liveDetail={liveCompute?.status === 'connecting' ? liveCompute.detail : null}
-              onRetry={() => void handleCreate()}
+              onRetry={retryMachineCreation}
               onKeepWorking={handleClose}
-              onDismissError={() => setCreatingMachine(null)}
+              onDismissError={dismissMachineError}
             />
           )}
         </div>

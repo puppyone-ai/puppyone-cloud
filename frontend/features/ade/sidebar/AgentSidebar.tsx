@@ -286,18 +286,15 @@ function SidebarScrollBody({
 }) {
   const { t } = useAdeI18n();
   const {
-    dark,
-    machines,
+    machineRows,
     machinesLoading,
     machinesError,
     refreshMachines,
     setNewMachineOpen,
-    creatingMachine,
-    resumeCreatingMachine,
   } = useAdeRuntime();
   const sections = leftSidebarLayout === 'machine_sections' || leftSidebarLayout === 'two_line';
   const tree = !sections;
-  const showNewMachineRow = tree && machines.length > 0 && !normalizedQuery;
+  const showNewMachineRow = tree && machineRows.length > 0 && !normalizedQuery;
 
   return (
     <div className="ade-sidebar-scroll-host">
@@ -321,7 +318,7 @@ function SidebarScrollBody({
         onScroll={onScroll}
       >
         <SidebarEmptyNotices
-          machinesCount={machines.length}
+          machinesCount={machineRows.length}
           machinesLoading={machinesLoading}
           machinesError={machinesError}
           normalizedQuery={normalizedQuery}
@@ -330,15 +327,7 @@ function SidebarScrollBody({
           onNewMachine={() => setNewMachineOpen(true)}
         />
 
-        {creatingMachine && (
-          <CreatingMachineRow
-            creating={creatingMachine}
-            dark={dark}
-            onResume={resumeCreatingMachine}
-          />
-        )}
-
-        {sections && machines.length > 0 && (
+        {sections && machineRows.length > 0 && (
           <SidebarSectionsLayout
             {...sharedLayoutProps}
             twoLine={leftSidebarLayout === 'two_line'}
@@ -346,10 +335,12 @@ function SidebarScrollBody({
         )}
 
         {tree &&
-          machines.map((machine, mIdx) => (
+          machineRows.map((row, mIdx) => row.kind === 'creation' ? (
+            <CreatingMachineRow key={row.key} creating={row.creation} />
+          ) : (
             <SidebarMachineGroup
-              key={machine.id}
-              machine={machine}
+              key={row.key}
+              machine={row.machine}
               isFirst={mIdx === 0}
               layoutMode="default"
               {...sharedLayoutProps}
@@ -394,6 +385,7 @@ export function AgentSidebar() {
     libraryState,
     pool,
     machines,
+    machineRows,
     activeMachine,
     searchRequestTick,
     deleteCloudMachine,
@@ -572,9 +564,9 @@ export function AgentSidebar() {
       }}
     />
   );
-  // Grid and rail need a computer to show; until there is one they read as Default.
+  // A first computer in progress already has a tile, but no chat list yet.
   let chosenLayout: 'computer_grid' | 'computer_rail' | null = null;
-  if (machines.length > 0 && (leftSidebarLayout === 'computer_grid' || leftSidebarLayout === 'computer_rail')) {
+  if (machineRows.length > 0 && (leftSidebarLayout === 'computer_grid' || leftSidebarLayout === 'computer_rail')) {
     chosenLayout = leftSidebarLayout;
   }
 

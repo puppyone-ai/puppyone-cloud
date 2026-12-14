@@ -161,7 +161,7 @@ function SplitTreeView({
 /** Center column: renders the active Card's binary split tree + the drawer toggle. */
 export function AgentBench() {
   const { t } = useAdeI18n();
-  const { libraryState, machines, machinesLoading, activeMachine, activeCard, setNewMachineOpen } =
+  const { libraryState, machineRows, machinesLoading, activeMachine, activeCard, setNewMachineOpen } =
     useAdeRuntime();
   // The web has no title bar: the sidebar's rail carries its own show control,
   // so the bench band holds only the drawer's toggle.
@@ -181,7 +181,7 @@ export function AgentBench() {
           <div className="ade-launcher-spacer" />
           <div className="ade-empty-bench">
             <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
-            {!machinesLoading && machines.length === 0 && (
+            {!machinesLoading && machineRows.length === 0 && (
               <button
                 type="button"
                 className="ade-btn ade-btn-primary"

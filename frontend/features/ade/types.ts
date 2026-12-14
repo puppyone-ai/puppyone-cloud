@@ -1,6 +1,7 @@
 import type { LiveryFamily, LiveryStarMember } from './livery/liveryEngine';
 import type { AgentRun, AgentSession, CloudImageAttachment, SessionVisibility } from '@/features/agent/runtime/types';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
+import type { ProjectInfo } from '@/lib/projectsApi';
 import type { CliAgentId } from './byo/api';
 
 export type ComputerShape =
@@ -188,20 +189,21 @@ export interface TranscriptSessionState {
   personalAgentId?: CliAgentId | null;
 }
 
-export interface AdeCreatingMachine {
-  projectId: string | null;
+export type AdeCreatingMachine = {
+  operationId: string;
   orgId: string;
   name: string;
   shape: ComputerShape;
   color: number;
   ownerChoice: 'personal' | 'team';
   inviteCount: number;
-  step: 0 | 1 | 2;
-  detail: string;
   startedAt: number;
+  /** Failure stays at the step that should be retried. */
   error: string | null;
-  minimized: boolean;
-}
+} & (
+  | { phase: 'creating'; project: null; knownIds: ReadonlySet<string> }
+  | { phase: 'configuring' | 'starting'; project: ProjectInfo }
+);
 
 export interface AdeNotice {
   id: string;

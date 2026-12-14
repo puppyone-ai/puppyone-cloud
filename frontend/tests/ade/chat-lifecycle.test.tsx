@@ -28,6 +28,9 @@ function ActivePane() {
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   useSyncExternalStore(pool.subscribe, pool.getSnapshot);
   mocks.runtime.libraryState = state;
+  mocks.runtime.machineRows = (mocks.runtime.machines as { id: string }[]).map(machine => ({
+    kind: 'machine', key: machine.id, machine,
+  }));
   mocks.runtime.activeCard = state.cards.find(c => c.id === state.active.cardId);
   return <AgentBench />;
 }
