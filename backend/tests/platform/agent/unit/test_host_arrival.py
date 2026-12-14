@@ -159,3 +159,38 @@ async def test_read_only_status_distinguishes_device_connection_from_enrollment(
     target, state, _, stage = await runner.host_readiness(OWNER, "proj-1")
     assert (target, state, stage) == (None, "running", "connection")
     assert seen == [machine]
+
+
+@pytest.mark.parametrize("state", ["retired", "pausing"])
+async def test_first_turn_waits_for_a_queued_open_before_worker_dispatch(state):
+    queued = {"state": state, "open_requested": True, "user_id": OWNER}
+    runner, seen = _runner(
+        [queued, {"state": "allocating"}, _running({"state": "ready"}, device=DEVICE)]
+    )
+
+    target, remaining = await runner._resolve_target(OWNER, "proj-1", wake=True)
+
+    assert target.device_id == DEVICE
+    assert remaining > 0
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize(
+    ("wake", "requested", "wait", "error"),
+    [
+        (True, False, 2, None),
+        (False, True, 2, None),
+        (True, True, 0, None),
+        (True, True, 2, "workbench_start_failed"),
+    ],
+)
+async def test_retired_computer_waits_only_for_a_live_open(wake, requested, wait, error):
+    runner, seen = _runner(
+        [{"state": "retired", "open_requested": requested, "operation_error": error}], wait=wait
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await runner._resolve_target(OWNER, "proj-1", wake=wake)
+
+    assert raised.value.status_code == 409
+    assert len(seen) == 1

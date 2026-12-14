@@ -557,6 +557,13 @@ class HostAgentRunner:
                 and (
                     stage == "enrollment"
                     or state in ("allocating", "resuming", "paused", "starting")
+                    # The open RPC records intent before the worker takes the
+                    # lease. A fresh personal computer is still retired here.
+                    or (
+                        state in ("retired", "pausing")
+                        and machine.get("open_requested") is True
+                        and not machine.get("operation_error")
+                    )
                 )
             ):
                 raise HTTPException(409, {"code": "cloud_computer_no_host", "stage": stage})
