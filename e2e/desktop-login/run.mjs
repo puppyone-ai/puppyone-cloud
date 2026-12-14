@@ -253,7 +253,7 @@ try {
             throw new Error(`Web session was unexpectedly invalidated after Desktop sign-out (redirected to ${currentUrl.pathname}).`);
           }
           await dismissWelcomeModalIfPresent(webPage);
-          const accountBtn = webPage.getByRole("button", { name: "Account", exact: true });
+          const accountBtn = webAccountTrigger(webPage);
           await accountBtn.waitFor({ state: "visible", timeout: timeoutMs });
           await accountBtn.click();
           await webPage.getByText(email, { exact: false }).first().waitFor({ state: "visible", timeout: timeoutMs });
@@ -279,10 +279,12 @@ try {
 
         await step("Web signs out cleanly via UI", async () => {
           await dismissWelcomeModalIfPresent(webPage);
-          const accountBtn = webPage.getByRole("button", { name: "Account", exact: true });
+          const accountBtn = webAccountTrigger(webPage);
           await accountBtn.waitFor({ state: "visible", timeout: timeoutMs });
           await accountBtn.click();
-          const signOutBtn = webPage.getByRole("button", { name: "Sign out", exact: true });
+          const signOutBtn = webPage
+            .getByRole("menuitem", { name: "Sign out", exact: true })
+            .or(webPage.getByRole("button", { name: "Sign out", exact: true }));
           await signOutBtn.waitFor({ state: "visible", timeout: timeoutMs });
           await signOutBtn.click();
           await webPage.waitForURL((url) => url.origin === webOrigin && url.pathname === "/login", {
@@ -423,6 +425,12 @@ async function desktopSignOut() {
   if (state.error) {
     throw new Error(`Desktop reported sign-out error: ${state.error}`);
   }
+}
+
+function webAccountTrigger(page) {
+  return page
+    .locator(".ade-account-footer-btn")
+    .or(page.getByRole("button", { name: "Account", exact: true }));
 }
 
 async function dismissWelcomeModalIfPresent(page) {
