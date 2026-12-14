@@ -18,6 +18,7 @@ HOST_COMMANDS = frozenset({
     "host_chat_record_sessions_list", "host_chat_record_provider_session",
     "host_chat_record_session_mark", "host_chat_record_session_purge",
     "host_enrollment_issue", "host_device_enroll",
+    "host_mobile_push_register", "host_mobile_push_claim", "host_mobile_push_destination", "host_mobile_push_finish",
 })
 
 

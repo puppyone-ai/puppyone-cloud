@@ -587,6 +587,16 @@ class Settings(BaseSettings):
     NOTIFICATIONS_REDIS_URL: str = ""
     # Inventory APIs stay unavailable until the device gateway and host are accepted.
     HOST_DEVICES_ENABLED: bool = False
+    # Comma-separated Fernet keys (current first); provider keys live in secret
+    # mounts, never in a request, repository, database or settings dump.
+    MOBILE_PUSH_ENABLED: bool = False
+    MOBILE_PUSH_KEYS: str = Field(default="", repr=False, exclude=True)
+    MOBILE_PUSH_APNS_KEY_FILE: str = ""
+    MOBILE_PUSH_APNS_KEY_ID: str = ""
+    MOBILE_PUSH_APNS_TEAM_ID: str = ""
+    MOBILE_PUSH_APNS_TOPIC: str = "ai.puppyone.mobile"
+    MOBILE_PUSH_APNS_SANDBOX: bool = False
+    MOBILE_PUSH_FCM_CREDENTIALS_FILE: str = ""
     # API workers forward device file requests to the single-process device_gateway
     # role at this private address. Empty runs the gateway in-process (dev/test only).
     HOST_GATEWAY_INTERNAL_URL: str = ""
