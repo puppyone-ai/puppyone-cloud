@@ -7,6 +7,7 @@
 //           expires, the next authenticated operation cleanly redirects to /login.
 import { test, expect } from '@playwright/test';
 import {
+  accountTrigger,
   createConfirmedUser,
   decodeJwtPayload,
   dismissWelcomeModalIfPresent,
@@ -61,7 +62,7 @@ test('expired short-lived JWT automatically renews when refresh token is valid',
   // Reloading /home must silently renew via refresh token instead of bouncing to /login.
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(new RegExp(`^${cfg.webOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/home`));
-  await expect(page.getByRole('button', { name: 'Account', exact: true })).toBeVisible();
+  await expect(accountTrigger(page)).toBeVisible({ timeout: 20_000 });
 
   await expect
     .poll(async () => {

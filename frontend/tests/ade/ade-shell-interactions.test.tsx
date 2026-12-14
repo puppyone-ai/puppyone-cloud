@@ -172,13 +172,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     expect(mocks.deleteProject).toHaveBeenCalledTimes(1);
   });
 
-  it('defaults the workspace view to IDE like the desktop and switches cleanly to ADE and back', () => {
+  it('defaults the workspace view to ADE like the desktop and switches cleanly to IDE and back', () => {
     resetWorkspacePreferencesForTests();
-    expect(getWorkspacePreferences().workspaceView).toBe('ide');
-    setWorkspaceViewMode('ade');
     expect(getWorkspacePreferences().workspaceView).toBe('ade');
     setWorkspaceViewMode('ide');
     expect(getWorkspacePreferences().workspaceView).toBe('ide');
+    setWorkspaceViewMode('ade');
+    expect(getWorkspacePreferences().workspaceView).toBe('ade');
   });
 
   it('loads files cleanly via published fallback on live 500 without retrying agent-config in a loop', async () => {

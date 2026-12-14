@@ -76,12 +76,12 @@ const VALID_LANGUAGES = new Set<AdeLanguage>(['system', 'en', 'zh']);
 const STORAGE_KEY = 'puppyone_workspace_preferences_v1';
 
 /**
- * IDE View is the default, like the desktop (`WorkspaceView::Files`); the ADE
- * View is opted into from Settings › Experimental. A deployment may flip the
- * default with `NEXT_PUBLIC_DEFAULT_WORKSPACE_VIEW=ade`.
+ * ADE View is the default, matching the desktop (`WorkspaceView::Agent`); IDE
+ * View remains available from Settings › Experimental. A deployment may flip
+ * the default back with `NEXT_PUBLIC_DEFAULT_WORKSPACE_VIEW=ide`.
  */
 function resolveDefaultWorkspaceView(): WorkspaceViewMode {
-  return process.env.NEXT_PUBLIC_DEFAULT_WORKSPACE_VIEW === 'ade' ? 'ade' : 'ide';
+  return process.env.NEXT_PUBLIC_DEFAULT_WORKSPACE_VIEW === 'ide' ? 'ide' : 'ade';
 }
 
 export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
