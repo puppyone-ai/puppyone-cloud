@@ -1,18 +1,14 @@
 .venv
-PuppyFlow/node_modules/
-**/node_modules/
 **/code_venv/
 **/new_venv/
 **.msi
 pandoc-3.3-windows-x86_64.msi
 pandoc-3.5-windows-x86_64.msi
-PuppyEngine/**.png
 
 **/__pycache__/
 __pycache__/
 *.pyc
 **.pyc
-./PuppyEngine/Edges/__pycache__/
 
 # dependencies
 /node_modules
@@ -109,7 +105,6 @@ jack/
 # Results
 results/ 
 FaissIndexes/ 
-PuppyEngine/json_received.json
 json_received.json
 
 # vs code
@@ -127,6 +122,7 @@ backend/data/
 .million/
 
 *.patch
+!/frontend/packages/desktop-ui/patches/*.patch
 *.diff
 *.patch.gz
 *.diff.gz

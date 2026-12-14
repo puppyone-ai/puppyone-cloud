@@ -1,0 +1,11 @@
+--- a/src/shared-ui/sidebar/CollapsiblePaneFrame.tsx
++++ b/src/shared-ui/sidebar/CollapsiblePaneFrame.tsx
+@@ -192,7 +192,7 @@
+           <div
+             className={joinSidebarClassNames("po-collapsible-pane-content", contentClassName)}
+             aria-hidden={contentVisible ? undefined : true}
+-            {...(!contentVisible ? { inert: "" } : {})}
++            {...(!contentVisible ? { inert: true } : {})}
+           >
+             {resolvedChildren}
+           </div>
