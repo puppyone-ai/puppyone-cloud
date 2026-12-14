@@ -44,42 +44,33 @@ describe('Experimental View Settings & Dual-Core Shell Coordinator', () => {
     nav.search = new URLSearchParams();
   });
 
-  it('defaults workspaceView to IDE View like the desktop and toggles cleanly between IDE and ADE', () => {
-    expect(getWorkspacePreferences().workspaceView).toBe('ide');
+  it('defaults workspaceView to ADE View like the desktop and toggles cleanly between ADE and IDE', () => {
+    expect(getWorkspacePreferences().workspaceView).toBe('ade');
     render(<ExperimentalViewSettings />);
 
     const adeCard = screen.getByTestId('workspace-view-ade');
     const ideCard = screen.getByTestId('workspace-view-ide');
-    expect(ideCard.getAttribute('aria-pressed')).toBe('true');
-    expect(adeCard.getAttribute('aria-pressed')).toBe('false');
-
-    fireEvent.click(adeCard);
-    expect(getWorkspacePreferences().workspaceView).toBe('ade');
     expect(adeCard.getAttribute('aria-pressed')).toBe('true');
+    expect(ideCard.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(ideCard);
     expect(getWorkspacePreferences().workspaceView).toBe('ide');
     expect(ideCard.getAttribute('aria-pressed')).toBe('true');
 
+    fireEvent.click(adeCard);
+    expect(getWorkspacePreferences().workspaceView).toBe('ade');
+    expect(adeCard.getAttribute('aria-pressed')).toBe('true');
+
     fireEvent.click(screen.getByRole('button', { name: 'Badge' }));
     expect(getWorkspacePreferences().leftSidebarCardMark).toBe('badge');
 
-    fireEvent.click(adeCard);
-    expect(getWorkspacePreferences().workspaceView).toBe('ade');
+    fireEvent.click(ideCard);
+    expect(getWorkspacePreferences().workspaceView).toBe('ide');
   });
 
-  it('keeps the IDE View until the ADE View is chosen, then mounts it on /home and /projects/*', () => {
+  it('mounts ADE View by default on /home and /projects/* and switches cleanly to IDE View and back', () => {
     nav.segments = ['projects', 'proj-42', 'data'];
     nav.search = new URLSearchParams('session=sess-9');
-    const ideFirst = render(
-      <WorkspaceShellCoordinator ideShell={<div data-testid="ide-shell">Classic IDE</div>} />,
-    );
-    expect(screen.getByTestId('ide-shell')).toBeTruthy();
-    expect(screen.queryByTestId('ade-workspace-shell')).toBeNull();
-    ideFirst.unmount();
-
-    setWorkspaceViewMode('ade');
-
     const { rerender } = render(
       <WorkspaceShellCoordinator ideShell={<div data-testid="ide-shell">Classic IDE</div>} />,
     );
@@ -95,10 +86,16 @@ describe('Experimental View Settings & Dual-Core Shell Coordinator', () => {
     );
     expect(screen.getByTestId('ide-shell')).toBeTruthy();
     expect(screen.queryByTestId('ade-workspace-shell')).toBeNull();
+
+    setWorkspaceViewMode('ade');
+    rerender(
+      <WorkspaceShellCoordinator ideShell={<div data-testid="ide-shell">Classic IDE</div>} />,
+    );
+    expect(screen.getByTestId('ade-workspace-shell')).toBeTruthy();
+    expect(screen.queryByTestId('ide-shell')).toBeNull();
   });
 
   it('keeps management routes like /settings/experimental in the standard chrome even in ADE mode', () => {
-    setWorkspaceViewMode('ade');
     nav.segments = ['settings', 'experimental'];
     render(
       <WorkspaceShellCoordinator ideShell={<div data-testid="ide-shell">Settings Route</div>} />,
