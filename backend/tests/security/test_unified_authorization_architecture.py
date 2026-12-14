@@ -76,7 +76,6 @@ def test_only_authorization_boundary_reads_project_membership_facts():
 
 def test_every_project_path_route_has_an_authorization_contract():
     from src.main import app
-
     from tests.security.entrypoint_audit import project_route_keys
 
     actual_routes = {
@@ -210,17 +209,3 @@ def test_database_contract_suite_and_ci_gate_are_wired():
     assert "supabase start" in workflow
     assert "supabase db reset --no-seed" in workflow
     assert "supabase test db" in workflow
-
-
-def test_openspec_removal_change_is_strictly_shaped():
-    change = BACKEND / "openspec" / "changes" / "remove-workspace-binding"
-    assert (change / "proposal.md").is_file()
-    assert (change / "design.md").is_file()
-    assert (change / "tasks.md").is_file()
-    specs = sorted((change / "specs").glob("*/spec.md"))
-    assert {path.parent.name for path in specs} == {"git-workspace-linking"}
-    for spec in specs:
-        text = spec.read_text()
-        assert "## ADDED Requirements" in text
-        assert text.count("### Requirement:") >= 1
-        assert text.count("#### Scenario:") >= text.count("### Requirement:")

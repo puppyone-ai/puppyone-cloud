@@ -9,8 +9,14 @@ from httpx import ASGITransport, AsyncClient
 from src.internal.dependencies import verify_internal_secret
 
 RETIRED = {
-    "resolve-path": "POST", "list": "GET", "read": "GET", "write": "PUT",
-    "create": "POST", "rm": "POST", "rename": "POST", "move": "POST",
+    "resolve-path": "POST",
+    "list": "GET",
+    "read": "GET",
+    "write": "PUT",
+    "create": "POST",
+    "rm": "POST",
+    "rename": "POST",
+    "move": "POST",
 }
 
 
@@ -30,18 +36,17 @@ async def test_old_file_routes_are_absent_even_with_internal_credentials(monkeyp
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         for suffix, method in RETIRED.items():
             response = await client.request(
-                method, f"/internal/nodes/{suffix}?project_id=p&path=file",
+                method,
+                f"/internal/nodes/{suffix}?project_id=p&path=file",
                 headers={"X-Internal-Secret": "previously-valid", "X-Acting-User-Id": "u"},
                 json={"project_id": "p", "path": "file"},
             )
             assert response.status_code == 404, (suffix, response.text)
 
 
-def test_archived_handlers_cannot_be_imported_from_runtime():
+def test_retired_handlers_stay_out_of_runtime():
     backend = Path(__file__).resolve().parents[2]
-    archive = backend / "archive/internal_nodes"
-    assert (archive / "router.py.archived").is_file()
-    assert not list(archive.rglob("*.py"))
+    assert not (backend / "archive/internal_nodes").exists()
     for path in (backend / "src").rglob("*.py"):
         source = path.read_text()
         assert "/internal/nodes" not in source, path

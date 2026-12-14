@@ -8,7 +8,8 @@
  * package, so a re-sync is a plain copy and `--check` can prove that nobody
  * edited the vendored code in place.
  *
- *   node packages/desktop-ui/scripts/sync-from-desktop.mjs --repo ~/project/puppyone --ref origin/main
+ *   node packages/desktop-ui/scripts/sync-from-desktop.mjs --repo ~/project/puppyone
+ *   # Defaults to the recorded commit. Pass --ref only for an intentional update.
  *   node packages/desktop-ui/scripts/sync-from-desktop.mjs --check
  *
  * Web-specific behaviour belongs in web adapters, never in the vendored tree.
@@ -64,7 +65,7 @@ const PACKAGE_PATHS = [
 const PUBLIC_PATHS = ['public/fonts/', 'public/assets/icons/', 'public/assets/brand/puppy/'];
 
 function parseArgs(argv) {
-  const args = { check: false, repo: null, ref: 'origin/main' };
+  const args = { check: false, repo: null, ref: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--check') args.check = true;
@@ -103,9 +104,16 @@ function managedFiles(destRoot, declared) {
   return declared.flatMap(entry => walk(path.join(destRoot, entry)).map(f => path.relative(destRoot, f)));
 }
 
+function patchNames() {
+  return existsSync(patchesDir)
+    ? readdirSync(patchesDir).filter(name => name.endsWith('.patch')).sort()
+    : [];
+}
+
 function sync({ repo, ref }) {
   if (!repo) throw new Error('--repo <Desktop checkout> is required');
-  const commit = execFileSync('git', ['-C', repo, 'rev-parse', ref], { encoding: 'utf8' }).trim();
+  const revision = ref ?? JSON.parse(readFileSync(provenancePath, 'utf8')).commit;
+  const commit = execFileSync('git', ['-C', repo, 'rev-parse', revision], { encoding: 'utf8' }).trim();
   const packagePaths = [...PACKAGE_PATHS, ...localeFiles(repo, commit)];
   const staging = mkdtempSync(path.join(tmpdir(), 'desktop-ui-'));
   try {
@@ -129,9 +137,7 @@ function sync({ repo, ref }) {
     rmSync(staging, { recursive: true, force: true });
   }
 
-  const patches = existsSync(patchesDir)
-    ? readdirSync(patchesDir).filter(name => name.endsWith('.patch')).sort()
-    : [];
+  const patches = patchNames();
   for (const name of patches) {
     execFileSync('patch', ['-p1', '--forward', '--silent', '-d', packageRoot, '-i', path.join(patchesDir, name)]);
   }
@@ -161,6 +167,9 @@ function sync({ repo, ref }) {
 function check() {
   const provenance = JSON.parse(readFileSync(provenancePath, 'utf8'));
   const errors = [];
+  if (JSON.stringify(patchNames()) !== JSON.stringify(provenance.patches)) {
+    errors.push('patches/ must contain exactly the patches listed in PROVENANCE.json');
+  }
   const verify = (root, declared, recorded) => {
     const onDisk = new Set(managedFiles(root, declared));
     for (const [rel, hash] of Object.entries(recorded)) {

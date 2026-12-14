@@ -93,8 +93,9 @@ It aggregates information scattered across various sources into a unified Contex
 - The canonical PuppyOne Git remote is the only local-to-Cloud locator. Desktop
   parses its Project-root or Scope target locally, then the current JWT must
   authorize that exact Project target before Cloud UI is shown. A Git URL is a
-  locator, never authority. The Cloud does not register devices, folders, or
-  checkouts, and legacy secret-bearing remotes never identify Cloud UI context.
+  locator, never authority. Git remotes do not register checkouts or grant
+  access to devices or folders. Device and folder registration belongs to
+  `backend/src/platform/hosts/`. Legacy secret-bearing remotes never identify Cloud UI context.
 
 ### Platform
 
@@ -107,9 +108,11 @@ It aggregates information scattered across various sources into a unified Contex
 - **`backend/`** — Python (FastAPI) backend service
 - **`frontend/`** — Next.js frontend application
 
-## Deprecated Directories (do not modify)
-
-- `archived/` (`PuppyEngine`, `PuppyFlow`, `PuppyStorage`)
+`frontend/shared-ui/` is maintained here. `frontend/packages/desktop-ui/`
+is a pinned upstream snapshot. Its nested README and AGENTS describe the
+upstream project, not this repository. Do not edit the copied files by hand;
+see `frontend/packages/desktop-ui/scripts/sync-from-desktop.mjs` and run
+`npm run desktop-ui:check` from `frontend/`.
 
 ---
 
@@ -160,26 +163,27 @@ backend/
 │   │   ├── organization/      #   Org management & member invitations
 │   │   ├── project/           #   Project CRUD & members
 │   │   ├── profile/           #   User profile & onboarding status
-│   │   ├── sandbox/           #   Pluggable compute providers (Fly/E2B/Docker) behind RuntimeProvider
+│   │   ├── sandbox/           #   Compute providers (Fly/E2B/Docker/Sprites)
+│   │   ├── upload/            #   Local files, upload jobs and ETL worker
+│   │   ├── imports/           #   One-time imports
+│   │   ├── synchronize/       #   Durable bindings and runs
 │   │   └── workspace/         #   Workspace management
 │   │
 │   ├── infra/                 # Infrastructure services
 │   │   ├── supabase/          #   Supabase client & repository facade
 │   │   ├── s3/                #   S3 storage service
 │   │   ├── llm/               #   LLM service (text generation)
-│   │   ├── search/            #   Self-hosted text index built from commits
+│   │   ├── file_processing/   #   OCR, MineRU and transformation rules
 │   │   ├── security/          #   Security module (AES-256-GCM)
 │   │   ├── scheduler/         #   Scheduled tasks (APScheduler)
 │   │   └── mcp_health.py      #   Remote MCP transport health probe only
-│   ├── ingest/                # File ingestion ETL (MineRU + LLM)
+│   ├── ingest/                # Compatibility routes for uploads and imports
 │   ├── context_publish/       # Public JSON publishing (short links)
 │   ├── internal/              # Internal API (X-Internal-Secret)
 │   └── utils/                 # Utilities (logging/middleware)
 ├── mcp_service/               # Standalone MCP Server service (FastMCP)
-├── sql/                       # Database DDL & migrations
 ├── tests/                     # Tests
-├── scripts/                   # Scripts
-└── docs/                      # Feature documentation
+└── scripts/                   # Scripts
 ```
 
 ### Development Conventions
@@ -213,8 +217,8 @@ All tables use plural snake_case names. The "unified access" architecture serves
 | `access_tools` | `platform/agent/config/repository.py`, `tool/service.py` | Access surface ↔ tool bindings |
 | `tools` | `supabase/tools/repository.py` | Registered tools |
 | `access_surface_credentials` | `platform/access/credential_repository.py` | Hash-only runtime credentials, including independently revocable user Git credentials; never stores a device, folder, or checkout identity |
-| `uploads` | `upload/file/tasks/repository.py` | File upload/ingest tasks |
-| `etl_rules` | `upload/file/rules/repository_supabase.py` | ETL transformation rules |
+| `uploads` | `platform/upload/tasks/repository.py` | File upload/ingest tasks |
+| `etl_rules` | `infra/file_processing/rules/repository_supabase.py` | ETL transformation rules |
 | `context_publishes` | `supabase/context_publish/repository.py` | Public JSON short links |
 | `oauth_connections` | `provider/oauth/repository.py` | OAuth integrations |
 | `chat_sessions` | Cloud Agent run SQL (`agent_run_submit`, `agent_run_write`) | Agent conversations owning durable runs |
@@ -243,7 +247,7 @@ Retired tables are dropped by guarded Contracts, never left as "deprecated" rows
 | `/api/v1/synchronize` | platform/synchronize/public_router | Synchronize bindings and runs; never Access IDs |
 | `/api/v1/access`, `/api/v1/integrations` | retired resource routes | Not mounted in the final-source build; no client fallback |
 | `/api/v1/filesystem` | connectors/filesystem | Filesystem access lifecycle |
-| `/api/v1/ingest` | upload | File/URL ingestion ETL |
+| `/api/v1/ingest` | ingest | Compatibility entry point for uploads and imports |
 | `/api/v1/ap-fs` | platform/access/adapters/cli/router | Puppyone CLI scoped filesystem API |
 | `/git/{project_id}.git`, `/git/{project_id}/scopes/{scope_id}.git` | platform/access/adapters/git/router | Canonical Git smart-HTTP clone/fetch/push; credential is HTTP auth, not URL data |
 | `/git/ap/{access_key}.git` | platform/access/adapters/git/router | Bounded, instrumented legacy compatibility only; never construct for new clients |
@@ -437,7 +441,7 @@ See `puppy-docs:puppyone/architecture-new/cloud/access.md` and `puppy-docs:puppy
 
 ## Sandbox
 
-The backend provider layer in `backend/src/platform/sandbox/` supports Fly, E2B and local Docker. The sandbox image is built from `backend/agent-worker`.
+The backend provider layer in `backend/src/platform/sandbox/` supports Fly, E2B, Sprites and local Docker. The sandbox image is built from `backend/agent-worker`.
 
 ---
 
@@ -445,10 +449,9 @@ The backend provider layer in `backend/src/platform/sandbox/` supports Fly, E2B 
 
 | Directory | Description |
 |-----------|-------------|
-| `docs/` | Project-level documentation |
-| `assert/` | Static assets |
+| `assets/` | Static assets |
 | `scripts/` | Utility scripts |
-| `todo/` | Todo items |
+| `e2e/` | End-to-end tests |
 | `.github/` | GitHub Actions & CI |
 
 
