@@ -473,6 +473,8 @@ async def app_lifespan(app: FastAPI):
     _init_seat_proposal_worker(app)
     _init_runtime_billing_reaper(app)
     _init_storage_reconciler(app)
+    from src.platform.hosts.push_worker import start_push_worker
+    push_worker = await start_push_worker(settings)
 
     log_info("📁 Filesystem sync: client-side via Git smart-HTTP (no server init needed)")
 
@@ -485,7 +487,12 @@ async def app_lifespan(app: FastAPI):
     log_info("=" * 80)
     log_info("")
 
-    yield
+    try:
+        yield
+    finally:
+        if push_worker is not None:
+            push_worker.cancel()
+            await asyncio.gather(push_worker, return_exceptions=True)
     runtime_billing_reaper = getattr(app.state, "runtime_billing_reaper", None)
     if runtime_billing_reaper is not None:
         task, stop_event = runtime_billing_reaper

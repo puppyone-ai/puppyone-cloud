@@ -109,12 +109,14 @@ def get_owner_chat_session_events(
     verify_active_owned_device(repository, owner, device_id)
     try:
         payload = repository.command(
-            "host_chat_record_session_get",
+            "host_chat_record_events_after",
             p_owner=str(owner),
             p_device=str(device_id),
             p_session_id=session_id,
             p_workspace_root=workspace_root,
-            p_with_events=True,
+            # PostgreSQL's sequence is a signed bigint. A cursor past its
+            # maximum is at the head, not a database conversion error.
+            p_after=min(after, 2**63 - 1),
         )
     except HTTPException:
         raise
@@ -124,18 +126,12 @@ def get_owner_chat_session_events(
         raise HTTPException(404, {"code": "chat_session_not_found"})
 
     session = dict(payload["session"])
-    raw_events = [
-        dict(event)
-        for event in (payload.get("events") or ())
-        if isinstance(event, dict)
-    ]
-    raw_events.sort(key=lambda item: int(item.get("sequence") or 0))
+    # The SQL range scan returns an ordered suffix and the session head in one snapshot.
+    events = payload.get("events") or []
     session_last = int(session.get("last_sequence") or 0)
-    max_event_seq = max((int(item.get("sequence") or 0) for item in raw_events), default=0)
-    last_sequence = max(session_last, max_event_seq)
-    filtered = [item for item in raw_events if int(item.get("sequence") or 0) > after]
+    last_sequence = max(session_last, int(events[-1]["sequence"]) if events else 0)
     return {
         "session": session,
-        "events": filtered,
+        "events": events,
         "last_sequence": last_sequence,
     }

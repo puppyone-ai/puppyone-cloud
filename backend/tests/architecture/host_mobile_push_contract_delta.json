@@ -1,0 +1,8 @@
+{
+  "paths": {
+    "/api/v1/hosts/mobile-push": "8310052c6d48b84571aa05f54cae47d4a7ed51e595baa871f01b4bde76ba6de9"
+  },
+  "schemas": {
+    "MobilePushRegistration": "df3ecc6d4a61763efc7c6f96853b4e9e123fe1aa2b114c50acce5b2ea55e5f31"
+  }
+}
