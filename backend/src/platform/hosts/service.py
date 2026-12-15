@@ -3,12 +3,15 @@
 import base64
 import binascii
 import logging
+import time
 from collections.abc import Callable
 from uuid import UUID
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import HTTPException
 
-from .connection_auth import sign_in_session
+from .connection_auth import DEVICE_REQUEST_SKEW_SECONDS, sign_in_session
 from .repository import HostRepository
 
 
@@ -54,6 +57,25 @@ class HostService:
                              p_key="\\x" + public_key.hex(), p_name=name, p_platform=platform,
                              p_session=sign_in_session(session_id))
 
+    def refresh_device(self, owner: str, key: str, name: str, platform: str, *, session_id: str | None,
+                       device_id: UUID, previous_key: str, signature: str, successor_signature: str,
+                       timestamp: int):
+        """Verify possession of both keys. The RPC checks the current key under lock."""
+        if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew"})
+        message = (f"puppyone-machine-v1\n{owner}\n{device_id}\n{previous_key}\n{key}\n"
+                   f"{platform}\n{timestamp}\n{name}").encode()
+        try:
+            previous = base64.b64decode(previous_key, validate=True)
+            successor = base64.b64decode(key, validate=True)
+            for raw, proof in ((previous, signature), (successor, successor_signature)):
+                Ed25519PublicKey.from_public_bytes(raw).verify(base64.b64decode(proof, validate=True), message)
+        except (ValueError, InvalidSignature, binascii.Error) as exc:
+            raise HTTPException(403, {"code": "invalid_machine_proof"}) from exc
+        return self._command(self.repository, "host_device_refresh", p_owner=owner, p_device=str(device_id),
+                             p_previous="\\x" + previous.hex(), p_key="\\x" + successor.hex(),
+                             p_name=name, p_platform=platform, p_session=sign_in_session(session_id))
+
     def admit_session(self, owner: str, session_id: str | None):
         """Refuses (403 ``session_revoked``) a sign-in session retired with a removed computer."""
         session = sign_in_session(session_id)
@@ -83,6 +105,10 @@ class HostService:
         return [
             {
                 **{key: device[key] for key in machine_fields if key in device},
+                **({"routes": [
+                    {key: route[key] for key in ("kind", "instance_id", "epoch") if key in route}
+                    for route in device["routes"] if route.get("kind") == "relay" and device.get("online")
+                ]} if "routes" in device else {}),
                 # Current registrations authorize individual folders only.
                 # Never infer home access from the number or names of grants.
                 "sharing_scope": "folders",
