@@ -11,6 +11,26 @@ import {
 } from './machinePoolHelpers';
 import { adeT } from '../i18n';
 
+// Coalesce status and Screen access checks within one pool. A read never wakes a computer.
+export function createWorkbenchReader(
+  record: (projectId: string, payload: WorkbenchStatusPayload) => WorkbenchStatusPayload['workspace'],
+) {
+  const pending = new Map<string, Promise<WorkbenchStatusPayload | null>>();
+  return (projectId: string): Promise<WorkbenchStatusPayload | null> => {
+    const existing = pending.get(projectId);
+    if (existing) return existing;
+    const task = apiRawRequest<WorkbenchStatusPayload>(workspaceEndpoint(projectId))
+      .then(payload => {
+        const workspace = record(projectId, payload);
+        return { workspace, sandbox: workspace?.sandbox ?? payload?.sandbox };
+      })
+      .catch(() => null)
+      .finally(() => pending.delete(projectId));
+    pending.set(projectId, task);
+    return task;
+  };
+}
+
 const STARTING_STATES = new Set([
   'allocating',
   'connecting',

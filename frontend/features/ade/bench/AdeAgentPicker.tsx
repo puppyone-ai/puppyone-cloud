@@ -434,11 +434,12 @@ function RetryButton({ label, onClick }: { label: string; onClick: () => void })
 
 function SignInCard({ ctx, expired, setup }: { ctx: StripContext; expired: boolean; setup: boolean }) {
   const { t, params, cli, projectId } = ctx;
+  const signInTitle = expired ? 'byo.signedOutTitle' : 'byo.firstUseTitle';
   return (
     <>
       <div className="ade-byo-setup-title">
         <AgentLauncherIcon brand={cli} dark={false} compact lit />
-        <span>{t(setup ? 'byo.setupTitle' : expired ? 'byo.signedOutTitle' : 'byo.firstUseTitle', params)}</span>
+        <span>{t(setup ? 'byo.setupTitle' : signInTitle, params)}</span>
       </div>
       <p className="ade-byo-auth-note">{t('byo.signInDesktopTerminal', params)}</p>
       <div className="ade-byo-code-row">

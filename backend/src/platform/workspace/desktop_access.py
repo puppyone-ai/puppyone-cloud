@@ -46,21 +46,24 @@ def _runtime_usage_has_top_up(payload: dict[str, Any] | None) -> bool:
     for bucket in buckets:
         if not isinstance(bucket, dict):
             continue
-        kind = str(
-            bucket.get("source_type")
-            or bucket.get("source_kind")
-            or bucket.get("bucket_type")
-            or bucket.get("kind")
-            or ""
-        ).strip().lower()
+        kind = (
+            str(
+                bucket.get("source_type")
+                or bucket.get("source_kind")
+                or bucket.get("bucket_type")
+                or bucket.get("kind")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
         ref = str(bucket.get("source_reference") or "").strip().lower()
         units = max(
             int(bucket.get("available_units") or 0),
             int(bucket.get("granted_units") or 0),
         )
         if units > 0 and (
-            kind in _TOP_UP_BUCKET_KINDS
-            or ref.startswith(("top_up:", "topup:", "purchase:"))
+            kind in _TOP_UP_BUCKET_KINDS or ref.startswith(("top_up:", "topup:", "purchase:"))
         ):
             return True
     return False

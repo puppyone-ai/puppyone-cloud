@@ -45,7 +45,7 @@ import {
   type MachinePoolSnapshot,
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
-import { runSseObservationLoop, runWorkbenchWakeFlow } from './machinePoolNetwork';
+import { createWorkbenchReader, runSseObservationLoop, runWorkbenchWakeFlow } from './machinePoolNetwork';
 import { controlFeedback, decisionKey, LiveApprovalQueue, readSessionRuns, sendRunControl } from './machinePoolRun';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
 
@@ -75,7 +75,9 @@ export class AdeMachinePool {
   };
   private transcriptLru = loadPersistedSwrCache();
   private wakeInFlight = new Map<string, Promise<string | null>>();
-  private peekInFlight = new Map<string, Promise<WorkbenchStatusPayload | null>>();
+  private readonly readWorkbench = createWorkbenchReader((projectId, payload) =>
+    this.recordWorkbenchPayload(projectId, payload),
+  );
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sseControllers = new Map<string, AbortController>();
   private readonly failedSubmissions = new Map<string, SubmissionAttempt>();
@@ -514,25 +516,6 @@ export class AdeMachinePool {
       sandbox: { ...this.snapshot.sandbox, [projectId]: sandbox },
     });
     return sandbox;
-  }
-
-  /** Plane 2: Single-flight silent status peek (never POSTs). */
-  private readWorkbench(projectId: string): Promise<WorkbenchStatusPayload | null> {
-    const existing = this.peekInFlight.get(projectId);
-    if (existing) return existing;
-    const task = (async () => {
-      try {
-        const payload = await apiRawRequest<WorkbenchStatusPayload>(workspaceEndpoint(projectId));
-        const workspace = this.recordWorkbenchPayload(projectId, payload);
-        return { workspace, sandbox: workspace?.sandbox ?? payload?.sandbox };
-      } catch {
-        return null;
-      }
-    })().finally(() => {
-      this.peekInFlight.delete(projectId);
-    });
-    this.peekInFlight.set(projectId, task);
-    return task;
   }
 
   async peekWorkbench(projectId: string): Promise<string | null> {
