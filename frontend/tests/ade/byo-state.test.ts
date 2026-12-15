@@ -40,11 +40,13 @@ describe('BYO catalog parsing', () => {
 });
 
 describe('readiness (desktop agent_compute/readiness.rs)', () => {
-  it('walks preparing → needs sign-in → signing in → ready', () => {
+  it('walks preparing → setup → needs sign-in → signing in → ready', () => {
     expect(cliReadiness({ ...EMPTY_BYO_PROJECT, loading: true }, 'codex').kind).toBe('preparing');
     const notInstalled = { ...signedIn, installed: false, authState: 'not_installed' as const, models: [] };
     const discovered = { ...EMPTY_BYO_PROJECT, discovered: true, clis: { codex: notInstalled } };
-    expect(cliReadiness(discovered, 'codex')).toEqual({ kind: 'needs_sign_in', expired: false });
+    expect(cliReadiness(discovered, 'codex')).toEqual({ kind: 'needs_setup' });
+    const signedOut = { ...signedIn, authState: 'needs_auth' as const };
+    expect(cliReadiness({ ...discovered, clis: { codex: signedOut } }, 'codex')).toEqual({ kind: 'needs_sign_in', expired: false });
     expect(cliReadiness(discovered, 'claude').kind).toBe('not_offered');
     const signing = { ...discovered, authInFlight: { cli: 'codex' as const, sessionId: 's', mode: 'device_code', userCode: 'AB-12', authUrl: 'https://x' } };
     expect(cliReadiness(signing, 'codex')).toMatchObject({ kind: 'signing_in', code: 'AB-12' });

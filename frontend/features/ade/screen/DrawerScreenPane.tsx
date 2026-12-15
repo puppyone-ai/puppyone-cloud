@@ -19,6 +19,7 @@ import {
   type StreamPhase,
 } from './ScreenChrome';
 import type { WorkbenchSandboxInfo } from '../types';
+import { getErrorCode } from '../store/machinePoolHelpers';
 import { useAdeI18n, adeT } from '../i18n';
 
 const WHEEL_STEP_PX = 24;
@@ -308,9 +309,12 @@ function useScreenStreamConnection(opts: {
       })
       .catch(err => {
         if (ctrl.signal.aborted) return;
-        const code = (err as { data?: { detail?: { code?: string } } })?.data?.detail?.code;
+        const code = getErrorCode(err);
         if (code === 'desktop_plan_required') setPlanLocked(true);
-        else if (code === 'workbench_not_running' || code === 'workbench_not_found') setPhase('asleep');
+        else if (code === 'desktop_entitlement_unavailable') {
+          setPhase('failed');
+          setStatusError(adeT('dr.accessUnavailable'));
+        } else if (code === 'workbench_not_running' || code === 'workbench_not_found') setPhase('asleep');
         else scheduleRetry(err instanceof Error ? err.message : adeT('dr.screenUnavailable'));
       });
 
@@ -345,7 +349,8 @@ function deriveScreenGateFlags(
 ) {
   const feature = resolveScreenFeature(sandbox);
   const planRequired =
-    planLocked || feature?.reason === 'not_entitled' || sandbox?.desktop_entitled === false;
+    planLocked || sandbox?.desktop_entitled === false ||
+    sandbox?.features.some(f => (f.id === 'screen_stream' || f.id === 'desktop') && f.reason === 'not_entitled') === true;
   const streamOff = feature?.reason === 'user_disabled';
   const needsActivation =
     feature !== null &&
@@ -390,6 +395,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
   const [wakingGlow, setWakingGlow] = useState(false);
   const [activating, setActivating] = useState(false);
   const [activateErr, setActivateErr] = useState<string | null>(null);
+  const [checkingAccess, setCheckingAccess] = useState(false);
   const [planLocked, setPlanLocked] = useState(false);
   const [frameDims, setFrameDims] = useState<[number, number]>([1024, 768]);
   const [requestedRes, setRequestedRes] = useState<[number, number]>([1024, 768]);
@@ -493,6 +499,18 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     setReconnectSeq,
   });
 
+  const handleCheckAccess = async () => {
+    setCheckingAccess(true);
+    setActivateErr(null);
+    try {
+      const entitled = await pool.checkScreenAccess(projectId);
+      if (entitled === undefined) setActivateErr(t('dr.accessUnavailable'));
+      else setPlanLocked(!entitled);
+    } finally {
+      setCheckingAccess(false);
+    }
+  };
+
   const handleActivate = async () => {
     setActivating(true);
     setActivateErr(null);
@@ -506,8 +524,9 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
       retryCountRef.current = 0;
       setReconnectSeq(n => n + 1);
     } catch (err) {
-      const code = (err as { data?: { detail?: { code?: string } } })?.data?.detail?.code;
+      const code = getErrorCode(err);
       if (code === 'desktop_plan_required') setPlanLocked(true);
+      else if (code === 'desktop_entitlement_unavailable') setActivateErr(t('dr.accessUnavailable'));
       else setActivateErr(err instanceof Error ? err.message : t('dr.activateCloudFailed'));
     } finally {
       setActivating(false);
@@ -584,6 +603,8 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
         error={activateErr}
         onActivate={() => void handleActivate()}
         onOpenBilling={openBilling}
+        checkingAccess={checkingAccess}
+        onCheckAccess={() => void handleCheckAccess()}
       />
     );
   }

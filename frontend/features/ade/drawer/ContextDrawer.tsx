@@ -94,7 +94,7 @@ export function ContextDrawer() {
                       width: '100%',
                     }}
                   >
-                    <DrawerScreenPane projectId={activeMachine.id} />
+                    <DrawerScreenPane key={activeMachine.id} projectId={activeMachine.id} />
                   </div>
                 )}
                 {surface === 'history' && (

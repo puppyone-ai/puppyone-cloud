@@ -32,9 +32,12 @@ function pillText(readiness: CliReadiness, t: Translate): string {
   switch (readiness.kind) {
     case 'ready':
       return t('picker.ready');
+    case 'needs_setup':
+      return t('picker.setup');
     case 'needs_sign_in':
-    case 'failed':
       return t('picker.signIn');
+    case 'failed':
+      return t('retry');
     case 'not_offered':
       return t('picker.notOffered');
     case 'no_models':
@@ -414,7 +417,6 @@ function StripLine({ busy, children }: { busy?: boolean; children: React.ReactNo
 interface StripContext {
   projectId: string;
   cli: CliAgentId;
-  project: ByoProjectState;
   params: { agent: string; account: string; computer: string };
   queued: boolean;
   error: string | null;
@@ -430,13 +432,14 @@ function RetryButton({ label, onClick }: { label: string; onClick: () => void })
   );
 }
 
-function SignInCard({ ctx, expired }: { ctx: StripContext; expired: boolean }) {
+function SignInCard({ ctx, expired, setup }: { ctx: StripContext; expired: boolean; setup: boolean }) {
   const { t, params, cli, projectId } = ctx;
+  const signInTitle = expired ? 'byo.signedOutTitle' : 'byo.firstUseTitle';
   return (
     <>
       <div className="ade-byo-setup-title">
         <AgentLauncherIcon brand={cli} dark={false} compact lit />
-        <span>{expired ? t('byo.signedOutTitle', params) : t('byo.firstUseTitle', params)}</span>
+        <span>{t(setup ? 'byo.setupTitle' : signInTitle, params)}</span>
       </div>
       <p className="ade-byo-auth-note">{t('byo.signInDesktopTerminal', params)}</p>
       <div className="ade-byo-code-row">
@@ -451,20 +454,15 @@ function StripBody({ ctx, readiness }: { ctx: StripContext; readiness: CliReadin
   const { t, params, projectId } = ctx;
   const thenSend = ctx.queued ? ` · ${t('byo.status.thenSend')}` : '';
   switch (readiness.kind) {
-    case 'preparing': {
-      const key = ctx.project.vmRunning ? 'byo.status.preparing' : 'byo.status.waking';
-      return <StripLine busy>{t(key, params) + thenSend}</StripLine>;
-    }
-    case 'checking_sign_in':
-      return <StripLine busy>{t('byo.status.checkingSignIn', params) + thenSend}</StripLine>;
+    case 'preparing':
+      return <StripLine busy>{t('byo.status.checking', params) + thenSend}</StripLine>;
     case 'signing_out':
       return <StripLine busy>{t('byo.status.signingOut', params)}</StripLine>;
     case 'not_offered':
-      return <StripLine>{t('byo.status.notOffered', params)}</StripLine>;
     case 'no_models':
       return (
         <div className="ade-byo-strip-row">
-          <StripLine>{t('byo.status.noModels', params)}</StripLine>
+          <StripLine>{t(readiness.kind === 'not_offered' ? 'byo.status.notOffered' : 'byo.status.noModels', params)}</StripLine>
           <RetryButton label={t('picker.refresh')} onClick={() => void byoStore.refresh(projectId, { force: true })} />
         </div>
       );
@@ -481,9 +479,16 @@ function StripBody({ ctx, readiness }: { ctx: StripContext; readiness: CliReadin
           />
         </div>
       );
+    case 'needs_setup':
     case 'needs_sign_in':
     case 'signing_in':
-      return <SignInCard ctx={ctx} expired={readiness.kind === 'needs_sign_in' && readiness.expired} />;
+      return (
+        <SignInCard
+          ctx={ctx}
+          setup={readiness.kind === 'needs_setup'}
+          expired={readiness.kind === 'needs_sign_in' && readiness.expired}
+        />
+      );
     default:
       return null;
   }
@@ -514,7 +519,6 @@ export function ByoStatusStrip({
   const ctx: StripContext = {
     projectId,
     cli,
-    project,
     queued,
     t,
     error: project.lastError ? byoErrorText(project.lastError, lang) : null,

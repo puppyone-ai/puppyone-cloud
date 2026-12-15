@@ -48,9 +48,10 @@ export function turnPayload(params: SubmissionAttempt, prompt: string, wbId: str
     kind: 'image', name: a.name, mime_type: a.mimeType, data_base64: a.dataBase64,
   }));
   const cli = state.providerKind === 'byo' ? state.personalAgentId : null;
-  const agent = cli ?? params.agentId;
+  const provider = cli === 'copilot' ? 'github-copilot' : cli;
+  const agent = provider ?? params.agentId;
   return {
-    request_id: params.requestId, prompt, provider_id: cli ?? 'puppyone-agent',
+    request_id: params.requestId, prompt, provider_id: provider ?? 'puppyone-agent',
     ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
     ...(agent ? { agent_id: agent } : {}),
     ...(wbId ? { workbench_id: wbId } : {}),
@@ -269,7 +270,12 @@ export function getErrorStatus(error: unknown): number | undefined {
 }
 
 export function getErrorCode(error: unknown): string | undefined {
-  const err = error as { code?: unknown; data?: { code?: unknown; detail?: { code?: unknown } } } | null;
+  type Detail = { code?: unknown };
+  // apiRawRequest puts a non-2xx JSON body under detail. The Cloud error
+  // envelope keeps the specific workspace code in the nested data field.
+  const err = error as (Detail & { detail?: Detail & { data?: Detail }; data?: Detail & { detail?: Detail } }) | null;
+  if (typeof err?.detail?.data?.code === 'string') return err.detail.data.code;
+  if (typeof err?.detail?.code === 'string') return err.detail.code;
   if (typeof err?.code === 'string') return err.code;
   if (typeof err?.data?.code === 'string') return err.data.code;
   if (typeof err?.data?.detail?.code === 'string') return err.data.detail.code;

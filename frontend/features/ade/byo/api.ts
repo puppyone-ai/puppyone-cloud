@@ -55,6 +55,7 @@ export function cliEntry(id: CliAgentId): CliCatalogEntry {
 export function parseCliAgentId(raw: unknown): CliAgentId | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim().toLowerCase().replace(/^cloud-byo-/, '').replace(/^byo:/, '');
+  if (value === 'github-copilot') return 'copilot';
   return value === 'claude' || value === 'codex' || value === 'copilot' ? value : null;
 }
 
@@ -194,11 +195,13 @@ function parseModel(raw: unknown): CloudCliModel | null {
   const rec = raw as Record<string, unknown>;
   const id = text(rec.id) ?? text(rec.model);
   if (!id) return null;
-  const rawReasoning = rec.reasoning ?? rec.reasoningLevels ?? rec.reasoning_levels;
+  const rawReasoning = rec.reasoningEfforts ?? rec.reasoning_efforts ?? rec.reasoning
+    ?? rec.reasoningLevels ?? rec.reasoning_levels;
   const reasoning = Array.isArray(rawReasoning)
     ? rawReasoning.map(parseReasoningEffort).filter((e): e is CliReasoningEffort => e !== null)
     : [];
-  const rawDefaultReasoning = rec.default_reasoning ?? rec.defaultReasoning;
+  const rawDefaultReasoning = rec.defaultReasoningEffort ?? rec.default_reasoning_effort
+    ?? rec.default_reasoning ?? rec.defaultReasoning;
   return {
     id,
     label: text(rec.label) ?? text(rec.display_name) ?? text(rec.displayName) ?? id,
@@ -213,12 +216,16 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
   const rec = raw as Record<string, unknown>;
   const id = parseCliAgentId(rec.id);
   if (!id) return null;
-  const installed = rec.installed === true || rec.available === true;
+  // Channel 1 lists runnable providers. Only older discovery records carry
+  // explicit install/auth fields. Never override a negative signal from one.
+  const offeredByHost = !['installed', 'available', 'installable', 'authenticated', 'authState', 'auth_state']
+    .some(field => field in rec);
+  const installed = offeredByHost || (rec.installed ?? rec.available) === true;
   const rawAuthState = rec.auth_state ?? rec.authState;
   let state: string;
   if (typeof rawAuthState === 'string') {
     state = rawAuthState;
-  } else if (rec.authenticated === true) {
+  } else if (offeredByHost || rec.authenticated === true) {
     state = 'logged_in';
   } else if (rec.authenticated === false) {
     state = installed ? 'needs_auth' : 'not_installed';
@@ -234,9 +241,11 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
   const methods = Array.isArray(rawMethods)
     ? rawMethods.filter((m): m is 'loopback' | 'device_code' => m === 'loopback' || m === 'device_code')
     : [];
-  const models = Array.isArray(rec.models)
-    ? rec.models.map(parseModel).filter((m): m is CloudCliModel => m !== null)
+  const parseModels = (items: unknown) => Array.isArray(items)
+    ? items.map(parseModel).filter((m): m is CloudCliModel => m !== null)
     : [];
+  const details = parseModels(rec.modelInfos ?? rec.model_infos);
+  const models = details.length ? details : parseModels(rec.models);
   return {
     id,
     installed,
@@ -270,11 +279,31 @@ export async function discoverClis(projectId: string): Promise<DiscoveredCli[]> 
       { timeoutMs: 120_000 },
     ),
   );
-  const providers = Array.isArray(raw?.capabilities?.providers) ? raw.capabilities.providers : [];
+  if (!raw?.online) throw new Error('host_unreachable');
+  const providers = raw.capabilities?.providers;
+  if (raw.stage === 'engine' || !Array.isArray(providers) || !providers.length) {
+    throw new Error('host_engine_not_ready');
+  }
   return providers.map(parseDiscoveredCli).filter((cli): cli is DiscoveredCli => cli !== null);
 }
 
 export async function inspectCli(projectId: string, cli: CliAgentId): Promise<DiscoveredCli | null> {
   const found = await discoverClis(projectId);
   return found.find(entry => entry.id === cli) ?? null;
+}
+
+/** The install manifest lists supported CLIs, including those awaiting sign-in.
+ * A missing catalog must never grant readiness or hide a runnable provider. */
+export async function cloudCliCatalog(projectId: string): Promise<CliAgentId[]> {
+  try {
+    const raw = unwrap<{ agents?: { id?: string }[] }>(
+      await apiRawRequest(`${agentComputeEndpoint(projectId)}/catalog`, { timeoutMs: 5_000 }),
+    );
+    if (Array.isArray(raw?.agents)) {
+      return raw.agents.map(agent => parseCliAgentId(agent?.id)).filter((id): id is CliAgentId => id !== null);
+    }
+  } catch {
+    // Older servers may only have the Host proxy. Keep the setup instructions available.
+  }
+  return CLI_CATALOG.map(entry => entry.id);
 }

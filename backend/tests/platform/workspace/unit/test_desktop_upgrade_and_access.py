@@ -76,6 +76,44 @@ async def test_desktop_entitlement_allows_paid_plan_and_rejects_unpaid_free_user
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed_source", ["snapshot", "usage", "balance"])
+async def test_desktop_lookup_failure_does_not_recommend_purchase(monkeypatch, failed_source):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
+    service = FakeEntitlements(EntitlementSnapshot(org_id="org", plan_id="free", status="free"))
+    if failed_source == "snapshot":
+        service.get_snapshot = Mock(side_effect=OSError("unavailable"))
+
+    async def request(method, path, **kwargs):
+        if path.endswith("/" + failed_source):
+            raise OSError("unavailable")
+        return {}
+
+    with pytest.raises(WorkspaceError) as exc:
+        await check_desktop_entitled(
+            user_id="user",
+            org_id="org",
+            entitlements=service,
+            gateway=SimpleNamespace(request=request),
+        )
+    assert exc.value.status_code == 503
+    assert exc.value.code == "desktop_entitlement_unavailable"
+    assert exc.value.detail["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_confirmed_credit_grant_still_works_when_another_lookup_fails(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
+    service = FakeEntitlements(None)
+    service.get_snapshot = Mock(side_effect=OSError("unavailable"))
+    gateway = FakeGateway(
+        {"/api/v1/ai/balance": {"balance_micro_usd": 5, "trial_granted_micro_usd": 0}}
+    )
+    assert await check_desktop_entitled(
+        user_id="user", org_id="org", entitlements=service, gateway=gateway
+    ) == (True, "ai_top_up")
+
+
+@pytest.mark.asyncio
 async def test_desktop_entitlement_allows_topped_up_ai_or_runtime_credits(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
     monkeypatch.setattr(settings, "PUPPYPAY_BASE_URL", "https://pay.example.test")
@@ -153,9 +191,7 @@ def _make_service(row, *, busy=False, entitled=True):
         ),
         project_collab_mode=Mock(return_value=None),
     )
-    auth = SimpleNamespace(
-        authorize_facts=Mock(return_value=SimpleNamespace(org_id="org-1"))
-    )
+    auth = SimpleNamespace(authorize_facts=Mock(return_value=SimpleNamespace(org_id="org-1")))
 
     class FakeProvider:
         name = "fly"
@@ -251,7 +287,7 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
-    service, repo, hosts = _make_service(row, busy=False, entitled=True)
+    service, _repo, hosts = _make_service(row, busy=False, entitled=True)
     updated = await service.set_sandbox_settings(
         "user-1", "proj-1", {"desktop": True}, apply_now=True
     )
@@ -293,7 +329,7 @@ async def test_apply_now_opens_unprovisioned_personal_agent_when_retired(monkeyp
         "resource": None,
         "sandbox_settings": {},
     }
-    service, repo, hosts = _make_service(row, busy=False, entitled=True)
+    service, _repo, hosts = _make_service(row, busy=False, entitled=True)
     opened = {**row, "state": "allocating", "open_requested": True}
     service.open_personal_agent = AsyncMock(return_value=opened)
     result = await service.set_sandbox_settings(
