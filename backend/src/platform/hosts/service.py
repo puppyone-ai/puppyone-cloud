@@ -2,6 +2,8 @@
 
 import base64
 import binascii
+import logging
+from collections.abc import Callable
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -11,8 +13,14 @@ from .repository import HostRepository
 
 
 class HostService:
-    def __init__(self, repository: HostRepository | None = None):
+    def __init__(
+        self,
+        repository: HostRepository | None = None,
+        *,
+        cloud_devices: Callable[[str, list[str]], set[str]] | None = None,
+    ):
         self.repository = repository or HostRepository()
+        self.cloud_devices = cloud_devices
 
     @staticmethod
     def _command(repository: HostRepository, name: str, **params):
@@ -58,6 +66,17 @@ class HostService:
         when two grants have the same display name.
         """
         devices = self._command(self.repository, "host_device_catalog", p_owner=owner)
+        # Presence comes from the device lease, not a folder count. Cloud
+        # linkage is display metadata only, never a grant or a project ID.
+        devices = [d for d in devices if d.get("state") != "revoked"]
+        linked = set()
+        if devices and self.cloud_devices is not None:
+            try:
+                linked = self.cloud_devices(owner, [str(d["id"]) for d in devices])
+            except Exception:
+                # Provider metadata is optional. A failed lookup cannot grant
+                # new capabilities or hide the owner's personal computers.
+                logging.getLogger(__name__).warning("Cloud Host links unavailable")
         machine_fields = ("id", "name", "platform", "state", "revision", "online",
                           "last_seen_at", "protocol", "app_version")
         folder_fields = ("id", "name", "state", "revision", "capabilities")
@@ -67,9 +86,10 @@ class HostService:
                 # Current registrations authorize individual folders only.
                 # Never infer home access from the number or names of grants.
                 "sharing_scope": "folders",
+                **({"managed_by": "cloud"} if str(device["id"]) in linked else {}),
                 "folders": [
                     {key: folder[key] for key in folder_fields if key in folder}
-                    for folder in device.get("folders", ())
+                    for folder in (device.get("folders") or ())
                 ],
             }
             for device in devices

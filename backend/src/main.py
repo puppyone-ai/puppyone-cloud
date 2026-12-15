@@ -667,8 +667,16 @@ def create_app() -> FastAPI:
     from src.platform.agent.web_host_router import router as web_host_router
 
     app.include_router(web_host_router)
-    from src.platform.hosts.router import router as hosts_router
+    from src.platform.hosts.router import get_host_service, router as hosts_router
+    from src.platform.hosts.service import HostService
+    from src.platform.workspace.repository import WorkbenchRepository
 
+    def host_inventory() -> HostService:
+        return HostService(
+            cloud_devices=lambda owner, ids: WorkbenchRepository().linked_host_devices(owner, ids)
+        )
+
+    app.dependency_overrides[get_host_service] = host_inventory
     install_host_device_publisher()
     app.include_router(hosts_router)
     from src.composition.computer_tunnel_router import api_router as computer_tunnel_router

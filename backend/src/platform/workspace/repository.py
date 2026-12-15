@@ -47,6 +47,20 @@ class WorkbenchRepository:
         )
         return rows[0] if rows else None
 
+    def linked_host_devices(self, owner, device_ids):
+        """Provider-owned IDs only, scoped to the caller's existing inventory."""
+        if not device_ids:
+            return set()
+        rows = (
+            self.client.table("cloud_workbenches")
+            .select("host_device_id")
+            .eq("user_id", str(owner))
+            .in_("host_device_id", list(device_ids))
+            .execute()
+            .data
+        )
+        return {str(row["host_device_id"]) for row in rows if row.get("host_device_id")}
+
     def get_by_host_device(self, owner, host_device_id):
         rows = (
             self.client.table("cloud_workbenches")

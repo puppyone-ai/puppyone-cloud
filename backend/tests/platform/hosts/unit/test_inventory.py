@@ -174,3 +174,44 @@ def test_machine_inventory_keeps_same_name_paths_separate_without_disclosing_roo
         "id": DEVICE, "platform": "win32", "online": False, "name": "PC",
         "sharing_scope": "folders", "protocol": 1, "folders": paths,
     }]
+
+
+def test_same_name_devices_are_visible_without_paths_and_cloud_links_use_ids_only():
+    client, repository = make_client()
+    calls = []
+
+    def linked(owner, ids):
+        calls.append((owner, ids))
+        return {FOLDER}
+
+    client.app.dependency_overrides[get_host_service] = lambda: HostService(repository, cloud_devices=linked)
+    repository.devices = [
+        {"id": DEVICE, "name": "Mac", "state": "active", "online": True,
+         "managed_by": "cloud", "folders": [], "root_path": "private"},
+        {"id": FOLDER, "name": "Mac", "state": "active", "online": False, "folders": None},
+        {"id": OWNER, "state": "revoked", "online": True},
+    ]
+    response = client.get("/api/v1/hosts")
+    assert response.status_code == 200
+    assert calls == [(OWNER, [DEVICE, FOLDER])]
+    assert response.json()["devices"] == [
+        {"id": DEVICE, "name": "Mac", "state": "active", "online": True,
+         "sharing_scope": "folders", "folders": []},
+        {"id": FOLDER, "name": "Mac", "state": "active", "online": False,
+         "sharing_scope": "folders", "managed_by": "cloud", "folders": []},
+    ]
+
+
+def test_cloud_link_lookup_failure_preserves_the_device_lease_without_adding_access():
+    client, repository = make_client()
+
+    def unavailable(_owner, _ids):
+        raise TimeoutError
+
+    client.app.dependency_overrides[get_host_service] = lambda: HostService(
+        repository, cloud_devices=unavailable
+    )
+    repository.devices = [{"id": DEVICE, "state": "active", "online": True}]
+    assert client.get("/api/v1/hosts").json()["devices"] == [
+        {"id": DEVICE, "state": "active", "online": True, "sharing_scope": "folders", "folders": []}
+    ]
