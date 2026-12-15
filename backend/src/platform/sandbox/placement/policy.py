@@ -332,10 +332,14 @@ def _decision_from_offering(
     catalog: ComputerCatalog,
     offering: Offering,
     profile: SandboxProfile,
+    *,
+    region: str | None = None,
 ) -> PlacementDecision:
     version = catalog.os_versions[offering.os_version]
     _validate_version_for_profile(catalog, offering.os_version, profile)
     extras = {"api_version": "v1"} if offering.api_version == "v1" else {}
+    if region:
+        extras["region"] = region
     return PlacementDecision(
         provider=offering.provider,
         profile=profile,
@@ -441,6 +445,14 @@ def _select_by_catalog_rules(
         pinned = resolve_project_provider(req.host_row, default=None)
         allowed_providers &= {pinned}
     candidates = [item for item in candidates if item.provider in allowed_providers]
+    # Explicit non-Linux residency is a constraint, never a price preference.
+    # Keep existing Linux requests and old bindings byte-for-byte compatible.
+    region = None
+    if family != LEGACY_PLATFORM and req.region is not None:
+        region = req.region.strip().lower()
+        if not region or region == "auto":
+            raise ValueError("An explicit deployment region is required")
+        candidates = [item for item in candidates if region in item.regions]
     if not candidates:
         raise ValueError(
             f"No enabled offering matches platform={family!r}, os_version={req.os_version!r}, "
@@ -461,4 +473,4 @@ def _select_by_catalog_rules(
         and not req.row.get("agent_registration_id")
     ):
         selected_profile = cat.profiles["desktop"]
-    return _decision_from_offering(cat, chosen, selected_profile)
+    return _decision_from_offering(cat, chosen, selected_profile, region=region)
