@@ -53,7 +53,21 @@ PUPPYONE_TEST_ORG_BROWSER=1 uv run pytest tests/platform/organization/integratio
 ### `ade/`
 
 Targets a staging deployment with a dedicated test account and real Cloud
-Computers (specs skip automatically when required env vars are unset):
+Computers. Missing credentials, skipped cases or missing tests fail the staging
+suite. The complete suite needs a disposable project with an editable Markdown
+file and an account with live Screen access. Set `ADE_E2E_SPEC` to one of the
+workflow's file names for a targeted local run. The post-deploy check defaults
+to `screen-locked.smoke.mjs` for the restricted account. Set both
+`WEB_ADE_RESTRICTED_EMAIL` and `WEB_ADE_RESTRICTED_PASSWORD` to isolate it
+from the full suite's account. Set
+`WEB_ADE_DEPLOY_SPEC=screen.spec.mjs` for an entitled account. Only the latter
+proves a live frame and transport fallback. The report contains file names,
+line numbers, outcomes and timings without traces or credentials.
+
+GitHub runs the scheduled suite and deployment listener from the default branch.
+On a Qubits-only rollout, use the staging workflow's manual dispatch on
+`qubits` until the workflow reaches the default branch. A successful Qubits
+deployment triggers the separate Screen check once the listener is active.
 
 ```bash
 cd e2e

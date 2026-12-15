@@ -1,11 +1,17 @@
 import { defineConfig } from '@playwright/test';
+import { stagingSpecs } from './verify-staging.mjs';
 
 const executablePath = process.env.PUPPYONE_TEST_CHROMIUM_BIN?.trim() || undefined;
-const reportFile = process.env.ADE_E2E_REPORT?.trim() || undefined;
+const spec = process.env.ADE_E2E_SPEC || 'all';
+const locked = 'screen-locked.smoke.mjs';
+if (spec !== 'all' && spec !== locked && !Object.hasOwn(stagingSpecs, spec)) {
+  throw new Error('Unknown ADE staging spec');
+}
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['shell.spec.mjs', 'files.spec.mjs', 'chat.spec.mjs', 'screen.spec.mjs', 'ime.spec.mjs'],
+  testMatch: spec === 'all' ? Object.keys(stagingSpecs) : [spec],
+  forbidOnly: true,
   workers: 1,
   retries: 0,
   timeout: 180_000,
@@ -13,13 +19,14 @@ export default defineConfig({
     timeout: 30_000,
   },
   outputDir: '../results/ade',
-  reporter: reportFile ? [['list'], ['json', { outputFile: reportFile }]] : [['list']],
+  reporter: process.argv.includes('--list') ? [['list']] : [['list'], ['./verify-staging.mjs']],
   use: {
     headless: true,
     locale: 'en-US',
     viewport: { width: 1440, height: 900 },
-    trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
+    // Traces contain authenticated network traffic and password input.
+    trace: 'off',
+    screenshot: 'off',
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
 });
