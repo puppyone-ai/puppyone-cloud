@@ -1,6 +1,5 @@
 """No credentials, network or Supabase: real signing and wire encoding with local keys."""
 
-import hashlib
 import json
 import time
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -24,11 +23,7 @@ from src.platform.hosts.push_delivery import PushDelivery
 from src.platform.hosts.push_worker import dispatch_batch, start_push_worker
 from src.platform.hosts.router import get_host_service, require_host_devices_enabled, router
 from src.platform.hosts.service import HostService
-
-OWNER = "11111111-1111-1111-1111-111111111111"
-LOGIN = "22222222-2222-4222-8222-222222222222"
-PATH = "/api/v1/hosts/mobile-push"
-TOKEN = "ab" * 32
+from tests.platform.hosts.push_support import LOGIN, OWNER, PATH, TOKEN, signed
 
 
 class Repository:
@@ -59,16 +54,6 @@ def api(monkeypatch):
     app.dependency_overrides[require_host_devices_enabled] = lambda: None
     app.dependency_overrides[get_host_service] = lambda: HostService(repo)
     return TestClient(app), repo, person
-
-
-def signed(owner=OWNER, revision=None, approvals=True, platform="apns", token=TOKEN, seed=7):
-    key = ed25519.Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
-    revision = revision or time.time_ns() // 1000
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    message = f"puppyone-mobile-push-v1\n{owner}\n{platform}\n{digest}\n{revision}\n{int(approvals)}\n0\n\n\n"
-    return {"platform": platform, "token": token, "approvals": approvals, "finished": False,
-            "installation": key.public_key().public_bytes_raw().hex(), "revision": revision,
-            "signature": key.sign(message.encode()).hex()}
 
 
 def test_rust_registration_vector():
