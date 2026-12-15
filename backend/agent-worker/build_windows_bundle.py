@@ -132,6 +132,8 @@ def build(
     helper_exe: Path,
     stream_exe: Path,
     output: Path,
+    host_exe: Path | None = None,
+    host_sha256: str | None = None,
     runtime_manifest_path: Path | None = None,
 ) -> dict[str, object]:
     """Assemble the deterministic Windows guest bundle ZIP and return metadata + SHA-256."""
@@ -177,6 +179,19 @@ def build(
         raise ValueError(f"Missing Windows computer-use skill: {skill_src}")
     cua_entries["skills/computer-use/SKILL.windows.md"] = skill_src
 
+    # Legacy desktop-only bundles are still used by the F1/F2 bootstrap probes.
+    if (host_exe is None) != (host_sha256 is None):
+        raise ValueError("Windows Host requires both --host-exe and --host-sha256")
+    host_bytes = None
+    if host_exe is not None:
+        host_bytes = host_exe.read_bytes()
+        if not host_bytes or _sha256_bytes(host_bytes) != host_sha256:
+            raise ValueError("Windows Host checksum mismatch")
+        for asset in ("agent-compute/catalog.json", "layers/windows-host/install.ps1",
+                      "layers/windows-host/check.ps1", "platform/win32/host.ps1", "platform/win32/enroll-host.ps1"):
+            if not (agent_dir / asset).is_file():
+                raise ValueError(f"Missing Windows Host asset: {asset}")
+
     # Collect all entries deterministically as arcname -> bytes.
     entries: dict[str, bytes] = {}
     for file_path in sorted(agent_dir.rglob("*")):
@@ -220,6 +235,12 @@ def build(
         "runtime_manifest": runtime_manifest,
         "file_count": len(entries) + 1,
     }
+    if host_bytes is not None:
+        entries["bin/puppyone-host.exe"] = host_bytes
+        bundle_manifest["binaries"]["bin/puppyone-host.exe"] = {
+            "sha256": host_sha256, "size_bytes": len(host_bytes),
+        }
+        bundle_manifest["file_count"] = len(entries) + 1
     entries["bundle-manifest.json"] = (
         json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
@@ -254,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--helper-exe", type=Path, required=True)
     parser.add_argument("--stream-exe", type=Path, required=True)
+    parser.add_argument("--host-exe", type=Path)
+    parser.add_argument("--host-sha256")
     parser.add_argument("--runtime-manifest", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sha256-output", type=Path, default=None)
@@ -264,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         agent_dir=args.agent_dir,
         helper_exe=args.helper_exe,
         stream_exe=args.stream_exe,
+        host_exe=args.host_exe,
+        host_sha256=args.host_sha256,
         output=args.output,
         runtime_manifest_path=args.runtime_manifest,
     )

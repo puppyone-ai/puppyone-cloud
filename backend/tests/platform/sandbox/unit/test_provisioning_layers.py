@@ -50,6 +50,7 @@ def test_real_layers_load_order_and_versions_lock_pass():
         "windows-system-base",
         "windows-computer-use",
         "windows-desktop",
+        "windows-host",
     }
     linux_layers = layers_for_platform("linux", layers=layers)
     windows_layers = layers_for_platform("windows", layers=layers)
@@ -58,6 +59,7 @@ def test_real_layers_load_order_and_versions_lock_pass():
         "windows-system-base",
         "windows-computer-use",
         "windows-desktop",
+        "windows-host",
     }
     assert all(layer.platforms == ("linux",) for layer in linux_layers.values())
     assert all(layer.platforms == ("windows",) for layer in windows_layers.values())
@@ -136,6 +138,7 @@ def test_versions_lock_fails_when_layer_script_changes_without_version_bump(tmp_
         ("windows-system-base", ("layer.json", "install.ps1", "check.ps1")),
         ("windows-computer-use", ("layer.json", "install.ps1", "check.ps1")),
         ("windows-desktop", ("layer.json", "install.ps1", "check.ps1")),
+        ("windows-host", ("layer.json", "install.ps1", "check.ps1")),
     ):
         src = DEFAULT_LAYERS_DIR / name
         dst = layers_copy / name
@@ -492,6 +495,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         "layers": {
             "windows-computer-use": {"version": 1, "allowed": True, "reason": None},
             "windows-desktop": {"version": 1, "allowed": True, "reason": None},
+            "windows-host": {"version": 1, "allowed": True, "reason": None},
             "windows-system-base": {"version": 1, "allowed": True, "reason": None},
         },
     }
@@ -499,7 +503,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         "windows-system-base",
         "windows-computer-use",
     ]
-    assert background_layer_ids(win_paid, platform="windows") == ["windows-desktop"]
+    assert background_layer_ids(win_paid, platform="windows") == ["windows-desktop", "windows-host"]
 
     win_free = plan(
         PROFILES["desktop"], entitled=lambda _: False, platform="windows", now=fixed_now
@@ -514,13 +518,14 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         "allowed": False,
         "reason": "not_entitled",
     }
-    assert background_layer_ids(win_free, platform="windows") == []
+    assert background_layer_ids(win_free, platform="windows") == ["windows-host"]
 
     win_init = initial_plan_for_features(("desktop",), platform="windows", now=fixed_now)
     assert set(win_init["layers"]) == {
         "windows-system-base",
         "windows-computer-use",
         "windows-desktop",
+        "windows-host",
     }
     assert win_init["layers"]["windows-desktop"] == {
         "version": 1,

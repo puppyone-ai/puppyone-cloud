@@ -76,7 +76,9 @@ def test_every_new_linux_computer_installs_the_host_once_it_is_ready():
     # Allocation never waits for it.
     created = initial_plan_for_features(catalog.PROFILES["base"].features, platform="linux")
     assert created["layers"]["host"] == {"version": 1, "allowed": False, "reason": "pending"}
-    # A Windows computer has no Host layer.
+    # Windows uses its own dependency tree.
+    windows = plan(catalog.PROFILES["base"], entitled=lambda _: False, platform="windows")
+    assert windows["layers"]["windows-host"]["allowed"]
     assert "host" not in plan(catalog.PROFILES["base"], entitled=None, platform="windows")["layers"]
 
 

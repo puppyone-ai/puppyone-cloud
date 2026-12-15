@@ -1,0 +1,10 @@
+{
+  "id": "windows-host",
+  "version": 1,
+  "needs": ["windows-system-base"],
+  "feature": "puppyone_host",
+  "when": "background",
+  "network": [],
+  "timeout_seconds": 120,
+  "platforms": ["windows"]
+}

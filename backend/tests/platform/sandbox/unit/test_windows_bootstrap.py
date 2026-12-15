@@ -201,3 +201,27 @@ def test_build_windows_bundle_rejects_missing_binaries(tmp_path: Path):
             runtime_manifest_path=manifest,
             output=tmp_path / "bad.zip",
         )
+
+
+def test_windows_host_requires_a_pinned_binary_and_matching_manifest(tmp_path):
+
+    builder = _load_bundle_builder()
+    manifest = tmp_path / 'runtime.json'
+    manifest.write_text('{}')
+    exe = tmp_path / 'host.exe'
+    exe.write_bytes(b'MZ-test-host')
+    digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+    args = dict(agent_dir=AGENT_WORKER_DIR, helper_exe=exe, stream_exe=exe,
+                runtime_manifest_path=manifest, output=tmp_path / 'worker.zip')
+    for partial in ({'host_exe': exe}, {'host_sha256': digest},
+                    {'host_exe': exe, 'host_sha256': '0' * 64}):
+        with pytest.raises(ValueError, match='Windows Host'):
+            builder.build(**args, **partial)
+        assert not args['output'].exists()
+    builder.build(**args, host_exe=exe, host_sha256=digest)
+    with zipfile.ZipFile(args['output']) as bundle:
+        entry = 'bin/puppyone-host.exe'
+        metadata = json.loads(bundle.read('bundle-manifest.json'))
+        assert metadata['file_count'] == len(bundle.namelist())
+        assert metadata['binaries'][entry]['sha256'] == digest
+        assert bundle.read(entry) == exe.read_bytes()
