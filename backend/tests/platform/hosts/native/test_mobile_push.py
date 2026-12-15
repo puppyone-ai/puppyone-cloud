@@ -24,7 +24,7 @@ from src.platform.hosts.push_worker import dispatch_batch
 from src.platform.hosts.repository import HOST_COMMANDS
 from src.platform.hosts.router import get_host_service, router
 from src.platform.hosts.service import HostService
-from tests.platform.hosts.unit.test_mobile_push import LOGIN, OWNER, PATH, TOKEN, signed
+from tests.platform.hosts.push_support import LOGIN, OWNER, PATH, TOKEN, signed
 
 
 class LocalRPC:
