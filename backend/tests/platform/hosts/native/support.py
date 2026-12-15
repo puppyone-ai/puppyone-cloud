@@ -133,3 +133,20 @@ def serve(app, port):
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+def signed_refresh(owner, device, old, new, name="CNM", *, timestamp=None):
+    from cryptography.hazmat.primitives import serialization
+
+    def public(key):
+        return base64.b64encode(key.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+
+    timestamp = int(time.time()) if timestamp is None else timestamp
+    before, after = public(old), public(new)
+    payload = (f"puppyone-machine-v1\n{owner}\n{device}\n{before}\n{after}\n"
+               f"win32\n{timestamp}\n{name}").encode()
+    return {"public_key": after, "name": name, "platform": "win32",
+            "refresh": {"device_id": device, "previous_key": before, "timestamp": timestamp,
+                        "signature": base64.b64encode(old.sign(payload)).decode(),
+                        "successor_signature": base64.b64encode(new.sign(payload)).decode()}}
