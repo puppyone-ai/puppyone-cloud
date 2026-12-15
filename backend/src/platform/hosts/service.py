@@ -53,7 +53,27 @@ class HostService:
             self._command(self.repository, "host_session_admit", p_owner=owner, p_session=session)
 
     def catalog(self, owner: str):
-        return self._command(self.repository, "host_device_catalog", p_owner=owner)
+        """One machine with independently granted paths. The owner catalog
+        never exposes local roots. A folder ID is the wire address even
+        when two grants have the same display name.
+        """
+        devices = self._command(self.repository, "host_device_catalog", p_owner=owner)
+        machine_fields = ("id", "name", "platform", "state", "revision", "online",
+                          "last_seen_at", "protocol", "app_version")
+        folder_fields = ("id", "name", "state", "revision", "capabilities")
+        return [
+            {
+                **{key: device[key] for key in machine_fields if key in device},
+                # Current registrations authorize individual folders only.
+                # Never infer home access from the number or names of grants.
+                "sharing_scope": "folders",
+                "folders": [
+                    {key: folder[key] for key in folder_fields if key in folder}
+                    for folder in device.get("folders", ())
+                ],
+            }
+            for device in devices
+        ]
 
     def register_folder(self, owner: str, device: UUID, folder: UUID, name: str, writable: bool):
         return self._command(self.repository, "host_folder_register", p_owner=owner,
