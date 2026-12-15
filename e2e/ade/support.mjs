@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 
 export function getStagingConfig() {
   const baseUrl = (process.env.WEB_ADE_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -29,10 +29,9 @@ export function getStagingConfig() {
 
 export function requireStagingConfig() {
   const config = getStagingConfig();
-  test.skip(
-    !config.ready,
-    `Web ADE staging E2E skipped: missing ${config.missing.join(', ')}`,
-  );
+  if (!config.ready) {
+    throw new Error(`Missing required Web ADE staging settings: ${config.missing.join(', ')}`);
+  }
   return config;
 }
 

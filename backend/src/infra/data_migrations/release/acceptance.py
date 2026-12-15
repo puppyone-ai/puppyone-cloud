@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -322,6 +322,42 @@ def accept_billing_reads(call, org_id: str) -> dict:
     return {"billing_catalog_read": True, "billing_summary_read": True, "billing_usage_read": True}
 
 
+def remove_fixture(call, project_id: str, *, require_host: bool = False) -> None:
+    """Release the temporary machine while its project binding is still readable.
+
+    Use only the caller's own project-scoped computer, never a device catalog
+    diff. If revocation fails, leave the named fixture discoverable for retry.
+    A failed start may legitimately have no enrollment.
+    """
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", project_id):
+        raise RuntimeError("Invalid release project identifier")
+    endpoint = f"/projects/{project_id}"
+    status = call("GET", endpoint + "/agent-compute")
+    if "personal_agent" not in status:
+        raise RuntimeError("Missing acceptance computer status")
+    computer = status["personal_agent"]
+    device = (computer or {}).get("host_device_id")
+    if device is not None:
+        if computer.get("project_id") != project_id or computer.get("workbench_kind") not in {
+            "project_host",
+            "personal_agent",
+        }:
+            raise RuntimeError("Acceptance computer binding does not match the fixture")
+        identity = UUID(str(device))
+        response = call("DELETE", f"/hosts/devices/{identity}")
+        if response.get("revoked") is not True:
+            # A previous attempt may have revoked this exact device and then
+            # lost the response or failed to delete the project.
+            devices = call("GET", "/hosts").get("devices")
+            if not isinstance(devices, list) or any(
+                not item.get("id") or item["id"] == str(identity) for item in devices
+            ):
+                raise RuntimeError("Acceptance Host revocation was not confirmed")
+    elif require_host:
+        raise RuntimeError("Acceptance Host binding is missing after a successful turn")
+    call("DELETE", endpoint)
+
+
 def clear_leftovers(call, org_id: str) -> int:
     """Delete Projects an earlier run left behind in the acceptance Space.
 
@@ -337,7 +373,7 @@ def clear_leftovers(call, org_id: str) -> int:
         if project.get("org_id") == org_id and LEFTOVER_NAME.fullmatch(project.get("name") or "")
     ]
     for project_id in leftovers:
-        call("DELETE", "/projects/" + project_id)
+        remove_fixture(call, project_id)
     return len(leftovers)
 
 
@@ -515,6 +551,7 @@ def accept(config: dict) -> dict:
         project_id = project["id"]
         run_id = None
         terminal = False
+        received_reply = False
         try:
             # Clients enable the Project-root Git and CLI surfaces before using
             # Agent; a Cloud workspace clones through that Git surface.
@@ -523,7 +560,7 @@ def accept(config: dict) -> dict:
                 f"/projects/{project_id}/access/surfaces/enable-target",
                 json={"target": {"kind": "project_root", "project_id": project_id}},
             )
-            if {surface.get("kind") for surface in surfaces} < {"git_remote", "cli"}:
+            if not {"git_remote", "cli"} <= {surface.get("kind") for surface in surfaces}:
                 raise RuntimeError("Acceptance project access was not enabled")
             nonce = "release-" + uuid4().hex
             written = call(
@@ -562,6 +599,7 @@ def accept(config: dict) -> dict:
                         raise RuntimeError("Read-only Agent acceptance requested a mutation")
                 if snapshot["state"] == "succeeded":
                     terminal = True
+                    received_reply = True
                     if live_nonce not in snapshot.get("snapshot", {}).get("text", ""):
                         raise RuntimeError("Agent did not read the live workspace edit")
                     current = call("GET", f"/projects/{project_id}/workbench").get("workspace")
@@ -592,4 +630,4 @@ def accept(config: dict) -> dict:
                 if run_id and not terminal:
                     call("POST", f"/projects/{project_id}/host/runs/{run_id}/stop")
             finally:
-                call("DELETE", "/projects/" + project_id)
+                remove_fixture(call, project_id, require_host=received_reply)
