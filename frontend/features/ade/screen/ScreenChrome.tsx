@@ -36,12 +36,16 @@ export function ScreenActivateView({
   error,
   onActivate,
   onOpenBilling,
+  checkingAccess,
+  onCheckAccess,
 }: {
   activating: boolean;
   planRequired: boolean;
   error: string | null;
   onActivate: () => void;
   onOpenBilling: () => void;
+  checkingAccess: boolean;
+  onCheckAccess: () => void;
 }) {
   const { t } = useAdeI18n();
   let title = t('dr.activateCloudScreen');
@@ -62,13 +66,15 @@ export function ScreenActivateView({
       <div className="ade-screen-activate-title">{title}</div>
       <div className="ade-screen-activate-detail">{detail}</div>
       {planRequired ? (
-        <button
-          type="button"
-          className="ade-btn ade-btn-primary ade-screen-activate-btn"
-          onClick={onOpenBilling}
-        >
-          <span>{t('dr.upgradeTopUp')}</span>
-        </button>
+        <>
+          <button type="button" className="ade-btn ade-btn-primary ade-screen-activate-btn" onClick={onOpenBilling}>
+            <span>{t('dr.upgradeTopUp')}</span>
+          </button>
+          <button type="button" className="ade-btn ade-btn-secondary" disabled={checkingAccess} onClick={onCheckAccess}>
+            {checkingAccess && <AdeSpinner size={12} ariaLabel="" />}
+            <span>{t('picker.refresh')}</span>
+          </button>
+        </>
       ) : (
         <button
           type="button"

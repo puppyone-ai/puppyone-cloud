@@ -14,6 +14,8 @@ from src.infra.execution.runner import run_blocking
 from src.platform.billing.gateway import BillingGatewayError, PuppyPayGateway
 from src.platform.entitlements.service import EntitlementService
 
+from .errors import WorkspaceError
+
 logger = logging.getLogger(__name__)
 
 _UNPAID_PLAN_IDS = frozenset({"", "free"})
@@ -94,10 +96,14 @@ async def check_desktop_entitled(
     if (not entitlement_service.enabled or enforcement_mode == "disabled") and gateway is None:
         return True, "billing_disabled"
 
+    # Any confirmed grant suffices. A failed lookup cannot establish that the
+    # customer has no qualifying plan or credits.
+    incomplete = False
     if org_id and entitlement_service.enabled:
         try:
             snapshot = await run_blocking(entitlement_service.get_snapshot, org_id)
         except (AppException, httpx.HTTPError, OSError):
+            incomplete = True
             logger.debug("desktop_entitlement_snapshot_unavailable", extra={"org_id": org_id})
         else:
             granted, reason = _snapshot_grants_desktop(snapshot)
@@ -114,6 +120,7 @@ async def check_desktop_entitled(
                     actor_user_id=user_id,
                 )
             except (BillingGatewayError, ValueError, httpx.HTTPError, OSError):
+                incomplete = True
                 logger.debug("desktop_runtime_usage_check_failed", extra={"org_id": org_id})
             else:
                 if _runtime_usage_has_top_up(usage):
@@ -126,9 +133,19 @@ async def check_desktop_entitled(
                 actor_user_id=user_id,
             )
         except (BillingGatewayError, ValueError, httpx.HTTPError, OSError):
+            incomplete = True
             logger.debug("desktop_ai_balance_check_failed", extra={"user_id": user_id})
         else:
             if _ai_balance_has_top_up(ai_balance):
                 return True, "ai_top_up"
 
+    if incomplete:
+        raise WorkspaceError(
+            503,
+            {
+                "code": "desktop_entitlement_unavailable",
+                "message": "Could not verify Cloud Screen access. Please try again.",
+                "retryable": True,
+            },
+        )
     return False, "desktop_plan_required"

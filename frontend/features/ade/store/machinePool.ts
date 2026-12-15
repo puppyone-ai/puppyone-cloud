@@ -75,7 +75,7 @@ export class AdeMachinePool {
   };
   private transcriptLru = loadPersistedSwrCache();
   private wakeInFlight = new Map<string, Promise<string | null>>();
-  private peekInFlight = new Map<string, Promise<string | null>>();
+  private peekInFlight = new Map<string, Promise<WorkbenchStatusPayload | null>>();
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sseControllers = new Map<string, AbortController>();
   private readonly failedSubmissions = new Map<string, SubmissionAttempt>();
@@ -517,14 +517,14 @@ export class AdeMachinePool {
   }
 
   /** Plane 2: Single-flight silent status peek (never POSTs). */
-  peekWorkbench(projectId: string): Promise<string | null> {
+  private readWorkbench(projectId: string): Promise<WorkbenchStatusPayload | null> {
     const existing = this.peekInFlight.get(projectId);
     if (existing) return existing;
     const task = (async () => {
       try {
         const payload = await apiRawRequest<WorkbenchStatusPayload>(workspaceEndpoint(projectId));
-        const ws = this.recordWorkbenchPayload(projectId, payload);
-        return ws?.state === 'running' ? ws.id : null;
+        const workspace = this.recordWorkbenchPayload(projectId, payload);
+        return { workspace, sandbox: workspace?.sandbox ?? payload?.sandbox };
       } catch {
         return null;
       }
@@ -533,6 +533,17 @@ export class AdeMachinePool {
     });
     this.peekInFlight.set(projectId, task);
     return task;
+  }
+
+  async peekWorkbench(projectId: string): Promise<string | null> {
+    const ws = (await this.readWorkbench(projectId))?.workspace;
+    return ws?.state === 'running' ? ws.id : null;
+  }
+
+  /** Re-read access without waking or changing the machine, even when a ticket was denied. */
+  async checkScreenAccess(projectId: string): Promise<boolean | undefined> {
+    const sandbox = (await this.readWorkbench(projectId))?.sandbox;
+    return sandbox?.desktop_entitled;
   }
 
   /** Plane 2: Single-flight workbench wake matching Rust `ensure_workbench`. */

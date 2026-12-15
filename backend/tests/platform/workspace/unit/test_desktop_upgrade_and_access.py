@@ -76,6 +76,39 @@ async def test_desktop_entitlement_allows_paid_plan_and_rejects_unpaid_free_user
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed_source", ["snapshot", "usage", "balance"])
+async def test_desktop_lookup_failure_does_not_recommend_purchase(monkeypatch, failed_source):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
+    service = FakeEntitlements(EntitlementSnapshot(org_id="org", plan_id="free", status="free"))
+    if failed_source == "snapshot":
+        service.get_snapshot = Mock(side_effect=OSError("unavailable"))
+
+    async def request(method, path, **kwargs):
+        if path.endswith("/" + failed_source):
+            raise OSError("unavailable")
+        return {}
+
+    with pytest.raises(WorkspaceError) as exc:
+        await check_desktop_entitled(
+            user_id="user", org_id="org", entitlements=service, gateway=SimpleNamespace(request=request)
+        )
+    assert exc.value.status_code == 503
+    assert exc.value.code == "desktop_entitlement_unavailable"
+    assert exc.value.detail["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_confirmed_credit_grant_still_works_when_another_lookup_fails(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
+    service = FakeEntitlements(None)
+    service.get_snapshot = Mock(side_effect=OSError("unavailable"))
+    gateway = FakeGateway({"/api/v1/ai/balance": {"balance_micro_usd": 5, "trial_granted_micro_usd": 0}})
+    assert await check_desktop_entitled(
+        user_id="user", org_id="org", entitlements=service, gateway=gateway
+    ) == (True, "ai_top_up")
+
+
+@pytest.mark.asyncio
 async def test_desktop_entitlement_allows_topped_up_ai_or_runtime_credits(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
     monkeypatch.setattr(settings, "PUPPYPAY_BASE_URL", "https://pay.example.test")

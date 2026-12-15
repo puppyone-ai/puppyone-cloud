@@ -94,7 +94,7 @@ describe('cloud CLI picker and status strip (Host capabilities)', () => {
     });
     render(<ByoStatusStrip projectId="p1" cli="codex" computerName="Trash can" queued />);
     await screen.findByText('First time using Codex on Trash can');
-    expect(screen.getByText(/PuppyOne Desktop App terminal/i)).toBeTruthy();
+    expect(screen.getByText(/Open Trash can in PuppyOne Desktop, select Codex and sign in to ChatGPT in the terminal/i)).toBeTruthy();
     signedIn = true;
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
@@ -104,8 +104,8 @@ describe('cloud CLI picker and status strip (Host capabilities)', () => {
     setAdeLanguage('zh');
     serveCapabilities([claudeMissing]);
     render(<ByoStatusStrip projectId="p2" cli="claude" computerName={null} queued={false} />);
-    await screen.findByText('第一次在这台云电脑上用 Claude Code');
-    expect(screen.getByText(/PuppyOne 桌面 App/)).toBeTruthy();
+    await screen.findByText('在这台云电脑上设置 Claude Code');
+    expect(screen.getByText(/在 PuppyOne 桌面端打开这台云电脑，选择 Claude Code，在打开的终端里登录 Claude/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新检查' })).toBeTruthy();
   });
 });

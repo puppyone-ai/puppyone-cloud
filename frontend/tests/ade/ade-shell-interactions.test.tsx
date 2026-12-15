@@ -181,6 +181,54 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     expect(getWorkspacePreferences().workspaceView).toBe('ade');
   });
 
+  it('rechecks denied screen access without activating the machine or buying credits', async () => {
+    let entitled = false;
+    mocks.publishedListDir.mockResolvedValue({ nodes: [], total: 0 });
+    mocks.apiRaw.mockImplementation(async (path: string) => {
+      if (path.endsWith('/workbench')) {
+        return { workspace: {
+          id: 'wb-1', generation: 'gen1', project_id: 'proj-alpha', state: 'running',
+          sandbox: {
+            desktop_entitled: entitled,
+            features: [{ id: 'screen_stream', enabled: false, installed: false, reason: 'not_installed' }],
+          },
+        } };
+      }
+      return [];
+    });
+    render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Screen' }));
+    expect(await screen.findByText('Upgrade to unlock Cloud Screen')).toBeTruthy();
+    entitled = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('Activate Cloud Screen')).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.some(([url]) => /workbench\/(sandbox|screen\/session)$/.test(url))).toBe(false);
+  });
+
+  it.each([
+    [{ code: 'desktop_plan_required' }, 'Upgrade to unlock Cloud Screen'],
+    [{ code: 402, data: { code: 'desktop_plan_required' } }, 'Upgrade to unlock Cloud Screen'],
+    [{ code: 503, data: { code: 'desktop_entitlement_unavailable' } }, 'Could not verify Cloud Screen access. Please try again.'],
+  ])('handles the HTTP error detail for %s without retrying a rejected screen ticket', async (detail, message) => {
+    mocks.publishedListDir.mockResolvedValue({ nodes: [], total: 0 });
+    mocks.apiRaw.mockImplementation(async (path: string) => {
+      if (path.endsWith('/workbench')) {
+        return { workspace: {
+          id: 'wb-1', generation: 'gen1', project_id: 'proj-alpha', state: 'running',
+          sandbox: { features: [{ id: 'screen_stream', enabled: true, installed: true }] },
+        } };
+      }
+      if (path.endsWith('/screen/session')) {
+        throw Object.assign(new Error('Ticket refused'), { detail });
+      }
+      return [];
+    });
+    render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Screen' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.filter(([url]) => url.endsWith('/screen/session'))).toHaveLength(1);
+  });
+
   it('loads files cleanly via published fallback on live 500 without retrying agent-config in a loop', async () => {
     mocks.apiRaw.mockImplementation(async (endpoint: string) => {
       if (endpoint.includes('/api/v1/agent-config/')) {
