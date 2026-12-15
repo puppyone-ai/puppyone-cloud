@@ -337,7 +337,13 @@ function useRecoveryLifecycle(args: {
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisibility);
+    // Slack questions arrive without any local action. Poll only the visible
+    // computer's read-only catalog; never issue a wake or a send here.
+    const timer = window.setInterval(() => {
+      if (!document.hidden && navigator.onLine) void pool.syncMachineSessions(activeProjectId, true);
+    }, 60_000);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -647,6 +653,11 @@ export function AdeRuntimeProvider({
   );
 
   return <AdeRuntimeContext.Provider value={value}>{children}</AdeRuntimeContext.Provider>;
+}
+
+export function useSlackOrigin(projectId: string, sessionId?: string | null) {
+  const runtime = useContext(AdeRuntimeContext);
+  return sessionId ? runtime?.poolState.slackOrigins?.[projectId]?.get(sessionId) : undefined;
 }
 
 export function useAdeRuntime(): AdeRuntimeContextValue {

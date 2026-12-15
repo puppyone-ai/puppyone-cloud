@@ -5,6 +5,9 @@ import { LockKeyhole, MoreHorizontal, Users } from 'lucide-react';
 import type { AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { CardMark } from './CardMark';
+import { PlatformMark } from '../chatApps/chatParts';
+import { slackMessage } from '../chatApps/api';
+import { useSlackOrigin } from '../store/adeRuntime';
 import { AgentTileGlyph } from '../agentMarks';
 import { StatusMark } from './StatusMark';
 import {
@@ -79,6 +82,7 @@ function deriveCardPresentation(
   const isSharedTeam = machine.isTeamSpace && !isBlank && primarySession?.visibility === 'project';
   return {
     title: cardDisplayTitle(card),
+    remoteId: primarySession?.remoteSessionId,
     isBlank,
     isSharedTeam,
     isTeammateOwned,
@@ -89,6 +93,7 @@ function deriveCardPresentation(
 }
 
 function CardRowTitleSlot({
+  slack,
   isRenaming,
   renameDraft,
   title,
@@ -97,6 +102,7 @@ function CardRowTitleSlot({
   onCommit,
   onCancel,
 }: {
+  slack?: string;
   isRenaming: boolean;
   renameDraft: string;
   title: string;
@@ -126,7 +132,8 @@ function CardRowTitleSlot({
   }
   return (
     <span className="ade-card-title-group">
-      <span className="ade-card-title">{title}</span>
+      {slack && <span className="ade-slack-mark" title={`Slack · ${slack}`} role="img" aria-label={`Slack · ${slack}`}><PlatformMark platform="slack" size={13} /></span>}
+      <span className="ade-card-title">{slack ? slackMessage(title) : title}</span>
       {isOwnPrivateTeam && (
         <LockKeyhole
           size={11}
@@ -207,10 +214,12 @@ export function SidebarCardRow(props: SidebarCardRowProps) {
 
   const status = resolveCardStatus(card, getSessionStatus);
   const meta = deriveCardPresentation(card, machine, userId);
+  const origin = useSlackOrigin(card.projectId, meta.remoteId);
 
   const twoLine = rowStyle === 'twoLine';
   const titleSlot = (
     <CardRowTitleSlot
+      slack={origin?.channel}
       isRenaming={isRenaming}
       renameDraft={renameDraft}
       title={meta.title}

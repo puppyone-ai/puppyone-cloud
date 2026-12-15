@@ -26,7 +26,7 @@ const textBox = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 
 function ActivePane() {
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
-  useSyncExternalStore(pool.subscribe, pool.getSnapshot);
+  mocks.runtime.poolState = useSyncExternalStore(pool.subscribe, pool.getSnapshot);
   mocks.runtime.libraryState = state;
   mocks.runtime.machineRows = (mocks.runtime.machines as { id: string }[]).map(machine => ({
     kind: 'machine', key: machine.id, machine,
@@ -133,6 +133,35 @@ async function openHistory(run: ReturnType<typeof makeRun>) {
   render(<ActivePane />);
   await screen.findByText(run.prompt);
 }
+
+it('attributes Slack history by Host submission ID, then opens a private ADE conversation on Enter', async () => {
+  const source = { platform: 'slack', chat_name: '#launch', session_id: session.id };
+  pool.setCurrentUserId('u1');
+  mocks.raw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...session, owner_user_id: 'u1' }])
+    .mockResolvedValueOnce({ sessions: [source], runs: [{ ...source, run_id: 'host-run-42', asker_label: 'Mia' }] })
+    .mockResolvedValueOnce([makeRun({ id: 'recorded-turn', request_id: 'host-run-42', state: 'succeeded',
+      prompt: '[Slack · #launch · Mia]\nWhat changed?', snapshot: { text: 'Public answer' } })]);
+  await pool.syncMachineSessions('project-1');
+  library.selectCard(library.getSnapshot().cards[0].id);
+  render(<ActivePane />);
+  expect(await screen.findByText('What changed?')).toBeTruthy();
+  expect(screen.getByText('Mia')).toBeTruthy();
+  expect(screen.getByText('#launch').closest('button')).toBeNull();
+  expect(screen.getByText(/Nothing is sent to Slack/)).toBeTruthy();
+  mocks.raw.mockResolvedValueOnce(live).mockImplementationOnce(async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    return makeRun({ session_id: 'my-session', request_id: body.request_id, state: 'succeeded',
+      prompt: body.prompt, snapshot: { text: 'Private answer' } });
+  });
+  enter('Just for me');
+  expect(await screen.findByText('Private answer')).toBeTruthy();
+  const writes = mocks.raw.mock.calls.filter(([, init]) => init?.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toContain('/project-1/host/turns');
+  expect(JSON.parse(writes[0][1].body)).not.toHaveProperty('session_id');
+  expect(screen.queryByText('Public answer')).toBeNull();
+  expect(screen.queryByText('#launch')).toBeNull();
+});
 
 it('typing does not re-read completed history or disable its file links', async () => {
   const old = makeRun({ state: 'succeeded', snapshot: { text: '[read](src/old.ts)' } });

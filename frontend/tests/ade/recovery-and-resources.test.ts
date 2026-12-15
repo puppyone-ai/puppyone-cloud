@@ -79,7 +79,7 @@ it.each(['typing', 'poll', 'paused', 'sync', 'dispose'])('machine removal or sig
   await vi.advanceTimersByTimeAsync(2000);
   await pending;
   expect(cards().flatMap(c => c.sessions).some(s => s.remoteSessionId)).toBe(false);
-  const expected = { typing: 0, sync: 2, dispose: 2, poll: 1, paused: 1 };
+  const expected = { typing: 0, sync: 3, dispose: 3, poll: 1, paused: 1 };
   expect(api.raw).toHaveBeenCalledTimes(expected[stage as keyof typeof expected]);
   expect(pool.getComputeState(project).status).toBe('cold');
   expect(vi.getTimerCount()).toBe(0);

@@ -232,15 +232,15 @@ export class AdeLibraryStore {
    * - Only the explicit Place picker can move a populated draft to a different computer.
    * - Never lists an unsent draft in the Left Sidebar until the first message is sent.
    */
-  createBlankCard(projectId: string, spaceId: string | null = null): AdeCard {
+  createBlankCard(projectId: string, spaceId: string | null = null, fresh = false): AdeCard {
     const projectChanged = this.state.active.projectId !== projectId;
     const nextDrawer = projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer;
 
-    const saved = this.recovery.launcher(projectId);
+    const saved = fresh ? null : this.recovery.launcher(projectId);
     const restored = saved && !this.state.cards.some(c => c.sessions.some(s => s.id === saved)) ? saved : null;
     const existingUnsent = this.state.cards.find(c => c.projectId === projectId && this.reusableBlank(c, projectId))
       ?? (!restored && this.state.cards.find(c => this.reusableBlank(c)));
-    if (existingUnsent) {
+    if (!fresh && existingUnsent) {
       const firstSession = existingUnsent.sessions[0];
       const sessionId = firstSession?.id ?? makeId('sess');
       const rehomed: AdeCard = {

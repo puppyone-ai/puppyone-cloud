@@ -97,6 +97,15 @@ it('a removed card cannot be restored by a pending read, including after reopeni
   expect(pool.getTranscript(id).draft).toBe('');
 });
 
+it('uses the Host submission ID rather than history turn ID for a live Slack snapshot', async () => {
+  const card = importChat();
+  api.raw.mockResolvedValueOnce([makeRun({ id: 'agent-turn', request_id: 'host-run-42', state: 'running' })])
+    .mockResolvedValueOnce(makeRun({ id: 'host-run-42', state: 'succeeded' }));
+  await pool.loadSession(card.focusedSessionId, card.projectId, session.id);
+  expect(api.raw.mock.calls[1][0]).toContain('/runs/host-run-42?session_id=session-1');
+  expect(pool.getTranscript(card.focusedSessionId).runs[0]?.state).toBe('succeeded');
+});
+
 it('uses the run cursor rather than the much larger persisted session cursor on reconnect', async () => {
   const card = importChat();
   api.raw.mockResolvedValueOnce([makeRun({ state: 'running', sequence: 200 })])

@@ -246,6 +246,7 @@ export function createEmptyTranscript(visibility: SessionVisibility = 'private')
 }
 
 export interface MachinePoolSnapshot {
+  slackOrigins?: Record<string, Map<string, import('../chatApps/api').SlackOrigin>>;
   compute: Record<string, ComputeState>;
   workspaces: Record<string, LiveWorkspace | null>;
   sandbox: Record<string, WorkbenchSandboxInfo | null>;

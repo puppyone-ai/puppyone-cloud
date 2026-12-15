@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
 import UserMenuPanel from '@/components/UserMenuPanel';
+import { SlackIntegration } from './chatApps/SlackIntegration';
 import { ActivityStack } from '@/components/ActivityStack';
 import { useHasTaskProvider } from '@/contexts/TaskProvider';
 import { setWorkspaceViewMode, useWorkspacePreferences } from '@/lib/workspacePreferences';
@@ -138,6 +139,7 @@ function AdeShellInner() {
     library,
     libraryState,
     activeMachine,
+    machines,
     notices,
     dismissNotice,
     settingsTab,
@@ -243,6 +245,7 @@ function AdeShellInner() {
         isOpen={settingsTab !== null}
         onClose={closeSettings}
         initialTab={settingsTab ?? 'account'}
+        chatIntegration={<SlackIntegration machines={machines} current={activeMachine?.id} />}
       />
     </div>
   );
