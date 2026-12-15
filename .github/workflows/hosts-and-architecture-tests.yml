@@ -19,6 +19,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Select from the complete diff. A path-filtered required workflow would
+  # leave unrelated PRs waiting for a status that can never be reported.
+  scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ade: ${{ steps.select.outputs.ade }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE...$HEAD" -- frontend/ e2e/ \
+              contracts/host-agent-session-v2.json backend/src/platform/agent/ \
+              backend/src/platform/hosts/ backend/src/platform/workspace/ \
+              .github/workflows/{hosts-and-architecture-tests,ade-chat,web-ade-staging-e2e}.yml; then
+            echo "ade=false" >> "$GITHUB_OUTPUT"
+          else
+            # Unavailable/ambiguous history also takes the wider path.
+            echo "ade=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  ade:
+    needs: scope
+    if: needs.scope.outputs.ade == 'true'
+    uses: ./.github/workflows/ade-chat.yml
+
   fast:
     name: Unit, contract and architecture
     runs-on: ubuntu-24.04
@@ -169,3 +202,27 @@ jobs:
           name: reverse-tunnel-docker-e2e-receipt
           path: reverse-tunnel-docker-e2e-receipt.json
           retention-days: 14
+
+  result:
+    name: Cloud and Web checks
+    if: always() && github.event_name == 'pull_request'
+    needs: [scope, ade, fast, hosts-native, billing-native, workspace-native, reverse-tunnel-docker-e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every selected test suite
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          selected = jobs["scope"]["outputs"].get("ade")
+          if selected not in ("true", "false"):
+              raise SystemExit("Missing Web test selection")
+          for name, job in jobs.items():
+              expected = "skipped" if name == "ade" and selected == "false" else "success"
+              print(f"{name}: {job['result']} (required: {expected})")
+              if job["result"] != expected:
+                  raise SystemExit(f"Required suite not satisfied: {name}")
+          PY

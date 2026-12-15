@@ -519,6 +519,17 @@ def test_acceptance_requires_stored_file_and_real_reply_and_always_cleans_up(
                 if agent_state == "published_changed"
                 else saved["content"]
             }
+        elif path.endswith("/agent-compute"):
+            result = {
+                "personal_agent": {
+                    "project_id": "owned",
+                    "workbench_kind": "project_host",
+                    "host_device_id": "aaaaaaaa-1111-4111-8111-111111111111",
+                }
+            }
+        elif path.endswith("/hosts/devices/aaaaaaaa-1111-4111-8111-111111111111"):
+            assert request.method == "DELETE"
+            result = {"revoked": True}
         elif path.endswith("/workbench"):
             if agent_state == "missing_workbench_route":
                 return httpx.Response(404, json={"detail": "Not Found"})
@@ -599,7 +610,11 @@ def test_acceptance_requires_stored_file_and_real_reply_and_always_cleans_up(
     else:
         with pytest.raises(RuntimeError):
             accept(config)
-    assert calls[-1] == ("DELETE", "/api/v1/projects/owned")
+    assert calls[-3:] == [
+        ("GET", "/api/v1/projects/owned/agent-compute"),
+        ("DELETE", "/api/v1/hosts/devices/aaaaaaaa-1111-4111-8111-111111111111"),
+        ("DELETE", "/api/v1/projects/owned"),
+    ]
 
 
 # --- Recovery storage is a breaking-release requirement, checked before stopping.

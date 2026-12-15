@@ -76,6 +76,22 @@ def test_release_acceptance_runs_turn_via_cloud_computer_host_proxy(monkeypatch)
                 return _FakeResponse(
                     200, {"workspace": {"id": "wb-1", "generation": 1, "state": "running"}}
                 )
+            if method == "GET" and path == f"/api/v1/projects/{project_id}/agent-compute":
+                return _FakeResponse(
+                    200,
+                    {
+                        "personal_agent": {
+                            "project_id": project_id,
+                            "workbench_kind": "project_host",
+                            "host_device_id": "aaaaaaaa-1111-4111-8111-111111111111",
+                        }
+                    },
+                )
+            if (
+                method == "DELETE"
+                and path == "/api/v1/hosts/devices/aaaaaaaa-1111-4111-8111-111111111111"
+            ):
+                return _FakeResponse(200, {"revoked": True})
             if method == "DELETE" and path == f"/api/v1/projects/{project_id}":
                 return _FakeResponse(200, {"data": {"deleted": True}})
             raise AssertionError(f"unexpected release acceptance HTTP call: {method} {path}")

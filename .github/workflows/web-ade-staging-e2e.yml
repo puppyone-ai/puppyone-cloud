@@ -5,6 +5,10 @@ name: Web ADE staging E2E
 # Never hardcode staging URLs or credentials; configure them in the `staging` environment.
 
 on:
+  workflow_run:
+    workflows: ['Deploy Database to Qubits']
+    types: [completed]
+    branches: [qubits]
   schedule:
     # 05:00 UTC daily — low-traffic window, staggered after post-deploy-stress (04:00 UTC)
     - cron: '0 5 * * *'
@@ -17,6 +21,7 @@ on:
         default: all
         options:
           - all
+          - screen-locked.smoke.mjs
           - shell.spec.mjs
           - files.spec.mjs
           - chat.spec.mjs
@@ -48,11 +53,37 @@ concurrency:
 
 jobs:
   web-ade-e2e:
+    name: ${{ github.event_name == 'workflow_run' && 'Post-deploy Screen check' || inputs.spec || 'Full Web ADE including live screen' }}
+    # Never check out an untrusted ref or consume the upstream run's artifacts.
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'qubits') ||
+      (github.event_name != 'workflow_run' &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qubits'))
     environment: staging
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      # The restricted QA account verifies the upgrade state only. A separate
+      # entitled account must still prove both streaming paths in the full run.
+      ADE_E2E_SPEC: ${{ github.event_name == 'workflow_run' && (vars.WEB_ADE_DEPLOY_SPEC || 'screen-locked.smoke.mjs') || inputs.spec || 'all' }}
+      WEB_ADE_BASE_URL: ${{ vars.WEB_ADE_STAGING_URL || secrets.WEB_ADE_STAGING_URL || vars.NEXT_PUBLIC_APP_URL }}
     steps:
+      - name: Require the selected staging account before installing Chromium
+        env:
+          WEB_ADE_TEST_EMAIL: ${{ env.ADE_E2E_SPEC == 'screen-locked.smoke.mjs' && secrets.WEB_ADE_RESTRICTED_PASSWORD && secrets.WEB_ADE_RESTRICTED_EMAIL || secrets.WEB_ADE_STAGING_EMAIL }}
+          WEB_ADE_TEST_PASSWORD: ${{ env.ADE_E2E_SPEC == 'screen-locked.smoke.mjs' && secrets.WEB_ADE_RESTRICTED_EMAIL && secrets.WEB_ADE_RESTRICTED_PASSWORD || secrets.WEB_ADE_STAGING_PASSWORD }}
+        run: |
+          set -eu
+          for key in WEB_ADE_BASE_URL WEB_ADE_TEST_EMAIL WEB_ADE_TEST_PASSWORD; do
+            if [[ -z "${!key}" ]]; then echo "::error::Missing staging setting $key"; exit 1; fi
+          done
+          printf '### Selected Web ADE evidence: %s\n' "$ADE_E2E_SPEC" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -69,37 +100,28 @@ jobs:
       - name: Run Web ADE staging browser tests
         working-directory: e2e
         env:
-          WEB_ADE_BASE_URL: ${{ vars.WEB_ADE_STAGING_URL || secrets.WEB_ADE_STAGING_URL }}
-          WEB_ADE_TEST_EMAIL: ${{ secrets.WEB_ADE_STAGING_EMAIL }}
-          WEB_ADE_TEST_PASSWORD: ${{ secrets.WEB_ADE_STAGING_PASSWORD }}
-          WEB_ADE_PROJECT_ID: ${{ inputs.project_id || vars.WEB_ADE_STAGING_PROJECT_ID }}
+          WEB_ADE_TEST_EMAIL: ${{ env.ADE_E2E_SPEC == 'screen-locked.smoke.mjs' && secrets.WEB_ADE_RESTRICTED_PASSWORD && secrets.WEB_ADE_RESTRICTED_EMAIL || secrets.WEB_ADE_STAGING_EMAIL }}
+          WEB_ADE_TEST_PASSWORD: ${{ env.ADE_E2E_SPEC == 'screen-locked.smoke.mjs' && secrets.WEB_ADE_RESTRICTED_EMAIL && secrets.WEB_ADE_RESTRICTED_PASSWORD || secrets.WEB_ADE_STAGING_PASSWORD }}
+          ADE_E2E_REPORT: results/ade/report.json
+          WEB_ADE_PROJECT_ID: ${{ inputs.project_id || (env.ADE_E2E_SPEC != 'screen-locked.smoke.mjs' && vars.WEB_ADE_STAGING_PROJECT_ID) || '' }}
           WEB_ADE_MARKDOWN_PATH: ${{ inputs.markdown_path || vars.WEB_ADE_STAGING_MARKDOWN_PATH }}
           WEB_ADE_CHAT_AGENT: ${{ inputs.chat_agent || vars.WEB_ADE_STAGING_CHAT_AGENT }}
           WEB_ADE_CHAT_MODEL: ${{ inputs.chat_model || vars.WEB_ADE_STAGING_CHAT_MODEL }}
-          ADE_E2E_SPEC: ${{ inputs.spec || 'all' }}
-          ADE_E2E_REPORT: results/ade/report.json
         run: |
           set -euo pipefail
-          mkdir -p results/ade
-          if [ "$ADE_E2E_SPEC" = "all" ]; then
-            npx playwright test --config ade/staging.config.mjs
-          else
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             case "$ADE_E2E_SPEC" in
-              shell.spec.mjs|files.spec.mjs|chat.spec.mjs|screen.spec.mjs|ime.spec.mjs)
-                npx playwright test --config ade/staging.config.mjs "ade/$ADE_E2E_SPEC"
-                ;;
-              *)
-                echo "Invalid spec input: $ADE_E2E_SPEC" >&2
-                exit 1
-                ;;
+              screen-locked.smoke.mjs|screen.spec.mjs) ;;
+              *) echo "::error::Invalid deployment Screen policy"; exit 1 ;;
             esac
           fi
+          node node_modules/@playwright/test/cli.js test --config ade/staging.config.mjs
 
-      - name: Upload Playwright results
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Retain only the sanitized staging report
         if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: web-ade-staging-e2e
-          path: e2e/results/ade/
+          path: e2e/results/ade/report.json
           if-no-files-found: ignore
           retention-days: 14

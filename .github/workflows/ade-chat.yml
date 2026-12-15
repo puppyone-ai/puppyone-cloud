@@ -1,16 +1,7 @@
 name: ADE chat regressions
 
 on:
-  pull_request:
-    branches: [qubits, main]
-    paths:
-      - 'frontend/**'
-      - 'contracts/host-agent-session-v2.json'
-      - 'backend/src/platform/agent/host_runner.py'
-      - 'backend/src/platform/agent/web_host_router.py'
-      - 'e2e/ade/**'
-      - 'e2e/package*.json'
-      - '.github/workflows/ade-chat.yml'
+  workflow_call:
   workflow_dispatch:
     inputs:
       soak:
@@ -38,6 +29,8 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             e2e/package-lock.json
+      - name: Verify staging evidence policy
+        run: node --test e2e/ade/verify-staging.test.mjs
       - run: npm ci
         working-directory: frontend
       - run: npm run test:unit -- tests/ade/ tests/agent/
