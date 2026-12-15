@@ -6,7 +6,7 @@
  * web ADE reflects Host capability status and refreshes on demand.
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import { discoverClis, type CliAgentId, type DiscoveredCli } from './api';
+import { cloudCliCatalog, discoverClis, type CliAgentId, type DiscoveredCli } from './api';
 import { EMPTY_BYO_PROJECT, type ByoProjectState } from './readiness';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -40,12 +40,12 @@ export class ByoStore {
     const task = (async () => {
       this.patch(projectId, { loading: true, lastError: null });
       try {
-        const found = await discoverClis(projectId);
+        const [found, catalog] = await Promise.all([discoverClis(projectId), cloudCliCatalog(projectId)]);
         const clis: Partial<Record<CliAgentId, DiscoveredCli>> = {};
         for (const cli of found) clis[cli.id] = cli;
-        this.patch(projectId, { vmRunning: true, clis, discovered: true });
+        this.patch(projectId, { catalog, clis, discovered: true });
       } catch (error) {
-        this.patch(projectId, { lastError: message(error), discovered: true });
+        this.patch(projectId, { lastError: message(error), clis: {}, catalog: [], discovered: false });
       } finally {
         this.patch(projectId, { loading: false });
         this.refreshing.delete(projectId);

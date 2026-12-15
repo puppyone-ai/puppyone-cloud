@@ -89,7 +89,7 @@ function handleAltShortcut(
   ctx: ReturnType<typeof useAdeRuntime>,
 ): boolean {
   if (!event.shiftKey && event.key.toLowerCase() === 'n') {
-    const targetId = ctx.libraryState.active.projectId ?? ctx.activeMachine?.id ?? null;
+    const targetId = ctx.activeMachine?.id;
     if (targetId) ctx.library.createBlankCard(targetId, null);
     return true;
   }

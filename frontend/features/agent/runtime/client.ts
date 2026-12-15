@@ -50,6 +50,7 @@ function validRunContent(run: AgentRun) {
 export interface HostCapabilitiesResponse {
   online: boolean;
   machine_state: string;
+  stage?: string;
   capabilities: {
     machineKind?: string;
     providers?: Array<Record<string, unknown>>;

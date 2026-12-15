@@ -14,8 +14,6 @@
     "**/.git",
     ".claude",
     ".cursor",
-    "docs",
-    "openspec",
     "example",
     "sql",
     "script",

@@ -89,7 +89,6 @@ infra/data_migrations/test_installation_workflows.py
 infra/data_migrations/test_legacy_credentials_postgres.py
 infra/data_migrations/test_native_s3_errors.py
 infra/data_migrations/test_object_snapshot_recovery.py
-infra/data_migrations/test_openspec.py
 infra/data_migrations/test_packaging.py
 infra/data_migrations/test_policy.py
 infra/data_migrations/test_release_actions_configuration.py

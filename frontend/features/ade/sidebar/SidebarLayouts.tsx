@@ -19,7 +19,7 @@ import { ComputerMark } from '../computer/ComputerMark';
 import { useAdeRuntime, useMachineChats } from '../store/adeRuntime';
 import { isCardListed } from '../store/libraryStore';
 import { SidebarCardRow, type CardRowPlacement, type CardRowStyle } from './SidebarCardRow';
-import { SidebarMachineHeading, SidebarSpaceHeaderRow } from './SidebarMachineGroup';
+import { CreatingMachineRow, SidebarMachineHeading, SidebarSpaceHeaderRow } from './SidebarMachineGroup';
 import {
   cardMatchesQuery,
   hasPaneDragType,
@@ -28,7 +28,7 @@ import {
   type CardDropPosition,
   type ContextMenuState,
 } from './sidebarHelpers';
-import type { AdeCard, CloudMachineCatalogItem, MachineSummary } from '../types';
+import type { AdeCard, AdeCreatingMachine, CloudMachineCatalogItem, MachineSummary } from '../types';
 import { useAdeI18n } from '../i18n';
 import { menuTriggerProps } from '../menu/AdeMenu';
 
@@ -295,14 +295,15 @@ function useSectionToggles() {
 
 /** Rust `build_machine_sections_layout` (Sections and Two-line). */
 export function SidebarSectionsLayout(props: AltSidebarLayoutProps & { twoLine: boolean }) {
-  const { machines, library, libraryState } = useAdeRuntime();
+  const { machineRows, library, libraryState } = useAdeRuntime();
   const { leftSidebarHideComputerLogo: hideLogo, leftSidebarSectionPreviewCap: cap } =
     useWorkspacePreferences();
   const [expandedSections, toggleSection] = useSectionToggles();
   const query = props.normalizedQuery;
 
-  const shown = machines.filter(machine => {
-    if (!query) return true;
+  const shown = machineRows.filter(row => {
+    if (!query || row.kind === 'creation') return true;
+    const { machine } = row;
     const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
     return libraryState.cards.some(
       c => c.projectId === machine.id && isCardListed(c) && cardMatchesQuery(c, spaces, query),
@@ -322,7 +323,9 @@ export function SidebarSectionsLayout(props: AltSidebarLayoutProps & { twoLine: 
 
   return (
     <div className="ade-sections-layout">
-      {shown.map((machine, index) => {
+      {shown.map((row, index) => {
+        if (row.kind === 'creation') return <CreatingMachineRow key={row.key} creating={row.creation} />;
+        const { machine } = row;
         const expanded = Boolean(query) || !library.isMachineFolded(machine.id);
         return (
           <div key={machine.id} className="ade-section-block" data-first={index === 0 ? 'true' : 'false'}>
@@ -423,10 +426,12 @@ export function ComputerTile({
 }
 
 /** A computer still being created: faint logo, breathing blue light. */
-export function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
+function CreatingComputerTile({ kind, creatingMachine }: {
+  kind: 'grid' | 'rail';
+  creatingMachine: AdeCreatingMachine;
+}) {
   const { t } = useAdeI18n();
-  const { creatingMachine, resumeCreatingMachine, dark } = useAdeRuntime();
-  if (!creatingMachine) return null;
+  const { setNewMachineOpen, dark } = useAdeRuntime();
   const label = `${creatingMachine.name} · ${creatingMachine.error ? t('sb.failed') : t('place.creating')}`;
   return (
     <button
@@ -435,7 +440,7 @@ export function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
       data-kind={kind}
       title={label}
       aria-label={label}
-      onClick={resumeCreatingMachine}
+      onClick={() => setNewMachineOpen(true)}
     >
       <span className="ade-computer-tile-mark">
         <ComputerMark shape={creatingMachine.shape} color={creatingMachine.color} size={18} dark={dark} />
@@ -466,18 +471,32 @@ export function AddComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
   );
 }
 
-/** The computer grid/rail shows: the one chosen, else the active one, else the first. */
-export function useChosenMachine(): CloudMachineCatalogItem | null {
-  const { machines, activeMachine } = useAdeRuntime();
-  return activeMachine ?? machines[0] ?? null;
-}
-
-export function useSelectMachine() {
-  const { library } = useAdeRuntime();
-  return (machine: CloudMachineCatalogItem) => {
-    library.ensureActiveProject(machine.id);
-    library.setMachineFolded(machine.id, false);
-  };
+/** Shared by grid, rail and the collapsed sidebar. */
+export function ComputerTiles({ kind, onOpenMenu }: {
+  kind: 'grid' | 'rail';
+  onOpenMenu?: (menu: ContextMenuState) => void;
+}) {
+  const { machineRows, activeMachine, library } = useAdeRuntime();
+  return (
+    <>
+      {machineRows.map(row => row.kind === 'creation' ? (
+        <CreatingComputerTile key={row.key} kind={kind} creatingMachine={row.creation} />
+      ) : (
+        <ComputerTile
+          key={row.key}
+          machine={row.machine}
+          kind={kind}
+          selected={activeMachine?.id === row.machine.id}
+          onSelect={() => {
+            library.ensureActiveProject(row.machine.id);
+            library.setMachineFolded(row.machine.id, false);
+          }}
+          onOpenMenu={onOpenMenu}
+        />
+      ))}
+      <AddComputerTile kind={kind} />
+    </>
+  );
 }
 
 /**
@@ -608,26 +627,13 @@ function ChosenComputerList({
 /** Rust `render_computer_grid` + header + list (Scheme I). */
 export function SidebarComputerGridLayout(props: AltSidebarLayoutProps & ChosenLayoutSlots) {
   const { t } = useAdeI18n();
-  const { machines } = useAdeRuntime();
+  const { activeMachine: chosen } = useAdeRuntime();
   const { leftSidebarGridTwoLine } = useWorkspacePreferences();
-  const chosen = useChosenMachine();
-  const select = useSelectMachine();
   return (
     <div className="ade-grid-layout">
       <div className="ade-computer-grid">
         <div className="ade-computer-grid-tiles" role="tablist" aria-label={t('sb.cloudComputers')}>
-          {machines.map(machine => (
-            <ComputerTile
-              key={machine.id}
-              machine={machine}
-              kind="grid"
-              selected={chosen?.id === machine.id}
-              onSelect={() => select(machine)}
-              onOpenMenu={props.onOpenMenu}
-            />
-          ))}
-          <CreatingComputerTile kind="grid" />
-          <AddComputerTile kind="grid" />
+          <ComputerTiles kind="grid" onOpenMenu={props.onOpenMenu} />
         </div>
       </div>
       <div className="ade-computer-grid-rule" aria-hidden="true" />
@@ -657,25 +663,12 @@ export function SidebarComputerGridLayout(props: AltSidebarLayoutProps & ChosenL
 /** Rust `render_computer_rail` + header + list (Scheme H). */
 export function SidebarComputerRailLayout(props: AltSidebarLayoutProps & ChosenLayoutSlots) {
   const { t } = useAdeI18n();
-  const { machines } = useAdeRuntime();
+  const { activeMachine: chosen } = useAdeRuntime();
   const { leftSidebarRailTwoLine } = useWorkspacePreferences();
-  const chosen = useChosenMachine();
-  const select = useSelectMachine();
   return (
     <div className="ade-rail-layout">
       <div className="ade-computer-rail" role="tablist" aria-label={t('sb.cloudComputers')}>
-        {machines.map(machine => (
-          <ComputerTile
-            key={machine.id}
-            machine={machine}
-            kind="rail"
-            selected={chosen?.id === machine.id}
-            onSelect={() => select(machine)}
-            onOpenMenu={props.onOpenMenu}
-          />
-        ))}
-        <CreatingComputerTile kind="rail" />
-        <AddComputerTile kind="rail" />
+        <ComputerTiles kind="rail" onOpenMenu={props.onOpenMenu} />
       </div>
       <div className="ade-rail-column">
         {chosen && (
