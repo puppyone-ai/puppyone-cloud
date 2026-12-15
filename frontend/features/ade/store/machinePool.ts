@@ -2,6 +2,7 @@
 
 import { apiRawRequest } from '@/lib/apiClient';
 import { adeT } from '../i18n';
+import { chatAppsApi } from '../chatApps/api';
 import { workspaceEndpoint, type LiveWorkspace } from '@/lib/workspaceFiles';
 import { WebAgentClient } from '@/features/agent/runtime/client';
 import {
@@ -330,9 +331,10 @@ export class AdeMachinePool {
     });
     try {
       const client = new WebAgentClient(projectId);
-      const [agentIds, hostSessions] = await Promise.all([
+      const [agentIds, hostSessions, origins] = await Promise.all([
         client.projectAgents().catch(() => [] as string[]),
         client.projectSessions(),
+        chatAppsApi.origins(projectId).catch(() => null),
       ]);
       if (this.disposed || this.library.machineRemoved(projectId)) return [];
       const defaultAgentId = agentIds[0] ?? null;
@@ -341,6 +343,10 @@ export class AdeMachinePool {
       const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       this.library.mergeRemoteSessions(projectId, sessions, this.currentUserId);
       this.emit({
+        // Origin is immutable even after a channel is removed or its route
+        // rotates. Keep exact historical lookups outside the recent index.
+        ...(origins && { slackOrigins: { ...this.snapshot.slackOrigins, [projectId]:
+          new Map([...this.snapshot.slackOrigins?.[projectId] ?? [], ...origins]) } }),
         defaultAgentIds: { ...this.snapshot.defaultAgentIds, [projectId]: defaultAgentId },
         sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: false },
         sessionsLoaded: { ...this.snapshot.sessionsLoaded, [projectId]: true },
@@ -648,6 +654,22 @@ export class AdeMachinePool {
       await this.restoreSubmission(ref);
       return false;
     }
+    if (params.remoteSessionId && this.snapshot.slackOrigins?.[params.projectId]?.has(params.remoteSessionId)) {
+      const card = this.owningCard(params);
+      const owner = state.runs.at(-1)?.session_owner_user_id ?? ref?.ownerUserId;
+      if (!card || !ref || (owner && owner !== this.currentUserId) ||
+          state.loading || state.submitting || state.resolving || runActive(state.runs.at(-1))) return false;
+      // Move, don't copy, the draft (including blob URLs). Never reuse another
+      // launcher's unsent text, recovery receipt or shared visibility.
+      const personal = this.library.createBlankCard(params.projectId, card.spaceId, true);
+      const id = personal.focusedSessionId;
+      const { draft, attachments, model, reasoningEffort, providerKind, personalAgentId } = state;
+      this.library.recovery.setDraft(id, draft, personal.sessions[0]);
+      this.patchTranscript(id, { draft, attachments, model, reasoningEffort, providerKind, personalAgentId, draftVisibility: 'private' });
+      this.library.recovery.setDraft(ref.id, '');
+      this.patchTranscript(ref.id, { draft: '', attachments: [] });
+      return this.sendMessage({ ...params, cardId: personal.id, localSessionId: id, remoteSessionId: null });
+    }
     const agentId = params.agentId ?? this.snapshot.defaultAgentIds[params.projectId] ?? null;
     const attempt = submissionAttempt({ ...params, agentId }, state, last);
     return this.sendAttempt(attempt, attempt === last);
@@ -695,6 +717,22 @@ export class AdeMachinePool {
       return this.acceptSubmission(params, run, effectivePrompt);
     } catch (error) {
       if (!this.owningCard(params)) return false;
+      // An old or missing source index must not turn a privacy refusal into a retry loop.
+      if (params.remoteSessionId && getErrorStatus(error) === 409 &&
+          (error as { detail?: { code?: string } })?.detail?.code === 'slack_private_chat_required') {
+        const origins = await chatAppsApi.origins(params.projectId, params.remoteSessionId).catch(() => null);
+        if (!this.owningCard(params)) return false;
+        const merged = new Map(this.snapshot.slackOrigins?.[params.projectId]);
+        merged.set(params.remoteSessionId, origins?.get(params.remoteSessionId) ?? { channel: 'Slack', askers: new Map() });
+        this.emit({ slackOrigins: { ...this.snapshot.slackOrigins, [params.projectId]: merged } });
+        this.library.recovery.forget(localSessionId);
+        this.patchTranscript(localSessionId, { submitting: false, waking: false, error: adeT('chat.privateSlack') });
+        // The proxy explicitly refused admission. Only move an unchanged
+        // draft, never a later edit or an uncertain submission on recovery.
+        const latest = this.getTranscript(localSessionId);
+        if (retry || latest.draft !== params.state.draft || latest.attachments !== params.state.attachments) return false;
+        return this.sendMessage(params);
+      }
       this.failedSubmissions.set(localSessionId, params);
       this.patchTranscript(localSessionId, { submitting: false, waking: false, error: formatError(error) });
       return false;

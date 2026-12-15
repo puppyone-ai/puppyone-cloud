@@ -204,6 +204,10 @@ def _decide(event: dict, situation: dict, now: datetime) -> Decision:
     if ctrl == "aside":
         return Decision("drop", "aside")
     if ctrl == "unsync":
+        # Retired Slack command: neither submit it as a prompt nor suggest
+        # that forwarding can be switched back on.
+        if platform == "slack":
+            return Decision("drop", "unsynced")
         return Decision("unsync", "unsynced", "unsynced", values={"thread_key": key})
     if ctrl == "mute":
         return Decision("mute", "muted", "muted", values={"thread_key": key})

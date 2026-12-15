@@ -19,21 +19,20 @@ NOTICES: dict[str, dict[str, str]] = {
         "I only read messages meant for me. Only {name} can ask for now.",
         "welcome_dm": "I'm in. Send me a message to ask.",
         # A Slack workspace without the thread-history scopes delivers mentions only.
-        "welcome_slack": "I'm in. Mention {mention} to ask, and mention me in the same thread "
-        "to continue. I only read messages that mention me. Only {name} can ask for now.",
+        "welcome_slack": "I'm in. Mention {mention} to ask. Only {name} can ask for now.",
         # One message says where it works, how to call it, who may, who approves.
         "welcome_slack_card": "Hi all, I'm PuppyOne. I work on the cloud computer of "
         "“{project}” and can read and change its files.\n"
         "• Mention {mention} in this channel to hand me something\n"
         "• {thread_line}\n"
         "• {who}; {name} approves risky changes",
-        "thread_line_reply": "Keep talking in the same thread, no need to mention me again",
-        "thread_line_mention": "Mention me again in the same thread to continue",
+        "thread_line_reply": "Reply to me to continue without another mention",
+        "thread_line_mention": "Mention me again to continue",
         "who_owner": "Only {name} can ask me",
         "who_members": "Project members can ask me",
         "who_anyone": "Anyone here can ask me",
-        "continue_slack": "Mention {mention} in this thread to continue.",
-        "continue_slack_reply": "Reply in this thread to continue.",
+        "continue_slack": "Mention {mention} again to continue.",
+        "continue_slack_reply": "Reply to continue.",
         "new_thread": "New conversation. Ask away.",
         "only_owner": "Only {name} can ask me here.",
         "only_members": "Only members of this project can ask me here.",
@@ -55,7 +54,7 @@ NOTICES: dict[str, dict[str, str]] = {
         "attachments": "I can only read images (PNG, JPEG, GIF, WebP up to 10 MB) here. "
         "Put other files in the project.",
         "slack_media_scope": "I couldn't read the attached image. Reconnect Slack in "
-        "PuppyOne → Agents → chat settings so PuppyOne can access files.",
+        "PuppyOne → Settings → Integrations → Slack so PuppyOne can access files.",
         "not_connected": "This chat isn't connected to a project yet. "
         "Open PuppyOne → Agents → Add to chat.",
         "stale": "Something went wrong on our side. Nothing was changed. Ask again.",
@@ -81,20 +80,20 @@ NOTICES: dict[str, dict[str, str]] = {
         "welcome_telegram": "我进来了。回复我，或者发 /ask{mention} 来提问，我只看发给我的消息。"
         "目前只有 {name} 能叫我。",
         "welcome_dm": "我进来了。直接给我发消息就行。",
-        "welcome_slack": "我进来了。发 {mention} 加上要做的事；在同一个 thread 里接着说时也要 @ 我。"
+        "welcome_slack": "我进来了。发 {mention} 加上要做的事。"
         "我只看 @ 我的消息。目前只有 {name} 能叫我。",
         "welcome_slack_card": "大家好，我是 PuppyOne，在「{project}」这台云电脑上干活，"
         "能读写里面的文件。\n"
         "• 在频道里 {mention}，交给我一件事\n"
         "• {thread_line}\n"
         "• {who}；有风险的改动由 {name} 批准",
-        "thread_line_reply": "同一个 thread 里接着说，不用再 @",
-        "thread_line_mention": "在同一个 thread 里接着说时，再 @ 我一次",
+        "thread_line_reply": "直接回复我就能继续，不用再 @",
+        "thread_line_mention": "要继续提问，再 @ 我一次",
         "who_owner": "只有 {name} 能叫我",
         "who_members": "项目成员都能叫我",
         "who_anyone": "频道里任何人都能叫我",
-        "continue_slack": "要接着说，在这个 thread 里 {mention}。",
-        "continue_slack_reply": "要接着说，直接在这个 thread 里回复。",
+        "continue_slack": "要继续提问，再发一次 {mention}。",
+        "continue_slack_reply": "直接回复我就能继续。",
         "new_thread": "开始新对话，说吧。",
         "only_owner": "这里只有 {name} 能叫我。",
         "only_members": "这里只有这个项目的成员能叫我。",
@@ -114,7 +113,7 @@ NOTICES: dict[str, dict[str, str]] = {
         "paused": "我在这里暂停了。{name} 可以在 PuppyOne 里重新打开。",
         "removed": "我已经从这个聊天里移除了。",
         "attachments": "这里我只能读图片（PNG、JPEG、GIF、WebP，最大 10 MB）。其他文件请放进项目里。",
-        "slack_media_scope": "附的图片我读不到。请在 PuppyOne → Agents → 聊天设置里重新连接 Slack，"
+        "slack_media_scope": "附的图片我读不到。请在 PuppyOne → 设置 → 集成 → Slack 里重新连接，"
         "让 PuppyOne 能读文件。",
         "not_connected": "这个聊天还没连到项目。打开 PuppyOne → Agents → 放进聊天。",
         "stale": "我们这边出了问题，什么都没改。请再问一次。",

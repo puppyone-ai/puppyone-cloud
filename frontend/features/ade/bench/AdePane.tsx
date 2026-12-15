@@ -8,6 +8,7 @@ import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
 import { AdeComposer } from './AdeComposer';
 import { AdeTranscript } from './AdeTranscript';
+import { slackMessage } from '../chatApps/api';
 import type { AdeCard, AdeSessionRef } from '../types';
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
@@ -46,6 +47,7 @@ function PaneHeaderBar({
   cardId,
   sessionId,
   paneTitle,
+  slackChannel,
   isBlank,
   paneCount,
   canSplitRight,
@@ -57,6 +59,7 @@ function PaneHeaderBar({
   cardId: string;
   sessionId: string;
   paneTitle: string;
+  slackChannel?: string;
   isBlank: boolean;
   paneCount: number;
   canSplitRight: boolean;
@@ -93,7 +96,8 @@ function PaneHeaderBar({
             </span>
             <GripVertical size={14} strokeWidth={1.8} className="ade-pane-mark-hover" />
           </div>
-          <span className="ade-pane-title">{paneTitle}</span>
+          <span className="ade-pane-title">{slackChannel ? slackMessage(paneTitle) : paneTitle}</span>
+          {slackChannel && <span className="ade-slack-channel" title={`Slack · ${slackChannel}`}>{slackChannel}</span>}
         </div>
       )}
 
@@ -338,6 +342,7 @@ function PaneCloseConfirmBar({
 function useLoadRemoteSessionOnce(
   pool: ReturnType<typeof useAdeRuntime>['pool'],
   session: AdeSessionRef,
+  fromSlack: boolean,
 ) {
   // Binding a newly submitted launcher already populated the transcript. Do not replace
   // its live stream with an eventually consistent (often empty) history response.
@@ -350,12 +355,13 @@ function useLoadRemoteSessionOnce(
       void pool.restoreSubmission(session);
       return;
     }
-    const key = `${session.id}:${session.remoteSessionId}`;
+    // Incoming Slack turns change the read-only catalog while a pane stays open.
+    const key = `${session.id}:${session.remoteSessionId}:${fromSlack ? session.updatedAt : ''}`;
     if (loadedRemoteKeyRef.current === key) return;
     loadedRemoteKeyRef.current = key;
     if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) return;
     void pool.loadSession(session.id, session.projectId, session.remoteSessionId).then(() => pool.restoreSubmission(session));
-  }, [pool, session]);
+  }, [pool, session, fromSlack]);
 }
 
 function buildPaneComposerProps(opts: {
@@ -470,7 +476,8 @@ export function AdePane({
   trailingChrome,
 }: AdePaneProps) {
   const { t } = useAdeI18n();
-  const { library, pool, dark, machines, userId } = useAdeRuntime();
+  const { library, pool, poolState, dark, machines, userId } = useAdeRuntime();
+  const origin = session.remoteSessionId ? poolState?.slackOrigins?.[session.projectId]?.get(session.remoteSessionId) : undefined;
   const paneRef = useRef<HTMLElement>(null);
   const paneSize = usePaneDimensions(paneRef);
   const [dropState, setDropState] = useState<{ edge: DropEdge; refused: boolean } | null>(null);
@@ -483,7 +490,7 @@ export function AdePane({
   const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry } =
     derivePaneSessionFlags(session, transcript, userId);
 
-  useLoadRemoteSessionOnce(pool, session);
+  useLoadRemoteSessionOnce(pool, session, Boolean(origin));
   const { confirmCloseOpen, setClosingRun } = useCloseConfirmation(isRunning, lastRun, focused);
 
   const canSplitCount = paneCount < MAX_CARD_PANES;
@@ -580,6 +587,7 @@ export function AdePane({
         cardId={card.id}
         sessionId={session.id}
         paneTitle={session.title || t('newChat')}
+        slackChannel={origin?.channel}
         isBlank={isBlank}
         paneCount={paneCount}
         canSplitRight={canSplitRight}
@@ -617,6 +625,7 @@ export function AdePane({
           <AdeTranscript
             projectId={session.projectId}
             transcript={transcript}
+            slack={origin}
             currentUserId={userId}
             canRun={canRun}
             isTeamSpace={isTeamSpace}
@@ -637,11 +646,14 @@ export function AdePane({
             onRetry={canRetry && canRun ? handleRetry : undefined}
             footerComposer={
               canRun && !isTeammateOwned ? (
-                <AdeComposer
-                  {...composerCommon}
-                  isEmptyTeamDraft={isTeamSpace && transcript.runs.length === 0}
-                  visibility={session.visibility}
-                />
+                <>
+                  <AdeComposer
+                    {...composerCommon}
+                    isEmptyTeamDraft={!origin && isTeamSpace && transcript.runs.length === 0}
+                    visibility={session.visibility}
+                  />
+                  {origin && <div className="ade-slack-private">{t('chat.privateSlack')}</div>}
+                </>
               ) : null
             }
           />

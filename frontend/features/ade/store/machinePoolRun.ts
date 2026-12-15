@@ -11,7 +11,10 @@ export async function readSessionRuns(project: string, session: string, signal: 
   // History uses a session-wide event cursor. Only a live snapshot can supply the
   // correct run cursor, so do not subscribe from history when the snapshot fails.
   if (!signal.aborted && latest && runActive(latest)) {
-    runs[runs.length - 1] = await client.snapshot(latest.id, signal, session);
+    // Channel 1 uses its Host run ID as the recorded command/submission ID;
+    // the Agent's turn ID is not a valid live observation cursor or target.
+    const hostId = latest.request_id?.startsWith('host-run-') ? latest.request_id : latest.id;
+    runs[runs.length - 1] = await client.snapshot(hostId, signal, session);
   }
   return runs;
 }

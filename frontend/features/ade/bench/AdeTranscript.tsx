@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { useCopyFeedback } from './useCopyFeedback';
+import { slackMessage, type SlackOrigin } from '../chatApps/api';
 import { useTranscriptScroll } from './useTranscriptScroll';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -46,6 +47,7 @@ import type { TranscriptSessionState } from '../types';
 import { useAdeI18n, adeT } from '../i18n';
 
 export interface AdeTranscriptProps {
+  slack?: SlackOrigin;
   projectId: string;
   transcript: TranscriptSessionState;
   currentUserId: string | null;
@@ -465,6 +467,7 @@ function TranscriptStatusBand({
 }
 
 function TranscriptTurnPair({
+  asker,
   projectId,
   run,
   handoffBy,
@@ -476,6 +479,7 @@ function TranscriptTurnPair({
 }: {
   projectId: string;
   run: AgentRun;
+  asker?: string;
   handoffBy: string | null;
   dark: boolean;
   currentUserId: string | null;
@@ -484,7 +488,8 @@ function TranscriptTurnPair({
   onOpenHtmlArtifact: (html: string, title: string) => void;
 }) {
   const { t } = useAdeI18n();
-  const copy = useCopyFeedback(run.prompt, 'tr.copyMessage');
+  const prompt = asker ? slackMessage(run.prompt) : run.prompt;
+  const copy = useCopyFeedback(prompt, 'tr.copyMessage');
   const isOwnMsg = !run.user_id || run.user_id === currentUserId;
 
   return (
@@ -495,7 +500,8 @@ function TranscriptTurnPair({
         </div>
       )}
       <div className="ade-user-turn" data-copied={copy.copied ? 'true' : 'false'}>
-        {!isOwnMsg && (
+        {asker && <div className="ade-user-speaker">{asker}</div>}
+        {!asker && !isOwnMsg && (
           <div className="ade-user-speaker">
             <span
               className="ade-person-mark"
@@ -520,7 +526,7 @@ function TranscriptTurnPair({
                 ))}
               </div>
             )}
-            <div className="ade-user-text">{run.prompt}</div>
+            <div className="ade-user-text">{prompt}</div>
           </div>
         </div>
         <div className="ade-msg-footer ade-msg-footer-user" data-visible={copy.visible ? 'true' : 'false'}>
@@ -598,12 +604,14 @@ function resolveTurnHandoff(
 // A keystroke changes the composer, not every historical Markdown tree.
 // During streaming only the replaced run (or a changed handoff) needs to paint.
 const StableTurn = React.memo(TranscriptTurnPair);
-const TranscriptHistory = React.memo(function TranscriptHistory({ runs, ...props }: Pick<AdeTranscriptProps,
-  'projectId' | 'currentUserId' | 'onOpenFile' | 'onOpenUrl' | 'onOpenHtmlArtifact'> & {
+const TranscriptHistory = React.memo(function TranscriptHistory({ runs, slack, ...props }: Pick<AdeTranscriptProps,
+  'slack' | 'projectId' | 'currentUserId' | 'onOpenFile' | 'onOpenUrl' | 'onOpenHtmlArtifact'> & {
     runs: readonly AgentRun[]; dark: boolean;
   }) {
   return runs.map((run, idx) => (
     <StableTurn key={run.id} {...props} run={run}
+      // Channel 1 records its run ID as submissionId; history projects that as request_id.
+      asker={slack?.askers.get(run.id) ?? slack?.askers.get(run.request_id)}
       handoffBy={resolveTurnHandoff(idx > 0 ? runs[idx - 1] : null, run, props.currentUserId)} />
   ));
 });
@@ -653,6 +661,7 @@ function TranscriptBottomDock({
 }
 
 export function AdeTranscript({
+  slack,
   projectId,
   transcript,
   currentUserId,
@@ -727,6 +736,7 @@ export function AdeTranscript({
             )}
 
             <TranscriptHistory
+              slack={slack}
               projectId={projectId}
               runs={transcript.runs}
               dark={dark}

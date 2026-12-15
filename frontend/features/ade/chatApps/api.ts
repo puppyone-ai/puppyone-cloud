@@ -170,7 +170,41 @@ async function call<T>(endpoint: string, init?: { method: string; body?: unknown
   return unwrap(await apiRawRequest<unknown>(endpoint, options)) as T;
 }
 
+export interface SlackOrigin {
+  channel: string;
+  askers: Map<string, string>;
+}
+
+type ChatSource = { platform: ChatPlatform; session_id: string; chat_name: string };
+type QuestionSource = ChatSource & { run_id: string; asker_label?: string | null };
+
+/** Only enrich owner-visible Host records. Never create a card from this project-wide index. */
+export function slackOrigins(data: { sessions: ChatSource[]; runs: QuestionSource[] }) {
+  const origins = new Map<string, SlackOrigin>();
+  for (const row of known<ChatSource>(data.sessions)) {
+    if (row.platform !== 'slack' || !row.session_id) continue;
+    origins.set(row.session_id, { channel: row.chat_name || 'Slack', askers: new Map() });
+  }
+  for (const row of known<QuestionSource>(data.runs)) {
+    if (row.platform === 'slack' && row.run_id) {
+      origins.get(row.session_id)?.askers.set(row.run_id, row.asker_label?.trim() || 'Slack');
+    }
+  }
+  return origins;
+}
+
+export function slackMessage(text: string): string {
+  return text.replace(/^\[Slack · [^\n]*?\](?:\r?\n| )/, '') || text;
+}
+
 export const chatAppsApi = {
+  async origins(projectId: string, sessionId?: string) {
+    const suffix = sessionId ? `?session_id=${seg(sessionId)}` : '';
+    return slackOrigins(await call(`${base(projectId)}/sessions${suffix}`));
+  },
+  remove(projectId: string, conversationId: string): Promise<void> {
+    return call(`${base(projectId)}/conversations/${seg(conversationId)}`, { method: 'DELETE' });
+  },
   async chats(projectId: string): Promise<ChatsOverview> {
     return parseChatsOverview(await apiRawRequest<unknown>(base(projectId)));
   },
@@ -206,7 +240,7 @@ export const chatAppsApi = {
     projectId: string,
     connectionId: string,
     channelId: string,
-    who: WhoCanAsk,
+    who: 'members',
     locale: string,
   ): Promise<ChatConversation> {
     return conversation(
