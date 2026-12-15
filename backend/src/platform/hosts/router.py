@@ -30,6 +30,7 @@ from .connection_auth import (
     HostConnectionAuth,
 )
 from .gateway import HostGateway
+from .mobile_push import MobilePushRegistration, register_push
 from .routing import ForwardingRoute, LocalRoute, forward_websocket
 from .service import HostService
 from .socket_auth import is_person
@@ -369,6 +370,17 @@ def get_device_chat_history_session_events(
         after=after,
         workspace_root=workspace_root,
     )
+
+
+@router.put("/mobile-push", status_code=204)
+def update_mobile_push(
+    body: MobilePushRegistration,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+):
+    """Register this installation, or remove it when both preferences are off."""
+    register_push(service.repository, user.user_id, session_of(user), body, settings)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/devices/{device_id}/sessions/status")

@@ -56,6 +56,7 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         "access_contract_delta.json",
         "github_database_contract_delta.json",
         "aggregate_contract_delta.json",
+        "host_mobile_push_contract_delta.json",
     ):
         delta = json.loads(Path(__file__).with_name(filename).read_text())
         for category in ("paths", "schemas"):

@@ -840,7 +840,7 @@ class _ChatRecordRepo(_HostRepo):
             offset = max(int(params.get("p_offset") or 0), 0)
             limit = params.get("p_limit")
             return rows[offset:] if limit is None else rows[offset : offset + int(limit)]
-        if name == "host_chat_record_session_get":
+        if name == "host_chat_record_events_after":
             self._check_active(params["p_owner"], params["p_device"])
             row = self.chat_sessions.get(params["p_session_id"])
             if row is None or row.get("deleted_at") is not None:
@@ -848,13 +848,11 @@ class _ChatRecordRepo(_HostRepo):
             root = params.get("p_workspace_root") or ""
             if root and row.get("workspace_root") != root:
                 return None
-            if not params.get("p_with_events"):
-                return dict(row)
             evs = sorted(
                 self.chat_events.get(params["p_session_id"], []),
                 key=lambda e: int(e["sequence"]),
             )
-            return {"session": dict(row), "events": [dict(e) for e in evs]}
+            return {"session": dict(row), "events": [dict(e) for e in evs if e["sequence"] > params["p_after"]]}
         return super().command(name, **params)
 
 
