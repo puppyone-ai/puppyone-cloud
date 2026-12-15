@@ -37,6 +37,7 @@ from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
 from src.platform.authorization.dependencies import get_authorization_service
 from src.platform.authorization.service import AuthorizationService
+from src.platform.chat_apps.dependencies import get_chat_app_service
 from src.platform.hosts.agent_client import HostAgentError
 from src.platform.hosts.chat_history import (
     get_owner_chat_session_events,
@@ -282,6 +283,12 @@ async def submit_host_turn(
     """Wake the owner's cloud computer, wait for Host, and submit one turn over Channel 1."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_RUN)
+    # The sidebar index can be stale or truncated. Never append an ADE prompt
+    # to the context Slack will resume, even from an older Web client.
+    if body.session_id and await run_blocking(
+        get_chat_app_service().is_slack_session, owner, project_id, body.session_id
+    ):
+        raise HTTPException(409, detail={"code": "slack_private_chat_required"})
     target, remaining = await runner._resolve_target(owner, project_id, wake=True)
     provider_id = (body.provider_id or "").strip() or BUILT_IN_PROVIDER_ID
     model_id = body.model_id or body.model

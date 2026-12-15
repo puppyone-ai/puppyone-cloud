@@ -53,8 +53,14 @@ class ChatAppService:
         }
         return value
 
-    def list_sessions(self, user: str, project: str):
-        return self.repository.human("list_sessions", user, project_id=project)
+    def list_sessions(self, user: str, project: str, session_id: str | None = None):
+        return self.repository.human("list_sessions", user, project_id=project, session_id=session_id)
+
+    def is_slack_session(self, user: str, project: str, session_id: str) -> bool:
+        result = self.repository.human(
+            "is_slack_session", user, project_id=project, session_id=session_id
+        )
+        return result["slack"]
 
     def set_sync(self, user: str, project: str, session_id: str, body: SetSessionSync):
         return self.repository.human(
