@@ -93,6 +93,9 @@ pub struct H264Encoder {
     height: u32,
     fps: u32,
     bitrate_kbps: u32,
+    #[cfg(target_os = "macos")]
+    native: crate::apple::Encoder,
+    #[cfg(not(target_os = "macos"))]
     planes: I420Planes,
     #[cfg(target_os = "linux")]
     native: LinuxX264,
@@ -113,6 +116,9 @@ impl H264Encoder {
             height,
             fps,
             bitrate_kbps,
+            #[cfg(target_os = "macos")]
+            native: crate::apple::Encoder::open(width, height, fps, bitrate_kbps)?,
+            #[cfg(not(target_os = "macos"))]
             planes: I420Planes::new(width, height),
             #[cfg(target_os = "linux")]
             native: LinuxX264::open(width, height, fps, bitrate_kbps)?,
@@ -153,6 +159,8 @@ impl H264Encoder {
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
+            #[cfg(target_os = "macos")]
+            self.native.set_bitrate(target);
             self.bitrate_kbps = target;
             true
         }
@@ -178,7 +186,22 @@ impl H264Encoder {
         force_idr: bool,
         high_clarity: bool,
     ) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            width.is_multiple_of(2)
+                && height.is_multiple_of(2)
+                && (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    == Some(bgra.len()),
+            "invalid BGRA frame"
+        );
         let resized = self.ensure_size(width, height)?;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = high_clarity;
+            self.native.encode(bgra, force_idr || resized)
+        }
+        #[cfg(not(target_os = "macos"))]
         self.planes.fill_from_bgra(bgra, self.width, self.height);
         #[cfg(target_os = "linux")]
         {
@@ -190,23 +213,7 @@ impl H264Encoder {
             let _ = high_clarity;
             self.native.encode(&self.planes, force_idr || resized)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            let _ = (force_idr, resized, high_clarity);
-            // Minimal valid Annex-B SPS/PPS/IDR stub for non-Linux/non-Windows unit testing.
-            Ok(synthetic_annex_b_idr())
-        }
     }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn synthetic_annex_b_idr() -> Vec<u8> {
-    // Baseline 16x16 SPS + PPS + tiny IDR NAL unit for loopback transport tests on macOS.
-    let mut out = Vec::new();
-    out.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x00, 0x80, 0x47, 0x2c]);
-    out.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80]);
-    out.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]);
-    out
 }
 
 #[cfg(target_os = "windows")]
@@ -281,8 +288,10 @@ extern "C" {
         fps: std::ffi::c_int,
         bitrate_kbps: std::ffi::c_int,
     ) -> *mut std::ffi::c_void;
-    fn po_x264_set_bitrate(enc: *mut std::ffi::c_void, bitrate_kbps: std::ffi::c_int)
-        -> std::ffi::c_int;
+    fn po_x264_set_bitrate(
+        enc: *mut std::ffi::c_void,
+        bitrate_kbps: std::ffi::c_int,
+    ) -> std::ffi::c_int;
     fn po_x264_encode(
         enc: *mut std::ffi::c_void,
         y_plane: *const u8,

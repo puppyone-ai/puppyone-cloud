@@ -3,7 +3,7 @@
 //! with still-frame text refinement, and `"input"` DataChannel + live stats.
 use crate::capture::FrameSource;
 use crate::encoder::H264Encoder;
-use crate::input::{parse_input_message, InputInjector, InputMessage};
+use crate::input::{parse_input_message, InputMessage};
 use crate::signaling::{IncomingSignal, OutgoingSignal};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -151,14 +151,29 @@ impl BitrateController {
 
 pub async fn run_peer_session(
     opts: StreamOptions,
+    signal_rx: mpsc::Receiver<IncomingSignal>,
+    signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
+) -> Result<()> {
+    run_with_policy(opts, signal_rx, signal_tx, crate::Access::VirtualDesktop).await
+}
+
+pub async fn run_with_policy(
+    opts: StreamOptions,
     mut signal_rx: mpsc::Receiver<IncomingSignal>,
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
+    access: crate::Access,
 ) -> Result<()> {
     // Wait for optional initial `config` and mandatory `offer` from viewer.
     let mut ice_servers = Vec::new();
     let mut early_ice: Vec<RTCIceCandidateInit> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let offer_sdp = loop {
-        match signal_rx.recv().await {
+        let signal = if access == crate::Access::VirtualDesktop {
+            signal_rx.recv().await
+        } else {
+            tokio::time::timeout_at(deadline, signal_rx.recv()).await?
+        };
+        match signal {
             Some(IncomingSignal::Config {
                 ice_servers: servers,
                 ..
@@ -186,6 +201,7 @@ pub async fn run_peer_session(
                 sdp_mid,
                 sdp_mline_index,
             }) => {
+                anyhow::ensure!(early_ice.len() < 128, "too many pending candidates");
                 early_ice.push(RTCIceCandidateInit {
                     candidate,
                     sdp_mid,
@@ -220,7 +236,11 @@ pub async fn run_peer_session(
     let peer_connected = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
     let target_bitrate = Arc::new(AtomicU32::new(opts.bitrate_kbps));
-    let abr = Arc::new(Mutex::new(BitrateController::new(opts.bitrate_kbps, 1024, 768)));
+    let abr = Arc::new(Mutex::new(BitrateController::new(
+        opts.bitrate_kbps,
+        1024,
+        768,
+    )));
     let telemetry_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
 
     // Forward local ICE candidates to the viewer.
@@ -241,6 +261,7 @@ pub async fn run_peer_session(
     }));
 
     let (done_tx, mut done_rx) = mpsc::channel::<()>(1);
+    let channel_done = done_tx.clone();
     let state_run = Arc::clone(&running);
     let state_conn = Arc::clone(&peer_connected);
     let state_idr = Arc::clone(&force_idr);
@@ -268,41 +289,54 @@ pub async fn run_peer_session(
     }));
 
     // Handle DataChannel `"input"` for low-latency pointer, keyboard, resize, PLI, and live stats.
-    let injector = Arc::new(Mutex::new(InputInjector::open(
+    let injector = Arc::new(Mutex::new(crate::desktop::Controller::open(
         &opts.display,
-        opts.test_pattern,
+        opts.test_pattern || access == crate::Access::View,
+        access == crate::Access::VirtualDesktop,
     )));
+    let release = injector.clone();
     let dc_idr = Arc::clone(&force_idr);
     let dc_conn = Arc::clone(&peer_connected);
     let dc_slot = Arc::clone(&telemetry_dc);
+    let input_bound = AtomicBool::new(false);
     pc.on_data_channel(Box::new(move |dc| {
+        let accepted = dc.label() == "input" && !input_bound.swap(true, Ordering::AcqRel);
+        let channel_done = channel_done.clone();
         let injector = Arc::clone(&injector);
         let dc_idr = Arc::clone(&dc_idr);
         let dc_conn = Arc::clone(&dc_conn);
         let dc_slot = Arc::clone(&dc_slot);
         Box::pin(async move {
-            if dc.label() != "input" {
+            if !accepted {
+                let _ = dc.close().await;
                 return;
             }
-            let dc_open_ref = Arc::clone(&dc);
+            dc.on_close(Box::new(move || {
+                let _ = channel_done.try_send(());
+                Box::pin(async {})
+            }));
+            let dc_open_ref = Arc::downgrade(&dc);
             let dc_open_slot = Arc::clone(&dc_slot);
             let dc_open_idr = Arc::clone(&dc_idr);
             let dc_open_conn = Arc::clone(&dc_conn);
             dc.on_open(Box::new(move || {
-                let dc_open_ref = Arc::clone(&dc_open_ref);
+                let dc_open_ref = dc_open_ref.clone();
                 let dc_open_slot = Arc::clone(&dc_open_slot);
                 let dc_open_idr = Arc::clone(&dc_open_idr);
                 let dc_open_conn = Arc::clone(&dc_open_conn);
                 Box::pin(async move {
                     if let Ok(mut slot) = dc_open_slot.lock() {
-                        *slot = Some(dc_open_ref);
+                        *slot = dc_open_ref.upgrade();
                     }
                     dc_open_idr.store(true, Ordering::Release);
                     dc_open_conn.store(true, Ordering::Release);
                 })
             }));
             dc.on_message(Box::new(move |msg: DataChannelMessage| {
-                if let Some(cmd) = parse_input_message(&msg.data) {
+                if msg.data.len() > 1024 {
+                    return Box::pin(async {});
+                }
+                if let Some(cmd) = parse_input_message(&msg.data).filter(|c| access.permits(*c)) {
                     if matches!(cmd, InputMessage::Pli | InputMessage::Resize { .. }) {
                         dc_idr.store(true, Ordering::Release);
                     }
@@ -339,7 +373,11 @@ pub async fn run_peer_session(
         while let Ok((pkts, _)) = rtp_sender.read(&mut rtcp_buf).await {
             let now = Instant::now();
             for pkt in pkts {
-                if pkt.as_any().downcast_ref::<PictureLossIndication>().is_some() {
+                if pkt
+                    .as_any()
+                    .downcast_ref::<PictureLossIndication>()
+                    .is_some()
+                {
                     pli_flag.store(true, Ordering::Release);
                 } else if let Some(rr) = pkt.as_any().downcast_ref::<ReceiverReport>() {
                     if let Some(report) = rr.reports.first() {
@@ -381,9 +419,12 @@ pub async fn run_peer_session(
     let capture_track = Arc::clone(&video_track);
     let ready_tx = signal_tx.clone();
     let rt_handle = tokio::runtime::Handle::current();
-    let capture_join = tokio::task::spawn_blocking(move || {
+    #[cfg(target_os = "linux")]
+    let synthetic = opts.test_pattern;
+    let mut capture_join = tokio::task::spawn_blocking(move || {
         capture_and_encode_loop(
             opts,
+            access,
             capture_run,
             capture_conn,
             capture_idr,
@@ -396,10 +437,28 @@ pub async fn run_peer_session(
         )
     });
 
+    #[cfg(target_os = "linux")]
+    let mut lock_check = tokio::time::interval(Duration::from_millis(750));
+    #[cfg(target_os = "linux")]
+    let check_desktop = access != crate::Access::VirtualDesktop && !synthetic;
     // Continue processing trickle ICE and Bye until session ends.
     loop {
         tokio::select! {
             _ = done_rx.recv() => break,
+            locked = async {
+                #[cfg(target_os = "linux")]
+                if check_desktop {
+                    lock_check.tick().await;
+                    return !tokio::task::spawn_blocking(crate::portal::unlocked).await.unwrap_or(false);
+                }
+                std::future::pending::<bool>().await
+            } => if locked {break},
+            result = &mut capture_join => {
+                if let Ok(mut controller)=release.lock(){controller.release();}
+                running.store(false, Ordering::Release);
+                let _ = pc.close().await;
+                return result?;
+            },
             msg = signal_rx.recv() => {
                 match msg {
                     Some(IncomingSignal::Ice { candidate, sdp_mid, sdp_mline_index }) => {
@@ -417,15 +476,32 @@ pub async fn run_peer_session(
         }
     }
 
+    if let Ok(mut controller) = release.lock() {
+        controller.release();
+    }
     running.store(false, Ordering::Release);
     let _ = pc.close().await;
     let _ = capture_join.await;
     Ok(())
 }
 
+/// Drop the capture rate before queues build up on a congested path.
+/// The encoder's keyframe cadence and maximum remain negotiated separately.
+fn next_fps(current: u32, ceiling: u32, loss_permille: u32) -> u32 {
+    let ceiling = ceiling.clamp(5, 60);
+    if loss_permille >= 50 {
+        (current * 3 / 4).max(10).min(ceiling)
+    } else if loss_permille <= 10 {
+        (current + 2).min(ceiling)
+    } else {
+        current.min(ceiling)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn capture_and_encode_loop(
     opts: StreamOptions,
+    access: crate::Access,
     running: Arc<AtomicBool>,
     peer_connected: Arc<AtomicBool>,
     force_idr: Arc<AtomicBool>,
@@ -436,7 +512,24 @@ fn capture_and_encode_loop(
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     rt: tokio::runtime::Handle,
 ) -> Result<()> {
-    let mut source = FrameSource::open(&opts.display, opts.test_pattern)?;
+    let mut source = {
+        #[cfg(target_os = "linux")]
+        if !opts.test_pattern
+            && opts.display == "wayland"
+            && access != crate::Access::VirtualDesktop
+        {
+            FrameSource::Wayland(crate::portal::Portal::open(
+                access == crate::Access::Control,
+            )?)
+        } else {
+            FrameSource::open(&opts.display, opts.test_pattern)?
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = access;
+            FrameSource::open(&opts.display, opts.test_pattern)?
+        }
+    };
     let mut scratch = Vec::new();
     let first = source.grab(&mut scratch)?;
     let init_br = abr
@@ -464,7 +557,8 @@ fn capture_and_encode_loop(
     }
 
     let use_damage = source.has_damage_ext();
-    let active_interval = Duration::from_millis((1000 / opts.fps.clamp(5, 60)) as u64);
+    let mut fps = opts.fps.clamp(5, 60);
+    let mut active_interval = Duration::from_secs_f64(1. / fps as f64);
     let idle_keepalive = Duration::from_millis(500); // ~2fps refresh while desktop is static
     let refine_delay = Duration::from_millis(250); // Crisp low-QP text pass after motion settles
     let mut last_hash: u64 = 0;
@@ -495,8 +589,8 @@ fn capture_and_encode_loop(
         let should_grab = if pending_first.is_some() || idr_pending || refine_due || keepalive_due {
             true
         } else if use_damage {
-            let until_keepalive = idle_keepalive
-                .saturating_sub(tick_start.saturating_duration_since(last_sent));
+            let until_keepalive =
+                idle_keepalive.saturating_sub(tick_start.saturating_duration_since(last_sent));
             let wait_cap = if needs_refinement {
                 refine_delay
                     .saturating_sub(tick_start.saturating_duration_since(last_motion))
@@ -575,6 +669,10 @@ fn capture_and_encode_loop(
             let secs = stats_window_start.elapsed().as_secs_f32().max(0.1);
             let enc_fps = ((stats_frames as f32) / secs).round() as u32;
             let loss_permille = abr.lock().map(|c| c.last_loss_permille()).unwrap_or(0);
+            if access != crate::Access::VirtualDesktop {
+                fps = next_fps(fps, opts.fps, loss_permille);
+                active_interval = Duration::from_secs_f64(1. / fps as f64);
+            }
             let (w, h) = encoder.dims();
             let br = encoder.bitrate_kbps();
             if let Some(dc) = telemetry_dc.lock().ok().and_then(|g| g.clone()) {
@@ -603,6 +701,15 @@ mod tests {
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
     #[test]
+    fn frame_rate_backs_off_and_recovers_without_exceeding_the_cap() {
+        assert_eq!(super::next_fps(30, 30, 60), 22);
+        assert_eq!(super::next_fps(10, 30, 200), 10);
+        assert_eq!(super::next_fps(20, 30, 20), 20);
+        assert_eq!(super::next_fps(20, 30, 0), 22);
+        assert_eq!(super::next_fps(30, 30, 0), 30);
+    }
+
+    #[test]
     fn aimd_controller_backs_off_on_loss_and_ramps_up_when_clean() {
         let mut ctrl = BitrateController::new(2500, 1440, 900);
         let t0 = Instant::now();
@@ -610,7 +717,10 @@ mod tests {
 
         // Two clean reports ramp up +300 kbps.
         ctrl.on_receiver_report(0, t0);
-        assert_eq!(ctrl.on_receiver_report(0, t0 + Duration::from_secs(1)), 2800);
+        assert_eq!(
+            ctrl.on_receiver_report(0, t0 + Duration::from_secs(1)),
+            2800
+        );
 
         // ~5% packet loss (13/255) backs off by 20%.
         let dropped = ctrl.on_receiver_report(13, t0 + Duration::from_secs(2));
@@ -627,6 +737,69 @@ mod tests {
 
     #[tokio::test]
     async fn webrtc_loopback_streams_h264_rtp_and_accepts_input_datachannel() {
+        receive_frame(RTCConfiguration::default()).await
+    }
+
+    /// No external service, credentials or non-loopback listener. Force relay-only
+    /// on the viewer so a successful direct candidate cannot hide a broken TURN path.
+    #[tokio::test]
+    async fn webrtc_udp_turn_relay_receives_h264() {
+        use webrtc::{
+            ice_transport::ice_server::RTCIceServer,
+            peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy,
+            turn::{
+                auth::{generate_auth_key, AuthHandler},
+                relay::relay_static::RelayAddressGeneratorStatic,
+                server::{
+                    config::{ConnConfig, ServerConfig},
+                    Server,
+                },
+            },
+            util::vnet::net::Net,
+        };
+        struct User;
+        impl AuthHandler for User {
+            fn auth_handle(
+                &self,
+                user: &str,
+                realm: &str,
+                _addr: std::net::SocketAddr,
+            ) -> Result<Vec<u8>, webrtc::turn::Error> {
+                assert_eq!(user, "viewer");
+                Ok(generate_auth_key(user, realm, "temporary"))
+            }
+        }
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let server = Server::new(ServerConfig {
+            conn_configs: vec![ConnConfig {
+                conn: Arc::new(socket),
+                relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
+                    relay_address: local.ip(),
+                    address: local.ip().to_string(),
+                    net: Arc::new(Net::new(None)),
+                }),
+            }],
+            realm: "localhost".into(),
+            auth_handler: Arc::new(User),
+            channel_bind_timeout: Duration::ZERO,
+            alloc_close_notify: None,
+        })
+        .await
+        .unwrap();
+        receive_frame(RTCConfiguration {
+            ice_transport_policy: RTCIceTransportPolicy::Relay,
+            ice_servers: vec![RTCIceServer {
+                urls: vec![format!("turn:{local}?transport=udp")],
+                username: "viewer".into(),
+                credential: "temporary".into(),
+            }],
+            ..Default::default()
+        })
+        .await;
+        server.close().await.unwrap();
+    }
+    async fn receive_frame(config: RTCConfiguration) {
         let (in_tx, in_rx) = mpsc::channel::<IncomingSignal>(64);
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
 
@@ -653,11 +826,7 @@ mod tests {
             .with_setting_engine(setting)
             .build();
 
-        let client_pc = Arc::new(
-            api.new_peer_connection(RTCConfiguration::default())
-                .await
-                .unwrap(),
-        );
+        let client_pc = Arc::new(api.new_peer_connection(config).await.unwrap());
         client_pc
             .add_transceiver_from_kind(
                 webrtc::rtp_transceiver::rtp_codec::RTPCodecType::Video,
@@ -710,7 +879,10 @@ mod tests {
             })
             .await
             .unwrap();
-        in_tx.send(IncomingSignal::Offer { sdp: offer_sdp }).await.unwrap();
+        in_tx
+            .send(IncomingSignal::Offer { sdp: offer_sdp })
+            .await
+            .unwrap();
 
         // Pump Answer + ICE candidates from streamer to client_pc.
         let pc_for_sig = Arc::clone(&client_pc);
