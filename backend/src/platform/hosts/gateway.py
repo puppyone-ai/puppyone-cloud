@@ -5,7 +5,7 @@ workers forward sockets to it over the internal network (see ``routing.py``).
 In development/test the API process may host it directly. A database lease
 that points at another gateway instance is reported offline, never served stale.
 
-A device socket carries only byte tunnels (``tunnel.py``): each one an SSH
+A device socket carries screen negotiation and byte tunnels (``tunnel.py``): each one an SSH
 session that ends on the device, so files, commands and output are encrypted
 end to end and never visible here. The Cloud admits each tunnel for a folder
 and records that it opened and how it ended; nothing about what went through.
@@ -25,6 +25,7 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from src.infra.execution.runner import run_blocking
 
 from .connection_auth import HostConnectionAuth
+from .screen import end_screens, receive_screen
 from .repository import HostRepository
 from .status_events import get_status_broadcaster
 from .tunnel import TunnelRelay, device_tunnel_frame, end_client_tunnels, end_tunnels
@@ -63,6 +64,7 @@ class DeviceConnection:
     websocket: WebSocket
     owner: str = ""
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    screens: dict = field(default_factory=dict)
     tunnels: dict = field(default_factory=dict)
     closed: bool = False
     protocol: int = 1
@@ -120,6 +122,7 @@ class HostGateway:
             previous = self.connections.get(device)
             self.connections[device] = connection
             if previous:
+                end_screens(previous)
                 await _close(previous.websocket, CLOSE_REPLACED)
             await connection.send({"type": "ready", "epoch": str(epoch)})
             with suppress(Exception):
@@ -142,7 +145,7 @@ class HostGateway:
                             p_gateway=GATEWAY_INSTANCE, p_lease_seconds=LEASE_SECONDS):
                         raise ValueError("Device lease expired")
                     await connection.send({"type": "heartbeat_ack"})
-                elif device_tunnel_frame(connection, message):
+                elif receive_screen(connection, message) or device_tunnel_frame(connection, message):
                     pass
                 else:
                     raise ValueError("Invalid device frame")
@@ -156,6 +159,7 @@ class HostGateway:
                 still_latest = self.connections.get(device) is connection
                 if still_latest:
                     del self.connections[device]
+                end_screens(connection)
                 end_tunnels(connection)
                 logger.info("host_device_disconnected", extra={"device": str(device)})
                 # Lease expiry still fences this connection; do not hide the primary failure.
@@ -170,9 +174,11 @@ class HostGateway:
         """Close this process's host socket AND every outbound client tunnel of a revoked device."""
         connection = self.connections.pop(device, None)
         if connection:
+            end_screens(connection)
             end_tunnels(connection)
             await _close(connection.websocket, CLOSE_REVOKED)
         for peer in list(self.connections.values()):
+            end_screens(peer, device)
             end_client_tunnels(peer, device)
 
     async def _admit(self, owner: str, folder: UUID, action: str):

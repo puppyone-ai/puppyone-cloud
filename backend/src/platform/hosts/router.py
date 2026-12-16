@@ -217,6 +217,19 @@ async def connect_device(websocket: WebSocket, device_id: UUID):
     await get_gateway().connected(device_id, websocket)
 
 
+@router.websocket("/devices/{device_id}/screen")
+async def device_screen(websocket: WebSocket, device_id: UUID):
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    if forwarding():
+        await forward_websocket(websocket, f"/api/v1/hosts/devices/{device_id}/screen")
+        return
+    from src.platform.auth.dependencies import get_auth_service
+    from .screen import serve_screen
+    await serve_screen(get_gateway(), websocket, device_id, get_auth_service().get_current_user)
+
+
 @router.websocket("/folders/{folder_id}/tunnel")
 async def folder_tunnel(websocket: WebSocket, folder_id: UUID):
     # Bytes only: the SSH session inside ends on the host, encrypted end to end.
