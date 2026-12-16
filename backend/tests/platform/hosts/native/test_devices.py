@@ -326,3 +326,54 @@ def test_machine_key_change_is_authenticated_fenced_and_idempotent(database, api
         assert client.delete(f"{base}/{device}").json()["revoked"]
         assert request(transition).status_code == 403
         assert device_challenge(client, owner, device, new).status_code == 403
+
+
+def test_home_requires_signing_desktop_and_never_overrides_a_path_choice(database, api, repository):
+    from fastapi import HTTPException
+    from src.platform.hosts.agent_client import resolve_host_target
+
+    client, actor = api
+    owner, stranger = str(uuid4()), str(uuid4())
+    users(database, owner, stranger)
+    actor["id"] = owner
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    device = client.post("/api/v1/hosts/devices", json={
+        "public_key": public, "name": "CNM", "platform": "win32"}).json()["device_id"]
+    url = f"/api/v1/hosts/devices/{device}/folders"
+    folder = str(uuid4())
+
+    def request(identity, mode="initial"):
+        timestamp = int(time.time())
+        message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{identity}\n{mode}\n{timestamp}"
+        return dict(name="Home", writable=True, folder_id=identity, personal_home=mode, timestamp=timestamp,
+                    signature=base64.b64encode(key.sign(message.encode())).decode())
+
+    body = request(folder)
+    actor["id"] = stranger
+    assert client.post(url, json=body).status_code == 403
+    actor["id"] = owner
+    assert client.post(url, json={**body, "personal_home": "selected"}).status_code == 403
+    assert client.post(url, json={**body, "folder_id": str(uuid4())}).status_code == 403
+    assert client.post(url, json={**body, "path": "C:/"}).status_code == 422
+    for _ in range(2):
+        assert client.post(url, json=body).json() == {"folder_id": folder, "is_home": True}
+    [machine] = client.get("/api/v1/hosts").json()["devices"]
+    [home] = machine["folders"]
+    assert home["is_home"] and home["id"] == folder
+    assert home["capabilities"] == ["folder.read", "folder.write", "folder.agent"]
+    with pytest.raises(HTTPException) as error:
+        resolve_host_target(owner, device, repository=repository)
+    assert error.value.detail["code"] == "host_agent_folder_unavailable"
+    assert client.delete(f"{url}/{folder}").json() == {"removed": True}
+    assert client.post(url, json=body).status_code == 409
+    assert client.post(url, json=request(str(uuid4()))).json() == {"skipped": True}
+    # A normal folder named Home is never special. Selecting home again is explicit.
+    named = str(uuid4())
+    assert client.post(url, json={"folder_id": named, "name": "Home"}).status_code == 201
+    assert client.post(url, json=request(str(uuid4()))).json() == {"skipped": True}
+    new = str(uuid4())
+    assert client.post(url, json=request(new, "selected")).json() == {"folder_id": new, "is_home": True}
+    [machine] = client.get("/api/v1/hosts").json()["devices"]
+    assert [f["id"] for f in machine["folders"] if f.get("is_home")] == [new]

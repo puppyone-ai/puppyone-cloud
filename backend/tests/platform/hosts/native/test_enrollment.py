@@ -9,6 +9,7 @@ remembers which device is its Host.
 """
 
 import base64
+import time
 from uuid import uuid4
 
 from cryptography.hazmat.primitives import serialization
@@ -141,3 +142,23 @@ def test_cloud_enrollment_cannot_become_a_personal_machine_via_repair(api, datab
     assert client.post("/api/v1/hosts/devices", json=body).status_code == 403
     assert database.sql(
         f"SELECT host_device_id FROM public.cloud_workbenches WHERE id='{machine}';") == device
+
+
+def test_home_is_not_an_enrollment_capability(database, api, repository):
+    client, actor = api
+    owner = str(uuid4())
+    users(database, owner)
+    machine = _machine(database, owner)
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    code = HostEnrollments(repository).issue(owner, machine)
+    actor["id"] = None
+    device = _enroll(client, code, public).json()["device_id"]
+    actor["id"] = owner
+    folder = str(uuid4())
+    timestamp = int(time.time())
+    message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{folder}\nselected\n{timestamp}"
+    body = dict(name="Home", writable=True, folder_id=folder, personal_home="selected", timestamp=timestamp,
+                signature=base64.b64encode(key.sign(message.encode())).decode())
+    assert client.post(f"/api/v1/hosts/devices/{device}/folders", json=body).status_code == 403

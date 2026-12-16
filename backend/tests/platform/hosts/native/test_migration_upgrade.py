@@ -90,3 +90,25 @@ def test_host_migrations_upgrade_the_accepted_release_without_touching_existing_
         psql(url, f"SET ROLE service_role; SELECT public.host_file_event_record('{OWNER}', '{device}', '{folder}', "
                   "'tunnel', 'intended');")
         assert psql(url, "SELECT operation || ':' || outcome FROM public.host_file_events;") == "tunnel:intended"
+
+
+def test_upgrading_a_machine_with_a_removed_folder_does_not_reopen_it():
+    module = native()
+    migration = ROOT / "supabase/migrations/20261216030000_expand_host_personal_home.sql"
+    with module.native_postgres(through="20261216020000_expand_host_machine_identity.sql") as cluster:
+        url = cluster["url"]
+        device = "11111111-1111-4111-8111-111111111111"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}');
+          INSERT INTO public.host_devices(id,owner_user_id,display_name,platform,public_key)
+          VALUES ('{device}','{OWNER}','CNM','win32',decode(repeat('ab',32),'hex'));
+          INSERT INTO public.host_folders(device_id,display_name,state)
+          VALUES ('{device}','Home','removed');
+        """)
+        psql(url, module.product_migration_sql(migration))
+        assert psql(url, f"""
+          SET ROLE service_role;
+          SELECT public.host_personal_home_register('{OWNER}','{device}',gen_random_uuid(),
+              decode(repeat('ab',32),'hex'),true)->>'skipped';
+        """) == "true"
+        assert psql(url, f"SELECT state,personal_home FROM public.host_folders WHERE device_id='{device}'") == "removed|f"
