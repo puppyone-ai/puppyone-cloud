@@ -7,6 +7,8 @@ use std::process::Command;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "t")]
 pub enum InputMessage {
+    #[serde(rename = "control")]
+    TakeControl { enabled: bool },
     /// Pointer motion + RFB-compatible button/wheel bitmask (`bits 0..6`).
     #[serde(rename = "p")]
     Pointer { m: u8, x: u16, y: u16 },
@@ -55,6 +57,8 @@ pub fn xrandr_modeline_args(w: u16, h: u16) -> Vec<String> {
 }
 
 pub struct InputInjector {
+    #[cfg(target_os = "macos")]
+    mac: Option<(u32, u8)>,
     #[allow(dead_code)]
     display: String,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -67,19 +71,14 @@ unsafe impl Send for InputInjector {}
 #[cfg(target_os = "linux")]
 extern "C" {
     fn po_x11_input_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
-    fn po_x11_pointer(
-        inp: *mut std::ffi::c_void,
-        mask: u8,
-        x: std::ffi::c_int,
-        y: std::ffi::c_int,
-    );
+    fn po_x11_pointer(inp: *mut std::ffi::c_void, mask: u8, x: std::ffi::c_int, y: std::ffi::c_int);
     fn po_x11_key(inp: *mut std::ffi::c_void, keysym: u32, down: std::ffi::c_int);
     fn po_x11_input_close(inp: *mut std::ffi::c_void);
 }
 
 #[cfg(target_os = "windows")]
 extern "C" {
-    fn po_win32_input_open() -> *mut std::ffi::c_void;
+    fn po_win32_input_open(display: *const std::ffi::c_char) -> *mut std::ffi::c_void;
     fn po_win32_pointer(
         inp: *mut std::ffi::c_void,
         mask: u8,
@@ -88,7 +87,10 @@ extern "C" {
     );
     fn po_win32_key(inp: *mut std::ffi::c_void, keysym: u32, down: std::ffi::c_int);
     fn po_win32_resize(w: std::ffi::c_int, h: std::ffi::c_int);
-    pub fn po_win32_get_cursor_pos(out_x: *mut std::ffi::c_int, out_y: *mut std::ffi::c_int) -> std::ffi::c_int;
+    pub fn po_win32_get_cursor_pos(
+        out_x: *mut std::ffi::c_int,
+        out_y: *mut std::ffi::c_int,
+    ) -> std::ffi::c_int;
     fn po_win32_input_close(inp: *mut std::ffi::c_void);
 }
 
@@ -106,7 +108,7 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 impl InputInjector {
     pub fn open(display: &str, noop: bool) -> Self {
         #[cfg(target_os = "linux")]
-        let raw = if noop {
+        let raw = if noop || display == "wayland" {
             std::ptr::null_mut()
         } else {
             std::ffi::CString::new(display)
@@ -118,11 +120,20 @@ impl InputInjector {
         let raw = if noop {
             std::ptr::null_mut()
         } else {
-            unsafe { po_win32_input_open() }
+            std::ffi::CString::new(display)
+                .ok()
+                .map(|c| unsafe { po_win32_input_open(c.as_ptr()) })
+                .unwrap_or_default()
         };
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = noop;
         Self {
+            #[cfg(target_os = "macos")]
+            mac: if noop {
+                None
+            } else {
+                display.parse().ok().map(|d| (d, 0))
+            },
             display: display.to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             raw,
@@ -138,7 +149,14 @@ impl InputInjector {
         // Fast path: switch `VNC-0` directly when TigerVNC already exposes this mode
         // (e.g. 1024x768, 1280x720, 1280x800, 1920x1080).
         if let Ok(status) = Command::new("xrandr")
-            .args(["-display", &self.display, "--output", "VNC-0", "--mode", &builtin])
+            .args([
+                "-display",
+                &self.display,
+                "--output",
+                "VNC-0",
+                "--mode",
+                &builtin,
+            ])
             .status()
         {
             if status.success() {
@@ -158,7 +176,14 @@ impl InputInjector {
             .args(["-display", &self.display, "--addmode", "VNC-0", &mode_name])
             .status();
         if let Ok(status) = Command::new("xrandr")
-            .args(["-display", &self.display, "--output", "VNC-0", "--mode", &mode_name])
+            .args([
+                "-display",
+                &self.display,
+                "--output",
+                "VNC-0",
+                "--mode",
+                &mode_name,
+            ])
             .status()
         {
             if status.success() {
@@ -173,6 +198,21 @@ impl InputInjector {
     }
 
     pub fn apply(&mut self, msg: InputMessage) {
+        #[cfg(target_os = "linux")]
+        if self.display == "wayland" {
+            return crate::portal::input(msg);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((display, old)) = &mut self.mac {
+            match msg {
+                InputMessage::Pointer { m, x, y } => {
+                    unsafe { crate::apple::po_pointer(*display, *old, m, x as i32, y as i32) };
+                    *old = m;
+                }
+                InputMessage::Key { d, s } => unsafe { crate::apple::po_key(s, d) },
+                _ => {}
+            }
+        }
         match msg {
             InputMessage::Pointer { m, x, y } => {
                 #[cfg(target_os = "linux")]
@@ -208,7 +248,7 @@ impl InputInjector {
                 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                 let _ = (w, h);
             }
-            InputMessage::Pli => {}
+            InputMessage::Pli | InputMessage::TakeControl { .. } => {}
         }
     }
 }

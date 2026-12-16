@@ -4,7 +4,25 @@ fn main() {
     println!("cargo:rerun-if-changed=src/c/win32_shim.c");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os == "linux" {
+    if target_os == "macos" {
+        println!("cargo:rerun-if-changed=src/c/mac.m");
+        cc::Build::new()
+            .file("src/c/mac.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .flag("-O2")
+            .compile("po_mac_screen");
+        for framework in [
+            "ScreenCaptureKit",
+            "ApplicationServices",
+            "Foundation",
+            "CoreVideo",
+            "CoreMedia",
+            "VideoToolbox",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    } else if target_os == "linux" {
         cc::Build::new()
             .file("src/c/x264_shim.c")
             .file("src/c/x11_shim.c")

@@ -599,8 +599,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 33, (
-        f"Expected 33 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 34, (
+        f"Expected 34 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -716,7 +716,7 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         assert ca_resp.status_code == 200
         assert set(ca_resp.json().keys()) == {"keys"}
 
-        # 3. Test BOTH WebSocket routes under `/api/v1/hosts` with the Cloud Computer token.
+        # 3. Exercise every Host WebSocket with the Cloud Computer token.
         #    - `/api/v1/hosts/devices/{device_id}/connect`
         with client.websocket_connect(f"/api/v1/hosts/devices/{device_id}/connect") as ws_dev:
             ws_dev.send_json({"type": "hello", "token": computer_token, "protocol": 1})
@@ -737,8 +737,14 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.send_json({"type": "hello", "token": computer_token})
             ws_tun.receive_text()
 
-        # 30 protected HTTP routes, one public CA endpoint and two WebSockets.
-        assert len(http_cases) + 1 + 2 == len(mounted_routes) == 33
+        # A live VM's tunnel credential cannot authorize a personal screen.
+        with pytest.raises(StarletteWsDisconnect) as screen_denied:
+            with client.websocket_connect(f"/api/v1/hosts/devices/{device_id}/screen", headers=headers):
+                pytest.fail("A computer tunnel credential opened a personal screen")
+        assert screen_denied.value.code == 1008
+
+        # 30 protected HTTP routes, one public CA endpoint and three WebSockets.
+        assert len(http_cases) + 1 + 3 == len(mounted_routes) == 34
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!

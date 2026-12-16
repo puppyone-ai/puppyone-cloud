@@ -1,6 +1,8 @@
 //! Display framebuffer capture with event-driven X11 XDamage + XShm on Linux
 //! and synthetic pattern fallback for cross-platform tests.
-use anyhow::{anyhow, Result};
+#[cfg(not(target_os = "macos"))]
+use anyhow::anyhow;
+use anyhow::Result;
 use std::time::Duration;
 
 pub struct CapturedFrame {
@@ -26,8 +28,12 @@ pub fn frame_fingerprint(bgra: &[u8]) -> u64 {
 }
 
 pub enum FrameSource {
+    #[cfg(target_os = "macos")]
+    Mac(crate::apple::Capture),
     #[cfg(target_os = "linux")]
     X11(LinuxX11Capture),
+    #[cfg(target_os = "linux")]
+    Wayland(crate::portal::Portal),
     #[cfg(target_os = "windows")]
     Windows(WindowsCapture),
     TestPattern {
@@ -54,7 +60,11 @@ impl FrameSource {
         {
             Ok(Self::Windows(WindowsCapture::open(display)?))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self::Mac(crate::apple::Capture::open(display)?))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
             let _ = display;
             Err(anyhow!(
@@ -66,8 +76,12 @@ impl FrameSource {
     #[allow(dead_code)]
     pub fn backend_name(&self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Mac(_) => "ScreenCaptureKit",
             #[cfg(target_os = "linux")]
             Self::X11(_) => "x11",
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => "pipewire",
             #[cfg(target_os = "windows")]
             Self::Windows(cap) => cap.backend_name(),
             Self::TestPattern { .. } => "test_pattern",
@@ -77,8 +91,12 @@ impl FrameSource {
     /// True when event-driven XDamage notifications are active (sub-ms wake, ~0% idle CPU).
     pub fn has_damage_ext(&self) -> bool {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Mac(_) => true,
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.has_damage_ext(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => false,
             #[cfg(target_os = "windows")]
             Self::Windows(cap) => cap.has_damage_ext(),
             Self::TestPattern { .. } => false,
@@ -89,8 +107,12 @@ impl FrameSource {
     /// Returns `true` if damage/resize occurred (or on non-damage fallback).
     pub fn wait_damage(&mut self, timeout: Duration) -> bool {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Mac(cap) => cap.wait_damage(timeout),
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.wait_damage(timeout),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => true,
             #[cfg(target_os = "windows")]
             Self::Windows(cap) => cap.wait_damage(timeout),
             Self::TestPattern { .. } => {
@@ -104,8 +126,12 @@ impl FrameSource {
 
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Mac(cap) => cap.grab(buf),
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.grab(buf),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(cap) => cap.grab(buf),
             #[cfg(target_os = "windows")]
             Self::Windows(cap) => cap.grab(buf),
             Self::TestPattern {
@@ -154,7 +180,10 @@ unsafe impl Send for LinuxX11Capture {}
 #[cfg(target_os = "linux")]
 extern "C" {
     fn po_x11_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
-    fn po_x11_wait_damage(cap: *mut std::ffi::c_void, timeout_ms: std::ffi::c_int) -> std::ffi::c_int;
+    fn po_x11_wait_damage(
+        cap: *mut std::ffi::c_void,
+        timeout_ms: std::ffi::c_int,
+    ) -> std::ffi::c_int;
     fn po_x11_has_damage_ext(cap: *mut std::ffi::c_void) -> std::ffi::c_int;
     fn po_x11_grab_bgra(
         cap: *mut std::ffi::c_void,
@@ -190,9 +219,8 @@ impl LinuxX11Capture {
         let mut w: std::ffi::c_int = 0;
         let mut h: std::ffi::c_int = 0;
         for _ in 0..2 {
-            let status = unsafe {
-                po_x11_grab_bgra(self.raw, buf.as_mut_ptr(), buf.len(), &mut w, &mut h)
-            };
+            let status =
+                unsafe { po_x11_grab_bgra(self.raw, buf.as_mut_ptr(), buf.len(), &mut w, &mut h) };
             if status == 1 {
                 let width = w as u32;
                 let height = h as u32;
@@ -271,7 +299,9 @@ impl WindowsCapture {
         if ptr.is_null() {
             return "unknown";
         }
-        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap_or("");
+        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .unwrap_or("");
         match s {
             "dxgi" => "dxgi",
             "gdi" => "gdi",

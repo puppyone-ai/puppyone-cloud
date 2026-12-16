@@ -34,20 +34,16 @@ use tokio::sync::{mpsc, Notify};
 #[cfg(target_os = "windows")]
 use webrtc::{
     api::{
-        interceptor_registry::register_default_interceptors,
-        media_engine::MediaEngine,
-        setting_engine::SettingEngine,
-        APIBuilder,
+        interceptor_registry::register_default_interceptors, media_engine::MediaEngine,
+        setting_engine::SettingEngine, APIBuilder,
     },
     ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
     peer_connection::{
-        configuration::RTCConfiguration,
-        sdp::session_description::RTCSessionDescription,
+        configuration::RTCConfiguration, sdp::session_description::RTCSessionDescription,
     },
     rtp_transceiver::{
-        rtp_codec::RTPCodecType,
-        rtp_transceiver_direction::RTCRtpTransceiverDirection,
+        rtp_codec::RTPCodecType, rtp_transceiver_direction::RTCRtpTransceiverDirection,
         RTCRtpTransceiverInit,
     },
 };
@@ -528,9 +524,8 @@ pub async fn run_windows_loopback_verify(display: &str, out_png: &str) -> Result
     }
     std::fs::write(out_png, &png_bytes_vec)?;
 
-    let cursor_moved = cursor_before.is_some()
-        && cursor_after.is_some()
-        && cursor_after != cursor_before;
+    let cursor_moved =
+        cursor_before.is_some() && cursor_after.is_some() && cursor_after != cursor_before;
     let ok = frame.width >= 16 && frame.height >= 16 && !png_bytes_vec.is_empty() && cursor_moved;
 
     Ok(LoopbackReport {
@@ -569,10 +564,7 @@ mod tests {
         let nals = dep.push_payload(&stap);
         assert_eq!(
             nals,
-            vec![
-                vec![0, 0, 0, 1, 0x67, 0x11],
-                vec![0, 0, 0, 1, 0x68, 0x22],
-            ]
+            vec![vec![0, 0, 0, 1, 0x67, 0x11], vec![0, 0, 0, 1, 0x68, 0x22],]
         );
 
         // FU-A (IDR type 5, NRI=3 => 0x65)
