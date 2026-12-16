@@ -1,0 +1,110 @@
+"""Two registered devices, zero folders. API → dedicated gateway → online Host."""
+
+import asyncio
+import base64
+import json
+import time
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+import websockets
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from src.platform.hosts.connection_auth import device_request_message, proof_message
+from src.platform.workspace import repository as workbenches
+from src.platform.workspace.screen import ice
+from tests.platform.hosts.native.support import caller_headers
+
+
+@pytest.mark.asyncio
+async def test_no_path_screen_relay_and_revocation(deployed, repository, monkeypatch):
+    owner, address = deployed["owner"], deployed["api"]
+    monkeypatch.setattr(workbenches, "get_supabase_client", lambda: repository.client)
+    monkeypatch.setattr(
+        ice, "resolve_ice_servers", AsyncMock(return_value=[{"urls": ["stun:localhost:3478"]}])
+    )
+
+    def sign(key, data):
+        return base64.b64encode(key.sign(data)).decode()
+
+    async with httpx.AsyncClient(base_url=f"http://{address}/api/v1", trust_env=False) as http:
+
+        async def register(name, platform):
+            key = Ed25519PrivateKey.generate()
+            public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
+            row = await http.post(
+                "/hosts/devices", json={"name": name, "platform": platform, "public_key": public}
+            )
+            row.raise_for_status()
+            return row.json()["device_id"], key
+
+        target, key = await register("CNM", "win32")
+        caller, client_key = await register("Mac", "darwin")
+        timestamp = int(time.time())
+        challenge = (
+            await http.post(
+                f"/hosts/devices/{target}/device-challenge",
+                json={
+                    "owner": owner,
+                    "timestamp": timestamp,
+                    "signature": sign(key, device_request_message(owner, target, timestamp)),
+                },
+            )
+        ).json()
+        base = f"ws://{address}/api/v1/hosts/devices/{target}"
+        async with asyncio.timeout(15), websockets.connect(f"{base}/connect", proxy=None) as host:
+            proof = proof_message(
+                owner, target, challenge["challenge_id"], challenge["epoch"], challenge["nonce"]
+            )
+            await host.send(
+                json.dumps(
+                    {
+                        "owner": owner,
+                        "protocol": 1,
+                        "boot_id": str(uuid4()),
+                        "app_version": "1.4.0",
+                        "signature": sign(key, proof),
+                        **{k: challenge[k] for k in ("challenge_id", "epoch", "nonce")},
+                    }
+                )
+            )
+            assert json.loads(await host.recv())["type"] == "ready"
+            headers = caller_headers(owner, caller, client_key, "screen", target)
+            headers["Authorization"] = "Bearer owner-token"
+            async with websockets.connect(
+                f"{base}/screen", additional_headers=headers, proxy=None
+            ) as viewer:
+                probe = json.loads(await host.recv())
+                assert probe["type"] == "screen" and probe["data"]["type"] == "probe"
+
+                async def reply(kind, **kw):
+                    await host.send(json.dumps({**probe, "data": {"type": kind, **kw}}))
+
+                await reply("displays", displays=[{"id": "one"}], control=False)
+                caps = json.loads(await viewer.recv())
+                await viewer.send(
+                    json.dumps(
+                        {
+                            "type": "select",
+                            "display": "one",
+                            "control": False,
+                            "ticket": caps["ticket"],
+                        }
+                    )
+                )
+                opening = json.loads(await host.recv())["data"]
+                assert opening["type"] == "open" and not opening["control"]
+                await reply("opened")
+                assert json.loads(await viewer.recv())["ice_servers"] == opening["ice_servers"]
+                await viewer.send(json.dumps({"type": "offer", "sdp": "v=0"}))
+                assert json.loads(await host.recv())["data"] == {"type": "offer", "sdp": "v=0"}
+                await reply("answer", sdp="v=0")
+                assert json.loads(await viewer.recv())["type"] == "answer"
+                assert (await http.delete(f"/hosts/devices/{caller}")).json()["revoked"]
+                assert json.loads(await host.recv())["data"]["type"] == "close"
+                with pytest.raises(websockets.exceptions.ConnectionClosed):
+                    await viewer.recv()
+                await host.send('{"type":"heartbeat"}')
+                assert json.loads(await host.recv())["type"] == "heartbeat_ack"

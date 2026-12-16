@@ -26,8 +26,76 @@ static const GUID PO_IID_ID3D11Texture2D = {
     0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}
 };
 
+/* Display handles identify this session's exact output, even with multiple
+ * GPUs. Never remap a disconnected personal monitor onto the primary one. */
 typedef struct {
-    int output_index;
+    HMONITOR handle;
+    RECT bounds;
+} PoMonitor;
+
+typedef struct {
+    uintptr_t *ids;
+    int count, capacity;
+} PoInventory;
+
+static int po_unlocked(void) {
+    char name[128];
+    DWORD written;
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desktop) return 0;
+    BOOL ok = GetUserObjectInformationA(desktop, UOI_NAME, name, sizeof(name), &written);
+    CloseDesktop(desktop);
+    return ok && lstrcmpiA(name, "Default") == 0;
+}
+
+static BOOL CALLBACK po_add_monitor(HMONITOR handle, HDC dc, LPRECT rect, LPARAM param) {
+    PoInventory *inventory = (PoInventory *)param;
+    MONITORINFO info = {0};
+    (void)dc;
+    (void)rect;
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoA(handle, &info) && inventory->count < inventory->capacity) {
+        int index = inventory->count++;
+        if (index && (info.dwFlags & MONITORINFOF_PRIMARY)) {
+            inventory->ids[index] = inventory->ids[0];
+            index = 0;
+        }
+        inventory->ids[index] = (uintptr_t)handle;
+    }
+    return TRUE;
+}
+
+int po_win32_displays(uintptr_t *ids, int capacity) {
+    PoInventory inventory = {ids, 0, capacity};
+    if (!po_unlocked() || !EnumDisplayMonitors(NULL, NULL, po_add_monitor, (LPARAM)&inventory)) return 0;
+    return inventory.count;
+}
+
+static int po_select(PoMonitor *monitor, const char *name) {
+    MONITORINFO info = {0};
+    info.cbSize = sizeof(info);
+    if (name && !strncmp(name, "monitor-", 8)) {
+        monitor->handle = (HMONITOR)(uintptr_t)strtoull(name + 8, NULL, 10);
+    } else {
+        uintptr_t ids[64];
+        int index = name ? atoi(*name == ':' ? name + 1 : name) : 0;
+        if (index < 0 || index >= po_win32_displays(ids, 64)) return 0;
+        monitor->handle = (HMONITOR)ids[index];
+    }
+    if (!GetMonitorInfoA(monitor->handle, &info)) return 0;
+    monitor->bounds = info.rcMonitor;
+    return po_unlocked();
+}
+
+static int po_current(PoMonitor *monitor) {
+    MONITORINFO info = {0};
+    info.cbSize = sizeof(info);
+    return GetMonitorInfoA(monitor->handle, &info) &&
+           EqualRect(&monitor->bounds, &info.rcMonitor) && po_unlocked();
+}
+
+typedef struct {
+    PoMonitor monitor;
     int use_dxgi;
     ID3D11Device *d3d_device;
     ID3D11DeviceContext *d3d_context;
@@ -122,11 +190,16 @@ static int po_win32_init_dxgi(PoWin32Capture *cap) {
     hr = IDXGIDevice_GetAdapter(dxgi_dev, &adapter);
     if (FAILED(hr) || !adapter) goto fail;
 
-    hr = IDXGIAdapter_EnumOutputs(adapter, (UINT)(cap->output_index >= 0 ? cap->output_index : 0), &output);
-    if (FAILED(hr) || !output) {
-        hr = IDXGIAdapter_EnumOutputs(adapter, 0, &output);
+    for (UINT i = 0; ; ++i) {
+        DXGI_OUTPUT_DESC desc;
+        hr = IDXGIAdapter_EnumOutputs(adapter, i, &output);
+        if (FAILED(hr) || !output) goto fail;
+        if (SUCCEEDED(IDXGIOutput_GetDesc(output, &desc)) &&
+            desc.Monitor == cap->monitor.handle && desc.Rotation == DXGI_MODE_ROTATION_IDENTITY)
+            break;
+        IDXGIOutput_Release(output);
+        output = NULL;
     }
-    if (FAILED(hr) || !output) goto fail;
 
     hr = IDXGIOutput_QueryInterface(output, &PO_IID_IDXGIOutput1, (void **)&output1);
     if (FAILED(hr) || !output1) goto fail;
@@ -206,8 +279,8 @@ static int po_win32_grab_gdi(
     int *out_width,
     int *out_height
 ) {
-    int w = GetSystemMetrics(SM_CXSCREEN) & ~1;
-    int h = GetSystemMetrics(SM_CYSCREEN) & ~1;
+    int w = (cap->monitor.bounds.right - cap->monitor.bounds.left) & ~1;
+    int h = (cap->monitor.bounds.bottom - cap->monitor.bounds.top) & ~1;
     size_t needed;
     HDC screen_dc;
     CURSORINFO ci;
@@ -229,8 +302,8 @@ static int po_win32_grab_gdi(
         return -1;
     }
 
-    if (!BitBlt(cap->mem_dc, 0, 0, w, h, screen_dc, 0, 0, SRCCOPY | CAPTUREBLT)) {
-        if (!BitBlt(cap->mem_dc, 0, 0, w, h, screen_dc, 0, 0, SRCCOPY)) {
+    if (!BitBlt(cap->mem_dc, 0, 0, w, h, screen_dc, cap->monitor.bounds.left, cap->monitor.bounds.top, SRCCOPY | CAPTUREBLT)) {
+        if (!BitBlt(cap->mem_dc, 0, 0, w, h, screen_dc, cap->monitor.bounds.left, cap->monitor.bounds.top, SRCCOPY)) {
             ReleaseDC(NULL, screen_dc);
             return -1;
         }
@@ -240,8 +313,8 @@ static int po_win32_grab_gdi(
     memset(&ci, 0, sizeof(ci));
     ci.cbSize = sizeof(ci);
     if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
-        int draw_x = ci.ptScreenPos.x;
-        int draw_y = ci.ptScreenPos.y;
+        int draw_x = ci.ptScreenPos.x - cap->monitor.bounds.left;
+        int draw_y = ci.ptScreenPos.y - cap->monitor.bounds.top;
         memset(&ii, 0, sizeof(ii));
         if (GetIconInfo(ci.hCursor, &ii)) {
             draw_x -= (int)ii.xHotspot;
@@ -279,25 +352,18 @@ static int po_win32_store_last(PoWin32Capture *cap, const uint8_t *bgra, int w, 
 
 PoWin32Capture *po_win32_open(const char *display_name) {
     PoWin32Capture *cap;
-    int idx = 0;
-
     SetProcessDPIAware();
-
-    if (display_name && display_name[0]) {
-        const char *p = display_name;
-        if (*p == ':') p++;
-        idx = atoi(p);
-        if (idx < 0) idx = 0;
-    }
-
     cap = (PoWin32Capture *)calloc(1, sizeof(PoWin32Capture));
     if (!cap) return NULL;
-    cap->output_index = idx;
+    if (!po_select(&cap->monitor, display_name)) {
+        free(cap);
+        return NULL;
+    }
 
     /* Try DXGI Desktop Duplication first; fall back cleanly to GDI BitBlt. */
     if (!po_win32_init_dxgi(cap)) {
-        int w = GetSystemMetrics(SM_CXSCREEN) & ~1;
-        int h = GetSystemMetrics(SM_CYSCREEN) & ~1;
+        int w = (cap->monitor.bounds.right - cap->monitor.bounds.left) & ~1;
+        int h = (cap->monitor.bounds.bottom - cap->monitor.bounds.top) & ~1;
         if (w < 16 || h < 16) {
             free(cap);
             return NULL;
@@ -332,7 +398,7 @@ int po_win32_grab_bgra(
     int *out_width,
     int *out_height
 ) {
-    if (!cap || !out_width || !out_height) return -1;
+    if (!cap || !out_width || !out_height || !po_current(&cap->monitor)) return -1;
 
     if (cap->use_dxgi && cap->dupl && cap->staging) {
         int w = cap->dxgi_w;
@@ -439,15 +505,21 @@ void po_win32_close(PoWin32Capture *cap) {
 /* ---------------- Win32 SendInput / Display Resize ---------------- */
 
 typedef struct {
+    PoMonitor monitor;
     uint8_t prev_mask;
     int mod_ctrl;
     int mod_alt;
     int mod_meta;
 } PoWin32Input;
 
-PoWin32Input *po_win32_input_open(void) {
+PoWin32Input *po_win32_input_open(const char *display_name) {
     SetProcessDPIAware();
-    return (PoWin32Input *)calloc(1, sizeof(PoWin32Input));
+    PoWin32Input *inp = (PoWin32Input *)calloc(1, sizeof(PoWin32Input));
+    if (inp && !po_select(&inp->monitor, display_name)) {
+        free(inp);
+        return NULL;
+    }
+    return inp;
 }
 
 void po_win32_pointer(PoWin32Input *inp, uint8_t mask, int x, int y) {
@@ -457,15 +529,13 @@ void po_win32_pointer(PoWin32Input *inp, uint8_t mask, int x, int y) {
     UINT count = 0;
     uint8_t diff;
 
-    if (!inp) return;
-    cx = GetSystemMetrics(SM_CXSCREEN);
-    cy = GetSystemMetrics(SM_CYSCREEN);
-    if (cx < 1) cx = 1;
-    if (cy < 1) cy = 1;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    if (x >= cx) x = cx - 1;
-    if (y >= cy) y = cy - 1;
+    if (!inp || !po_current(&inp->monitor)) return;
+    RECT bounds = inp->monitor.bounds;
+    if (x < 0 || y < 0 || x >= bounds.right - bounds.left || y >= bounds.bottom - bounds.top) return;
+    x += bounds.left - GetSystemMetrics(SM_XVIRTUALSCREEN);
+    y += bounds.top - GetSystemMetrics(SM_YVIRTUALSCREEN);
+    cx = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    cy = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
     nx = (cx > 1) ? (LONG)(((int64_t)x * 65535 + (cx - 1) / 2) / (cx - 1)) : 0;
     ny = (cy > 1) ? (LONG)(((int64_t)y * 65535 + (cy - 1) / 2) / (cy - 1)) : 0;
@@ -474,7 +544,7 @@ void po_win32_pointer(PoWin32Input *inp, uint8_t mask, int x, int y) {
     events[count].type = INPUT_MOUSE;
     events[count].mi.dx = nx;
     events[count].mi.dy = ny;
-    events[count].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+    events[count].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     count++;
 
     diff = inp->prev_mask ^ mask;
@@ -583,7 +653,7 @@ void po_win32_key(PoWin32Input *inp, uint32_t keysym, int down) {
     int ext = 0;
     WORD vk;
 
-    if (!inp) return;
+    if (!inp || !po_current(&inp->monitor)) return;
     memset(&ev, 0, sizeof(ev));
     ev.type = INPUT_KEYBOARD;
 
