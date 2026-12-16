@@ -63,11 +63,21 @@ router = APIRouter(prefix="/api/v1/hosts", tags=["hosts"],
                    dependencies=[Depends(require_host_devices_enabled)])
 
 
+class MachineProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: UUID
+    previous_key: str = Field(min_length=44, max_length=44)
+    signature: str = Field(min_length=88, max_length=88)
+    successor_signature: str = Field(min_length=88, max_length=88)
+    timestamp: int = Field(ge=0, le=2**40)
+
+
 class DeviceRegistration(BaseModel):
     model_config = ConfigDict(extra="forbid")
     public_key: str = Field(min_length=40, max_length=64)
     name: str = Field(min_length=1, max_length=120)
     platform: Literal["darwin", "win32", "linux"]
+    refresh: MachineProof | None = None
 
 
 class DeviceChallengeRequest(BaseModel):
@@ -280,8 +290,12 @@ def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person
 @router.post("/devices", status_code=201)
 def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_person),
                     service: HostService = Depends(get_host_service)):
-    identity = service.register_device(user.user_id, body.public_key, body.name, body.platform,
-                                       session_id=session_of(user))
+    if body.refresh is not None:
+        identity = service.refresh_device(user.user_id, body.public_key, body.name, body.platform,
+                                          session_id=session_of(user), **body.refresh.model_dump())
+    else:
+        identity = service.register_device(user.user_id, body.public_key, body.name, body.platform,
+                                           session_id=session_of(user))
     return {"device_id": identity}
 
 

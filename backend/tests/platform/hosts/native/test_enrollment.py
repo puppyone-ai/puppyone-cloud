@@ -122,3 +122,22 @@ def test_enrollment_tables_are_service_only(database):
     assert database.sql(
         "SELECT has_function_privilege('authenticated', "
         "'public.host_device_enroll(text, bytea, text, uuid, text)', 'EXECUTE');") == "f"
+
+
+def test_cloud_enrollment_cannot_become_a_personal_machine_via_repair(api, database, repository):
+    from tests.platform.hosts.native.support import signed_refresh
+
+    client, actor = api
+    owner = str(uuid4())
+    users(database, owner)
+    machine = _machine(database, owner)
+    code = HostEnrollments(repository).issue(owner, machine)
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    device = _enroll(client, code, public).json()["device_id"]
+    actor["id"] = owner
+    body = signed_refresh(owner, device, key, Ed25519PrivateKey.generate())
+    assert client.post("/api/v1/hosts/devices", json=body).status_code == 403
+    assert database.sql(
+        f"SELECT host_device_id FROM public.cloud_workbenches WHERE id='{machine}';") == device
