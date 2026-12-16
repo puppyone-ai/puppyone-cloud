@@ -109,17 +109,33 @@ class HostService:
                     {key: route[key] for key in ("kind", "instance_id", "epoch") if key in route}
                     for route in device["routes"] if route.get("kind") == "relay" and device.get("online")
                 ]} if "routes" in device else {}),
-                # Current registrations authorize individual folders only.
-                # Never infer home access from the number or names of grants.
+                # Even the home is one folder grant. Old clients still see an
+                # ordinary folder. Only a signed registration can mark it.
                 "sharing_scope": "folders",
                 **({"managed_by": "cloud"} if str(device["id"]) in linked else {}),
                 "folders": [
-                    {key: folder[key] for key in folder_fields if key in folder}
+                    {
+                        **{key: folder[key] for key in folder_fields if key in folder},
+                        **({"is_home": True} if folder.get("is_home") is True and str(device["id"]) not in linked else {}),
+                    }
                     for folder in (device.get("folders") or ())
                 ],
             }
             for device in devices
         ]
+
+    def register_home(self, owner: str, device: UUID, folder: UUID, mode: str, timestamp: int, signature: str):
+        if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew"})
+        record = self._command(self.repository, "host_device_key", p_owner=owner, p_device=str(device))
+        message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{folder}\n{mode}\n{timestamp}".encode()
+        try:
+            key = bytes.fromhex(record["public_key"])
+            Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(signature, validate=True), message)
+        except (ValueError, KeyError, TypeError, InvalidSignature, binascii.Error) as exc:
+            raise HTTPException(403, {"code": "invalid_machine_proof"}) from exc
+        return self._command(self.repository, "host_personal_home_register", p_owner=owner, p_device=str(device),
+                             p_folder=str(folder), p_key="\\x" + key.hex(), p_initial=mode == "initial")
 
     def register_folder(self, owner: str, device: UUID, folder: UUID, name: str, writable: bool):
         return self._command(self.repository, "host_folder_register", p_owner=owner,

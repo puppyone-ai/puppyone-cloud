@@ -99,6 +99,10 @@ class FolderRegistration(BaseModel):
     folder_id: UUID  # client-chosen: a lost response retries the same identity
     name: str = Field(min_length=1, max_length=120)
     writable: bool = False
+    # Only the signing desktop can request this, never a remote path.
+    personal_home: Literal["initial", "selected"] | None = None
+    timestamp: int | None = Field(default=None, ge=0, le=2**40)
+    signature: str | None = Field(default=None, min_length=86, max_length=128)
 
 
 class HostFolderUpdate(BaseModel):
@@ -303,6 +307,13 @@ def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_pe
 def register_folder(device_id: UUID, body: FolderRegistration,
                     user: CurrentUser = Depends(get_signed_in_person),
                     service: HostService = Depends(get_host_service)):
+    if body.personal_home is not None:
+        if not body.writable or body.name != "Home" or body.timestamp is None or body.signature is None:
+            raise HTTPException(400, "Invalid personal home registration")
+        return service.register_home(user.user_id, device_id, body.folder_id, body.personal_home,
+                                     body.timestamp, body.signature)
+    if body.signature is not None or body.timestamp is not None:
+        raise HTTPException(400, "Unexpected folder proof")
     identity = service.register_folder(user.user_id, device_id, body.folder_id, body.name, body.writable)
     return {"folder_id": identity}
 

@@ -6,7 +6,7 @@ from src.infra.supabase.dependencies import get_supabase_client
 # closed at runtime, so tests pin this set against the migration and callers.
 HOST_COMMANDS = frozenset({
     "host_device_register", "host_device_refresh", "host_device_catalog", "host_device_revoke",
-    "host_folder_register", "host_folder_update", "host_folder_remove", "host_challenge_issue",
+    "host_personal_home_register", "host_folder_register", "host_folder_update", "host_folder_remove", "host_challenge_issue",
     "host_challenge_consume", "host_connection_open", "host_connection_renew",
     "host_connection_close", "host_folder_admit", "host_file_event_record",
     "host_exec_open", "host_exec_renew", "host_exec_close", "host_device_key",
