@@ -134,7 +134,7 @@ jobs:
   windows-clean-bootstrap:
     name: Windows Clean-Image Bootstrap & Bundle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -163,6 +163,15 @@ jobs:
             }
           }
           nasm -v
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: puppyone-ai/puppyone
+          ref: e0e7ebe03ee517c4138fff1df71ad7d55604de60
+          path: host-source
+          persist-credentials: false
+      - name: Build the pinned x64 Windows Host
+        working-directory: host-source
+        run: cargo build --release --locked -p puppyone-host --bin puppyone-host --target x86_64-pc-windows-msvc
       - name: Build puppyone-stream.exe, PuppyOneTaskHelper.exe, and Windows worker bundle (.zip + .sha256)
         shell: pwsh
         run: |
@@ -190,13 +199,16 @@ jobs:
           $bundleZip = Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip'
           $bundleSha = Join-Path $buildDir 'puppyone-windows-worker-x86_64.zip.sha256'
           $bundleManifest = Join-Path $buildDir 'bundle-manifest.json'
+          $hostExe = Join-Path $env:GITHUB_WORKSPACE 'host-source\target\x86_64-pc-windows-msvc\release\puppyone-host.exe'
+          $hostHash = (Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash.ToLowerInvariant()
           python backend\agent-worker\build_windows_bundle.py `
+            --host-exe $hostExe '--host-sha256' $hostHash `
             --agent-dir backend\agent-worker `
             --helper-exe $helperExe `
             --stream-exe backend\agent-worker\screen\stream\target\release\puppyone-stream.exe `
             --runtime-manifest $manifestPath `
             --output $bundleZip `
-            --sha256-output $bundleSha `
+            '--sha256-output' $bundleSha `
             --manifest-output $bundleManifest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Simulate clean Windows (no Node/Git on PATH), bootstrap from bundle, and run F1 + F2 end-to-end
@@ -221,6 +233,15 @@ jobs:
             -OsLabel '${{ matrix.os }}' `
             -PythonExe $pyExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload verified Windows worker bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-worker-${{ matrix.os }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            dist-windows-bundle/puppyone-windows-worker-x86_64.zip
+            dist-windows-bundle/puppyone-windows-worker-x86_64.zip.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

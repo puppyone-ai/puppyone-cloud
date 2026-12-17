@@ -205,6 +205,10 @@ try {
   if ($resolvedGit.ToLowerInvariant() -ne $expectedGit.ToLowerInvariant()) {
     throw "Expected git.exe at $expectedGit, got $resolvedGit"
   }
+  # Verify staged files, not a running Agent or successful registration.
+  & "$DataRoot\agent\layers\windows-host\check.ps1" -AssetsOnly
+  $probe = Start-Process -FilePath "$DataRoot\bin\puppyone-host.exe" -ArgumentList '--headless','--records','invalid' -PassThru -Wait
+  if ($probe.ExitCode -ne 2) { throw 'Staged Windows Host startup check failed' }
   $receipt.post_bootstrap_path = [ordered]@{
     path         = $postPath
     node_exe     = $resolvedNode
