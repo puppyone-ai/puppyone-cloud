@@ -55,7 +55,7 @@ PUPPYPAY_TIMEOUT_SECONDS=10
 BILLING_UI_ENABLED=true
 BILLING_WRITES_ENABLED=false
 # 购买灰度白名单：留空拒绝全部，逗号分隔为灰度组织 ID，* 为全量开放（需与 PuppyPay 保持一致）
-BILLING_PURCHASE_ORG_IDS=*
+BILLING_PURCHASE_ORG_IDS=
 # 席位、运行时长与存储计费模式：disabled | shadow | required（建议先 shadow 验收后再切 required）
 SEAT_BILLING_MODE=shadow
 RUNTIME_METERING_MODE=shadow

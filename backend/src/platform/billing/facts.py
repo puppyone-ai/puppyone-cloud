@@ -144,7 +144,7 @@ class BillingFactsService:
         usage = self._storage.get(org_id)
         return BillingOrganizationFacts(
             org_id=org_id,
-            billable_seat_quantity=self._organizations.count_billable_members(org_id),
+            billable_seat_quantity=self._organizations.verified_billable_count(org_id),
             entitlement_seat_quantity=entitlement.seat_quantity if entitlement else 0,
             entitlement_source_revision=entitlement.source_revision if entitlement else 0,
             entitlement_payload_hash=entitlement.payload_hash if entitlement else None,

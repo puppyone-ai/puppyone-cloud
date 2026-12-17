@@ -306,7 +306,7 @@ class WorkspaceScreen:
     async def _require_desktop_entitled(self, user: str, grant) -> None:
         checker = getattr(self.service, "desktop_entitled", None)
         if not callable(checker):
-            return
+            raise WorkspaceError(503, {"code": "desktop_entitlement_unavailable", "retryable": True})
         entitled, reason = await checker(user, getattr(grant, "org_id", None))
         if not entitled:
             raise WorkspaceError(
@@ -314,7 +314,7 @@ class WorkspaceScreen:
                 {
                     "code": "desktop_plan_required",
                     "reason": reason,
-                    "message": "Upgrade your plan or top up credits to use Cloud Computer Screen",
+                    "message": "A paid seat in this Space is required to use Cloud Computer Screen",
                 },
             )
 

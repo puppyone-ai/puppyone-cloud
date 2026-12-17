@@ -624,8 +624,6 @@ class Settings(BaseSettings):
     # Profile (platform/sandbox/catalog.py) pinned by new workspaces. Existing
     # bindings keep theirs; bindings without one are "base".
     CLOUD_AGENT_SANDBOX_PROFILE: str = Field(default="base", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
-    # Require a paid plan or paid credit top-up before enabling the "desktop" profile.
-    CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID: bool = True
     # Pluggable multi-agent workspace collaboration topology router:
     # - "shared_machine": Tier 1 — invited external Agents execute directly in
     #   the Project's shared default Workspace VM (immediate live-file visibility).
@@ -854,7 +852,10 @@ class Settings(BaseSettings):
     BILLING_WRITES_ENABLED: bool = False
     # Additional purchase fence. "*" preserves the explicit global rollout;
     # a CSV selects canary organizations, and an empty value admits none.
-    BILLING_PURCHASE_ORG_IDS: str = Field(default="*", max_length=25_728)
+    BILLING_PURCHASE_ORG_IDS: str = Field(
+        default_factory=lambda data: "" if data.get("APP_ENV") in {"staging", "production"} else "*",
+        max_length=25_728,
+    )
 
     @field_validator("BILLING_PURCHASE_ORG_IDS")
     @classmethod

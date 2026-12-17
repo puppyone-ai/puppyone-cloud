@@ -86,6 +86,7 @@ def service_for(row, stream=None):
     return SimpleNamespace(
         context=Mock(return_value=({"workbench": row, "revision": {"r": 1}}, None)),
         connection=AsyncMock(),
+        desktop_entitled=AsyncMock(return_value=(True, "paid_plan")),
         channel_factory=Mock(return_value=SimpleNamespace(runtime=runtime)),
         repository=SimpleNamespace(
             activity=Mock(),
@@ -151,6 +152,16 @@ async def test_session_refuses_before_issuing(row, code, reason):
         await screen.session("u1", "p1")
     assert error.value.detail["code"] == code
     assert error.value.detail.get("reason") == reason
+
+
+@pytest.mark.asyncio
+async def test_missing_checker_cannot_issue_screen_ticket():
+    service = service_for(workspace())
+    del service.desktop_entitled
+    with pytest.raises(WorkspaceError) as error:
+        await WorkspaceScreen(service, ScreenTickets("secret")).session("u1", "p1")
+    assert error.value.status_code == 503
+    service.connection.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -225,6 +236,22 @@ async def test_session_checks_the_running_image_and_issues_a_ticket():
     assert session["transport"] == "vnc" and session["protocol"] == "puppyone.screen.v1"
     row, _ = await screen.admit("p1", session["ticket"])
     assert row["id"] == "w1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["screen", "screen_signal"])
+async def test_lost_seat_invalidates_cloud_ticket_and_running_lease(transport):
+    service = service_for(workspace())
+    screen = WorkspaceScreen(service, ScreenTickets("secret"))
+    session = await screen.session("u1", "p1")
+    service.desktop_entitled = AsyncMock(return_value=(False, "desktop_plan_required"))
+    with pytest.raises(WorkspaceError) as rejected:
+        await screen.admit("p1", session["ticket"], service_name=transport)
+    assert rejected.value.status_code == 402
+    heartbeat = screen._make_heartbeat_check(workspace(), "u1", service_name=transport)
+    with pytest.raises(WorkspaceError) as revoked:
+        await heartbeat()
+    assert revoked.value.status_code == 402
 
 
 @pytest.mark.asyncio
@@ -579,6 +606,7 @@ async def test_session_recovers_when_running_personal_agent_compute_was_lost():
 @pytest.mark.asyncio
 async def test_open_workspace_wakes_existing_paused_personal_agent_without_creating_new():
     from fastapi import Response
+
     from src.platform.access.adapters.api.workbench_router import open_workspace
 
     host_row = {
