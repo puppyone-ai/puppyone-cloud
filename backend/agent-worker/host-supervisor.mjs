@@ -150,8 +150,13 @@ function hostEnabled(env) {
 // In split deployments the project file server must never run an Agent.
 export function superviseComputerHost(env = process.env, start = superviseHost) {
   const kind = env.PUPPYONE_WORKBENCH_KIND;
-  const single = env.PUPPYONE_SPRITES_API_VERSION === 'v1' && kind === 'project_host';
-  if ((!single && kind !== 'personal_agent') || !hostEnabled(env)) return null;
+  // Old images may omit the role. Explicit roles always win.
+  const role = env.PUPPYONE_COMPUTER_ROLE ??
+    (kind === 'personal_agent' ? 'personal_executor' :
+      env.PUPPYONE_SPRITES_API_VERSION === 'v1' ? 'combined' : 'files_only');
+  const single = role === 'combined' && kind === 'project_host';
+  const personal = role === 'personal_executor' && kind === 'personal_agent';
+  if ((!single && !personal) || !hostEnabled(env)) return null;
   const host = start(single ? {} : {ready: imageHostReady});
   if (host?.stop) {
     process.once('SIGTERM', host.stop);

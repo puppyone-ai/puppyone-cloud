@@ -5,7 +5,7 @@ import tarfile
 
 import pytest
 
-from src.platform.sandbox.providers.sprites.bootstrap import extract_bundle
+from src.platform.sandbox.providers.sprites_v1.bootstrap import extract_bundle
 
 
 def archive(entries):
@@ -59,7 +59,7 @@ def test_unsafe_bundle_never_writes_outside_the_staging_tree(tmp_path, entries):
 
 
 def test_write_agent_runtime_receipt_creates_atomic_json(tmp_path, monkeypatch):
-    from src.platform.sandbox.providers.sprites import bootstrap
+    from src.platform.sandbox.providers.sprites_v1 import bootstrap
 
     state_dir = tmp_path / "layers"
     receipt = state_dir / "agent-runtime.json"

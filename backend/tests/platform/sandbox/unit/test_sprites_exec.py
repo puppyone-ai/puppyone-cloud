@@ -8,8 +8,8 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from src.platform.sandbox.errors import WorkerDisconnected
-from src.platform.sandbox.providers.sprites.api.exec import SpritesExecClient
-from src.platform.sandbox.providers.sprites.streams import open_service_stream
+from src.platform.sandbox.integrations.sprites.exec import SpritesExecClient
+from src.platform.sandbox.integrations.sprites.streams import open_service_stream
 
 
 @pytest.mark.asyncio
@@ -32,7 +32,7 @@ async def test_byte_channel_streams_raw_non_utf8_bytes_and_kills_session_on_clos
         query = parse_qs(urlsplit(socket.request.path).query)
         assert query["cmd"] == ["node", expected_script]
         assert socket.request.headers["Authorization"] == "Bearer test-token"
-        assert socket.request.headers["Sprites-Api-Beta"] == "2026-12-01"
+        assert socket.request.headers["Sprites-Api-Version"] == "2026-12-01"
         await socket.send(json.dumps({"type": "session_info", "session_id": "sess-42", "tty": False}))
         await socket.send(b"\x01" + raw_out[:7])
         await socket.send(b"\x02stderr ignored")

@@ -9,8 +9,8 @@ Creates one temporary Sprite on a Sprites 1.0 organization, verifies:
 6. Clean pause and deletion of the temporary Sprite.
 
 Run explicitly with:
-  CLOUD_AGENT_TEST_SPRITES=1 CLOUD_AGENT_SPRITES_API_MODE=v1 \\
-  CLOUD_AGENT_SPRITES_TOKEN=... CLOUD_AGENT_SPRITES_BUNDLE=/path/worker.tar.gz \\
+  CLOUD_AGENT_TEST_SPRITES=1 CLOUD_AGENT_SANDBOX_PROVIDER=sprites_v1 \\
+  CLOUD_AGENT_SPRITES_V1_TOKEN=... CLOUD_AGENT_SPRITES_BUNDLE=/path/worker.tar.gz \\
   CLOUD_AGENT_SPRITES_SHA256=... \\
   uv run pytest -q -s tests/agent/workbench_acceptance/probe_sprites1_p0.py
 """
@@ -24,7 +24,7 @@ from uuid import uuid4
 import pytest
 
 from src.config import settings
-from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
+from src.platform.sandbox.providers.sprites_v1 import SpritesV1Provider
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CLOUD_AGENT_TEST_SPRITES") != "1",
@@ -33,9 +33,9 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.asyncio
-async def test_sprites1_live_p0_capabilities(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
-    provider = SpritesRuntimeProvider()
+async def test_sprites1_live_p0_capabilities():
+    assert settings.CLOUD_AGENT_SPRITES_V1_TOKEN.strip(), "Configure CLOUD_AGENT_SPRITES_V1_TOKEN"
+    provider = SpritesV1Provider()
     artifact = provider.artifact("unused")
     provider.validate(artifact)
 
@@ -57,7 +57,7 @@ async def test_sprites1_live_p0_capabilities(monkeypatch):
         connection=None,
         attached=False,
         resource={
-            "provider": "sprites",
+            "provider": "sprites_v1",
             "project_id": project_id,
             "workbench_id": workbench_id,
             "workbench_generation": generation,
@@ -79,13 +79,12 @@ async def test_sprites1_live_p0_capabilities(monkeypatch):
             "-c",
             "cat /etc/os-release | head -n 3; id 1000; /usr/local/bin/node --version; "
             "nft list table inet puppyone_task_egress >/dev/null && echo NFT_OK",
-            version="v1",
         )
         assert "NFT_OK" in os_info
 
         # Verify raw un-decoded binary WebSocket exec stream (invalid UTF-8 bytes survive intact).
         raw_bytes = bytes([0xFF, 0xFE, 0x00, 0x01, 0x80, 0x99])
-        channel = await provider.v1_exec_client.open_bytes(
+        channel = await provider.exec_client.open_bytes(
             host.resource["resource_id"],
             ["sudo", "-n", "--", "python3", "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read(6)); sys.stdout.buffer.flush()"],
         )

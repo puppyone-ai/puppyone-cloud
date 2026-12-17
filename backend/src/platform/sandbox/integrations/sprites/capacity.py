@@ -19,7 +19,11 @@ class CreateRateLimiter:
         self._last = time.monotonic()
 
     def _rate(self) -> int:
-        raw = self._override if self._override is not None else settings.CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE
+        raw = (
+            self._override
+            if self._override is not None
+            else settings.CLOUD_AGENT_SPRITES_CREATE_PER_MINUTE
+        )
         return max(1, int(raw or 10))
 
     async def acquire(self, *, timeout: float = 15.0) -> None:
@@ -44,8 +48,11 @@ class CreateRateLimiter:
             await asyncio.sleep(min(wait_s, remaining, 1.0))
 
 
-_GLOBAL_CREATE_LIMITER = CreateRateLimiter()
+_LIMITERS: dict[tuple[str, str], CreateRateLimiter] = {}
 
 
-def create_rate_limiter() -> CreateRateLimiter:
-    return _GLOBAL_CREATE_LIMITER
+def create_rate_limiter(provider: str, target: str) -> CreateRateLimiter:
+    key = (provider, target)
+    if key not in _LIMITERS:
+        _LIMITERS[key] = CreateRateLimiter()
+    return _LIMITERS[key]

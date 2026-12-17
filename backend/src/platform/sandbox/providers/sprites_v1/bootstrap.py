@@ -33,7 +33,19 @@ def _ensure_uid_1000():
         pwd.getpwuid(1000)
     except KeyError:
         subprocess.run(
-            ["useradd", "-u", "1000", "-g", "1000", "-d", "/home/node", "-s", "/bin/bash", "-M", "node"],
+            [
+                "useradd",
+                "-u",
+                "1000",
+                "-g",
+                "1000",
+                "-d",
+                "/home/node",
+                "-s",
+                "/bin/bash",
+                "-M",
+                "node",
+            ],
             check=False,
         )
     Path("/home/node").mkdir(parents=True, exist_ok=True)

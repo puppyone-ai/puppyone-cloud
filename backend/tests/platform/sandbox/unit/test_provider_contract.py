@@ -35,7 +35,7 @@ from src.platform.sandbox.transport import IMPLEMENTED_TRANSPORTS
 
 PROTOCOL_METHODS = sorted(
     name
-    for name, value in vars(RuntimeProvider).items()
+    for name, value in inspect.getmembers(RuntimeProvider)
     if not name.startswith("_") and inspect.isfunction(value)
 )
 

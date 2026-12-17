@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .api.v2 import SpritesV2Api
+from .api import SpritesV2Api
 
 DEFAULT_KEEP_AWAKE_MS = 300_000  # 5 minutes, renewed by the workspace reaper.
 

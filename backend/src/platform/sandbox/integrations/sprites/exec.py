@@ -252,9 +252,11 @@ class SpritesExecClient:
         self._kill_session = kill_session
 
     def _headers(self) -> dict[str, str]:
+        if not self.token:
+            raise ValueError("Missing Sprites credential")
         headers = {"Authorization": f"Bearer {self.token}"}
         if self.api_version:
-            headers["Sprites-Api-Beta"] = self.api_version
+            headers["Sprites-Api-Version"] = self.api_version
         return headers
 
     def _exec_url(
