@@ -6,9 +6,13 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+PROFILE: str | None = None
+
 
 def request(action, **fields):
     args = ["aliyun", "ecs", action, "--RegionId", "cn-hongkong"]
+    if PROFILE:
+        args.extend(["--profile", PROFILE])
     for key, value in fields.items():
         args.extend(["--" + key, str(value)])
     result = subprocess.run(args, text=True, capture_output=True, timeout=60, check=False)
@@ -71,4 +75,7 @@ if __name__ == "__main__":
     parser.add_argument("--operation", type=UUID, required=True)
     parser.add_argument("--release", type=datetime.fromisoformat, required=True)
     parser.add_argument("--buy", action="store_true")
-    print(provision(**vars(parser.parse_args())))
+    parser.add_argument("--profile")
+    arguments = vars(parser.parse_args())
+    PROFILE = arguments.pop("profile")
+    print(provision(**arguments))

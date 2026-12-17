@@ -12,7 +12,9 @@ foreach ($asset in @('agent-compute\catalog.json', 'platform\win32\host.ps1')) {
 }
 if (-not $AssetsOnly) {
   $task = Get-ScheduledTask -TaskName 'PuppyOneCloudHost' -ErrorAction Stop
-  if (-not $env:PUPPYONE_HOST_USER_SID -or $task.Principal.UserId -ne $env:PUPPYONE_HOST_USER_SID -or
+  $taskUser = $task.Principal.UserId
+  try { $taskSid = ([Security.Principal.NTAccount]$taskUser).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $taskSid = $taskUser }
+  if (-not $env:PUPPYONE_HOST_USER_SID -or $taskSid -ne $env:PUPPYONE_HOST_USER_SID -or
       $task.Principal.RunLevel -ne 'Limited' -or $task.Principal.LogonType -ne 'Interactive') {
     throw 'Incorrect Windows Host task identity'
   }

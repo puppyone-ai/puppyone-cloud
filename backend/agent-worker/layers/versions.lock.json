@@ -25,7 +25,7 @@
   },
   "windows-host": {
     "version": 1,
-    "sha256": "6fa45503be8f630ea9223a0f80adf833db3fa9a92b3a1d9f5d7dc74c4b06f6fb"
+    "sha256": "a7014932dde2f29dc3ac4e8e71955d1d379009935143465fefe2aa6243c2cbec"
   },
   "windows-system-base": {
     "version": 1,
