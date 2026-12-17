@@ -17,9 +17,13 @@ _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 class DaytonaError(RuntimeError):
     """Safe to report: never forward provider bodies, headers or exception messages."""
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None = None, sandbox_id: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # Set when Daytona accepted a mutation we then refused: the caller must clean it up.
+        self.sandbox_id = sandbox_id
 
 
 def _field(data: object, key: str) -> str:
@@ -109,10 +113,13 @@ class DaytonaClient:
 
     def _sandbox(self, method: str, path: str, body: dict | None = None) -> dict[str, str]:
         data = self._request(method, path, body)
-        if not isinstance(data, dict) or data.get("sandboxClass", "windows") != "windows":
+        if not isinstance(data, dict):
             raise DaytonaError("Unexpected Daytona sandbox")
+        sandbox_id = _field(data, "id")
+        if data.get("sandboxClass", "windows") != "windows":
+            raise DaytonaError("Unexpected Daytona sandbox", sandbox_id=sandbox_id)
         return {
-            "id": _field(data, "id"),
+            "id": sandbox_id,
             "state": _field(data, "state") if "state" in data else "unknown",
         }
 

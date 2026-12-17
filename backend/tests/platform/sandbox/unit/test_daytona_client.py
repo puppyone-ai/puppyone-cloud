@@ -168,3 +168,17 @@ def test_no_redirects_retries_or_secret_leaks(status):
 def test_rejects_malformed_response(raw):
     with _client(lambda _: httpx.Response(200, content=raw)) as client, pytest.raises(DaytonaError):
         client.get("vm")
+
+
+def test_a_created_non_windows_sandbox_is_reported_with_its_id_so_it_can_be_deleted():
+    def handle(request):
+        return httpx.Response(
+            200, json={"id": "abc-123", "state": "started", "sandboxClass": "linux"}
+        )
+
+    with _client(handle) as client, pytest.raises(DaytonaError) as caught:
+        client.create_windows(
+            name="po-test", snapshot="windows-medium", target="us-west-4", ttl_minutes=10
+        )
+    assert caught.value.sandbox_id == "abc-123"
+    assert "abc-123" not in str(caught.value)
