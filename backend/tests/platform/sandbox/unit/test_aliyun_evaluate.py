@@ -153,3 +153,19 @@ def test_a_new_instance_is_usable_only_after_the_cloud_assistant_reports_in():
             sleep=lambda _: None,
             attempts=2,
         )
+
+
+def test_the_signed_url_is_resolved_at_bootstrap_not_at_start():
+    ecs = FakeEcs(boots=("a", "a", "b"))
+    calls = []
+
+    def provider():
+        calls.append(len(ecs.calls))
+        return "https://example.test/signed.zip"
+
+    ev.evaluate(
+        call=ecs, instance=INSTANCE, bundle_url=provider, bundle_sha256=SHA, sleep=lambda _: None
+    )
+    assert calls == [0]
+    assert "https://example.test/signed.zip" in ecs.scripts[0]
+    assert "signed.zip" not in "".join(ecs.scripts[1:])

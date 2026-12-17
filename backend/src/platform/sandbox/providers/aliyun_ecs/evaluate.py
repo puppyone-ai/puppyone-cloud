@@ -159,11 +159,40 @@ def wait_for_agent(
     raise StageFailed("Cloud Assistant did not come online")
 
 
+def github_artifact_url(repository: str, artifact_id: int) -> str:
+    """A one-minute signed download URL. The GitHub token never leaves this machine."""
+    import subprocess
+    import urllib.error
+    import urllib.request
+
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        raise ValueError("Invalid repository")
+    token = subprocess.run(
+        ["gh", "auth", "token"], capture_output=True, text=True, timeout=20, check=True
+    ).stdout.strip()
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}/actions/artifacts/{int(artifact_id)}/zip",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+    )
+    try:
+        urllib.request.build_opener(NoRedirect).open(request, timeout=30)
+    except urllib.error.HTTPError as redirect:
+        location = redirect.headers.get("Location") if redirect.code == 302 else None
+        if location:
+            return location
+    raise StageFailed("GitHub did not return a signed artifact URL")
+
+
 def evaluate(
     *,
     call: Callable[..., dict],
     instance: str,
-    bundle_url: str,
+    bundle_url: str | Callable[[], str],
     bundle_sha256: str,
     keep: bool = False,
     sleep=time.sleep,
@@ -171,7 +200,9 @@ def evaluate(
     remote = Remote(call, instance, sleep)
     report: dict = {"instance": instance, "stages": []}
     try:
-        remote.run(bootstrap_script(bundle_url, bundle_sha256), timeout=900)
+        # Resolve the signed URL only now: it expires within a minute.
+        url = bundle_url() if callable(bundle_url) else bundle_url
+        remote.run(bootstrap_script(url, bundle_sha256), timeout=900)
         report["stages"].append("bootstrap")
         prepared = remote.run(prepare_desktop_script(), timeout=300)
         account = json.loads(prepared[prepared.index("{") : prepared.index("}") + 1])
@@ -201,7 +232,9 @@ def main() -> int:
     parser.add_argument("--image")
     parser.add_argument("--operation", type=UUID)
     parser.add_argument("--release", type=datetime.fromisoformat)
-    parser.add_argument("--bundle-url", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bundle-url")
+    source.add_argument("--github-artifact", help="owner/repo:artifact-id")
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--profile")
     parser.add_argument("--keep", action="store_true")
@@ -226,10 +259,17 @@ def main() -> int:
         except Exception:
             trial.request("DeleteInstance", InstanceId=instance, Force="true")
             raise
+    bundle_url = args.bundle_url
+    if args.github_artifact:
+        repository, _, artifact = args.github_artifact.partition(":")
+
+        def bundle_url() -> str:
+            return github_artifact_url(repository, int(artifact))
+
     report = evaluate(
         call=trial.request,
-        instance=args.instance,
-        bundle_url=args.bundle_url,
+        instance=instance,
+        bundle_url=bundle_url,
         bundle_sha256=args.bundle_sha256,
         keep=args.keep,
     )
