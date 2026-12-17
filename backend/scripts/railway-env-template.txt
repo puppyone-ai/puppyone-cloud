@@ -82,6 +82,9 @@ CLOUD_AGENT_SPRITES_TOKEN=your-sprites-org-token-placeholder
 # CLOUD_AGENT_SPRITES_V2_TARGET_ID=sprites-v2
 # CLOUD_AGENT_SPRITES_V2_TOKEN=your-new-v2-token
 # CLOUD_AGENT_SPRITES_V2_ORG=your-v2-organization-slug
+# Set only on agent-worker when the API accepts Host enrollment. Uses PUBLIC_URL.
+# Leave SSH CA and gateway secrets on the services that own them.
+CLOUD_AGENT_HOST_ENROLLMENT_ENABLED=false
 # CLOUD_AGENT_SPRITES_V2_NEW_MEMBERS=true
 # 仅旧配置 sprites 使用路由模式：v1（Sprites 1.0 单机合体 + 镜像内置 /opt/runtime/worker.tar.gz）| v2（Sprites 2.0 双机隔离 + 统一 OCI 镜像）
 CLOUD_AGENT_SPRITES_API_MODE=v2
