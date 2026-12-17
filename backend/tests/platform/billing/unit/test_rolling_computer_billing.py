@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -11,7 +12,8 @@ from src.exceptions import AppException, ErrorCode
 from src.platform.billing.facts import summarize_computer_usage
 from src.platform.billing.gateway import BillingGatewayError
 from src.platform.billing.runtime import RuntimeMeteringService
-from src.platform.workspace.lifecycle import failure, meter_context
+from src.platform.sandbox import WorkspaceUnavailable
+from src.platform.workspace.lifecycle import WorkbenchLifecycle, failure, meter_context
 from tests.platform.billing.runtime_support import _Gateway, _Repository
 
 
@@ -236,3 +238,110 @@ async def test_preflight_checks_live_catalog_with_no_reservation(rolling):
     response["kinds"].append("computer.project")
     response["profiles"].append("linux-2c2g")
     await check_computer_meters(gateway)
+
+
+@pytest.mark.asyncio
+async def test_reopening_after_insufficient_hours_rechecks_the_same_epoch(rolling):
+    context = meter_context(_computer(), "org-1")
+    repo = _Repository()
+    gateway = _Gateway(BillingGatewayError(402, {"error": {"code": "runtime_credit_insufficient"}}))
+    meter = RuntimeMeteringService(repository=repo, gateway=gateway)
+    for _ in range(2):
+        with pytest.raises(AppException) as error:
+            await meter.ensure_session(audit_context=context)
+        assert failure(error.value) == ("workbench_hours_exhausted", False)
+        assert repo.get(context["run_id"]).status == "denied"
+
+    gateway.reserve_error = None
+    run_id = await meter.ensure_session(audit_context=context)
+    await meter.detach_session(run_id)
+    assert run_id == context["run_id"]
+    assert repo.get(run_id).status == "running"
+    assert len(gateway.calls) == 3
+    assert len({call[2]["idempotency_key"] for call in gateway.calls}) == 1
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"last_error": "runtime_access_revoked"},
+        {"reservation_id": "already-reserved"},
+        {"status": "settled"},
+        {"compute_profile": "another-size"},
+        {"metadata": {"actor_id": "other", "rolling": True}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_reopen_does_not_reuse_other_denials_or_bound_reservations(rolling, changed):
+    context = meter_context(_computer(), "org-1")
+    repo = _Repository()
+    gateway = _Gateway(BillingGatewayError(402, {"error": {"code": "runtime_credit_insufficient"}}))
+    meter = RuntimeMeteringService(repository=repo, gateway=gateway)
+    with pytest.raises(AppException):
+        await meter.ensure_session(audit_context=context)
+    repo.update(context["run_id"], changed)
+    with pytest.raises(AppException) as error:
+        await meter.ensure_session(audit_context=context)
+    assert failure(error.value) == ("workbench_billing_conflict", False)
+    assert len(gateway.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "status, reason, expected, retryable",
+    [
+        (403, "forbidden", "workbench_access_denied", False),
+        (404, "missing", "workbench_unavailable", False),
+        (409, "runtime_run_in_progress", "workbench_billing_pending", True),
+        (409, "runtime_run_identity_conflict", "workbench_billing_conflict", False),
+        (409, "another_open", "workbench_start_conflict", True),
+        (429, "rate_limited", "workbench_busy", True),
+        (503, "billing_upstream_unavailable", "workbench_billing_unavailable", True),
+        (503, "upstream_failure", "workbench_start_failed", True),
+        (504, "timeout", "workbench_start_timeout", True),
+        (400, "bad_request", "workbench_start_failed", False),
+    ],
+)
+def test_start_failure_reasons(status, reason, expected, retryable):
+    exc = AppException(
+        code=ErrorCode.BAD_REQUEST, status_code=status, message="private", details={"code": reason}
+    )
+    assert failure(exc) == (expected, retryable)
+
+
+@pytest.mark.asyncio
+async def test_another_opener_already_rechecking_hours_does_not_reserve_twice(rolling, monkeypatch):
+    context = meter_context(_computer(), "org-1")
+    repo = _Repository()
+    gateway = _Gateway(BillingGatewayError(402, {"error": {"code": "runtime_credit_insufficient"}}))
+    meter = RuntimeMeteringService(repository=repo, gateway=gateway)
+    with pytest.raises(AppException):
+        await meter.ensure_session(audit_context=context)
+
+    def lost_claim(**kw):
+        repo.update(kw["run_id"], {"status": "pending_reservation", "last_error": None})
+        return None
+
+    monkeypatch.setattr(repo, "claim_reservation_retry", lost_claim)
+    with pytest.raises(AppException) as error:
+        await meter.ensure_session(audit_context=context)
+    assert failure(error.value) == ("workbench_billing_pending", True)
+    assert len(gateway.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (BillingGatewayError(403, {}), ("workbench_billing_unavailable", False)),
+        (BillingGatewayError(503, {}), ("workbench_billing_unavailable", True)),
+        (ValueError("expired"), ("workbench_billing_conflict", False)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_internal_meter_refusals_are_not_project_denials(rolling, error, expected):
+    service = Mock()
+    service.billing.ensure_session = AsyncMock(side_effect=error)
+    lifecycle = WorkbenchLifecycle(service)
+    with pytest.raises(WorkspaceUnavailable) as caught:
+        await lifecycle._start_host(_computer(), Mock(org_id="org-1"), Mock())
+    assert failure(caught.value) == expected
+    service.billing.check_session.assert_not_called()

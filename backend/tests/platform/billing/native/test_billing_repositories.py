@@ -284,3 +284,21 @@ def test_a_space_is_claimed_for_reconciliation_once_until_its_lease_ends(pg, pos
 
     with pytest.raises(APIError, match="invalid storage reconciliation claim parameters"):
         repository.claim_reconciliation_batch(limit=0, min_age_seconds=60)
+
+
+def test_only_an_unreserved_credit_denial_can_be_claimed_again(pg, postgrest) -> None:
+    org = space(pg)["org"]
+    repository = RuntimeRunRepository(postgrest)
+    run, _ = repository.create_or_get(
+        run_values(org, status="denied", last_error="runtime_credit_insufficient")
+    )
+
+    def claim():
+        return repository.claim_reservation_retry(run_id=run.run_id, expected_status="denied")
+
+    claimed = claim()
+    assert claimed is not None and claimed.status == "pending_reservation"
+    assert claimed.last_error is None and claimed.idempotency_key == run.idempotency_key
+    assert claim() is None
+    repository.update(run.run_id, {"status": "denied", "last_error": "runtime_access_revoked"})
+    assert claim() is None

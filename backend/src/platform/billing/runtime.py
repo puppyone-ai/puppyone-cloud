@@ -100,6 +100,9 @@ class RuntimeRunRepository:
             .eq("status", expected_status)
             .is_("reservation_id", "null")
         )
+        if expected_status == "denied":
+            # A competing opener may have changed the reason since our read.
+            query = query.eq("last_error", "runtime_credit_insufficient")
         if stale_before is not None:
             query = query.lte("updated_at", stale_before.isoformat())
         response = query.execute()
@@ -322,9 +325,11 @@ class RuntimeMeteringService:
             return await self.resume_session(
                 identity, project_id=audit_context["project_id"], actor_id=audit_context["user_id"]
             )
-        return await self.start_session(audit_context=audit_context)
+        return await self.start_session(audit_context=audit_context, retry_credit_denial=True)
 
-    async def start_session(self, *, audit_context: dict[str, Any]) -> str | None:
+    async def start_session(
+        self, *, audit_context: dict[str, Any], retry_credit_denial: bool = False
+    ) -> str | None:
         """Reserve before creating a provider resource and meter its full lifetime."""
 
         if settings.RUNTIME_METERING_MODE == "disabled":
@@ -367,6 +372,7 @@ class RuntimeMeteringService:
             ),
             compute_profile=str(audit_context.get("compute_profile") or "standard"),
             rolling=rolling,
+            retry_credit_denial=retry_credit_denial,
         )
         if run is None:
             return None
@@ -649,6 +655,7 @@ class RuntimeMeteringService:
         maximum_units: int,
         compute_profile: str = "standard",
         rolling: bool = False,
+        retry_credit_denial: bool = False,
     ) -> RuntimeBillingRun | None:
         idempotency_key = f"runtime-reserve:{run_id}"
         initial_metadata: dict[str, Any] = {"schema_version": "1.0", "actor_id": actor_id}
@@ -688,6 +695,19 @@ class RuntimeMeteringService:
             claimed: RuntimeBillingRun | None = None
             if run.status == "reservation_failed" and run.reservation_id is None:
                 claim_status = "reservation_failed"
+            elif (
+                retry_credit_denial
+                and run.status == "denied"
+                and run.last_error == "runtime_credit_insufficient"
+                and run.reservation_id is None
+                and run.compute_profile == compute_profile
+                and bool(run.metadata.get("rolling")) == rolling
+                and run.metadata.get("actor_id") == actor_id
+                and run.idempotency_key == idempotency_key
+            ):
+                # A fresh workspace open can recheck the balance after a top-up.
+                # Reclaim the same unreserved epoch and use the same gateway key.
+                claim_status = "denied"
             elif run.status == "pending_reservation" and run.reservation_id is None:
                 stale_before = datetime.now(UTC) - timedelta(
                     seconds=settings.RUNTIME_RESERVATION_CLAIM_SECONDS
