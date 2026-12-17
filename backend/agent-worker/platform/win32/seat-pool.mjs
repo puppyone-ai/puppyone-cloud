@@ -1,3 +1,5 @@
+import { readiness } from './session-broker.mjs';
+
 // One trusted broker per RDS host. Endpoints are provisioned by the host, never
 // supplied by tasks. A restarted broker must attest clean seats before lending.
 export class SeatPool {
@@ -9,14 +11,14 @@ export class SeatPool {
     this.#organization = organization;
     const users = new Set();
     const sessions = new Set();
-    for (const { id, sid, session, endpoint } of seats) {
-      if (!id || !sid || !Number.isSafeInteger(session) || session <= 0 ||
+    for (const { id, sid, session, generation, endpoint } of seats) {
+      if (!id || !sid || !generation || !Number.isSafeInteger(session) || session <= 0 ||
           this.#seats.has(id) || users.has(sid) || sessions.has(session)) {
         throw new Error('Invalid or duplicate seat identity');
       }
       users.add(sid);
       sessions.add(session);
-      this.#seats.set(id, { sid, session, endpoint, state: 'unchecked' });
+      this.#seats.set(id, { sid, session, generation, endpoint, state: 'unchecked' });
     }
   }
 
@@ -24,8 +26,7 @@ export class SeatPool {
 
   async #verify(seat, requireClean) {
     const actual = await seat.endpoint.inspect();
-    if (actual.sid !== seat.sid || actual.session !== seat.session || actual.active !== true ||
-        actual.driverReady !== true || (requireClean && actual.clean !== true)) {
+    if (readiness(seat, actual, requireClean) !== 'ready') {
       throw new Error('Unverified interactive desktop');
     }
   }
@@ -67,6 +68,7 @@ export class SeatPool {
         closed = true;
         seat.state = 'cleaning';
         try {
+          await this.#verify(seat, false);
           await seat.endpoint.reset();
           await this.#verify(seat, true);
           seat.state = 'idle';
