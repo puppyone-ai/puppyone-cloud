@@ -1,0 +1,131 @@
+import base64
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from src.platform.sandbox.providers.aliyun_ecs import evaluate as ev
+
+SID = "S-1-5-21-1-2-3-1001"
+SHA = "a" * 64
+INSTANCE = "i-abcdefgh12345678"
+
+
+def _output(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+def _wrapper(receipt: dict) -> str:
+    return json.dumps(
+        {"finished": True, "exit_code": 0, "output": "noise\nRECEIPT " + json.dumps(receipt) + "\n"}
+    )
+
+
+class FakeEcs:
+    """Answers Cloud Assistant commands by what the script does."""
+
+    def __init__(self, *, receipt=None, fail_on=None, boots=("b1", "b1", "b2"), sessions=(0, 1)):
+        self.receipt = (
+            receipt if receipt is not None else {"passed": True, "identity": {"sid": SID}}
+        )
+        self.fail_on, self.scripts, self.calls = fail_on, [], []
+        self.boots, self.sessions = list(boots), list(sessions)
+        self.last = ""
+
+    def __call__(self, action, **fields):
+        self.calls.append(action)
+        if action == "RunCommand":
+            self.last = base64.b64decode(fields["CommandContent"]).decode()
+            self.scripts.append(self.last)
+            return {"InvokeId": "t-1"}
+        if action == "DescribeInvocationResults":
+            return {"Invocation": {"InvocationResults": {"InvocationResult": [self._row()]}}}
+        return {}
+
+    def _row(self):
+        script = self.last
+        if self.fail_on and self.fail_on in script:
+            return {"InvokeRecordStatus": "Failed", "ExitCode": 1, "Output": _output("boom")}
+        if "unattended-desktop.ps1" in script:
+            text = json.dumps({"account": "po", "sid": SID}) + "\n2026-01-01T00:00:00"
+        elif "desktop-preflight.ps1" in script:
+            boot = self.boots.pop(0) if len(self.boots) > 1 else self.boots[0]
+            sessions = self.sessions.pop(0) if len(self.sessions) > 1 else self.sessions[0]
+            text = json.dumps(
+                {
+                    "boot": boot,
+                    "preflight": json.dumps({"activeUserSessions": sessions, "missing": []}),
+                }
+            )
+        elif "run-in-desktop.ps1" in script:
+            text = _wrapper(self.receipt)
+        else:
+            text = "ok"
+        return {"InvokeRecordStatus": "Finished", "ExitCode": 0, "Output": _output(text)}
+
+
+def _run(ecs, **kwargs):
+    return ev.evaluate(
+        call=ecs,
+        instance=INSTANCE,
+        bundle_url="https://example.test/b.zip",
+        bundle_sha256=SHA,
+        sleep=lambda _: None,
+        **kwargs,
+    )
+
+
+def test_the_whole_flow_needs_no_person_and_releases_the_instance():
+    ecs = FakeEcs(boots=("2026-01-01T00:00:00", "2026-01-01T00:00:00", "later"), sessions=(0, 1))
+    report = _run(ecs)
+    assert report["passed"] and report["released"]
+    assert report["stages"] == ["bootstrap", "desktop_account", "layers", "unattended_session"]
+    assert ecs.calls.index("RebootInstance") < ecs.calls.index("DeleteInstance")
+    assert "ConnectInstance" not in ecs.calls
+    assert not any("password" in script.lower() for script in ecs.scripts)
+
+
+def test_an_unfinished_reboot_or_a_missing_session_is_never_ready():
+    ecs = FakeEcs(boots=("same",), sessions=(1,))
+    remote = ev.Remote(ecs, INSTANCE, lambda _: None)
+    with pytest.raises(ev.StageFailed, match="boot_changed=False"):
+        ev.wait_for_desktop(remote, "same", attempts=3)
+    ecs = FakeEcs(boots=("new",), sessions=(0,))
+    with pytest.raises(ev.StageFailed, match="sessions=0"):
+        ev.wait_for_desktop(ev.Remote(ecs, INSTANCE, lambda _: None), "old", attempts=3)
+
+
+def test_a_failed_stage_still_deletes_the_instance():
+    ecs = FakeEcs(fail_on="bootstrap.ps1")
+    with pytest.raises(ev.StageFailed):
+        _run(ecs)
+    assert "DeleteInstance" in ecs.calls and "RebootInstance" not in ecs.calls
+
+
+def test_a_receipt_from_another_account_does_not_pass():
+    ecs = FakeEcs(
+        receipt={"passed": True, "identity": {"sid": "S-1-5-21-9-9-9-500"}},
+        boots=("a", "a", "b"),
+    )
+    assert _run(ecs)["passed"] is False
+
+
+def test_keep_leaves_the_instance_for_inspection():
+    ecs = FakeEcs(boots=("a", "a", "b"))
+    assert "released" not in _run(ecs, keep=True)
+    assert "DeleteInstance" not in ecs.calls
+
+
+@pytest.mark.parametrize("url", ["http://x/b.zip", "https://x/'b", "https://x/\nb", "file:///b"])
+def test_bundle_url_must_be_plain_https(url):
+    with pytest.raises(ValueError):
+        ev.bootstrap_script(url, SHA)
+
+
+def test_inputs_are_pinned_and_validated():
+    with pytest.raises(ValueError):
+        ev.bootstrap_script("https://x/b.zip", "short")
+    with pytest.raises(ValueError):
+        ev.layers_script("not-a-sid")
+    with pytest.raises(ValueError):
+        ev.Remote(Mock(), "i-1; rm")

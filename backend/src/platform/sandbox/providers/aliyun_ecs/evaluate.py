@@ -1,0 +1,205 @@
+"""Operator-run, bounded acceptance of an unattended Windows desktop on one ECS instance.
+
+No person signs in. Every step is a Cloud Assistant command; the bundle arrives through a
+short-lived signed URL and is verified against a pinned SHA-256 before it runs. The instance
+is always deleted at the end unless ``keep`` is set.
+"""
+
+import argparse
+import base64
+import json
+import re
+import time
+from collections.abc import Callable
+
+from . import trial
+
+DATA = r"C:\ProgramData\PuppyOne"
+POLL_SECONDS = 3
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_INSTANCE = re.compile(r"i-[a-z0-9]{8,40}")
+_SID = re.compile(r"S-1-5-21-\d+-\d+-\d+-\d+")
+_FINISHED = {"Finished", "Failed", "Stopped", "Timeout", "PartialFailed", "Invalid"}
+
+
+class StageFailed(RuntimeError):
+    pass
+
+
+def bootstrap_script(url: str, sha256: str) -> str:
+    if not url.startswith("https://") or any(ch in url for ch in "'`\"\r\n"):
+        raise ValueError("Bundle URL must be a plain HTTPS URL")
+    if not _SHA256.fullmatch(sha256):
+        raise ValueError("A pinned SHA-256 is required")
+    return f"""$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+$stage='C:\\Windows\\Temp\\puppyone-stage'
+if (Test-Path $stage) {{ Remove-Item $stage -Recurse -Force }}
+New-Item -ItemType Directory $stage | Out-Null
+Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile "$stage\\artifact.zip" -TimeoutSec 240
+Expand-Archive "$stage\\artifact.zip" "$stage\\artifact"
+$zip=(Get-ChildItem "$stage\\artifact" -Filter *.zip | Select-Object -First 1).FullName
+$actual=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne '{sha256}') {{ throw 'bundle digest mismatch' }}
+Expand-Archive $zip "$stage\\bundle"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$stage\\bundle\\agent\\platform\\win32\\bootstrap.ps1" -Artifact 'sha256:{sha256}' -BundlePath $zip
+if ($LASTEXITCODE -ne 0) {{ throw "bootstrap failed: $LASTEXITCODE" }}
+Remove-Item $stage -Recurse -Force
+"""
+
+
+def prepare_desktop_script() -> str:
+    return f"""$ErrorActionPreference='Stop'
+& '{DATA}\\agent\\platform\\win32\\unattended-desktop.ps1'
+(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
+"""
+
+
+def layers_script(sid: str) -> str:
+    if not _SID.fullmatch(sid):
+        raise ValueError("A local account SID is required")
+    return f"""$ErrorActionPreference='Stop'
+$env:PUPPYONE_HOST_USER_SID='{sid}'
+$node='{DATA}\\tools\\node\\node.exe'; $run='{DATA}\\agent\\layers\\run.mjs'
+$layers=@('windows-system-base','windows-computer-use','windows-desktop','windows-host')
+$entries=@{{}}; foreach ($id in $layers) {{ $entries[$id]=@{{version=1;allowed=$true;reason=$null}} }}
+$plan=@{{written_at=(Get-Date).ToUniversalTime().ToString('o');layers=$entries}} | ConvertTo-Json -Depth 5 -Compress
+$plan | & $node $run plan --write | Out-Null
+& $node $run ensure --respect-plan windows-desktop windows-host | Out-String
+if ($LASTEXITCODE -ne 0) {{ throw "layers failed: $LASTEXITCODE" }}
+"""
+
+
+def state_script() -> str:
+    return f"""$ErrorActionPreference='Stop'
+@{{boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o');
+  preflight=(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{DATA}\\agent\\platform\\win32\\desktop-preflight.ps1' | Out-String).Trim()}} | ConvertTo-Json -Compress
+"""
+
+
+def acceptance_script(sid: str) -> str:
+    if not _SID.fullmatch(sid):
+        raise ValueError("A local account SID is required")
+    return (
+        f"& '{DATA}\\agent\\platform\\win32\\run-in-desktop.ps1' "
+        f"-ScriptPath '{DATA}\\agent\\tests\\windows-unattended.acceptance.ps1' "
+        f"-AccountSid '{sid}' -TimeoutSec 240"
+    )
+
+
+class Remote:
+    def __init__(self, call: Callable[..., dict], instance: str, sleep=time.sleep) -> None:
+        if not _INSTANCE.fullmatch(instance):
+            raise ValueError("Invalid ECS instance id")
+        self.call, self.instance, self.sleep = call, instance, sleep
+
+    def run(self, script: str, *, timeout: int = 600) -> str:
+        encoded = base64.b64encode(script.encode()).decode()
+        if len(encoded) > 24 * 1024:
+            raise ValueError("Cloud Assistant command is too large")
+        started = self.call(
+            "RunCommand",
+            Type="RunPowerShellScript",
+            ContentEncoding="Base64",
+            CommandContent=encoded,
+            Timeout=timeout,
+            **{"InstanceId.1": self.instance},
+        )
+        invoke = started["InvokeId"]
+        for _ in range(timeout // POLL_SECONDS + 20):
+            rows = self.call("DescribeInvocationResults", InvokeId=invoke, InstanceId=self.instance)
+            rows = rows["Invocation"]["InvocationResults"]["InvocationResult"]
+            if rows and rows[0].get("InvokeRecordStatus") in _FINISHED:
+                row = rows[0]
+                output = base64.b64decode(row.get("Output") or "").decode("utf-8", "replace")
+                if row["InvokeRecordStatus"] != "Finished" or row.get("ExitCode") != 0:
+                    raise StageFailed(
+                        f"{row['InvokeRecordStatus']} exit={row.get('ExitCode')}: {output[-600:]}"
+                    )
+                return output
+            self.sleep(POLL_SECONDS)
+        raise StageFailed("Cloud Assistant command did not finish")
+
+
+def wait_for_desktop(remote: Remote, boot_before: str, *, attempts: int = 60) -> dict:
+    """The machine rebooted and Windows signed the desktop account in without a person."""
+    last = "not reachable"
+    for _ in range(attempts):
+        try:
+            state = json.loads(remote.run(state_script(), timeout=60).strip())
+            preflight = json.loads(state["preflight"])
+            if state["boot"] != boot_before and preflight.get("activeUserSessions", 0) >= 1:
+                return {"boot": state["boot"], **preflight}
+            last = f"boot_changed={state['boot'] != boot_before} sessions={preflight.get('activeUserSessions')}"
+        except (StageFailed, RuntimeError, KeyError, ValueError) as exc:
+            last = type(exc).__name__
+        remote.sleep(10)
+    raise StageFailed(f"Desktop did not appear after reboot ({last})")
+
+
+def parse_receipt(output: str) -> dict:
+    wrapper = json.loads(output[output.index("{") :])
+    marker = wrapper["output"].rfind("RECEIPT ")
+    if not wrapper.get("finished") or marker < 0:
+        raise StageFailed("Acceptance did not finish with a receipt")
+    return json.loads(wrapper["output"][marker + len("RECEIPT ") :].splitlines()[0])
+
+
+def evaluate(
+    *,
+    call: Callable[..., dict],
+    instance: str,
+    bundle_url: str,
+    bundle_sha256: str,
+    keep: bool = False,
+    sleep=time.sleep,
+) -> dict:
+    remote = Remote(call, instance, sleep)
+    report: dict = {"instance": instance, "stages": []}
+    try:
+        remote.run(bootstrap_script(bundle_url, bundle_sha256), timeout=900)
+        report["stages"].append("bootstrap")
+        prepared = remote.run(prepare_desktop_script(), timeout=300)
+        account = json.loads(prepared[prepared.index("{") : prepared.index("}") + 1])
+        sid = account["sid"]
+        boot_before = prepared.strip().splitlines()[-1]
+        report["stages"].append("desktop_account")
+        remote.run(layers_script(sid), timeout=900)
+        report["stages"].append("layers")
+        call("RebootInstance", InstanceId=instance)
+        report["desktop"] = wait_for_desktop(remote, boot_before)
+        report["stages"].append("unattended_session")
+        receipt = parse_receipt(remote.run(acceptance_script(sid), timeout=420))
+        report["receipt"] = receipt
+        report["passed"] = bool(receipt.get("passed")) and receipt["identity"]["sid"] == sid
+        return report
+    finally:
+        if not keep:
+            call("DeleteInstance", InstanceId=instance, Force="true")
+            report["released"] = True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--instance", required=True)
+    parser.add_argument("--bundle-url", required=True)
+    parser.add_argument("--bundle-sha256", required=True)
+    parser.add_argument("--profile")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    trial.PROFILE = args.profile
+    report = evaluate(
+        call=trial.request,
+        instance=args.instance,
+        bundle_url=args.bundle_url,
+        bundle_sha256=args.bundle_sha256,
+        keep=args.keep,
+    )
+    report["receipt"] = {
+        key: value for key, value in report.get("receipt", {}).items() if key != "report"
+    }
+    print(json.dumps(report, ensure_ascii=False))
+    return 0 if report.get("passed") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
