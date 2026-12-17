@@ -231,7 +231,10 @@ class WorkbenchService(WorkbenchAdmission):
         the Cloud's API base and a fresh one-time code, or ``None`` once the
         machine has its Host (or where devices are off)."""
         deployment = host_enrollment_deployment()
-        if not settings.HOST_DEVICES_ENABLED or not deployment or not owner or not machine:
+        enabled = settings.HOST_DEVICES_ENABLED or (
+            settings.SERVICE_ROLE == "agent_worker" and settings.CLOUD_AGENT_HOST_ENROLLMENT_ENABLED
+        )
+        if not enabled or not deployment or not owner or not machine:
             return None
         from src.platform.hosts.enrollment import HostEnrollments
 
