@@ -195,12 +195,17 @@ def github_artifact_url(repository: str, artifact_id: int) -> str:
         f"https://api.github.com/repos/{repository}/actions/artifacts/{int(artifact_id)}/zip",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
     )
-    try:
-        urllib.request.build_opener(NoRedirect).open(request, timeout=30)
-    except urllib.error.HTTPError as redirect:
-        location = redirect.headers.get("Location") if redirect.code == 302 else None
-        if location:
-            return location
+    for attempt in range(3):
+        try:
+            urllib.request.build_opener(NoRedirect).open(request, timeout=30)
+        except urllib.error.HTTPError as redirect:
+            location = redirect.headers.get("Location") if redirect.code == 302 else None
+            if location:
+                return location
+            break
+        except (urllib.error.URLError, TimeoutError):
+            # A read-only request: a dropped TLS connection is safe to repeat.
+            time.sleep(2 * (attempt + 1))
     raise StageFailed("GitHub did not return a signed artifact URL")
 
 
