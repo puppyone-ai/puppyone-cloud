@@ -72,6 +72,24 @@ def _runner(rows: list[dict], *, wait: float = 2.0) -> tuple[HostAgentRunner, li
     return runner, seen
 
 
+async def test_host_wait_observes_one_open_and_preserves_poll_refusal_before_using_old_device():
+    calls = []
+
+    def resolve(_owner, _project, wake):
+        calls.append(wake)
+        row = _running({"state": "ready"}, device=DEVICE)
+        if len(calls) == 1:
+            return {**row, "open_requested": True}
+        return {**row, "operation_error": "workbench_plan_required", "operation_retryable": False}
+
+    runner = HostAgentRunner(machine_resolver=resolve, host_repository=_HostRepository(), poll_initial=0.01)
+    with pytest.raises(HTTPException) as raised:
+        await runner._resolve_target(OWNER, "proj-1", wake=True)
+    assert calls == [True, False]
+    assert raised.value.status_code == 402
+    assert raised.value.detail == {"code": "workbench_plan_required", "retryable": False}
+
+
 async def test_a_running_computer_still_installing_its_host_waits_for_it():
     runner, seen = _runner(
         [

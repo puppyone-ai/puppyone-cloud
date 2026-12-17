@@ -30,6 +30,7 @@ from src.platform.agent.host_runner import (
     _event_belongs_to_run,
     _http_error_from_host,
     chat_record_session_to_web_session,
+    session_summary_to_web_session,
     durable_run_to_web_run,
     get_host_agent_runner,
 )
@@ -128,7 +129,8 @@ async def _find_run_on_host(
     if session_id:
         runs = await client.get_runs(session_id)
         # A scoped request must never fall back to a different conversation.
-        return next((r for r in runs if str(r.get("id")) == str(run_id)), None)
+        return next((r for r in runs if str(r.get("id")) == str(run_id)
+                     and (r.get("sessionId") or r.get("session_id")) == session_id), None)
     sessions = await client.list_sessions(limit=50)
     for session in sessions:
         sid = str(session.get("id") or "")
@@ -151,13 +153,19 @@ async def get_host_capabilities(
     project_id: str,
     response: Response,
     wake: bool = Query(False),
+    catalog: str | None = Query(None, pattern="^(summary|detailed)$"),
+    refresh: bool = Query(False),
+    runtime_id: str | None = Query(None, pattern=r"^[a-zA-Z0-9._-]{1,128}$"),
     user: CurrentUser = Depends(get_current_user),
     authorization: AuthorizationService = Depends(get_authorization_service),
     runner: HostAgentRunner = Depends(get_web_host_runner),
 ):
     """Read the owner's cloud computer Host capabilities (providers, models, auth state)."""
     response.headers["Cache-Control"] = "no-store"
-    owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
+    if catalog and runtime_id:
+        raise HTTPException(422, {"code": "host_capability_scope_conflict"})
+    action = ProjectAction.AGENT_RUN if wake else ProjectAction.AGENT_READ
+    owner = await _authorize(authorization, project_id, user, action)
     target, state, remaining, stage = await runner.host_readiness(owner, project_id, wake=wake)
     if target is None:
         return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
@@ -165,7 +173,7 @@ async def get_host_capabilities(
     try:
         async with runner._connect(target, wait_seconds=remaining if wake else 0.0) as client:
             stage = "engine"
-            caps = await client.capabilities()
+            caps = await client.capabilities(catalog=catalog, refresh=refresh, runtime_id=runtime_id)
     except HostAgentError as exc:
         if not wake:
             return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
@@ -174,12 +182,13 @@ async def get_host_capabilities(
         if not wake and exc.status_code == 503:
             return {"online": False, "machine_state": state, "stage": stage, "capabilities": None}
         raise
-    # A reachable Host with no runnable provider isn't an admission guarantee.
+    # Discovery can succeed even if the inspected runtime needs sign-in or the listing is empty.
+    discovered = isinstance(caps.get("agentList"), list) or isinstance(caps.get("runtimeReadiness"), dict)
     return {
         "online": True,
         "machine_state": "running",
         "capabilities": caps,
-        "stage": "ready" if caps.get("providers") else "engine",
+        "stage": "ready" if caps.get("providers") or discovered else "engine",
     }
 
 
@@ -253,22 +262,36 @@ async def get_host_session_runs(
     project_id: str,
     session_id: str,
     response: Response,
+    include_session: bool = Query(False),
     user: CurrentUser = Depends(get_current_user),
     authorization: AuthorizationService = Depends(get_authorization_service),
     runner: HostAgentRunner = Depends(get_web_host_runner),
 ):
-    """Read durable runs for one session on the owner's cloud computer Host."""
+    """Read live runs only if the owner's Host is already online."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, remaining = await runner._resolve_target(owner, project_id, wake=True)
+    target, remaining = await runner._resolve_target(owner, project_id, wake=False, wait_seconds=0)
     try:
         async with runner._connect(target, wait_seconds=remaining) as client:
-            runs = await client.get_runs(session_id)
+            result = await client.get_session_runs(session_id)
+            session = result.get("session")
+            if include_session and session is None:
+                # Older Hosts omit the header. Match Rust restore: exact session
+                # in this authorized folder, never a provider inferred from runs.
+                entries = await client.list_sessions(limit=0, include_archived=True)
+                matches = [item for item in entries if item.get("id") == session_id]
+                if len({item.get("providerId") or item.get("provider_id") for item in matches}) > 1:
+                    raise HTTPException(502, {"code": "host_session_mismatch"})
+                session = matches[0] if matches else None
     except HostAgentError as exc:
         raise _http_error_from_host(exc) from exc
-    return [
-        durable_run_to_web_run(run, project_id=project_id, owner_user_id=owner) for run in runs
-    ]
+    runs = [durable_run_to_web_run(run, project_id=project_id, owner_user_id=owner)
+            for run in result["runs"]]
+    if (session and session.get("id") != session_id) or any(r["session_id"] != session_id for r in runs):
+        raise HTTPException(502, {"code": "host_session_mismatch"})
+    if include_session:
+        return {"runs": runs, "session": session_summary_to_web_session(session, owner_user_id=owner) if session else None}
+    return runs
 
 
 @router.post("/turns")
@@ -330,7 +353,7 @@ async def get_host_request_receipt(
     """Recover a submission receipt by ``request_id`` from the owner's cloud computer Host."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, remaining = await runner._resolve_target(owner, project_id, wake=True)
+    target, remaining = await runner._resolve_target(owner, project_id, wake=False, wait_seconds=0)
     try:
         async with runner._connect(target, wait_seconds=remaining) as client:
             run = await client.receipt(request_id)
@@ -354,7 +377,7 @@ async def get_host_run_snapshot(
     """Read the latest projected snapshot for one run on the owner's cloud computer Host."""
     response.headers["Cache-Control"] = "no-store"
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, remaining = await runner._resolve_target(owner, project_id, wake=True)
+    target, remaining = await runner._resolve_target(owner, project_id, wake=False, wait_seconds=0)
     try:
         async with runner._connect(target, wait_seconds=remaining) as client:
             run = await _find_run_on_host(client, run_id, session_id=session_id)
@@ -381,7 +404,7 @@ async def stream_host_run_events(
 ):
     """Stream Channel 1 ``RunEvent``s as SSE with cursor resume (no drops, no duplicates)."""
     owner = await _authorize(authorization, project_id, user, ProjectAction.AGENT_READ)
-    target, remaining = await runner._resolve_target(owner, project_id, wake=True)
+    target, remaining = await runner._resolve_target(owner, project_id, wake=False, wait_seconds=0)
 
     async def event_stream():
         cursor = int(after)
