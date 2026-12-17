@@ -141,7 +141,7 @@ async def test_shadow_metering_names_a_run_the_caller_did_not(shadow, caplog) ->
     assert await metering.execute(audit_context=context, operation=_answer) == "done"
     (run,) = repository.rows.values()
     assert run.run_id.startswith("sandbox_endpoint:session-1:")
-    assert run.status == "settled"
+    assert run.status == "unmetered" and run.metadata["shadow"]
     assert "runtime_metering_shadow_generated_run_id" in caplog.text
 
 
@@ -153,13 +153,12 @@ async def test_a_session_needs_a_stable_run_id(required) -> None:
 
 
 @pytest.mark.asyncio
-async def test_shadow_session_whose_reservation_failed_runs_unmetered(shadow, caplog) -> None:
+async def test_shadow_session_is_unmetered_even_when_pay_is_healthy(shadow, caplog) -> None:
     metering, repository, gateway = service()
-    gateway.reserve_error = BillingGatewayError(503, {"error": {"code": "puppypay_down"}})
-
     assert await metering.start_session(audit_context=_context()) is None
+    assert await metering.ensure_session(audit_context=_context()) is None
     assert repository.get("run-1").status == "unmetered"
-    assert repository.get("run-1").last_error == "puppypay_down"
+    assert gateway.calls == []
     # Shadow checks, resumes and finishes never block pre-existing or unmetered sessions.
     await metering.check_session("run-1")
     await metering.check_session("preexisting-run-before-rollout")
@@ -176,11 +175,24 @@ async def test_shadow_session_whose_reservation_failed_runs_unmetered(shadow, ca
 
 
 @pytest.mark.asyncio
+async def test_shadow_to_required_reserves_once_only_after_promotion(shadow, monkeypatch) -> None:
+    metering, repository, gateway = service()
+    assert await metering.ensure_session(audit_context=_context()) is None
+    assert gateway.calls == []
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "required")
+    assert await metering.ensure_session(audit_context=_context()) == "run-1"
+    await metering.detach_session("run-1")
+    assert len(gateway.calls) == 1
+    assert not repository.get("run-1").metadata.get("shadow")
+
+
+@pytest.mark.asyncio
 async def test_shadow_resume_session_bypasses_gateway_failure_but_enforces_owner(
-    shadow, monkeypatch, caplog
+    required, monkeypatch, caplog
 ) -> None:
     metering, _, gateway = service()
     run_id = await metering.start_session(audit_context=_context())
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "shadow")
     assert run_id == "run-1"
     await metering.detach_session(run_id)
 
@@ -826,4 +838,6 @@ def test_recoverable_filters_future_backoff_rows_in_query() -> None:
     repo = runtime.RuntimeRunRepository(Client())
     assert repo.recoverable(retry_before=datetime.now(UTC), limit=50) == []
     assert len(or_filters) == 1
-    assert or_filters[0].startswith("metadata->>next_retry_at.is.null,metadata->>next_retry_at.lte.")
+    assert or_filters[0].startswith(
+        "metadata->>next_retry_at.is.null,metadata->>next_retry_at.lte."
+    )
