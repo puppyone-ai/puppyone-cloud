@@ -31,6 +31,7 @@ class FakeEcs:
         self.fail_on, self.scripts, self.calls = fail_on, [], []
         self.boots, self.sessions = list(boots), list(sessions)
         self.last = ""
+        self.states, self.marker, self.keep_marker = ["Running"], None, True
 
     def __call__(self, action, **fields):
         self.calls.append(action)
@@ -38,6 +39,19 @@ class FakeEcs:
             self.last = base64.b64decode(fields["CommandContent"]).decode()
             self.scripts.append(self.last)
             return {"InvokeId": "t-1"}
+        if action == "StopInstance":
+            self.stop_fields = fields
+            self.states = ["Stopping", "Stopped"]
+            return {}
+        if action == "StartInstance":
+            self.states = ["Starting", "Running"]
+            return {}
+        if action == "DescribeInstances":
+            state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            return {"Instances": {"Instance": [{"Status": state}]}}
+        if action == "DescribeCloudAssistantStatus":
+            row = {"CloudAssistantStatus": "true"}
+            return {"InstanceCloudAssistantStatusSet": {"InstanceCloudAssistantStatus": [row]}}
         if action == "DescribeInvocationResults":
             return {"Invocation": {"InvocationResults": {"InvocationResult": [self._row()]}}}
         return {}
@@ -46,7 +60,13 @@ class FakeEcs:
         script = self.last
         if self.fail_on and self.fail_on in script:
             return {"InvokeRecordStatus": "Failed", "ExitCode": 1, "Output": _output("boom")}
-        if "unattended-desktop.ps1" in script:
+        if "resume-marker.txt" in script:
+            if "WriteAllText" in script:
+                self.marker = script.split("'")[-2]
+                text = ""
+            else:
+                text = self.marker if self.keep_marker else "gone"
+        elif "unattended-desktop.ps1" in script:
             text = json.dumps({"account": "po", "sid": SID}) + "\n2026-01-01T00:00:00"
         elif "desktop-preflight.ps1" in script:
             boot = self.boots.pop(0) if len(self.boots) > 1 else self.boots[0]
@@ -169,3 +189,26 @@ def test_the_signed_url_is_resolved_at_bootstrap_not_at_start():
     assert calls == [0]
     assert "https://example.test/signed.zip" in ecs.scripts[0]
     assert "signed.zip" not in "".join(ecs.scripts[1:])
+
+
+def _resumable(**kwargs):
+    ecs = FakeEcs(boots=("a", "a", "b", "b", "c"), sessions=(0, 1), **kwargs)
+    return ecs, _run(ecs, resume=True)
+
+
+def test_resume_proves_the_disk_and_the_desktop_survive_a_stop_and_start():
+    ecs, report = _resumable()
+    assert report["passed"] and report["resume"]["marker_survived"]
+    assert ecs.stop_fields["StoppedMode"] == "StopCharging"
+    order = [
+        call for call in ecs.calls if call in ("StopInstance", "StartInstance", "DeleteInstance")
+    ]
+    assert order == ["StopInstance", "StartInstance", "DeleteInstance"]
+
+
+def test_resume_fails_when_the_marker_is_lost_but_still_releases():
+    ecs = FakeEcs(boots=("a", "a", "b", "b", "c"), sessions=(0, 1))
+    ecs.keep_marker = False
+    report = _run(ecs, resume=True)
+    assert report["passed"] is False and report["resume"]["marker_survived"] is False
+    assert report["released"]

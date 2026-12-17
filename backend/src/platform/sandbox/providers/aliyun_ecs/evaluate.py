@@ -10,11 +10,13 @@ import base64
 import json
 import re
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime
 from uuid import UUID
 
 from . import trial
+from .client import EcsClient
 
 DATA = r"C:\ProgramData\PuppyOne"
 POLL_SECONDS = 3
@@ -188,6 +190,54 @@ def github_artifact_url(repository: str, artifact_id: int) -> str:
     raise StageFailed("GitHub did not return a signed artifact URL")
 
 
+def marker_script(token: str | None = None) -> str:
+    """Write (token given) or read the marker that proves the disk survived a stop and start."""
+    path = f"{DATA}\\run\\resume-marker.txt"
+    if token is None:
+        return f"[IO.File]::ReadAllText('{path}')"
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ValueError("Invalid marker")
+    return f"[IO.File]::WriteAllText('{path}', '{token}')"
+
+
+def wait_for_state(
+    client: EcsClient, instance: str, wanted: str, *, sleep=time.sleep, attempts: int = 60
+) -> None:
+    for _ in range(attempts):
+        row = client.get(instance)
+        if row and row["state"] == wanted:
+            return
+        sleep(10)
+    raise StageFailed(f"Instance did not reach {wanted}")
+
+
+def resume_check(
+    call: Callable[..., dict], remote: Remote, instance: str, sid: str, *, sleep=time.sleep
+) -> dict:
+    """Stop compute billing, start again: files persist and the desktop returns by itself."""
+    token = uuid.uuid4().hex
+    remote.run(marker_script(token), timeout=60)
+    boot = json.loads(remote.run(state_script(), timeout=60).strip())["boot"]
+    client = EcsClient(call)
+    try:
+        client.stop(instance)
+    except RuntimeError:
+        # Some instance types cannot stop billing; the state check is what matters here.
+        client.stop(instance, keep_billing=True)
+    wait_for_state(client, instance, "Stopped", sleep=sleep)
+    client.start(instance)
+    wait_for_state(client, instance, "Running", sleep=sleep)
+    wait_for_agent(call, instance, sleep=sleep)
+    desktop = wait_for_desktop(remote, boot)
+    survived = remote.run(marker_script(), timeout=60).strip() == token
+    receipt = parse_receipt(remote.run(acceptance_script(sid), timeout=420))
+    return {
+        "desktop": desktop,
+        "marker_survived": survived,
+        "passed": survived and bool(receipt.get("passed")) and receipt["identity"]["sid"] == sid,
+    }
+
+
 def evaluate(
     *,
     call: Callable[..., dict],
@@ -195,6 +245,7 @@ def evaluate(
     bundle_url: str | Callable[[], str],
     bundle_sha256: str,
     keep: bool = False,
+    resume: bool = False,
     sleep=time.sleep,
 ) -> dict:
     remote = Remote(call, instance, sleep)
@@ -217,6 +268,9 @@ def evaluate(
         receipt = parse_receipt(remote.run(acceptance_script(sid), timeout=420))
         report["receipt"] = receipt
         report["passed"] = bool(receipt.get("passed")) and receipt["identity"]["sid"] == sid
+        if resume and report["passed"]:
+            report["resume"] = resume_check(call, remote, instance, sid, sleep=sleep)
+            report["passed"] = report["resume"]["passed"]
         return report
     finally:
         if not keep:
@@ -238,6 +292,7 @@ def main() -> int:
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--profile")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="also stop, start and re-verify")
     args = parser.parse_args()
     trial.PROFILE = args.profile
     instance = args.instance
@@ -272,6 +327,7 @@ def main() -> int:
         bundle_url=bundle_url,
         bundle_sha256=args.bundle_sha256,
         keep=args.keep,
+        resume=args.resume,
     )
     report["receipt"] = {
         key: value for key, value in report.get("receipt", {}).items() if key != "report"
