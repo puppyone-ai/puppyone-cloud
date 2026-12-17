@@ -84,6 +84,9 @@ REQUIRED_AGENT_FILES = (
     "layers/windows-system-base/install.ps1",
     "layers/windows-computer-use/install.ps1",
     "layers/windows-desktop/install.ps1",
+    "platform/win32/unattended-desktop.ps1",
+    "platform/win32/run-in-desktop.ps1",
+    "tests/windows-unattended.acceptance.ps1",
 )
 
 EXCLUDED_DIR_NAMES = frozenset(
@@ -97,6 +100,19 @@ EXCLUDED_DIR_NAMES = frozenset(
     }
 )
 EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo", ".DS_Store"})
+
+
+DYNAMIC_VC_RUNTIME = (b"VCRUNTIME140", b"MSVCP140", b"CONCRT140", b"VCOMP140")
+
+
+def _assert_static_runtime(name: str, data: bytes) -> None:
+    """A clean Windows image has no Visual C++ redistributable: refuse binaries that import it."""
+    upper = data.upper()
+    for needle in DYNAMIC_VC_RUNTIME:
+        if needle in upper:
+            raise ValueError(
+                f"{name} imports the dynamic Visual C++ runtime; build with +crt-static"
+            )
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -187,8 +203,13 @@ def build(
         host_bytes = host_exe.read_bytes()
         if not host_bytes or _sha256_bytes(host_bytes) != host_sha256:
             raise ValueError("Windows Host checksum mismatch")
-        for asset in ("agent-compute/catalog.json", "layers/windows-host/install.ps1",
-                      "layers/windows-host/check.ps1", "platform/win32/host.ps1", "platform/win32/enroll-host.ps1"):
+        for asset in (
+            "agent-compute/catalog.json",
+            "layers/windows-host/install.ps1",
+            "layers/windows-host/check.ps1",
+            "platform/win32/host.ps1",
+            "platform/win32/enroll-host.ps1",
+        ):
             if not (agent_dir / asset).is_file():
                 raise ValueError(f"Missing Windows Host asset: {asset}")
 
@@ -207,6 +228,9 @@ def build(
 
     helper_bytes = helper_exe.read_bytes()
     stream_bytes = stream_exe.read_bytes()
+    _assert_static_runtime("puppyone-stream.exe", stream_bytes)
+    if host_bytes is not None:
+        _assert_static_runtime("puppyone-host.exe", host_bytes)
     entries["bin/PuppyOneTaskHelper.exe"] = helper_bytes
     entries["bin/puppyone-stream.exe"] = stream_bytes
 
@@ -238,7 +262,8 @@ def build(
     if host_bytes is not None:
         entries["bin/puppyone-host.exe"] = host_bytes
         bundle_manifest["binaries"]["bin/puppyone-host.exe"] = {
-            "sha256": host_sha256, "size_bytes": len(host_bytes),
+            "sha256": host_sha256,
+            "size_bytes": len(host_bytes),
         }
         bundle_manifest["file_count"] = len(entries) + 1
     entries["bundle-manifest.json"] = (

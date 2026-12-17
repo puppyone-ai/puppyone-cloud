@@ -171,13 +171,17 @@ jobs:
           persist-credentials: false
       - name: Build the pinned x64 Windows Host
         working-directory: host-source
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p puppyone-host --bin puppyone-host --target x86_64-pc-windows-msvc
       - name: Build puppyone-stream.exe, PuppyOneTaskHelper.exe, and Windows worker bundle (.zip + .sha256)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           Push-Location backend/agent-worker/screen/stream
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --release --locked
+          Remove-Item Env:RUSTFLAGS
           Pop-Location
 
           $buildDir = Join-Path $env:GITHUB_WORKSPACE 'dist-windows-bundle'

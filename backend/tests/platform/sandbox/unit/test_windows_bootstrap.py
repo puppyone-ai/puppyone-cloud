@@ -206,22 +206,51 @@ def test_build_windows_bundle_rejects_missing_binaries(tmp_path: Path):
 def test_windows_host_requires_a_pinned_binary_and_matching_manifest(tmp_path):
 
     builder = _load_bundle_builder()
-    manifest = tmp_path / 'runtime.json'
-    manifest.write_text('{}')
-    exe = tmp_path / 'host.exe'
-    exe.write_bytes(b'MZ-test-host')
+    manifest = tmp_path / "runtime.json"
+    manifest.write_text("{}")
+    exe = tmp_path / "host.exe"
+    exe.write_bytes(b"MZ-test-host")
     digest = hashlib.sha256(exe.read_bytes()).hexdigest()
-    args = dict(agent_dir=AGENT_WORKER_DIR, helper_exe=exe, stream_exe=exe,
-                runtime_manifest_path=manifest, output=tmp_path / 'worker.zip')
-    for partial in ({'host_exe': exe}, {'host_sha256': digest},
-                    {'host_exe': exe, 'host_sha256': '0' * 64}):
-        with pytest.raises(ValueError, match='Windows Host'):
+    args = dict(
+        agent_dir=AGENT_WORKER_DIR,
+        helper_exe=exe,
+        stream_exe=exe,
+        runtime_manifest_path=manifest,
+        output=tmp_path / "worker.zip",
+    )
+    for partial in (
+        {"host_exe": exe},
+        {"host_sha256": digest},
+        {"host_exe": exe, "host_sha256": "0" * 64},
+    ):
+        with pytest.raises(ValueError, match="Windows Host"):
             builder.build(**args, **partial)
-        assert not args['output'].exists()
+        assert not args["output"].exists()
     builder.build(**args, host_exe=exe, host_sha256=digest)
-    with zipfile.ZipFile(args['output']) as bundle:
-        entry = 'bin/puppyone-host.exe'
-        metadata = json.loads(bundle.read('bundle-manifest.json'))
-        assert metadata['file_count'] == len(bundle.namelist())
-        assert metadata['binaries'][entry]['sha256'] == digest
+    with zipfile.ZipFile(args["output"]) as bundle:
+        entry = "bin/puppyone-host.exe"
+        metadata = json.loads(bundle.read("bundle-manifest.json"))
+        assert metadata["file_count"] == len(bundle.namelist())
+        assert metadata["binaries"][entry]["sha256"] == digest
         assert bundle.read(entry) == exe.read_bytes()
+
+
+@pytest.mark.parametrize("runtime", [b"VCRUNTIME140.dll", b"msvcp140.dll"])
+def test_windows_bundle_rejects_native_binaries_that_need_a_redistributable(tmp_path, runtime):
+    builder = _load_bundle_builder()
+    manifest = tmp_path / "runtime.json"
+    manifest.write_text("{}")
+    helper = tmp_path / "helper.exe"
+    helper.write_bytes(b"MZ-helper")
+    stream = tmp_path / "stream.exe"
+    stream.write_bytes(b"MZ-" + runtime)
+    output = tmp_path / "bundle.zip"
+    with pytest.raises(ValueError, match="crt-static"):
+        builder.build(
+            agent_dir=AGENT_WORKER_DIR,
+            helper_exe=helper,
+            stream_exe=stream,
+            runtime_manifest_path=manifest,
+            output=output,
+        )
+    assert not output.exists()
