@@ -100,7 +100,7 @@ class HostService:
                 # new capabilities or hide the owner's personal computers.
                 logging.getLogger(__name__).warning("Cloud Host links unavailable")
         machine_fields = ("id", "name", "platform", "state", "revision", "online",
-                          "last_seen_at", "protocol", "app_version")
+                          "last_seen_at", "protocol", "app_version", "inbound_paused")
         folder_fields = ("id", "name", "state", "revision", "capabilities")
         return [
             {
@@ -152,6 +152,14 @@ class HostService:
         return self._command(self.repository, "host_folder_update", p_owner=owner,
                              p_device=str(device), p_folder=str(folder), p_name=name,
                              p_capabilities=capabilities, p_expected_revision=expected_revision)
+
+    def revoke_access(self, owner: str, device: UUID, caller: UUID, session_id: str | None):
+        return self._command(self.repository, "host_device_revoke_access", p_owner=owner,
+                             p_device=str(device), p_caller=str(caller), p_session=sign_in_session(session_id))
+
+    def set_paused(self, owner: str, device: UUID, paused: bool):
+        return self._command(self.repository, "host_device_set_paused", p_owner=owner,
+                             p_device=str(device), p_paused=paused)
 
     def revoke_device(self, owner: str, device: UUID):
         return self._command(self.repository, "host_device_revoke", p_owner=owner, p_device=str(device))
