@@ -45,6 +45,8 @@ export interface AdeSessionRef {
   remoteSessionId: string | null;
   /** Bound server agent surface ID if known. */
   agentId: string | null;
+  /** Provider identity is independent of an optional project Agent configuration. */
+  providerId?: string | null;
   /** Optional display title override or first prompt snippet. */
   title: string | null;
   /** Team visibility for blank draft or synced session. */
@@ -90,7 +92,7 @@ export type ComputeState =
   | { status: 'cold' }
   | { status: 'connecting'; generation: number; detail: string }
   | { status: 'live'; workbenchId: string; generation: string }
-  | { status: 'failed'; message: string };
+  | { status: 'failed'; message: string; code?: string; retryable?: boolean };
 
 export type RightDrawerSurface =
   | 'files'
@@ -176,6 +178,8 @@ export interface TranscriptSessionState {
   waking: boolean;
   resolving: string | null;
   controlError?: { runId: string; key: string; message: string } | null;
+  binding?: 'restoring' | 'verified' | 'unverified';
+  retryable?: boolean;
   reconnecting: boolean;
   hasEarlier: boolean;
   error: string | null;
@@ -200,6 +204,7 @@ export type AdeCreatingMachine = {
   startedAt: number;
   /** Failure stays at the step that should be retried. */
   error: string | null;
+  retryable?: boolean;
 } & (
   | { phase: 'creating'; project: null; knownIds: ReadonlySet<string> }
   | { phase: 'configuring' | 'starting'; project: ProjectInfo }

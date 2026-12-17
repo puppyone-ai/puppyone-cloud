@@ -1,19 +1,23 @@
 import type { MessagePart } from '@/components/chat/types';
-import { runActive, type AgentRun, type AgentTool } from './types';
+import { replyParts } from './replyParts';
+import { replyStreaming, runActive, type AgentRun, type AgentTool } from './types';
 
 export function projectRunMessages(runs: AgentRun[]) {
   return runs.flatMap(run => {
-    const parts: MessagePart[] = (run.tools ?? []).map(tool => ({ type: 'tool', toolId: tool.call_id,
-      toolName: tool.name, toolInput: JSON.stringify(tool.input),
-      toolStatus: toolStatus(tool, runActive(run)),
-      toolOutput: (tool.result?.content ?? []).filter(part => part.type === 'text').map(part => part.text ?? '').join('\n')
-        || (tool.state === 'rejected' ? 'You declined this tool call. The Agent can continue with another approach.' : ''),
-    }));
-    if (run.snapshot.text) parts.push({ type: 'text', content: run.snapshot.text });
+    const parts: MessagePart[] = [];
+    const text = run.snapshot.text ?? '';
+    for (const part of replyParts(text, text, run.tools ?? [])) {
+      if ('text' in part) { parts.push({ type: 'text', content: part.text }); continue; }
+      for (const tool of part.tools) parts.push({ type: 'tool', toolId: tool.call_id,
+        toolName: tool.name, toolInput: JSON.stringify(tool.input), toolStatus: toolStatus(tool, runActive(run)),
+        toolOutput: (tool.result?.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+          || (tool.state === 'rejected' ? 'You declined this tool call. The Agent can continue with another approach.' : ''),
+      });
+    }
     return [
       { id: `${run.id}:user`, role: 'user' as const, content: run.prompt, timestamp: new Date(run.created_at), parts: undefined, isStreaming: false },
       { id: `${run.id}:assistant`, role: 'assistant' as const, content: run.snapshot.text ?? '',
-        timestamp: new Date(run.updated_at), parts, isStreaming: runActive(run) },
+        timestamp: new Date(run.updated_at), parts, isStreaming: replyStreaming(run) },
     ];
   });
 }
@@ -35,7 +39,7 @@ export function runStatus(run?: AgentRun): string | null {
     case 'outcome_unknown': return run.snapshot.code === 'publication_outcome_unknown'
       ? 'Upload confirmation is unavailable. Your work is kept, and the Agent task will not repeat automatically.'
       : 'Result confirmation is unavailable. The Agent task will not repeat automatically.';
-    case 'failed': return `Agent could not finish${run.snapshot.code ? ` (${run.snapshot.code})` : ''}.`;
+    case 'failed': return run.snapshot.error_message || `Agent could not finish${run.snapshot.code ? ` (${run.snapshot.code})` : ''}.`;
     default: return null;
   }
 }

@@ -1,12 +1,42 @@
 import { WebAgentClient } from '@/features/agent/runtime/client';
-import { AgentProtocolError, runActive, runCanApprove, type AgentRun } from '@/features/agent/runtime/types';
+import { AgentProtocolError, pendingQuestion, runActive, runCanApprove, type AgentRun } from '@/features/agent/runtime/types';
 import { adeT } from '../i18n';
-import type { TranscriptSessionState } from '../types';
-import { getErrorStatus, sortRuns } from './machinePoolHelpers';
+import type { AdeSessionRef, TranscriptSessionState } from '../types';
+import { parseCliAgentId } from '../byo/api';
+import { providerMatches } from './agentAdmission';
+import { getErrorCode, getErrorStatus, sortRuns } from './machinePoolHelpers';
 
-export async function readSessionRuns(project: string, session: string, signal: AbortSignal) {
+const provider = (id?: string | null) => parseCliAgentId(id) ??
+  (id === 'puppyone-agent' || id === 'cloud-pi' ? 'hosted' : null);
+
+function legacyProvider(runs: AgentRun[], ref?: AdeSessionRef) {
+  const known = runs.find(r => r.provider_id)?.provider_id || runs.find(r => provider(r.agent_id))?.agent_id;
+  if (known) return known;
+  return ref?.agentId && runs.some(r => r.agent_id === ref.agentId) ? 'puppyone-agent' : '';
+}
+
+function verifiedProvider(identity: string, runs: AgentRun[], ref?: AdeSessionRef) {
+  const expected = ref?.providerId || (provider(ref?.agentId) ? ref?.agentId : null);
+  const key = provider(identity);
+  return key !== null && (!expected || provider(expected) === key) &&
+    runs.every(r => !r.provider_id || provider(r.provider_id) === key);
+}
+
+export function canFollowPersistedHistory(error: unknown) {
+  if (error instanceof AgentProtocolError) return false;
+  const status = getErrorStatus(error);
+  if (status === 404) return ['device_unavailable', 'host_run_not_found'].includes(getErrorCode(error) ?? '');
+  return status !== 401 && status !== 403;
+}
+
+export async function readSessionRuns(project: string, session: string, signal: AbortSignal, ref?: AdeSessionRef) {
   const client = new WebAgentClient(project);
-  const runs = sortRuns(await client.runs(session, signal));
+  const history = await client.history(session, signal);
+  const runs = sortRuns(history.runs);
+  const identity = history.session ? history.session.provider_id?.trim() || await client.liveProvider(session, signal)
+    : legacyProvider(runs, ref);
+  let verified = verifiedProvider(identity, runs, ref);
+  let offline = false;
   const latest = runs.at(-1);
   // History uses a session-wide event cursor. Only a live snapshot can supply the
   // correct run cursor, so do not subscribe from history when the snapshot fails.
@@ -14,16 +44,32 @@ export async function readSessionRuns(project: string, session: string, signal: 
     // Channel 1 uses its Host run ID as the recorded command/submission ID;
     // the Agent's turn ID is not a valid live observation cursor or target.
     const hostId = latest.request_id?.startsWith('host-run-') ? latest.request_id : latest.id;
-    runs[runs.length - 1] = await client.snapshot(hostId, signal, session);
+    try {
+      const live = await client.snapshot(hostId, signal, session);
+      verified &&= verifiedProvider(identity, [live], ref);
+      runs[runs.length - 1] = live;
+    } catch (error) {
+      if (!canFollowPersistedHistory(error)) throw error;
+      offline = true;
+    }
   }
-  return runs;
+  const cli = parseCliAgentId(identity);
+  const binding: Partial<TranscriptSessionState> = {
+    binding: verified ? 'verified' : 'unverified', error: verified ? null : adeT('run.binding'),
+    providerKind: cli ? 'byo' : 'hosted', personalAgentId: cli,
+    model: history.session?.model ?? null, reasoningEffort: null,
+  };
+  return { runs, binding, offline };
 }
 
 // Tag the operation: an opaque provider call ID can itself be "stop".
+export const questionKey = (id: string) => `question:${id}`;
 export const decisionKey = (callId: string) => `decision:${callId}`;
 
 function controlPending(run: AgentRun, key: string): boolean {
   if (key === 'stop') return runActive(run) && !run.stop_requested;
+  const question = pendingQuestion(run);
+  if (question && key === questionKey(question.requestId)) return true;
   return runCanApprove(run) && !!run.tools?.some(t => t.state === 'waiting' && decisionKey(t.call_id) === key);
 }
 
@@ -59,6 +105,10 @@ export class LiveApprovalQueue {
   reconcile(previous: AgentRun | undefined, next: AgentRun): AgentRun | null {
     if (!previous || previous.id !== next.id || previous.project_id !== next.project_id ||
         previous.session_id !== next.session_id || !runActive(previous) || next.sequence < previous.sequence) return null;
+    if (previous.provider_id && next.provider_id && !providerMatches(previous.provider_id, next.provider_id)) {
+      throw new AgentProtocolError(adeT('run.binding'));
+    }
+    if (!next.provider_id && previous.provider_id) next = { ...next, provider_id: previous.provider_id };
     if (!runActive(next)) return next;
     if (next.sequence === previous.sequence && next.tools?.some(tool => tool.state === 'waiting' &&
         previous.tools?.some(t => t.call_id === tool.call_id && t.state !== 'waiting'))) return null;

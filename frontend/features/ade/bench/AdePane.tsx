@@ -13,7 +13,7 @@ import type { AdeCard, AdeSessionRef } from '../types';
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
-import { useByoProject } from '../byo/byoStore';
+import { useByoStore, useByoProject } from '../byo/byoStore';
 import { cliReadiness } from '../byo/readiness';
 import { AgentMonoMark } from '../agentMarks';
 import { providerOf, type CardProvider } from '../sidebar/sidebarHelpers';
@@ -248,8 +248,9 @@ function derivePaneSessionFlags(
   const isStopping = runStopping(lastRun, transcript.resolving);
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? session.ownerUserId;
   const isTeammateOwned = !isBlank && Boolean(effectiveOwnerId) && effectiveOwnerId !== userId;
-  const canRetry = !isBusy && !isTeammateOwned;
-  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry };
+  const canRetry = !isBusy && !isTeammateOwned && transcript.retryable !== false;
+  const verified = transcript.binding === 'verified' && !transcript.reconnecting;
+  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry, verified };
 }
 
 function computePaneDropState(
@@ -356,10 +357,13 @@ function useLoadRemoteSessionOnce(
       return;
     }
     // Incoming Slack turns change the read-only catalog while a pane stays open.
-    const key = `${session.id}:${session.remoteSessionId}:${fromSlack ? session.updatedAt : ''}`;
+    const key = JSON.stringify([session.id, session.remoteSessionId, session.providerId, session.agentId, session.updatedAt, fromSlack]);
     if (loadedRemoteKeyRef.current === key) return;
     loadedRemoteKeyRef.current = key;
-    if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) return;
+    if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) {
+      launcher.current = null;
+      return;
+    }
     void pool.loadSession(session.id, session.projectId, session.remoteSessionId).then(() => pool.restoreSubmission(session));
   }, [pool, session, fromSlack]);
 }
@@ -404,6 +408,7 @@ function buildPaneComposerProps(opts: {
     isRunning,
     isStopping,
     isBusy,
+    sendBlocked: !!session.remoteSessionId && transcript.binding !== 'verified',
     selectedAgentId: effectiveAgentId,
     providerKind: transcript.providerKind ?? ('hosted' as const),
     selectedPersonalAgentId: parseCliAgentId(transcript.personalAgentId),
@@ -413,10 +418,12 @@ function buildPaneComposerProps(opts: {
     byoQueued,
     onDismissByoQueued,
     onSelectHostedAgent: (agentId: string | null) => {
+      if (session.remoteSessionId) return pool.explainBinding(session.id);
       onSelectAgentOverride(agentId);
       pool.setSessionProvider(session.id, 'hosted', null);
     },
     onSelectByoAgent: (cli: CliAgentId) => {
+      if (session.remoteSessionId) return pool.explainBinding(session.id);
       pool.setSessionProvider(session.id, 'byo', cli);
     },
     onSelectModel: (model: string | null) => pool.setSessionModel(session.id, model),
@@ -447,14 +454,15 @@ function useByoSendQueue(
   canRun: boolean,
 ) {
   const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
+  const byoStore = useByoStore();
   const project = useByoProject(cli ? projectId : null, Boolean(cli));
   const ready = !cli || cliReadiness(project, cli).kind === 'ready';
   // Only the exact inputs confirmed by Enter may auto-send. In particular,
   // editing a queued prompt must not silently authorize the replacement.
   const { draft, attachments, draftVisibility, model, reasoningEffort, sessionId } = transcript;
   const target = JSON.stringify([projectId, sessionId, cli, model, reasoningEffort, draftVisibility]);
-  const [queued, setQueued] = useState<{ target: string; draft: string; attachments: typeof attachments } | null>(null);
-  const confirmed = canRun && queued?.target === target && queued.draft === draft && queued.attachments === attachments;
+  const [queued, setQueued] = useState<{ target: string; draft: string; attachments: typeof attachments; store: typeof byoStore } | null>(null);
+  const confirmed = canRun && queued?.store === byoStore && queued.target === target && queued.draft === draft && queued.attachments === attachments;
   useEffect(() => {
     if (!queued || (confirmed && !ready)) return;
     setQueued(null);
@@ -463,8 +471,23 @@ function useByoSendQueue(
   return {
     byoQueued: confirmed,
     dismissByoQueued: () => setQueued(null),
-    submit: () => (ready ? send() : setQueued({ target, draft, attachments })),
+    submit: () => {
+      if (!canRun || confirmed || (sessionId && transcript.binding !== 'verified')) return;
+      if (ready) return send();
+      setQueued({ target, draft, attachments, store: byoStore });
+      void byoStore.refresh(projectId, { force: true, wake: true });
+    },
   };
+}
+
+function paneContext({ session, paneCount, width, height }: {
+  session: AdeSessionRef; paneCount: number; width: number; height: number;
+}, { poolState, machines }: ReturnType<typeof useAdeRuntime>) {
+  const origin = session.remoteSessionId ? poolState?.slackOrigins?.[session.projectId]?.get(session.remoteSessionId) : undefined;
+  const machine = machines.find(m => m.id === session.projectId);
+  const canSplit = paneCount < MAX_CARD_PANES;
+  return { origin, machine, canRun: Boolean(machine?.canRun), isTeamSpace: Boolean(machine?.isTeamSpace),
+    canSplitRight: canSplit && width >= MIN_SPLIT_RIGHT_WIDTH, canSplitDown: canSplit && height >= MIN_SPLIT_DOWN_HEIGHT };
 }
 
 /** Exact port of Rust `features/agent_bench/pane.rs` + `app/agent_bench/view.rs`. */
@@ -476,26 +499,22 @@ export function AdePane({
   trailingChrome,
 }: AdePaneProps) {
   const { t } = useAdeI18n();
-  const { library, pool, poolState, dark, machines, userId } = useAdeRuntime();
-  const origin = session.remoteSessionId ? poolState?.slackOrigins?.[session.projectId]?.get(session.remoteSessionId) : undefined;
+  const runtime = useAdeRuntime();
+  const { library, pool, dark, userId } = runtime;
   const paneRef = useRef<HTMLElement>(null);
   const paneSize = usePaneDimensions(paneRef);
   const [dropState, setDropState] = useState<{ edge: DropEdge; refused: boolean } | null>(null);
   const [launcherNotice, setLauncherNotice] = useState<string | null>(null);
   const [selectedAgentOverride, setSelectedAgentOverride] = useState<string | null>(null);
   const transcript = pool.getTranscript(session.id);
-  const machine = machines.find(m => m.id === session.projectId);
-  const canRun = Boolean(machine?.canRun);
-  const isTeamSpace = Boolean(machine?.isTeamSpace);
-  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry } =
+  const { origin, machine, canRun, isTeamSpace, canSplitRight, canSplitDown } =
+    paneContext({ session, paneCount, width: paneSize.w, height: paneSize.h }, runtime);
+  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry, verified } =
     derivePaneSessionFlags(session, transcript, userId);
 
   useLoadRemoteSessionOnce(pool, session, Boolean(origin));
   const { confirmCloseOpen, setClosingRun } = useCloseConfirmation(isRunning, lastRun, focused);
 
-  const canSplitCount = paneCount < MAX_CARD_PANES;
-  const canSplitRight = canSplitCount && paneSize.w >= MIN_SPLIT_RIGHT_WIDTH;
-  const canSplitDown = canSplitCount && paneSize.h >= MIN_SPLIT_DOWN_HEIGHT;
   const effectiveAgentId = selectedAgentOverride ?? session.agentId;
   const paneBrand = paneBrandOf(session, transcript);
 
@@ -627,7 +646,7 @@ export function AdePane({
             transcript={transcript}
             slack={origin}
             currentUserId={userId}
-            canRun={canRun}
+            canRun={canRun && verified}
             isTeamSpace={isTeamSpace}
             ownerUserId={session.ownerUserId}
             ownerName={session.ownerName}
@@ -640,6 +659,7 @@ export function AdePane({
             onApprove={(runId, callId, allow) =>
               void pool.approveTool(session.id, session.projectId, runId, callId, allow)
             }
+            onResolveQuestion={(run, request, body) => void pool.answerQuestion(session.id, session.projectId, run, request, body)}
             onFork={handleFork}
             {...navigation}
             onDismissError={() => pool.clearError(session.id)}

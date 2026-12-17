@@ -74,7 +74,7 @@ it('creates empty tabs locally, fetching history once only when explicitly reque
 
 it('can switch, create and close tabs while another run is active without stopping it', async () => {
   const { store, tab, client } = setup();
-  vi.mocked(client.submit).mockResolvedValue(makeRun({ state: 'running' }));
+  vi.mocked(client.submit).mockImplementation(async input => makeRun({ state: 'running', request_id: input.request_id }));
   await store.actor(tab).load(); await store.actor(tab).submit('Run in background');
   const second = store.newChat(agent.id)!;
   store.activate(tab.id); expect(store.getSnapshot().activeId).toBe(tab.id);

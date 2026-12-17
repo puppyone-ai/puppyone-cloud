@@ -7,7 +7,7 @@
  * (`/api/v1/projects/{project_id}/host/*`).
  */
 import { apiRawRequest } from '@/lib/apiClient';
-import { projectHostEndpoint, type HostCapabilitiesResponse } from '@/features/agent/runtime/client';
+import { WebAgentClient, type HostCapabilitiesResponse } from '@/features/agent/runtime/client';
 
 /** The three cloud CLIs offered on cloud computers. */
 export type CliAgentId = 'claude' | 'codex' | 'copilot';
@@ -69,6 +69,7 @@ export interface PersonalAgentOperation {
   id?: string | null;
   pending?: boolean;
   phase?: string | null;
+  deadline?: string | null;
   error?: string | null;
   retryable?: boolean;
 }
@@ -77,11 +78,13 @@ export interface PersonalAgentOperation {
 export interface PersonalAgentWorkbench {
   id: string;
   state: string;
+  project_id?: string;
+  generation?: string;
   operation?: PersonalAgentOperation | null;
 }
 
 const WAKING_STATES = new Set([
-  'allocating',
+  'allocating', 'initializing', 'connecting', 'checking_files',
   'resuming',
   'pausing',
   'starting',
@@ -93,7 +96,7 @@ const WAKING_STATES = new Set([
 ]);
 
 export function vmIsRunning(vm: PersonalAgentWorkbench | null | undefined): boolean {
-  return Boolean(vm && vm.state === 'running' && !vm.operation?.pending);
+  return Boolean(vm && vm.state === 'running' && !vm.operation?.pending && vm.operation?.phase !== 'failed' && !vmOperationError(vm));
 }
 
 export function vmOperationError(vm: PersonalAgentWorkbench | null | undefined): string | null {
@@ -166,14 +169,17 @@ function parseWorkbench(raw: unknown): PersonalAgentWorkbench | null {
   const op = vm.operation && typeof vm.operation === 'object' ? (vm.operation as Record<string, unknown>) : null;
   return {
     id: vm.id,
+    project_id: text(vm.project_id) ?? undefined,
+    generation: typeof vm.generation === 'number' ? String(vm.generation) : text(vm.generation) ?? undefined,
     state: typeof vm.state === 'string' ? vm.state : '',
     operation: op
       ? {
           id: text(op.id),
           pending: op.pending === true,
           phase: text(op.phase),
+          deadline: text(op.deadline),
           error: text(op.error),
-          retryable: op.retryable === true,
+          retryable: typeof op.retryable === 'boolean' ? op.retryable : undefined,
         }
       : null,
   };
@@ -241,11 +247,7 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
   const methods = Array.isArray(rawMethods)
     ? rawMethods.filter((m): m is 'loopback' | 'device_code' => m === 'loopback' || m === 'device_code')
     : [];
-  const parseModels = (items: unknown) => Array.isArray(items)
-    ? items.map(parseModel).filter((m): m is CloudCliModel => m !== null)
-    : [];
-  const details = parseModels(rec.modelInfos ?? rec.model_infos);
-  const models = details.length ? details : parseModels(rec.models);
+  const models = providerModels(rec);
   return {
     id,
     installed,
@@ -258,38 +260,82 @@ export function parseDiscoveredCli(raw: unknown): DiscoveredCli | null {
   };
 }
 
-export async function getAgentComputeStatus(projectId: string): Promise<PersonalAgentWorkbench | null> {
-  return parseWorkbench(await apiRawRequest<unknown>(agentComputeEndpoint(projectId)));
+export async function getAgentComputeStatus(projectId: string, signal?: AbortSignal): Promise<PersonalAgentWorkbench | null> {
+  return parseWorkbench(await apiRawRequest<unknown>(agentComputeEndpoint(projectId), { signal }));
 }
 
-export async function openAgentCompute(projectId: string): Promise<PersonalAgentWorkbench | null> {
+export async function openAgentCompute(projectId: string, signal?: AbortSignal): Promise<PersonalAgentWorkbench | null> {
   return parseWorkbench(
     await apiRawRequest<unknown>(`${agentComputeEndpoint(projectId)}/open`, {
       method: 'POST',
-      timeoutMs: 90_000,
+      timeoutMs: 90_000, signal,
     }),
   );
 }
 
-/** Discovers installed/signed-in CLIs by asking the cloud computer's Host over Channel 1. */
-export async function discoverClis(projectId: string): Promise<DiscoveredCli[]> {
-  const raw = unwrap<HostCapabilitiesResponse>(
-    await apiRawRequest<HostCapabilitiesResponse>(
-      `${projectHostEndpoint(projectId)}/capabilities?wake=true`,
-      { timeoutMs: 120_000 },
-    ),
-  );
+function providerModels(rec: Record<string, unknown>) {
+  const parse = (items: unknown) => Array.isArray(items)
+    ? items.map(parseModel).filter((m): m is CloudCliModel => m !== null) : [];
+  const details = parse(rec.modelInfos ?? rec.model_infos);
+  return details.length ? details : parse(rec.models);
+}
+
+type Caps = NonNullable<HostCapabilitiesResponse['capabilities']>;
+function listedCli(provider: Record<string, unknown> | undefined, listing: NonNullable<Caps['agentList']>[number] | undefined,
+  runtime: Caps['runtimeReadiness']) {
+  const cli = parseDiscoveredCli(provider ?? (listing && { id: listing.id, installed: false }));
+  if (!cli) return null;
+  if (listing && listing.availability !== 'ready') {
+    if (listing.availability === 'sign_in_required' && listing.canSignIn) {
+      cli.installed = true;
+      cli.authState = 'needs_auth';
+    } else {
+      cli.installed = false;
+      cli.installable = false;
+      cli.authState = 'not_installed';
+    }
+  }
+  if (runtime && parseCliAgentId(runtime.provider) === cli.id && runtime.status !== 'ready') {
+    cli.authState = runtime.code === 'sign_in_required' ? 'needs_auth' : 'unknown';
+  }
+  return cli;
+}
+
+/** A listing describes availability, not permission to install or evidence of an authenticated runtime. */
+export async function discoverAgents(projectId: string, wake = false, refresh = false) {
+  const raw = await new WebAgentClient(projectId).capabilities(wake, undefined, 'detailed', refresh);
   if (!raw?.online) throw new Error('host_unreachable');
-  const providers = raw.capabilities?.providers;
-  if (raw.stage === 'engine' || !Array.isArray(providers) || !providers.length) {
+  const caps = raw.capabilities;
+  const providers = caps?.providers;
+  const listings = Array.isArray(caps?.agentList) ? caps.agentList : null;
+  if (raw.stage === 'engine' || !Array.isArray(providers) || (!providers.length && !listings)) {
     throw new Error('host_engine_not_ready');
   }
-  return providers.map(parseDiscoveredCli).filter((cli): cli is DiscoveredCli => cli !== null);
+  const found: DiscoveredCli[] = [];
+  const runtime = caps?.runtimeReadiness;
+  for (const entry of CLI_CATALOG) {
+    const provider = providers.find(p => parseCliAgentId(p?.id) === entry.id);
+    const listing = listings?.find(p => parseCliAgentId(p?.id) === entry.id);
+    if (listings && (!listing || listing.availability === 'not_installed')) continue;
+    const cli = listedCli(provider, listing, runtime);
+    if (cli) found.push(cli);
+  }
+  const hosted = providers.find(p => p?.id === 'puppyone-agent' || p?.id === 'cloud-pi');
+  return { found, hostedModels: hosted ? providerModels(hosted) : [], listed: listings !== null };
+}
+
+export async function discoverClis(projectId: string): Promise<DiscoveredCli[]> {
+  return (await discoverAgents(projectId)).found;
 }
 
 export async function inspectCli(projectId: string, cli: CliAgentId): Promise<DiscoveredCli | null> {
-  const found = await discoverClis(projectId);
-  return found.find(entry => entry.id === cli) ?? null;
+  const runtime = cli === 'copilot' ? 'github-copilot' : cli;
+  const raw = await new WebAgentClient(projectId).capabilities(false, undefined, undefined, true, runtime);
+  if (!raw.online || !raw.capabilities) throw new Error('host_unreachable');
+  const provider = raw.capabilities.providers?.find(entry => parseCliAgentId(entry.id) === cli);
+  const readiness = raw.capabilities.runtimeReadiness;
+  if (readiness && parseCliAgentId(readiness.provider) !== cli) throw new Error('host_runtime_mismatch');
+  return listedCli(provider ?? (readiness && { id: runtime, installed: readiness.code !== 'not_installed' }), undefined, readiness);
 }
 
 /** The install manifest lists supported CLIs, including those awaiting sign-in.

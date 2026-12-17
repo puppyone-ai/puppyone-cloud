@@ -1,6 +1,7 @@
 import { WebAgentClient } from './client';
 import { readConversation, saveConversation, type SavedConversation } from './persistence';
-import { AgentProtocolError, runActive, type AgentRun, type AgentSession, type Submission, type AgentEvent } from './types';
+import { isMissingReceipt } from './errors';
+import { AgentProtocolError, pendingQuestion, runActive, type QuestionResolution, type AgentRun, type AgentSession, type Submission, type AgentEvent } from './types';
 
 export type AgentWorkspaceState = SavedConversation & {
   draft: string; loading: boolean; submitting: boolean; resolving: string | null;
@@ -51,7 +52,7 @@ export class WebAgentController {
     this.client.owned(run);
     if (run.session_id !== this.state.sessionId) throw new AgentProtocolError('Cloud Agent returned a different session.');
     const old = this.state.runs.find(row => row.id === run.id);
-    if (old && old.sequence > run.sequence) return;
+    if (old && (old.sequence > run.sequence || (!runActive(old) && runActive(run)))) return;
     this.patch({ runs: [...this.state.runs.filter(row => row.id !== run.id), run]
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) });
   }
@@ -59,10 +60,12 @@ export class WebAgentController {
     const runs = await this.client.runs(sessionId, signal);
     if (!alive()) return;
     this.patch({ hasEarlier: runs.length === 100 });
-    for (const run of runs) this.accept(run);
-    const last = this.state.runs.at(-1);
+    const last = runs.at(-1);
+    for (const run of runs) if (run !== last || !runActive(run)) this.accept(run);
     if (last && runActive(last)) {
-      const next = await this.client.snapshot(last.id, signal);
+      // The persisted turn ID and sequence are not the live Host run and cursor.
+      const id = last.request_id.startsWith('host-run-') ? last.request_id : last.id;
+      const next = await this.client.snapshot(id, signal, sessionId);
       if (alive()) this.accept(next);
     }
   }
@@ -74,7 +77,7 @@ export class WebAgentController {
       if (this.state.pending) {
         const pending = this.state.pending;
         try { const run = await this.client.receipt(pending.request_id); if (alive()) this.confirm(run, pending); }
-        catch (error) { if (status(error) !== 404) throw error; }
+        catch (error) { if (!isMissingReceipt(error)) throw error; }
       }
       const sessions = this.options.sessions?.() ?? await this.client.sessions(signal);
       if (!alive()) return;
@@ -88,6 +91,10 @@ export class WebAgentController {
     finally { if (alive()) this.patch({ loading: false }); }
   }
   private confirm(run: AgentRun, pending: Submission) {
+    this.client.owned(run);
+    if (run.request_id !== pending.request_id || (pending.session_id && pending.session_id !== run.session_id)) {
+      throw new AgentProtocolError('Cloud Agent returned a different submission receipt.');
+    }
     this.patch({ sessionId: run.session_id, pending: null, newChat: false,
       draft: this.state.draft === pending.prompt ? '' : this.state.draft, error: null,
       sessions: this.state.sessions.some(session => session.id === run.session_id) ? this.state.sessions : [{
@@ -106,18 +113,23 @@ export class WebAgentController {
     const input = pending ?? { request_id: crypto.randomUUID(), prompt, agent_id: this.client.agentId,
       ...(this.state.sessionId ? { session_id: this.state.sessionId } : {}) };
     this.patch({ pending: input, submitting: true, error: null }); this.save();
+    let checkingReceipt = !!pending;
     try {
       let run: AgentRun;
       if (pending) {
         try { run = await this.client.receipt(input.request_id); }
-        catch (error) { if (status(error) !== 404) throw error; run = await this.client.submit(input); }
+        catch (error) {
+          if (!isMissingReceipt(error)) throw error;
+          checkingReceipt = false;
+          run = await this.client.submit(input);
+        }
       } else run = await this.client.submit(input);
       if (revision !== this.revision) return false;
       this.confirm(run, input); return true;
     } catch (cause) {
       if (revision === this.revision) {
         const rejected = status(cause);
-        this.patch({ error: asError(cause), ...(rejected && rejected >= 400 && rejected < 500 ? { pending: null } : {}) });
+        this.patch({ error: asError(cause), ...(!checkingReceipt && rejected && rejected >= 400 && rejected < 500 ? { pending: null } : {}) });
         this.save();
       }
       return false;
@@ -161,10 +173,21 @@ export class WebAgentController {
     this.decisions.set(key, decision);
     await this.command(call, () => this.client.approve(run.id, call, decision.id, allow));
   };
+  answerQuestion = async (runId: string, requestId: string, body: QuestionResolution) => {
+    const run = this.state.runs.at(-1);
+    if (run?.id !== runId || this.state.resolving || this.state.reconnecting || pendingQuestion(run)?.requestId !== requestId) return;
+    await this.command(`question:${requestId}`, () => this.client.resolveQuestion(runId, requestId, body));
+  };
   private async command(id: string, action: () => Promise<AgentRun>) {
     const revision = this.revision;
     this.patch({ resolving: id, error: null });
-    try { const run = await action(); const next = await this.client.snapshot(run.id); if (revision === this.revision) this.accept(next); }
+    try {
+      const run = await action();
+      if (revision !== this.revision) return;
+      this.accept(run);
+      const next = await this.client.snapshot(run.id, undefined, run.session_id);
+      if (revision === this.revision) this.accept(next);
+    }
     catch (cause) { if (revision === this.revision) this.patch({ error: asError(cause) }); }
     finally { if (revision === this.revision) this.patch({ resolving: null }); }
   }
@@ -172,20 +195,21 @@ export class WebAgentController {
     let run = this.state.runs.find(row => row.id === runId);
     if (!run) return;
     for (const event of events) {
+      if (!runActive(run)) break;
+      if (event.id <= run.sequence) continue;
       if (event.event === 'reset') {
         const next = this.client.owned(event.data as AgentRun);
         if (next.id !== runId || next.sequence !== event.id) throw new AgentProtocolError('Cloud Agent reset identity changed.');
         run = next; continue;
       }
-      if (event.id <= run.sequence) continue;
       if (event.id !== run.sequence + 1 || !['text', 'text_reset'].includes(event.event)) {
-        run = await this.client.snapshot(runId, signal); continue;
+        run = await this.client.snapshot(runId, signal, run.session_id); continue;
       }
       const data = event.data as { delta?: string; text?: string };
       if (!data || typeof data[event.event === 'text' ? 'delta' : 'text'] !== 'string') {
-        run = await this.client.snapshot(runId, signal); continue;
+        run = await this.client.snapshot(runId, signal, run.session_id); continue;
       }
-      run = { ...run, sequence: event.id, snapshot: { ...run.snapshot,
+      run = { ...run, sequence: event.id, snapshot: { ...run.snapshot, reply_phase: 'streaming',
         text: event.event === 'text_reset' ? data.text ?? '' : ((run.snapshot.text ?? '') + (data.delta ?? '')).slice(-200000) } };
     }
     if (!signal.aborted) this.accept(run);
@@ -209,14 +233,14 @@ export class WebAgentController {
         if (this.state.loading || blocked(this.state.error) || !run || !runActive(run)) { await delay(200, signal); continue; }
         const revision = this.revision;
         try {
-          for await (const batch of this.client.events(run.id, run.sequence, signal)) {
+          for await (const batch of this.client.events(run.id, run.sequence, signal, run.session_id)) {
             if (signal.aborted || revision !== this.revision) break;
             await this.applyBatch(run.id, batch, signal);
             publication(); this.patch({ reconnecting: false }); failures = 0;
           }
           if (signal.aborted || revision !== this.revision) continue;
           // EOF is transport state, never a run terminal fact.
-          this.accept(await this.client.snapshot(run.id, signal)); publication();
+          this.accept(await this.client.snapshot(run.id, signal, run.session_id)); publication();
           this.patch({ reconnecting: false }); failures = 0;
           await delay(250, signal);
         } catch (cause) {

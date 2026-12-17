@@ -3145,6 +3145,27 @@
   gap: 8px;
 }
 
+.ade-host-question {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.ade-host-question label { display: flex; gap: 6px; align-items: baseline; }
+.ade-host-question input[type='text'] {
+  min-width: 0;
+  color: var(--po-text);
+  background: transparent;
+  border: 1px solid var(--po-ade-blocking-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.ade-host-image { max-width: 100%; max-height: 360px; object-fit: contain; }
+
 .ade-approval-header {
   display: flex;
   align-items: center;

@@ -13,7 +13,9 @@ vi.mock('@/lib/apiClient', () => ({ apiRawRequest: mocks.raw, apiStreamRequest: 
 vi.mock('@/features/ade/store/adeRuntime', () => ({ useAdeRuntime: () => mocks.runtime }));
 
 let ready = false;
+const mockCatalog = { refresh: vi.fn() };
 vi.mock('@/features/ade/byo/byoStore', () => ({
+  useByoStore: () => mockCatalog,
   useByoProject: () => ({ loading: !ready, clis: ready ? {
     codex: { id: 'codex', installed: true, authState: 'logged_in', models: [{ id: 'default' }] },
   } : {} }),
@@ -21,7 +23,7 @@ vi.mock('@/features/ade/byo/byoStore', () => ({
 
 let pool: AdeMachinePool;
 let library: AdeLibraryStore;
-const live = { workspace: { id: 'w1', state: 'running', generation: '1', project_id: 'project-1' } };
+const live = { personal_agent: { id: 'w1', state: 'running', generation: '1', project_id: 'project-1' } };
 const textBox = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 
 function ActivePane() {
@@ -71,6 +73,7 @@ it.each(['unchanged', 'cancel', 'draft', 'attachment', 'provider', 'machine', 'v
     const id = card.focusedSessionId;
     pool.setSessionProvider(id, 'byo', 'codex');
     mocks.raw.mockImplementation(async (url: string, opts: RequestInit) => {
+      if (url.endsWith('/agent-compute')) return live;
       if (!url.endsWith('/turns')) return [];
       const { request_id, prompt } = JSON.parse(String(opts.body));
       return makeRun({ request_id, prompt, state: 'succeeded' });
@@ -108,7 +111,7 @@ async function submitAndPause() {
   const gate = new Promise<void>(resolve => { release = resolve; });
   let receipt: ReturnType<typeof makeRun>;
   mocks.raw.mockImplementation(async (url: string, opts: RequestInit) => {
-    if (url.endsWith('/workbench')) return live;
+    if (url.endsWith('/agent-compute')) return live;
     if (url.endsWith('/project-1/host/turns')) {
       const { request_id, prompt } = JSON.parse(String(opts.body));
       receipt = makeRun({ request_id, prompt, state: 'succeeded', snapshot: { text: 'Alpha reply' } });
@@ -214,8 +217,8 @@ it('retries the new submission, not a failed turn from history', async () => {
   await openHistory(makeRun({ state: 'failed', prompt: 'old prompt' }));
   const prompts: string[] = [];
   mocks.raw.mockImplementation(async (url: string, opts: RequestInit) => {
-    if (url.endsWith('/workbench')) return live;
-    if (url.includes('/host/requests/')) throw Object.assign(new Error('missing'), { status: 404 });
+    if (url.endsWith('/agent-compute')) return live;
+    if (url.includes('/host/requests/')) throw Object.assign(new Error('missing'), { status: 404, detail: { code: 'host_receipt_not_found' } });
     if (url.endsWith('/host/turns')) prompts.push(JSON.parse(String(opts.body)).prompt);
     throw new Error('transport down');
   });
@@ -254,7 +257,7 @@ it('recovers a lost POST receipt without submitting twice or clearing a newer dr
   await openHistory(makeRun({ id: 'earlier', state: 'succeeded' }));
   let requestId = '';
   mocks.raw.mockImplementation(async (url: string, opts: RequestInit) => {
-    if (url.endsWith('/workbench')) return live;
+    if (url.endsWith('/agent-compute')) return live;
     if (url.endsWith('/host/turns')) {
       requestId = JSON.parse(String(opts.body)).request_id;
       throw new Error('lost receipt');
@@ -364,6 +367,42 @@ const activeDecision = (allow: boolean, pending = false) => makeRun({
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const dock = () => document.querySelector('.ade-approval-dock');
 const controlPosts = () => mocks.raw.mock.calls.filter(([, opts]) => opts?.method === 'POST');
+
+it.each([false, true])('answers the current Host question once, rejected=%s', async rejected => {
+  const questions = [{ requestId: 'q/1', questions: [
+    { header: 'Colour', question: 'Which colours?', multiple: true, custom: true,
+      options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }] },
+    { header: 'City', question: 'Where?', multiple: false, custom: false, options: [] },
+  ] }];
+  const run = makeRun({ state: 'running', sequence: 3, questions });
+  const push = await watch(run);
+  expect((screen.getByRole('button', { name: 'Send answers' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('Red'));
+  fireEvent.click(screen.getByLabelText('Blue'));
+  fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Sydney' } });
+  mocks.raw.mockReturnValueOnce(new Promise(() => {}));
+  const button = screen.getByRole('button', { name: rejected ? 'Decline' : 'Send answers' });
+  fireEvent.click(button); fireEvent.click(button);
+  expect(controlPosts()).toHaveLength(1);
+  expect(controlPosts()[0][0]).toBe('/api/v1/projects/project-1/host/runs/run-1/questions/q%2F1');
+  expect(JSON.parse(controlPosts()[0][1].body)).toEqual({ rejected, answers: rejected ? [] : [
+    { questionId: '0', answers: ['Red', 'Blue'] }, { questionId: '1', answers: ['Sydney'] },
+  ] });
+  await push(4, 'reset', { ...run, state: 'succeeded', sequence: 4 });
+  expect(screen.queryByText('Which colours?')).toBeNull();
+});
+
+it('renders authoritative artifacts, rejects path traversal and shows the Host failure reason as text', async () => {
+  await openHistory(makeRun({ state: 'failed', snapshot: { error_message: 'Reconnect your account' }, artifacts: [
+    { id: 'report', kind: 'html', source: { type: 'workspace_path', relative_path: 'results/report.html' } },
+    { id: 'unsafe', kind: 'html', source: { type: 'workspace_path', relative_path: '../private.html' } },
+    { id: 'link', title: 'bad link', kind: 'web_url', source: { type: 'external_url', url: 'javascript:alert(1)' } },
+  ] }));
+  expect(screen.getByText('Reconnect your account')).toBeTruthy();
+  expect(screen.getByText('report.html')).toBeTruthy();
+  expect(screen.queryByText('private.html')).toBeNull();
+  expect(screen.queryByText('bad link')).toBeNull();
+});
 
 it.each(['Allow once', 'Deny'])('%s retires just this card before the turn ends, even across a stale reset', async name => {
   const push = await watch();

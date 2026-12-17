@@ -124,6 +124,7 @@ describe('Web Host proxy end-to-end flow (step 17c)', () => {
     pool.setSessionProvider(localSessionId, 'byo', 'codex');
 
     api.raw.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/v1/projects/project-1/agent-compute') return { personal_agent: { id: 'a', state: 'running' } };
       if (path === '/api/v1/projects/project-1/host/turns' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body ?? '{}'));
         expect(body.provider_id).toBe('codex');

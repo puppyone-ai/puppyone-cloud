@@ -88,7 +88,7 @@ export class MachineCreationController {
 
   retry = () => {
     const creation = this.snapshot.creatingMachine;
-    if (creation?.error) void this.run({ ...creation, error: null, startedAt: Date.now() });
+    if (creation?.error && creation.retryable !== false) void this.run({ ...creation, error: null, startedAt: Date.now() });
   };
 
   /** Advance only after a step succeeds. The phase is the retry checkpoint. */
@@ -119,7 +119,9 @@ export class MachineCreationController {
       if (this.disposed) return;
       if (!workbenchId) {
         const compute = this.pool.getComputeState(id);
-        throw new Error(compute.status === 'failed' ? compute.message : adeT('run.wakeTimeout'));
+        if (compute.status !== 'failed') throw new Error(adeT('run.wakeTimeout'));
+        creation = { ...creation, retryable: compute.retryable };
+        throw new Error(compute.message);
       }
     } catch (error) {
       if (this.disposed) return;

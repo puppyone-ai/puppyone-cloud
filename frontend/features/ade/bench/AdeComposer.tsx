@@ -253,6 +253,7 @@ export interface AdeComposerProps {
   isStopping: boolean;
   isBusy: boolean;
   disabled?: boolean;
+  sendBlocked?: boolean;
   tucked?: boolean;
   hideInlineNotice?: boolean;
   placeholder?: string;
@@ -562,7 +563,7 @@ export function AdeComposer(props: AdeComposerProps) {
     [ingestImageFiles],
   );
 
-  const canSend = !disabled && !isBusy && !isRunning && (draft.trim().length > 0 || attachments.length > 0);
+  const canSend = !disabled && !props.sendBlocked && !isBusy && !isRunning && (draft.trim().length > 0 || attachments.length > 0);
   const hasShelfItems = attachments.length > 0 || mentions.length > 0;
 
   return (

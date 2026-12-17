@@ -12,6 +12,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import { useTheme } from 'next-themes';
+import { ByoStore, ByoStoreContext } from '../byo/byoStore';
 import { buildMachineCatalog, type MachineRow } from './machineCatalog';
 import { MachineCreationController, type MachineCreateInput } from './machineCreation';
 import { resolveTargetMachineId } from './machineSelection';
@@ -411,6 +412,7 @@ export function AdeRuntimeProvider({
   // Scope stores by userId only so switching orgs/machines never wipes open streams/splits.
   const scopeKey = userId ?? 'anon';
   const { library, pool, creation } = useScopedAdeStores(scopeKey, userId);
+  const catalog = useMemo(() => new ByoStore(project => pool.ensureAgentCompute(project)), [pool]);
   useCloudAppearanceSync(library, projects);
 
   const libraryState = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
@@ -652,7 +654,9 @@ export function AdeRuntimeProvider({
     ],
   );
 
-  return <AdeRuntimeContext.Provider value={value}>{children}</AdeRuntimeContext.Provider>;
+  return <AdeRuntimeContext.Provider value={value}>
+    <ByoStoreContext.Provider value={catalog}>{children}</ByoStoreContext.Provider>
+  </AdeRuntimeContext.Provider>;
 }
 
 export function useSlackOrigin(projectId: string, sessionId?: string | null) {

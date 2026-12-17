@@ -33,7 +33,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     expect(pool.getComputeState('project-1').status).toBe('cold');
   });
 
-  it('wakes workbench on submit, sends attachments & visibility, and retries once on workbench_stale', async () => {
+  it('opens personal compute on submit and retries once on workbench_stale without assuming workspace readiness', async () => {
     const card = library.createBlankCard('project-1', null);
     const localSessionId = card.sessions[0]!.id;
     pool.setDraftVisibility(localSessionId, 'project');
@@ -44,18 +44,18 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     });
 
     api.raw
-      // 1. Initial GET /workbench returns running wb-1
+      // 1. Initial GET /agent-compute returns running wb-1
       .mockResolvedValueOnce({
-        workspace: { id: 'wb-1', generation: 'g1', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
+        personal_agent: { id: 'wb-1', generation: 'g1', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
       })
       // 2. First POST /host/turns fails with workbench_not_running
       .mockRejectedValueOnce(staleError)
-      // 3. Re-wake GET /workbench -> paused, POST /workbench -> running wb-2
+      // 3. GET /agent-compute -> paused, POST /agent-compute/open -> running wb-2
       .mockResolvedValueOnce({
-        workspace: { id: 'wb-1', generation: 'g1', project_id: 'project-1', state: 'paused', target_ref: 'workspace' },
+        personal_agent: { id: 'wb-1', generation: 'g1', project_id: 'project-1', state: 'paused', target_ref: 'workspace' },
       })
       .mockResolvedValueOnce({
-        workspace: { id: 'wb-2', generation: 'g2', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
+        personal_agent: { id: 'wb-2', generation: 'g2', project_id: 'project-1', state: 'running', target_ref: 'workspace' },
       })
       // 4. Second POST /host/turns succeeds with wb-2
       .mockImplementationOnce(async (_url: string, opts?: RequestInit) => {
@@ -80,7 +80,8 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     });
 
     expect(ok).toBe(true);
-    expect(pool.getComputeState('project-1')).toEqual({
+    expect(pool.getComputeState('project-1').status).toBe('cold');
+    expect(pool.getSnapshot().agentCompute?.['project-1']).toEqual({
       status: 'live',
       workbenchId: 'wb-2',
       generation: 'g2',
@@ -105,7 +106,7 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     pool.setDraft(blank.focusedSessionId, pid, 'unrelated draft');
     const id = card.focusedSessionId;
     pool.setDraft(id, pid, 'private question');
-    api.raw.mockResolvedValueOnce({ workspace: { id: 'wb', project_id: pid, state: 'running' } })
+    api.raw.mockResolvedValueOnce({ personal_agent: { id: 'wb', project_id: pid, state: 'running' } })
       .mockImplementationOnce(async (url: string, opts: RequestInit) => {
         const body = JSON.parse(String(opts.body));
         expect(url).toContain(`/projects/${pid}/host/turns`);
@@ -131,11 +132,13 @@ describe('AdeMachinePool (Dual-Plane Cloud Architecture)', () => {
     await pool.syncMachineSessions(pid);
     const [card] = library.getSnapshot().cards;
     const id = card.focusedSessionId;
+    api.raw.mockResolvedValueOnce([makeRun({ state: 'succeeded' })]);
+    await pool.loadSession(id, pid, session.id);
     pool.setDraft(id, pid, 'private');
     const targets: (string | undefined)[] = [];
     api.raw.mockImplementation(async (url: string, opts?: RequestInit) => {
       if (url.includes('chat-apps/sessions?session_id=')) return { sessions: [source], runs: [] };
-      if (!url.endsWith('/host/turns')) return { workspace: { id: 'wb', project_id: pid, state: 'running' } };
+      if (!url.endsWith('/host/turns')) return { personal_agent: { id: 'wb', project_id: pid, state: 'running' } };
       const body = JSON.parse(String(opts?.body));
       targets.push(body.session_id);
       if (body.session_id) throw Object.assign(new Error('refused'), {

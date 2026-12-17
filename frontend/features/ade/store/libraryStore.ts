@@ -368,6 +368,7 @@ export class AdeLibraryStore {
     patch: {
       remoteSessionId: string;
       agentId: string;
+      providerId?: string | null;
       title: string;
       visibility?: SessionVisibility;
       ownerUserId?: string | null;
@@ -387,6 +388,7 @@ export class AdeLibraryStore {
               ...s,
               remoteSessionId: patch.remoteSessionId,
               agentId: patch.agentId,
+              providerId: patch.providerId ?? s.providerId,
               title: s.title || patch.title,
               visibility: patch.visibility ?? s.visibility,
               ownerUserId: patch.ownerUserId ?? s.ownerUserId,

@@ -2,16 +2,27 @@
 
 import type { WebAgentController, AgentWorkspaceState } from '../runtime/controller';
 import { runStatus } from '../runtime/projection';
-import { runActive } from '../runtime/types';
+import { pendingQuestion, runActive, runCanApprove } from '../runtime/types';
+import { QuestionDock } from './QuestionDock';
 import styles from '@/components/chat/AgentChatSurface.module.css';
 
+type NoticeProps = { controller: WebAgentController | null; state: AgentWorkspaceState };
+
+function PendingQuestion({ controller, state }: NoticeProps) {
+  const run = state.runs.at(-1);
+  const question = pendingQuestion(run);
+  if (!run || !question) return null;
+  return <QuestionDock key={JSON.stringify([run.id, question.requestId, question.sequence, question.questions])}
+    className={styles.runNotice} question={question} busy={!controller || !!state.resolving || state.reconnecting}
+    labels={{ custom: 'Your answer', skip: 'Skip', answer: 'Answer' }}
+    onResolve={body => { void controller?.answerQuestion(run.id, question.requestId, body); }} />;
+}
+
 /** Server facts stay distinct from transport errors and pending submission receipts. */
-export function AgentRunNotice({ controller, state }: {
-  controller: WebAgentController | null; state: AgentWorkspaceState;
-}) {
+export function AgentRunNotice({ controller, state }: NoticeProps) {
   const run = state.runs.at(-1);
   const text = runStatus(run);
-  const waiting = runActive(run) ? run?.tools?.filter(tool => tool.state === 'waiting') ?? [] : [];
+  const waiting = runCanApprove(run) ? run?.tools?.filter(tool => tool.state === 'waiting') ?? [] : [];
   return <>
     {(state.error || state.pending) && <div className={styles.runNotice} role='alert'>
       <p>{state.pending ? 'Message confirmation is pending. Retry to check the original request.' : state.error?.message}</p>
@@ -24,6 +35,7 @@ export function AgentRunNotice({ controller, state }: {
     </div>}
     {state.reconnecting && <div className={styles.runNotice} role='status'>Reconnecting to Cloud Agent…</div>}
     {text && <div className={styles.runNotice} role='status'>{text}</div>}
+    {!waiting.length && <PendingQuestion controller={controller} state={state} />}
     {waiting.map(tool => <div key={tool.call_id} className={styles.runNotice}>
       <p>{tool.name} needs your approval</p>
       <pre>{typeof tool.input.command === 'string' ? tool.input.command : JSON.stringify(tool.input, null, 2)}</pre>
