@@ -199,9 +199,7 @@ export class AdeMachinePool {
   }
 
   private setCompute(projectId: string, state: ComputeState) {
-    this.emit({
-      compute: { ...this.snapshot.compute, [projectId]: state },
-    });
+    this.emit({ compute: { ...this.snapshot.compute, [projectId]: state } });
   }
 
   // sessionStorage survives sign-out. Session ids alone are not globally unique.
@@ -688,15 +686,22 @@ export class AdeMachinePool {
     this.failedSubmissions.delete(localSessionId);
     this.patchTranscript(localSessionId, { submitting: true, error: null, retryable: undefined });
 
+    let checkingReceipt = Boolean(retry && ref && this.library.recovery.pending(ref));
     try {
-      const receipt = retry && ref && this.library.recovery.pending(ref)
-        ? await recoverReceipt(params, params.state.personalAgentId ?? 'puppyone-agent') : null;
+      const receipt = checkingReceipt ? await recoverReceipt(params, params.state.personalAgentId ?? 'puppyone-agent') : null;
+      checkingReceipt = false;
       if (retry && !this.owningCard(params)) return false;
       const run = receipt ?? await this.submitTurn(params, effectivePrompt);
 
       return this.acceptSubmission(params, run, effectivePrompt);
     } catch (error) {
       if (!this.owningCard(params)) return false;
+      // A denied GET says nothing about whether the preceding POST ran.
+      if (checkingReceipt) {
+        this.failedSubmissions.set(localSessionId, params);
+        this.patchTranscript(localSessionId, { submitting: false, error: formatError(error) });
+        return false;
+      }
       return this.submissionFailure(error, params, retry);
     } finally {
       this.library.setSubmitting(localSessionId, false);
@@ -815,12 +820,8 @@ export class AdeMachinePool {
   }
 
   /** Cloud computer sessions are owner-only (ADR-025 Decision D). */
-  async updateVisibility(
-    _localSessionId: string,
-    _projectId: string,
-    _remoteSessionId: string,
-    _visibility: SessionVisibility,
-  ): Promise<boolean> {
+  async updateVisibility(_localSessionId: string, _projectId: string, _remoteSessionId: string,
+    _visibility: SessionVisibility): Promise<boolean> {
     return false;
   }
 
@@ -865,9 +866,7 @@ export class AdeMachinePool {
       setReconnecting: reconnecting => this.patchTranscript(localSessionId, { reconnecting }),
       setError: error => this.patchTranscript(localSessionId, { error }),
       onFinished: () => {
-        const card = this.library
-          .getSnapshot()
-          .cards.find(c => c.sessions.some(s => s.id === localSessionId));
+        const card = this.library.getSnapshot().cards.find(c => c.sessions.some(s => s.id === localSessionId));
         if (card) this.library.markCardUnread(card.id);
       },
     }).finally(() => {

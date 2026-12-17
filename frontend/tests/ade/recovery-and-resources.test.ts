@@ -184,6 +184,22 @@ it.each(['resolve', 'reject'])('pagination cannot overwrite refreshed history on
   expect(pool.getTranscript(id)).toMatchObject({ error: null, loading: false, runs: [newest] });
 });
 
+it('retains the original receipt marker across a temporary loss of read permission', async () => {
+  const ref = library.createBlankCard(project).sessions[0]!;
+  api.raw.mockResolvedValueOnce(agent('running')).mockRejectedValueOnce(new Error('receipt lost'));
+  expect(await send()).toBe(false);
+  const requestId = library.recovery.pending(ref)!;
+  expect(requestId).toBeTruthy();
+  api.raw.mockRejectedValueOnce(Object.assign(new Error('permission revoked'), { status: 403 }));
+  await pool.retry(ref);
+  expect(library.recovery.pending(ref)).toBe(requestId);
+  api.raw.mockResolvedValueOnce(makeRun({ state: 'succeeded', request_id: requestId }));
+  await pool.retry(ref);
+  expect(calls('/turns')).toHaveLength(1);
+  expect(calls(`/requests/${requestId}`)).toHaveLength(2);
+  expect(pool.getTranscript(ref.id).runs[0]?.state).toBe('succeeded');
+});
+
 it.each(['succeeded', 'outcome_unknown', 'conflict'] as const)('lost submission recovers %s once even under double retry', async state => {
   const blank = library.createBlankCard(project);
   let requestId = '';
