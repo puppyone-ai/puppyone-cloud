@@ -11,6 +11,8 @@ import json
 import re
 import time
 from collections.abc import Callable
+from datetime import datetime
+from uuid import UUID
 
 from . import trial
 
@@ -144,6 +146,19 @@ def parse_receipt(output: str) -> dict:
     return json.loads(wrapper["output"][marker + len("RECEIPT ") :].splitlines()[0])
 
 
+def wait_for_agent(
+    call: Callable[..., dict], instance: str, *, sleep=time.sleep, attempts: int = 60
+) -> None:
+    """A new instance is usable once Alibaba's Cloud Assistant reports in."""
+    for _ in range(attempts):
+        rows = call("DescribeCloudAssistantStatus", **{"InstanceId.1": instance})
+        rows = rows["InstanceCloudAssistantStatusSet"]["InstanceCloudAssistantStatus"]
+        if rows and rows[0].get("CloudAssistantStatus") == "true":
+            return
+        sleep(10)
+    raise StageFailed("Cloud Assistant did not come online")
+
+
 def evaluate(
     *,
     call: Callable[..., dict],
@@ -180,13 +195,37 @@ def evaluate(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--instance", required=True)
+    parser.add_argument("--instance", help="Existing instance; otherwise one is bought")
+    parser.add_argument("--switch")
+    parser.add_argument("--group")
+    parser.add_argument("--image")
+    parser.add_argument("--operation", type=UUID)
+    parser.add_argument("--release", type=datetime.fromisoformat)
     parser.add_argument("--bundle-url", required=True)
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--profile")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     trial.PROFILE = args.profile
+    instance = args.instance
+    if not instance:
+        wanted = (args.switch, args.group, args.image, args.operation, args.release)
+        if not all(wanted):
+            parser.error("--switch --group --image --operation --release are required to buy")
+        instance = trial.provision(
+            switch=args.switch,
+            group=args.group,
+            image=args.image,
+            operation=args.operation,
+            release=args.release,
+            buy=True,
+            call=trial.request,
+        )
+        try:
+            wait_for_agent(trial.request, instance)
+        except Exception:
+            trial.request("DeleteInstance", InstanceId=instance, Force="true")
+            raise
     report = evaluate(
         call=trial.request,
         instance=args.instance,

@@ -129,3 +129,27 @@ def test_inputs_are_pinned_and_validated():
         ev.layers_script("not-a-sid")
     with pytest.raises(ValueError):
         ev.Remote(Mock(), "i-1; rm")
+
+
+def test_a_new_instance_is_usable_only_after_the_cloud_assistant_reports_in():
+    answers = iter([False, False, True])
+
+    def call(action, **fields):
+        assert action == "DescribeCloudAssistantStatus"
+        status = "true" if next(answers) else "false"
+        return {
+            "InstanceCloudAssistantStatusSet": {
+                "InstanceCloudAssistantStatus": [{"CloudAssistantStatus": status}]
+            }
+        }
+
+    ev.wait_for_agent(call, INSTANCE, sleep=lambda _: None)
+    with pytest.raises(ev.StageFailed):
+        ev.wait_for_agent(
+            lambda *_a, **_k: {
+                "InstanceCloudAssistantStatusSet": {"InstanceCloudAssistantStatus": []}
+            },
+            INSTANCE,
+            sleep=lambda _: None,
+            attempts=2,
+        )
