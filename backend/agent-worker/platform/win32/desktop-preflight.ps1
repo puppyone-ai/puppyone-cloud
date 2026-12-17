@@ -1,3 +1,4 @@
+param([string]$AccountSid = '')
 # Read-only, machine-level prerequisites. Never return user names or desktop data.
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -34,5 +35,15 @@ $missing = @(foreach ($file in @('puppyone-host.exe','puppyone-stream.exe','cua-
   if (-not (Test-Path -LiteralPath (Join-Path $bin $file) -PathType Leaf)) { $file }
 })
 $active = [DesktopPreflight]::ActiveUsers()
-$stage = if ($missing.Count) { 'provisioning' } elseif (-not $active) { 'sessionPreparing' } else { 'needsSeatVerification' }
-@{activeUserSessions=$active; missing=$missing; stage=$stage} | ConvertTo-Json -Compress
+# With an expected account, only that account's own desktop shell counts, never another user's.
+$accountSession = 0
+if ($AccountSid) {
+  $wanted = [Security.Principal.SecurityIdentifier]::new($AccountSid).Value
+  foreach ($shell in Get-CimInstance Win32_Process -Filter "Name='explorer.exe'") {
+    $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid
+    if ($owner.Sid -eq $wanted -and $shell.SessionId -gt 0) { $accountSession = [int]$shell.SessionId; break }
+  }
+}
+$ready = if ($AccountSid) { $accountSession -gt 0 } else { $active -gt 0 }
+$stage = if ($missing.Count) { 'provisioning' } elseif (-not $ready) { 'sessionPreparing' } else { 'needsSeatVerification' }
+@{activeUserSessions=$active; accountSession=$accountSession; missing=$missing; stage=$stage} | ConvertTo-Json -Compress

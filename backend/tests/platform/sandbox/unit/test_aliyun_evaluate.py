@@ -46,7 +46,12 @@ class FakeEcs:
         if action == "StartInstance":
             self.states = ["Starting", "Running"]
             return {}
+        if action == "DeleteInstance":
+            self.deleted = True
+            return {}
         if action == "DescribeInstances":
+            if getattr(self, "deleted", False):
+                return {"Instances": {"Instance": []}}
             state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
             return {"Instances": {"Instance": [{"Status": state}]}}
         if action == "DescribeCloudAssistantStatus":
@@ -74,7 +79,9 @@ class FakeEcs:
             text = json.dumps(
                 {
                     "boot": boot,
-                    "preflight": json.dumps({"activeUserSessions": sessions, "missing": []}),
+                    "preflight": json.dumps(
+                        {"activeUserSessions": sessions, "accountSession": sessions, "missing": []}
+                    ),
                 }
             )
         elif "run-in-desktop.ps1" in script:
@@ -109,10 +116,10 @@ def test_an_unfinished_reboot_or_a_missing_session_is_never_ready():
     ecs = FakeEcs(boots=("same",), sessions=(1,))
     remote = ev.Remote(ecs, INSTANCE, lambda _: None)
     with pytest.raises(ev.StageFailed, match="boot_changed=False"):
-        ev.wait_for_desktop(remote, "same", attempts=3)
+        ev.wait_for_desktop(remote, "same", SID, attempts=3)
     ecs = FakeEcs(boots=("new",), sessions=(0,))
-    with pytest.raises(ev.StageFailed, match="sessions=0"):
-        ev.wait_for_desktop(ev.Remote(ecs, INSTANCE, lambda _: None), "old", attempts=3)
+    with pytest.raises(ev.StageFailed, match="account_session=0"):
+        ev.wait_for_desktop(ev.Remote(ecs, INSTANCE, lambda _: None), "old", SID, attempts=3)
 
 
 def test_a_failed_stage_still_deletes_the_instance():
@@ -254,3 +261,80 @@ def test_persistent_poll_failures_still_fail_and_release():
             sleep=lambda _: None,
         )
     assert "DeleteInstance" in ecs.calls
+
+
+def test_readiness_follows_the_expected_account_not_any_signed_in_user():
+    ecs = FakeEcs(boots=("new",), sessions=(1,))
+    original = ecs._row
+
+    def another_user_only():
+        row = original()
+        text = base64.b64decode(row["Output"]).decode()
+        if "preflight" in text:
+            state = json.loads(text)
+            inner = json.loads(state["preflight"])
+            inner["accountSession"] = 0
+            state["preflight"] = json.dumps(inner)
+            row["Output"] = _output(json.dumps(state))
+        return row
+
+    ecs._row = another_user_only
+    with pytest.raises(ev.StageFailed, match="account_session=0"):
+        ev.wait_for_desktop(ev.Remote(ecs, INSTANCE, lambda _: None), "old", SID, attempts=2)
+
+
+def test_release_retries_and_confirms_absence():
+    calls = {"delete": 0}
+    gone = {"value": False}
+
+    def call(action, **fields):
+        if action == "DeleteInstance":
+            calls["delete"] += 1
+            if calls["delete"] < 3:
+                raise RuntimeError("DeleteInstance: Throttling")
+            gone["value"] = True
+            return {}
+        return {"Instances": {"Instance": [] if gone["value"] else [{"Status": "Running"}]}}
+
+    assert ev.release(call, INSTANCE, sleep=lambda _: None) is None
+    assert calls["delete"] == 3
+
+
+def test_a_release_that_never_works_is_reported_and_does_not_hide_the_real_failure(capsys):
+    ecs = FakeEcs(fail_on="bootstrap.ps1")
+    real = ecs.__call__
+
+    def stuck(action, **fields):
+        if action == "DeleteInstance":
+            raise RuntimeError("DeleteInstance: Throttling")
+        return real(action, **fields)
+
+    with pytest.raises(ev.StageFailed):
+        ev.evaluate(
+            call=stuck,
+            instance=INSTANCE,
+            bundle_url="https://example.test/b.zip",
+            bundle_sha256=SHA,
+            sleep=lambda _: None,
+        )
+    assert "not confirmed released" in capsys.readouterr().err
+
+
+def test_bootstrap_asks_for_a_fresh_signed_url_on_every_attempt():
+    ecs = FakeEcs(boots=("a", "a", "b"))
+    ecs.fail_on = "bootstrap.ps1"
+    urls = iter(["https://example.test/one.zip", "https://example.test/two.zip"])
+    seen = []
+
+    def provider():
+        seen.append(next(urls))
+        if len(seen) == 2:
+            ecs.fail_on = None
+        return seen[-1]
+
+    remote = ev.Remote(ecs, INSTANCE, lambda _: None)
+    ev.bootstrap(remote, provider, SHA)
+    assert seen == ["https://example.test/one.zip", "https://example.test/two.zip"]
+    with pytest.raises(ev.StageFailed):
+        ecs.fail_on = "bootstrap.ps1"
+        ev.bootstrap(remote, "https://example.test/x.zip", SHA, attempts=2)

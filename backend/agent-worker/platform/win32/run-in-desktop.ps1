@@ -15,6 +15,12 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ($identity.IsSystem -or [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { throw 'elevated caller required' }
 $sid = [Security.Principal.SecurityIdentifier]::new($AccountSid)
 if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) { throw 'script not found' }
+$signedIn = $false
+foreach ($shell in Get-CimInstance Win32_Process -Filter "Name='explorer.exe'") {
+  $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid
+  if ($owner.Sid -eq $sid.Value -and $shell.SessionId -gt 0) { $signedIn = $true; break }
+}
+if (-not $signedIn) { throw 'the desktop account is not signed in' }
 $work = Join-Path $env:ProgramData ('PuppyOne\run\desktop-jobs\' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $acl = Get-Acl $work

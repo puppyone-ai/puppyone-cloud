@@ -9,6 +9,8 @@ import argparse
 import base64
 import json
 import re
+import signal
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -74,10 +76,12 @@ if ($LASTEXITCODE -ne 0) {{ throw "layers failed: $LASTEXITCODE" }}
 """
 
 
-def state_script() -> str:
+def state_script(sid: str) -> str:
+    if not _SID.fullmatch(sid):
+        raise ValueError("A local account SID is required")
     return f"""$ErrorActionPreference='Stop'
 @{{boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o');
-  preflight=(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{DATA}\\agent\\platform\\win32\\desktop-preflight.ps1' | Out-String).Trim()}} | ConvertTo-Json -Compress
+  preflight=(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{DATA}\\agent\\platform\\win32\\desktop-preflight.ps1' -AccountSid '{sid}' | Out-String).Trim()}} | ConvertTo-Json -Compress
 """
 
 
@@ -138,16 +142,16 @@ class Remote:
         raise StageFailed("Cloud Assistant command did not finish")
 
 
-def wait_for_desktop(remote: Remote, boot_before: str, *, attempts: int = 120) -> dict:
+def wait_for_desktop(remote: Remote, boot_before: str, sid: str, *, attempts: int = 120) -> dict:
     """The machine rebooted and Windows signed the desktop account in without a person."""
     last = "not reachable"
     for _ in range(attempts):
         try:
-            state = json.loads(remote.run(state_script(), timeout=60).strip())
+            state = json.loads(remote.run(state_script(sid), timeout=60).strip())
             preflight = json.loads(state["preflight"])
-            if state["boot"] != boot_before and preflight.get("activeUserSessions", 0) >= 1:
+            if state["boot"] != boot_before and preflight.get("accountSession", 0) >= 1:
                 return {"boot": state["boot"], **preflight}
-            last = f"boot_changed={state['boot'] != boot_before} sessions={preflight.get('activeUserSessions')}"
+            last = f"boot_changed={state['boot'] != boot_before} account_session={preflight.get('accountSession')}"
         except (StageFailed, RuntimeError, KeyError, ValueError) as exc:
             last = type(exc).__name__
         remote.sleep(10)
@@ -236,7 +240,7 @@ def resume_check(
     """Stop compute billing, start again: files persist and the desktop returns by itself."""
     token = uuid.uuid4().hex
     remote.run(marker_script(token), timeout=60)
-    boot = json.loads(remote.run(state_script(), timeout=60).strip())["boot"]
+    boot = json.loads(remote.run(state_script(sid), timeout=60).strip())["boot"]
     client = EcsClient(call)
     try:
         client.stop(instance)
@@ -247,7 +251,7 @@ def resume_check(
     client.start(instance)
     wait_for_state(client, instance, "Running", sleep=sleep)
     wait_for_agent(call, instance, sleep=sleep)
-    desktop = wait_for_desktop(remote, boot)
+    desktop = wait_for_desktop(remote, boot, sid)
     survived = remote.run(marker_script(), timeout=60).strip() == token
     receipt = parse_receipt(remote.run(acceptance_script(sid), timeout=420))
     return {
@@ -255,6 +259,40 @@ def resume_check(
         "marker_survived": survived,
         "passed": survived and bool(receipt.get("passed")) and receipt["identity"]["sid"] == sid,
     }
+
+
+def bootstrap(
+    remote: Remote, bundle_url: str | Callable[[], str], sha256: str, *, attempts: int = 2
+) -> None:
+    """The signed URL lives one minute, so every attempt asks for a fresh one."""
+    for attempt in range(attempts):
+        try:
+            url = bundle_url() if callable(bundle_url) else bundle_url
+            remote.run(bootstrap_script(url, sha256), timeout=900)
+            return
+        except StageFailed:
+            if attempt + 1 == attempts:
+                raise
+            remote.sleep(5)
+
+
+def release(
+    call: Callable[..., dict], instance: str, *, sleep=time.sleep, attempts: int = 4
+) -> str | None:
+    """Delete the instance and confirm it is gone. Returns an error text, never raises."""
+    client = EcsClient(call)
+    error = "not confirmed"
+    for attempt in range(attempts):
+        try:
+            client.delete(instance)
+            for _ in range(6):
+                if client.get(instance) is None:
+                    return None
+                sleep(5)
+        except (RuntimeError, KeyError, ValueError) as exc:
+            error = type(exc).__name__
+        sleep(2 * (attempt + 1))
+    return error
 
 
 def evaluate(
@@ -270,9 +308,7 @@ def evaluate(
     remote = Remote(call, instance, sleep)
     report: dict = {"instance": instance, "stages": []}
     try:
-        # Resolve the signed URL only now: it expires within a minute.
-        url = bundle_url() if callable(bundle_url) else bundle_url
-        remote.run(bootstrap_script(url, bundle_sha256), timeout=900)
+        bootstrap(remote, bundle_url, bundle_sha256)
         report["stages"].append("bootstrap")
         prepared = remote.run(prepare_desktop_script(), timeout=300)
         account = json.loads(prepared[prepared.index("{") : prepared.index("}") + 1])
@@ -282,7 +318,7 @@ def evaluate(
         remote.run(layers_script(sid), timeout=900)
         report["stages"].append("layers")
         call("RebootInstance", InstanceId=instance)
-        report["desktop"] = wait_for_desktop(remote, boot_before)
+        report["desktop"] = wait_for_desktop(remote, boot_before, sid)
         report["stages"].append("unattended_session")
         receipt = parse_receipt(remote.run(acceptance_script(sid), timeout=420))
         report["receipt"] = receipt
@@ -293,11 +329,23 @@ def evaluate(
         return report
     finally:
         if not keep:
-            call("DeleteInstance", InstanceId=instance, Force="true")
-            report["released"] = True
+            failure = release(call, instance, sleep=sleep)
+            report["released"] = failure is None
+            if failure:
+                # Never hide the real error; the instance's own auto-release time is the backstop.
+                report["release_error"] = failure
+                print(
+                    f"WARNING: {instance} was not confirmed released ({failure})", file=sys.stderr
+                )
+
+
+def _stop(*_: object) -> None:
+    raise KeyboardInterrupt
 
 
 def main() -> int:
+    # A terminated run must still release the instance it bought.
+    signal.signal(signal.SIGTERM, _stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instance", help="Existing instance; otherwise one is bought")
     parser.add_argument("--switch")
@@ -330,8 +378,8 @@ def main() -> int:
         )
         try:
             wait_for_agent(trial.request, instance)
-        except Exception:
-            trial.request("DeleteInstance", InstanceId=instance, Force="true")
+        except BaseException:
+            release(trial.request, instance)
             raise
     bundle_url = args.bundle_url
     if args.github_artifact:
