@@ -32,8 +32,12 @@ def request(action, **fields):
 
 
 def provision(*, switch, group, image, operation: UUID, release: datetime, buy=False, call=request):
-    if not image.startswith("win2022_") or "_x64_" not in image or not image.endswith(".vhd"):
-        raise ValueError("Windows Server 2022 desktop image required")
+    if (
+        not image.startswith(("win2022_", "win2025_"))
+        or "_x64_" not in image
+        or not image.endswith(".vhd")
+    ):
+        raise ValueError("Windows Server 2022 or 2025 desktop image required")
     remaining = release - datetime.now(UTC)
     if not timedelta(minutes=35) <= remaining <= timedelta(hours=2):
         raise ValueError("Expected a fixed release time within two hours")
