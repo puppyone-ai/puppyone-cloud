@@ -20,6 +20,7 @@ from .client import EcsClient
 
 DATA = r"C:\ProgramData\PuppyOne"
 POLL_SECONDS = 3
+MAX_POLL_FAILURES = 5
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _INSTANCE = re.compile(r"i-[a-z0-9]{8,40}")
 _SID = re.compile(r"S-1-5-21-\d+-\d+-\d+-\d+")
@@ -109,8 +110,21 @@ class Remote:
             **{"InstanceId.1": self.instance},
         )
         invoke = started["InvokeId"]
+        failures = 0
         for _ in range(timeout // POLL_SECONDS + 20):
-            rows = self.call("DescribeInvocationResults", InvokeId=invoke, InstanceId=self.instance)
+            try:
+                rows = self.call(
+                    "DescribeInvocationResults", InvokeId=invoke, InstanceId=self.instance
+                )
+            except RuntimeError:
+                # A read-only poll may fail while the guest is busy; the command itself is
+                # never re-sent, so a few transient errors are safe to ride out.
+                failures += 1
+                if failures > MAX_POLL_FAILURES:
+                    raise
+                self.sleep(POLL_SECONDS)
+                continue
+            failures = 0
             rows = rows["Invocation"]["InvocationResults"]["InvocationResult"]
             if rows and rows[0].get("InvokeRecordStatus") in _FINISHED:
                 row = rows[0]

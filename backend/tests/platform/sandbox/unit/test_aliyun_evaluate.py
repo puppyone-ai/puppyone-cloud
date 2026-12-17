@@ -212,3 +212,45 @@ def test_resume_fails_when_the_marker_is_lost_but_still_releases():
     report = _run(ecs, resume=True)
     assert report["passed"] is False and report["resume"]["marker_survived"] is False
     assert report["released"]
+
+
+def test_a_transient_poll_failure_does_not_resend_the_command_or_abort_the_run():
+    baseline = FakeEcs(boots=("a", "a", "b"))
+    _run(baseline)
+    ecs = FakeEcs(boots=("a", "a", "b"))
+    state = {"failures": 3}
+
+    def flaky(action, **fields):
+        if action == "DescribeInvocationResults" and state["failures"]:
+            state["failures"] -= 1
+            raise RuntimeError("DescribeInvocationResults: CliError")
+        return ecs(action, **fields)
+
+    report = ev.evaluate(
+        call=flaky,
+        instance=INSTANCE,
+        bundle_url="https://example.test/b.zip",
+        bundle_sha256=SHA,
+        sleep=lambda _: None,
+    )
+    assert report["passed"] and state["failures"] == 0
+    assert ecs.calls.count("RunCommand") == baseline.calls.count("RunCommand")
+
+
+def test_persistent_poll_failures_still_fail_and_release():
+    ecs = FakeEcs()
+
+    def broken(action, **fields):
+        if action == "DescribeInvocationResults":
+            raise RuntimeError("DescribeInvocationResults: CliError")
+        return ecs(action, **fields)
+
+    with pytest.raises(RuntimeError):
+        ev.evaluate(
+            call=broken,
+            instance=INSTANCE,
+            bundle_url="https://example.test/b.zip",
+            bundle_sha256=SHA,
+            sleep=lambda _: None,
+        )
+    assert "DeleteInstance" in ecs.calls
