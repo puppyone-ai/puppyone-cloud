@@ -26,3 +26,6 @@ try {
   $ErrorActionPreference = 'Stop'
   if (-not $result -or (Get-Acl $code).Sddl -cne $before) { throw 'Rebind altered permissions' }
 } finally { if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
+# GitHub Actions pwsh propagates the last native exit code. The rejection
+# above is expected; report success only after all assertions and cleanup.
+exit 0
