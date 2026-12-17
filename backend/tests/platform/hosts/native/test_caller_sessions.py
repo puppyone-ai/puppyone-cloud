@@ -128,6 +128,7 @@ def test_session_table_and_functions_are_service_only(database):
         "SELECT count(*) FROM information_schema.role_table_grants WHERE table_schema = 'public' "
         "AND table_name = 'host_device_sessions' AND grantee IN ('anon', 'authenticated', 'service_role')") == "0"
     for signature in ("host_session_admit(uuid,uuid)", "host_caller_key(uuid,uuid,uuid)",
+                      "host_device_revoke_access(uuid,uuid,uuid,uuid)", "host_device_set_paused(uuid,uuid,boolean)",
                       "host_caller_bind(uuid,uuid,uuid)",
                       "host_device_register_session(uuid,bytea,text,text,uuid)"):
         assert database.sql(
@@ -137,3 +138,49 @@ def test_session_table_and_functions_are_service_only(database):
     assert database.sql(
         "SELECT has_function_privilege('service_role', 'public.host_session_retired(uuid,uuid)', 'EXECUTE')"
     ) == "f"
+
+
+def test_personal_device_access_is_directional_and_recoverable(database, api):
+    client, actor = api
+    owner = str(uuid4())
+    users(database, owner)
+    actor["id"] = owner
+    devices = []
+    for platform in ("darwin", "win32", "linux"):
+        actor["session"] = str(uuid4())
+        key, public = _key()
+        response = client.post("/api/v1/hosts/devices", json={
+            "public_key": public, "name": platform, "platform": platform})
+        assert response.status_code == 201, response.text
+        devices.append((actor["session"], response.json()["device_id"], key))
+    mac, windows, linux = devices
+
+    def change(source, target, action, proof=None):
+        actor["session"] = source[0]
+        return client.post(f"/api/v1/hosts/devices/{target[1]}/access/{action}", headers=caller_headers(
+            owner, source[1], source[2], f"{proof or action}-access", target[1]))
+
+    def catalog(source):
+        actor["session"] = source[0]
+        response = client.get("/api/v1/hosts")
+        return {row["id"]: row["state"] for row in response.json()["devices"]}
+
+    assert change(mac, windows, "pause").status_code == 403
+    assert change(windows, windows, "pause").json() == {"paused": True}
+    assert catalog(mac) == catalog(windows) == catalog(linux)
+    assert catalog(mac)[windows[1]] == "paused"
+    assert change(windows, windows, "resume", proof="pause").status_code == 401
+    assert change(windows, windows, "resume").json() == {"paused": False}
+    assert catalog(linux)[windows[1]] == "active"
+    assert change(mac, mac, "revoke").status_code == 403
+    assert change(mac, windows, "revoke").json() == {"revoked": True}
+    assert change(mac, windows, "revoke").json() == {"revoked": False}
+    assert catalog(mac) == catalog(linux) == {mac[1]: "active", linux[1]: "active"}
+    assert change(windows, linux, "revoke").status_code == 403
+    assert client.get("/api/v1/hosts").status_code == 403
+    assert _register(client, "revoked")[0].status_code == 403
+    actor["session"] = str(uuid4())
+    fresh, _ = _register(client, "returned")
+    assert fresh.status_code == 201
+    assert fresh.json()["device_id"] in catalog(mac)
+    assert windows[1] not in catalog(linux)

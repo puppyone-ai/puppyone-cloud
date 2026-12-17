@@ -297,10 +297,10 @@ def _records(database, device):
         f"WHERE device_id='{device}');")
 
 
-def test_only_the_owner_has_a_computers_records_and_removing_it_deletes_them(api, database):
+def test_only_the_owner_has_a_computers_records_and_revocation_retains_them(api, database):
     """ADR-025 decision D: a cloud computer's records are its owner's alone (no
     teammate or other account reads them, and no person reads them past the
-    computer); removing the computer deletes them with it."""
+    computer); revoking access retains the records."""
     client, actor = api
     owner, teammate = str(uuid4()), str(uuid4())
     users(database, owner, teammate)
@@ -329,11 +329,12 @@ def test_only_the_owner_has_a_computers_records_and_removing_it_deletes_them(api
     assert host.call("GET", "/sessions/s1").status_code == 200
     assert _records(database, device) == "1/2"
 
-    # The owner removes the computer: its sessions and events go with it.
+    # Revoking access immediately denies reads and retains sessions and events.
     actor["id"] = owner
     assert client.delete(f"/api/v1/hosts/devices/{device}").json() == {"revoked": True}
     actor["id"] = None
-    assert _records(database, device) == "0/0"
+    assert host.call("GET", "/sessions/s1").status_code == 403
+    assert _records(database, device) == "1/2"
     # The owner's other computer keeps its own.
     assert _records(database, kept_device) == "1/2"
     assert kept.call("GET", "/sessions/s2").status_code == 200

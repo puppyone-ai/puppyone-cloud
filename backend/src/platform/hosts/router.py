@@ -344,6 +344,33 @@ async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_signed_
                         service: HostService = Depends(get_host_service), route=Depends(get_file_route),
                         broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster)):
     revoked = bool(await run_blocking(service.revoke_device, user.user_id, device_id))
+    return await _finish_revocation(device_id, user, revoked, route, broadcaster)
+
+
+@router.post("/devices/{device_id}/access/{action}")
+async def change_device_access(
+    device_id: UUID, action: Literal["pause", "resume", "revoke"], request: Request,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+    connection: HostConnectionAuth = Depends(get_connection_auth),
+    route=Depends(get_file_route),
+    broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster),
+):
+    """Only the listener reports its own pause. Only a different device can revoke access."""
+    caller = await run_blocking(
+        connection.verify_caller, user.user_id, request.headers.get(CALLER_DEVICE_HEADER),
+        request.headers.get(CALLER_TIMESTAMP_HEADER), request.headers.get(CALLER_SIGNATURE_HEADER),
+        scope=f"{action}-access", target=str(device_id),
+        expected_device=None if action == "revoke" else device_id, session_id=session_of(user),
+    )
+    if action != "revoke":
+        paused = await run_blocking(service.set_paused, user.user_id, device_id, action == "pause")
+        return {"paused": paused}
+    revoked = await run_blocking(service.revoke_access, user.user_id, device_id, caller, session_of(user))
+    return await _finish_revocation(device_id, user, revoked, route, broadcaster)
+
+
+async def _finish_revocation(device_id, user, revoked, route, broadcaster):
     if revoked:
         # New requests are already denied by the database; this closes both
         # inbound host sockets AND outbound client tunnels + SSE streams of the
