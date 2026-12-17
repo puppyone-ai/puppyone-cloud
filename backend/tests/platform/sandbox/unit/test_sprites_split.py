@@ -142,7 +142,7 @@ async def test_ambiguous_id_only_cleanup_never_looks_in_default_account(mixed, m
 
 @pytest.mark.asyncio
 async def test_request_persists_same_binding_that_passed_preflight(mixed, monkeypatch):
-    from tests.agent.runtime.test_workspace_readiness import lifecycle
+    from tests.agent.runtime.workspace_readiness_support import lifecycle
 
     owner, row, provider = lifecycle("retired")
     row.update(binding=None, resource=None, is_default=True)
@@ -160,7 +160,7 @@ async def test_request_persists_same_binding_that_passed_preflight(mixed, monkey
 
 @pytest.mark.asyncio
 async def test_member_does_not_bind_if_parent_replaced_during_preflight(mixed, monkeypatch):
-    from tests.agent.runtime.test_workspace_readiness import lifecycle
+    from tests.agent.runtime.workspace_readiness_support import lifecycle
 
     owner, row, provider = lifecycle("retired")
     row.update(
