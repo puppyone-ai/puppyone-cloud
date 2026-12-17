@@ -68,6 +68,16 @@ async def connect_device(websocket: WebSocket, device_id: UUID):
     await gateway().connected(device_id, websocket)
 
 
+@app.websocket("/api/v1/hosts/devices/{device_id}/screen")
+async def device_screen(websocket: WebSocket, device_id: UUID):
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    from src.platform.auth.dependencies import get_auth_service
+    from .screen import serve_screen
+    await serve_screen(gateway(), websocket, device_id, get_auth_service().get_current_user)
+
+
 @app.websocket("/api/v1/hosts/folders/{folder_id}/tunnel")
 async def folder_tunnel(websocket: WebSocket, folder_id: UUID):
     """A client's SSH tunnel attaches here, where the device socket lives; bytes only."""

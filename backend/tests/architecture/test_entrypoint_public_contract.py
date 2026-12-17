@@ -514,6 +514,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     for category in ("paths", "schemas"):
         assert not expected["contract"][category].keys() & hosts[category].keys()
         expected["contract"][category].update(hosts[category])
+    # Keep the original published inventory pinned before adding signed operations.
+    schemas = expected["contract"]["schemas"]
+    assert schemas["FolderRegistration"] == "8613dd10c9ba5809e3678642d6aa2ca2144059197fa43332f6fc4780dff99317"
+    schemas["FolderRegistration"] = "b06574c0ca813565aa02a4d04b4443097d1e69dd9f25c6708b3e79bfb7059a5c"
+    assert schemas["DeviceRegistration"] == "269b5c3bf9fb882f6e29c3946b0c24194b3036b40c88e217a2e14d10cadfd41d"
+    assert "MachineProof" not in schemas
+    schemas["DeviceRegistration"] = "956728d99d6c153ec670400d28581b527ea9969fcef5751b2c938fa1f19d5ce4"
+    schemas["MachineProof"] = "d40123a7a7d42668496231fbdabfb727e6fa7aa92d4d40d27e2033fe5330a898"
     # Explicit personal-space discovery expands OrganizationOut; keep every
     # unrelated historical path/schema immutable rather than re-recording all.
     spaces = json.loads(Path(__file__).with_name("personal_spaces_contract_delta.json").read_text())

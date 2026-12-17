@@ -120,7 +120,8 @@ def resolve_host_target(
         (
             folder
             for folder in folders
-            if "folder.agent" in (folder.get("capabilities") or ())
+            # The cloud runner must never implicitly choose a personal home.
+            if not folder.get("is_home") and "folder.agent" in (folder.get("capabilities") or ())
         ),
         None,
     )

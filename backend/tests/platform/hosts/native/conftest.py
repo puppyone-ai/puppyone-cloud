@@ -1,6 +1,7 @@
 """Fixtures for the native hosts tests: real PostgreSQL 17, real PostgREST and the hosts API on them."""
 
 import importlib.util
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import httpx
@@ -91,7 +92,19 @@ def deployed(database, repository, monkeypatch):
             return CurrentUser(user_id=owner, role="authenticated")
 
     monkeypatch.setattr(auth_dependencies, "get_auth_service", lambda: Auth())
-    api = FastAPI()
+    # Every deployed fixture owns a fresh port and event loop. Reusing
+    # a previous worker's HTTP pool would send revocations to a dead loop.
+    monkeypatch.setattr(hosts_router, "_forwarding", None)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        try:
+            yield
+        finally:
+            if hosts_router._forwarding is not None:
+                await hosts_router._forwarding.client.aclose()
+
+    api = FastAPI(lifespan=lifespan)
     api.include_router(router)
     api.dependency_overrides[require_host_devices_enabled] = lambda: None
     api.dependency_overrides[get_current_user] = lambda: CurrentUser(user_id=owner, role="authenticated")

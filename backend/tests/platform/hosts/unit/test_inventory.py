@@ -27,11 +27,12 @@ FOLDER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 class FakeRepository:
     def __init__(self):
         self.calls = []
+        self.devices = []
 
     def command(self, name, **params):
         self.calls.append((name, params))
         return {"host_device_register_session": DEVICE, "host_folder_register": FOLDER,
-                "host_device_catalog": [], "host_device_revoke": True,
+                "host_device_catalog": self.devices, "host_device_revoke": True,
                 "host_folder_remove": True}[name]
 
 
@@ -150,3 +151,67 @@ def test_hosts_serve_only_a_persons_own_sign_in():
                                      json={"public_key": "ssh-ed25519 " + "A" * 68})):
             assert (response.status_code, response.json()["detail"]) == (403, {"code": "person_required"})
         assert repository.calls == []
+
+
+def test_machine_inventory_keeps_same_name_paths_separate_without_disclosing_roots():
+    client, repository = make_client()
+    paths = [
+        {"id": FOLDER, "name": "site", "state": "active", "revision": 1,
+         "capabilities": ["folder.read"]},
+        {"id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "name": "site", "state": "active",
+         "revision": 2, "capabilities": ["folder.read", "folder.write", "folder.agent"]},
+    ]
+    repository.devices = [{
+        "id": DEVICE, "platform": "win32", "online": False, "name": "PC",
+        "sharing_scope": "whole", "home": "private", "protocol": 1,
+        "folders": [{**path, "root_path": "private", "display_path": "private"} for path in paths],
+    }]
+    result = client.get("/api/v1/hosts")
+    assert result.status_code == 200
+    assert result.headers["cache-control"] == "no-store"
+    assert repository.calls == [("host_device_catalog", {"p_owner": OWNER})]
+    assert result.json()["devices"] == [{
+        "id": DEVICE, "platform": "win32", "online": False, "name": "PC",
+        "sharing_scope": "folders", "protocol": 1, "folders": paths,
+    }]
+
+
+def test_same_name_devices_are_visible_without_paths_and_cloud_links_use_ids_only():
+    client, repository = make_client()
+    calls = []
+
+    def linked(owner, ids):
+        calls.append((owner, ids))
+        return {FOLDER}
+
+    client.app.dependency_overrides[get_host_service] = lambda: HostService(repository, cloud_devices=linked)
+    repository.devices = [
+        {"id": DEVICE, "name": "Mac", "state": "active", "online": True,
+         "managed_by": "cloud", "folders": [], "root_path": "private"},
+        {"id": FOLDER, "name": "Mac", "state": "active", "online": False, "folders": None},
+        {"id": OWNER, "state": "revoked", "online": True},
+    ]
+    response = client.get("/api/v1/hosts")
+    assert response.status_code == 200
+    assert calls == [(OWNER, [DEVICE, FOLDER])]
+    assert response.json()["devices"] == [
+        {"id": DEVICE, "name": "Mac", "state": "active", "online": True,
+         "sharing_scope": "folders", "folders": []},
+        {"id": FOLDER, "name": "Mac", "state": "active", "online": False,
+         "sharing_scope": "folders", "managed_by": "cloud", "folders": []},
+    ]
+
+
+def test_cloud_link_lookup_failure_preserves_the_device_lease_without_adding_access():
+    client, repository = make_client()
+
+    def unavailable(_owner, _ids):
+        raise TimeoutError
+
+    client.app.dependency_overrides[get_host_service] = lambda: HostService(
+        repository, cloud_devices=unavailable
+    )
+    repository.devices = [{"id": DEVICE, "state": "active", "online": True}]
+    assert client.get("/api/v1/hosts").json()["devices"] == [
+        {"id": DEVICE, "state": "active", "online": True, "sharing_scope": "folders", "folders": []}
+    ]

@@ -189,7 +189,7 @@ def test_every_host_rpc_is_service_only(database, repository):
             "unnest(ARRAY['anon','authenticated','service_role']) r "
             f"WHERE n.nspname='public' AND p.proname='{name}';")
         assert privileges == "anon=false,authenticated=false,service_role=true", name
-    for table in ("host_devices", "host_folders", "host_connections",
+    for table in ("host_devices", "host_retired_keys", "host_folders", "host_connections",
                   "host_connection_challenges", "host_file_events",
                   "host_session_statuses", "host_window_leases"):
         assert database.sql(
@@ -256,3 +256,124 @@ def test_stopping_a_share_takes_only_that_folder_off_my_computers(database, api)
     assert client.post(f"/api/v1/hosts/devices/{device}/folders",
                        json={"folder_id": again_shared, "name": "Notes", "writable": True}).status_code == 201
     assert shared() == {reference, again_shared}
+
+
+def test_machine_key_change_is_authenticated_fenced_and_idempotent(database, api, repository):
+    from tests.platform.hosts.native.support import register_device, signed_refresh
+
+    client, actor = api
+    owner, stranger = str(uuid4()), str(uuid4())
+    users(database, owner, stranger)
+    device, old = register_device(client, actor, owner, name="CNM")
+    other, untrusted = register_device(client, actor, owner, name="CNM")
+    new = Ed25519PrivateKey.generate()
+    actor["id"] = owner
+    actor["session"] = str(uuid4())
+    folder = str(uuid4())
+    base = "/api/v1/hosts/devices"
+    assert client.post(f"{base}/{device}/folders", json={
+        "folder_id": folder, "name": "project", "writable": True}).status_code == 201
+
+    def machine():
+        devices = {d["id"]: d for d in client.get("/api/v1/hosts").json()["devices"]}
+        assert set(devices) == {device, other}
+        assert not devices[other]["folders"]
+        return devices[device]
+
+    def request(body):
+        return client.post(base, json=body)
+
+    assert request(signed_refresh(owner, device, old, old, name="Changed")).status_code == 201
+    assert machine()["name"] == "Changed"
+    before = machine()["folders"]
+    assert before[0]["id"] == folder
+    transition = signed_refresh(owner, device, old, new)
+    assert request({**transition, "name": "tampered"}).status_code == 403
+    assert request(signed_refresh(owner, device, old, new, timestamp=1)).status_code == 401
+    assert request(signed_refresh(owner, device, untrusted, new)).status_code == 403
+    assert request(signed_refresh(owner, device, old, untrusted)).status_code == 409
+    bad = signed_refresh(owner, device, old, new)
+    bad["refresh"]["successor_signature"] = bad["refresh"]["signature"]
+    assert request(bad).status_code == 403
+    actor["id"] = stranger
+    assert request(signed_refresh(stranger, device, old, new)).status_code == 403
+    actor["id"] = owner
+    with ExitStack() as sockets:
+        connect(client, sockets, owner, device, old)
+        route, = machine()["routes"]
+        assert route["kind"] == "relay" and route["instance_id"] == BOOT
+        assert request(transition).json() == {"device_id": device}
+        assert machine()["routes"] == []
+        # A consumed proof waiting to open a socket before the rotation
+        # cannot reinstall the fenced route after the key change.
+        from postgrest.exceptions import APIError
+        with pytest.raises(APIError) as rejected:
+            repository.command("host_connection_open", p_device=device, p_epoch=route["epoch"],
+                               p_gateway="stale", p_lease_seconds=30, p_protocol=1,
+                               p_boot_id=BOOT, p_app_version="1.0")
+        assert rejected.value.code == "42501"
+        assert machine()["folders"] == before
+        assert device_challenge(client, owner, device, old).status_code == 401
+        assert request({"public_key": transition["refresh"]["previous_key"],
+                        "name": "stale", "platform": "win32"}).status_code == 403
+        assert request(signed_refresh(owner, device, new, old)).status_code == 403
+        assert request(signed_refresh(owner, device, old, Ed25519PrivateKey.generate())).status_code == 403
+        connect(client, sockets, owner, device, new)
+        updated = machine()
+        assert updated["routes"][0]["epoch"] != route["epoch"]
+        assert request(transition).json() == {"device_id": device}
+        assert machine() == updated
+        assert client.delete(f"{base}/{device}").json()["revoked"]
+        assert request(transition).status_code == 403
+        assert device_challenge(client, owner, device, new).status_code == 403
+
+
+def test_home_requires_signing_desktop_and_never_overrides_a_path_choice(database, api, repository):
+    from fastapi import HTTPException
+    from src.platform.hosts.agent_client import resolve_host_target
+
+    client, actor = api
+    owner, stranger = str(uuid4()), str(uuid4())
+    users(database, owner, stranger)
+    actor["id"] = owner
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    device = client.post("/api/v1/hosts/devices", json={
+        "public_key": public, "name": "CNM", "platform": "win32"}).json()["device_id"]
+    url = f"/api/v1/hosts/devices/{device}/folders"
+    folder = str(uuid4())
+
+    def request(identity, mode="initial"):
+        timestamp = int(time.time())
+        message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{identity}\n{mode}\n{timestamp}"
+        return dict(name="Home", writable=True, folder_id=identity, personal_home=mode, timestamp=timestamp,
+                    signature=base64.b64encode(key.sign(message.encode())).decode())
+
+    body = request(folder)
+    actor["id"] = stranger
+    assert client.post(url, json=body).status_code == 403
+    actor["id"] = owner
+    assert client.post(url, json={**body, "personal_home": "selected"}).status_code == 403
+    assert client.post(url, json={**body, "folder_id": str(uuid4())}).status_code == 403
+    assert client.post(url, json={**body, "path": "C:/"}).status_code == 422
+    for _ in range(2):
+        assert client.post(url, json=body).json() == {"folder_id": folder, "is_home": True}
+    [machine] = client.get("/api/v1/hosts").json()["devices"]
+    [home] = machine["folders"]
+    assert home["is_home"] and home["id"] == folder
+    assert home["capabilities"] == ["folder.read", "folder.write", "folder.agent"]
+    with pytest.raises(HTTPException) as error:
+        resolve_host_target(owner, device, repository=repository)
+    assert error.value.detail["code"] == "host_agent_folder_unavailable"
+    assert client.delete(f"{url}/{folder}").json() == {"removed": True}
+    assert client.post(url, json=body).status_code == 409
+    assert client.post(url, json=request(str(uuid4()))).json() == {"skipped": True}
+    # A normal folder named Home is never special. Selecting home again is explicit.
+    named = str(uuid4())
+    assert client.post(url, json={"folder_id": named, "name": "Home"}).status_code == 201
+    assert client.post(url, json=request(str(uuid4()))).json() == {"skipped": True}
+    new = str(uuid4())
+    assert client.post(url, json=request(new, "selected")).json() == {"folder_id": new, "is_home": True}
+    [machine] = client.get("/api/v1/hosts").json()["devices"]
+    assert [f["id"] for f in machine["folders"] if f.get("is_home")] == [new]

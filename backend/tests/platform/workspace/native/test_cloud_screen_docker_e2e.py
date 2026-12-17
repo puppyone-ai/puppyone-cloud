@@ -106,9 +106,9 @@ def _make_screen_row(image: str, *, user_id: str = "user-alice", project_id: str
         "compute_epoch": 1,
         "user_id": user_id,
         "project_id": project_id,
-        "is_default": True,
+        "is_default": False,
         "agent_registration_id": None,
-        "workbench_kind": "project",
+        "workbench_kind": "personal_agent",
         "collaboration_mode": "shared_machine",
         "host_workbench_id": None,
         "internet_access": True,
@@ -117,7 +117,7 @@ def _make_screen_row(image: str, *, user_id: str = "user-alice", project_id: str
         "sandbox_settings": {"desktop": True, "screen_stream": True},
         "binding": {
             "provider": "docker",
-            "profile": "base",
+            "profile": "personal_agent",
             "artifact": image,
         },
         "resource": {
@@ -248,6 +248,7 @@ async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgra
             return updated
 
         fake_repo = SimpleNamespace(
+            personal_agent_get=lambda user, project: current_row_box["row"],
             has_active_occupants=Mock(return_value=False),
             update_binding_and_resource=update_binding_and_resource,
             get=lambda wid: current_row_box["row"] if wid == current_row_box["row"]["id"] else None,
@@ -281,7 +282,7 @@ async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgra
 
         @app.exception_handler(WorkspaceError)
         async def _ws_err(_req, exc: WorkspaceError):
-            return JSONResponse(status_code=exc.status, content=exc.detail)
+            return JSONResponse(status_code=exc.status_code, content=exc.detail)
 
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(user_id=row["user_id"])
         app.state.workbench_service = svc
