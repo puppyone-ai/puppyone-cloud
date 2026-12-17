@@ -25,6 +25,7 @@ from contextlib import suppress
 from urllib.parse import quote, urlencode
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
 
 from src.platform.sandbox.errors import WorkerDisconnected
 from src.platform.sandbox.port import RuntimeStream
@@ -358,6 +359,11 @@ class SpritesExecClient:
                     if data:
                         await channel.send(data)
                     await channel.eof()
+                except ConnectionClosed:
+                    # A short command can finish before EOF reaches it. Consume
+                    # the buffered exit frame, but never assume input was sent.
+                    if data:
+                        raise WorkerDisconnected("Sprites exec send failed") from None
                 except WorkerDisconnected:
                     raise
                 except Exception:
