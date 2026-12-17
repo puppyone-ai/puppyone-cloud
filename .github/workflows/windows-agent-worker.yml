@@ -8,7 +8,7 @@ on:
       - 'backend/src/platform/sandbox/platforms/**'
       - '.github/workflows/windows-agent-worker.yml'
   push:
-    branches: [qubits, main]
+    branches: [qubits, main, qubits-dev]
     paths:
       - 'backend/agent-worker/**'
       - 'backend/src/platform/sandbox/platforms/**'
