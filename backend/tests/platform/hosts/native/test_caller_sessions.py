@@ -184,3 +184,73 @@ def test_personal_device_access_is_directional_and_recoverable(database, api):
     assert fresh.status_code == 201
     assert fresh.json()["device_id"] in catalog(mac)
     assert windows[1] not in catalog(linux)
+
+
+def test_stable_identity_survives_rejoin_without_reusing_authority(database, api):
+    import time
+
+    client, actor = api
+    owner, device, first_login = str(uuid4()), str(uuid4()), str(uuid4())
+    users(database, owner)
+    actor.update(id=owner, session=first_login)
+    initial, initial_public = _key()
+    continuity = _key()
+    # Upgrade an already populated legacy registration in place.
+    url = "/api/v1/hosts/devices"
+    legacy = client.post(url, json={"name": "STEVE", "platform": "darwin", "public_key": initial_public})
+    registration = legacy.json()["device_id"]
+
+    def body(grant, identity=continuity, stable=device, platform="darwin", account=owner):
+        key, public = grant
+        proof, pub = identity
+        now = int(time.time())
+        message = (f"puppyone-device-id-v1\n{account}\n{stable}\n{public}\n{pub}\n"
+                   f"{platform}\n{now}\nSTEVE").encode()
+        return {"public_key": public, "name": "STEVE", "platform": platform, "identity": {
+            "device_id": stable, "identity_key": pub, "timestamp": now,
+            "signature": base64.b64encode(key.sign(message)).decode(),
+            "identity_signature": base64.b64encode(proof.sign(message)).decode()}}
+
+    first = body((initial, initial_public))
+    for _ in range(2):
+        assert client.post(url, json=first).json() == {"device_id": device, "registration_id": registration}
+    row, = client.get("/api/v1/hosts").json()["devices"]
+    assert row["id"] == row["registration_id"] == registration and row["device_id"] == device
+    assert "identity_public_key" not in row
+    invalid = body((initial, initial_public))
+    invalid["identity"]["identity_signature"] = invalid["identity"]["signature"]
+    assert client.post(url, json=invalid).status_code == 403
+    invalid["identity"]["timestamp"] = 1
+    assert client.post(url, json=invalid).status_code == 401
+    changed = body(_key())
+    changed["identity"]["device_id"] = str(uuid4())
+    assert client.post(url, json=changed).status_code == 403
+    assert client.post(url, json=body(_key())).status_code == 409
+    assert client.post(url, json=body((initial, initial_public), stable=str(uuid4()))).status_code == 409
+    assert database.sql(f"SELECT count(*) FROM host_devices WHERE owner_user_id='{owner}'") == "1"
+
+    actor["session"] = str(uuid4())
+    assert client.delete(f"{url}/{registration}").json()["revoked"]
+    actor["session"] = first_login
+    renewed = body(_key(), platform="linux")
+    assert client.post(url, json=renewed).status_code == 403
+    actor["session"] = str(uuid4())
+    assert client.post(url, json=body(_key(), _key())).status_code == 409
+    returned = client.post(url, json=renewed)
+    assert returned.status_code == 201, returned.text
+    assert returned.json()["device_id"] == device
+    assert returned.json()["registration_id"] != registration
+    row, = client.get("/api/v1/hosts").json()["devices"]
+    assert row["device_id"] == device and row["folders"] == []
+    assert row["registration_id"] == returned.json()["registration_id"]
+    # Credentials and project grants do not cross between accounts on one Host.
+    second = str(uuid4())
+    users(database, second)
+    actor.update(id=second, session=str(uuid4()))
+    other = client.post(url, json=body(_key(), _key(), account=second))
+    assert other.status_code == 201, other.text
+    assert other.json()["device_id"] == device
+    assert other.json()["registration_id"] != returned.json()["registration_id"]
+    assert database.sql(f"SELECT state FROM host_devices WHERE id='{registration}'") == "revoked"
+    assert database.sql("SELECT has_function_privilege('authenticated', "
+                        "'public.host_device_register_identity(uuid,bytea,text,text,uuid,uuid,bytea)', 'EXECUTE')") == "f"
