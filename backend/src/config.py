@@ -632,6 +632,9 @@ class Settings(BaseSettings):
     NOTIFICATIONS_REDIS_URL: str = ""
     # Inventory APIs stay unavailable until the device gateway and host are accepted.
     HOST_DEVICES_ENABLED: bool = False
+    # The lifecycle worker issues a one-time code after mounting the project.
+    # It does not serve device sockets, sign SSH certificates or need the gateway keys.
+    CLOUD_AGENT_HOST_ENROLLMENT_ENABLED: bool = False
     # Comma-separated Fernet keys (current first); provider keys live in secret
     # mounts, never in a request, repository, database or settings dump.
     MOBILE_PUSH_ENABLED: bool = False

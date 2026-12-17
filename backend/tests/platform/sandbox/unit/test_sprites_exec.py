@@ -126,3 +126,34 @@ async def test_text_exec_socket_closed_mid_send_raises_worker_disconnected():
         exec_client = SpritesExecClient("tok", connector=connector)
         with pytest.raises(WorkerDisconnected):
             await exec_client.execute("pw-" + "d" * 32, ["cat"], data=b"x" * (512 * 1024))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [0, 1, None])
+async def test_command_finishing_before_stdin_eof_requires_a_successful_exit(status):
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    class ClosedPeer:
+        async def send(self, message):
+            assert message == b"\x04"
+            raise ConnectionClosedOK(Close(1000, ""), Close(1000, ""), True)
+
+        async def __aiter__(self):
+            yield b"\x01complete"
+            if status is not None:
+                yield bytes([3, status])
+
+        async def close(self):
+            pass
+
+    async def connector(url, **options):
+        return ClosedPeer()
+
+    client = SpritesExecClient("tok", connector=connector)
+    command = client.execute("pw-" + "e" * 32, ["true"])
+    if status == 0:
+        assert await command == "complete"
+    else:
+        with pytest.raises(WorkerDisconnected):
+            await command

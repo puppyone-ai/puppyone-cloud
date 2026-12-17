@@ -165,3 +165,30 @@ async def test_v2_creation_does_not_retry_non_idempotent_request():
         with pytest.raises(WorkspaceUnavailable):
             await api.create_sprite({"name": "pw-1"})
     assert calls == ["GET", "POST"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_grant_revoke_accepts_only_the_same_missing_id_in_a_200_stream():
+    from src.platform.sandbox.providers.sprites_v2.api import SpritesV2Api
+
+    grant = "ws-" + "a" * 24
+    error = {"code": "not_found", "details": {"id": grant}}
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson; charset=utf-8"},
+            json={"type": "error", "error": error},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = SpritesApiClient("tok", client=http)
+        api = SpritesV2Api(client)
+        await api.delete_service_grant("workspace", grant)
+        with pytest.raises(WorkerDisconnected):
+            await api.delete_service_grant("workspace", "ws-" + "b" * 24)
+        with pytest.raises(WorkerDisconnected):
+            await client.request("DELETE", "/v1/service-grants/workspace/" + grant)
+        error["code"] = "access_denied"
+        with pytest.raises(WorkerDisconnected):
+            await api.delete_service_grant("workspace", grant)

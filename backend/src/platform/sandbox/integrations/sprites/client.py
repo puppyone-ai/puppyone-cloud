@@ -48,7 +48,9 @@ def _retry_after_seconds(headers: httpx.Headers, attempt: int, backoff_base: flo
     return min(backoff_base * (2**attempt), 8.0)
 
 
-def parse_ndjson_events(raw_bytes: bytes) -> list[dict[str, Any]]:
+def parse_ndjson_events(
+    raw_bytes: bytes, *, missing_id: str | None = None
+) -> list[dict[str, Any]]:
     """Parse every line of an NDJSON stream and raise if any event reports an error."""
     events: list[dict[str, Any]] = []
     try:
@@ -69,6 +71,17 @@ def parse_ndjson_events(raw_bytes: bytes) -> list[dict[str, Any]]:
         event_type = str(event.get("type") or "").lower()
         error_field = event.get("error")
         if event_type == "error" or error_field:
+            # Repeated revocation can report an absent grant inside an HTTP 200
+            # stream. Only accept a typed miss for the exact requested resource.
+            if (
+                missing_id
+                and isinstance(error_field, dict)
+                and error_field.get("code") == "not_found"
+                and isinstance(error_field.get("details"), dict)
+                and error_field["details"].get("id") == missing_id
+            ):
+                events.pop()
+                continue
             detail = " ".join(
                 str(part)
                 for part in (
@@ -201,8 +214,9 @@ class SpritesApiClient:
             content_type = (resp_headers.get("content-type") or "").lower()
             is_ndjson = stream or "application/x-ndjson" in content_type or "ndjson" in content_type
             raw_bytes = bytes(body)
+            missing_id = path.rsplit("/", 1)[-1] if missing and method.upper() == "DELETE" else None
             if is_ndjson:
-                events = parse_ndjson_events(raw_bytes)
+                events = parse_ndjson_events(raw_bytes, missing_id=missing_id)
                 return events if events else None
             if not raw_bytes:
                 return None
@@ -211,7 +225,7 @@ class SpritesApiClient:
             except (ValueError, UnicodeError):
                 # Some Sprites 2 endpoints stream NDJSON without a dedicated header.
                 if b"\n" in raw_bytes.strip():
-                    return parse_ndjson_events(raw_bytes)
+                    return parse_ndjson_events(raw_bytes, missing_id=missing_id)
                 raise WorkerDisconnected("Invalid Sprites management response") from None
 
         raise WorkspaceUnavailable("workbench_connection_unavailable", retryable=True)
