@@ -12,7 +12,7 @@ Covers every backend requirement in `HANDOFF.md §6 E`:
 5. Security boundary (D6): Cloud Computer tunnel credentials (`p1ct1.*`) are rejected by
    every single protected `/api/v1/hosts` route (all 17 routes checked explicitly), cannot
    open user folder tunnels, and Cloud Computers never appear in `GET /api/v1/hosts`.
-6. All 4 existing providers (`fly`, `e2b`, `docker`, `sprites`) remain `provider_exec`.
+6. All five existing providers remain `provider_exec`.
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ def _reset_tunnel_state():
 def test_implemented_transports_and_existing_providers_remain_provider_exec():
     assert "reverse_tunnel" in IMPLEMENTED_TRANSPORTS
     assert "provider_exec" in IMPLEMENTED_TRANSPORTS
-    assert set(PROVIDERS) == {"e2b", "fly", "docker", "sprites"}
+    assert set(PROVIDERS) == {"e2b", "fly", "docker", "sprites_v1", "sprites_v2"}
     for name in PROVIDERS:
         prov = provider_class(name)()
         assert prov.capabilities.transport == "provider_exec"
@@ -551,7 +551,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
     monkeypatch,
 ):
     """D6 security isolation: exhaustively test all routes in `/api/v1/hosts`."""
-    from tests.platform.hosts.push_support import PATH as mobile_push_path, signed
+    from tests.platform.hosts.push_support import PATH as mobile_push_path
+    from tests.platform.hosts.push_support import signed
     monkeypatch.setattr(settings, "SKIP_AUTH", False)
     monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", True)
     monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_URL", "")
@@ -738,9 +739,11 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.receive_text()
 
         # A live VM's tunnel credential cannot authorize a personal screen.
-        with pytest.raises(StarletteWsDisconnect) as screen_denied:
-            with client.websocket_connect(f"/api/v1/hosts/devices/{device_id}/screen", headers=headers):
-                pytest.fail("A computer tunnel credential opened a personal screen")
+        with (
+            pytest.raises(StarletteWsDisconnect) as screen_denied,
+            client.websocket_connect(f"/api/v1/hosts/devices/{device_id}/screen", headers=headers),
+        ):
+            pytest.fail("A computer tunnel credential opened a personal screen")
         assert screen_denied.value.code == 1008
 
         # 30 protected HTTP routes, one public CA endpoint and three WebSockets.

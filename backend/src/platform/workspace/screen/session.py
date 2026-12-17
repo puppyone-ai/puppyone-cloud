@@ -15,6 +15,7 @@ from src.platform.sandbox import (
     PROFILES,
     binding_capabilities,
     binding_profile,
+    bound_provider,
     ensure_desktop_installed_for,
     platform_family,
     provisioning,
@@ -327,13 +328,13 @@ class WorkspaceScreen:
             raise WorkspaceError(
                 409, {"code": "screen_unavailable", "reason": feature["reason"] or "preview"}
             )
-        provider = _runtime_provider((row.get("binding") or {}).get("provider"))
+        provider = _runtime_provider(bound_provider(row.get("binding"), row.get("resource")))
         if service_name not in provider.capabilities.streams:
             raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "unsupported"})
 
     @staticmethod
     def _available_transports(row: dict) -> list[str]:
-        provider = _runtime_provider((row.get("binding") or {}).get("provider"))
+        provider = _runtime_provider(bound_provider(row.get("binding"), row.get("resource")))
         transports: list[str] = []
         if (
             settings.CLOUD_SCREEN_WEBRTC_ENABLED

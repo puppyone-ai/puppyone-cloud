@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .errors import WorkspaceUnavailable
+from .identity import bound_provider
 from .registry import PROVIDERS, runtime_provider, workspace_providers
 
 NOT_CONFIGURED = "workbench_provider_not_configured"
@@ -24,8 +25,8 @@ async def require_binding(
     ``workspace_only`` requires a provider served by this workspace deployment,
     including explicitly retained providers for pre-existing bindings.
     """
-    name = binding.get("provider")
     try:
+        name = bound_provider(binding, resource)
         selected = workspace_providers() if workspace_only else ()
     except ValueError as exc:
         raise WorkspaceUnavailable(NOT_CONFIGURED) from exc

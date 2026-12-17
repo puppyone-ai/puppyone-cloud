@@ -68,7 +68,9 @@ def select_policy_profile(host: Any, *, api_version: str = "v2") -> str:
     if getattr(host, "internet_access", False) is True:
         return POLICY_OPEN
     if getattr(host, "allow_shared_network_internet", False) is True or api_version == "v1":
-        default_profile = (settings.CLOUD_AGENT_SPRITES_EGRESS_DEFAULT or POLICY_OPEN).strip().lower()
+        default_profile = (
+            (settings.CLOUD_AGENT_SPRITES_EGRESS_DEFAULT or POLICY_OPEN).strip().lower()
+        )
         return POLICY_STANDARD if default_profile == POLICY_STANDARD else POLICY_OPEN
     default_profile = (settings.CLOUD_AGENT_SPRITES_EGRESS_DEFAULT or POLICY_OPEN).strip().lower()
     return POLICY_OPEN if default_profile == POLICY_OPEN else POLICY_STANDARD
@@ -76,7 +78,9 @@ def select_policy_profile(host: Any, *, api_version: str = "v2") -> str:
 
 def task_internet_mode(policy_profile: str) -> str:
     """Corresponding VM-local ``PUPPYONE_TASK_INTERNET`` mode for ``sprites-init.mjs``."""
-    return "open" if policy_profile in {POLICY_OPEN, POLICY_STANDARD, POLICY_INSTALL} else "restricted"
+    return (
+        "open" if policy_profile in {POLICY_OPEN, POLICY_STANDARD, POLICY_INSTALL} else "restricted"
+    )
 
 
 def rules_for_profile(policy_profile: str) -> list[dict[str, Any]] | None:

@@ -56,7 +56,7 @@ def test_personal_agent_profile_persists_home_and_uses_base_image(monkeypatch):
     from src.platform.sandbox import get_catalog
 
     row = _personal_row()
-    binding = new_binding(provider, row)
+    binding = new_binding(provider, row, host_row={"binding": {"provider": "fly"}})
     assert binding == {
         "provider": "fly",
         "profile": "personal_agent",
@@ -195,6 +195,7 @@ async def test_member_offboarding_revokes_all_personal_agent_nfs_tunnels():
 @pytest.mark.asyncio
 async def test_personal_agent_router_endpoints_bind_caller_identity():
     from fastapi import Response
+
     from src.platform.agent_compute.router import (
         open_personal_agent,
         personal_agent_status,

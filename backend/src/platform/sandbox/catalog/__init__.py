@@ -40,7 +40,6 @@ from .loader import (
     PlacementRule,
     SandboxFeature,
     SandboxProfile,
-    _active_sprites_api_mode,
     get_catalog,
     load_catalog,
     offering_has_profile_image,
@@ -92,8 +91,7 @@ def settings_profile(value: Mapping | None) -> SandboxProfile:
 
 
 def _active_offering_for_provider(provider_name: str) -> Offering | None:
-    api_version = _active_sprites_api_mode() if provider_name == "sprites" else None
-    return get_catalog().offering_for(provider_name, api_version=api_version)
+    return get_catalog().offering_for(provider_name)
 
 
 def _provider_has_profile_image(selected: SandboxProfile, provider_name: str) -> bool:

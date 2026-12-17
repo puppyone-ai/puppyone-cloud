@@ -37,7 +37,11 @@ def cluster_id_for_project(project_id: str) -> str:
 
 def validate_sprite_name(resource: dict[str, Any]) -> str:
     name = str(resource.get("resource_id") or "")
-    if resource.get("provider") != "sprites" or not SPRITE_NAME_RE.fullmatch(name):
+    if resource.get("provider") not in {
+        "sprites",
+        "sprites_v1",
+        "sprites_v2",
+    } or not SPRITE_NAME_RE.fullmatch(name):
         raise PermissionError("Invalid Sprites resource binding")
     return name
 

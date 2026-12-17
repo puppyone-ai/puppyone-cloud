@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 from uuid import UUID
 
-from src.platform.sandbox import platform_family
+from src.platform.sandbox import bound_provider, platform_family
 
 from .control_channel import ControlChannel
 from .task_identity import valid_task_uid
@@ -24,7 +24,7 @@ class WorkspaceShell(ControlChannel):
         super().__init__(
             self.identity,
             connection["project_id"],
-            provider=binding["provider"],
+            provider=bound_provider(binding, resource),
             image=binding["artifact"],
             artifact=binding["artifact"],
             adapter=adapter,

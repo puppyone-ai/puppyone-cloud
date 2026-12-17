@@ -20,6 +20,8 @@ import time
 from src.infra.execution.runner import run_blocking
 from src.utils.logger import log_warning
 
+from .identity import SPRITES
+from .identity import target_id as configured_target
 from .legacy_scope import retire_legacy_scope_sandboxes_once
 from .registry import runtime_provider
 from .store import ExecutionSession, ExecutionSessionStore, durable_execution_store
@@ -89,10 +91,15 @@ async def run_execution_reaper_once(
 async def reap_orphan_sprites_once(
     known_resource_ids: set[str],
     *,
+    provider_name: str,
+    target_id: str,
     app_env: str | None = None,
+    dry_run: bool = True,
 ) -> int:
     """Reclaim Sprites labeled for this environment that have no live workbench row."""
-    provider = runtime_provider("sprites")
+    if provider_name not in SPRITES or target_id != configured_target(provider_name):
+        raise ValueError("Unknown orphan cleanup target")
+    provider = runtime_provider(provider_name)
     finder = getattr(provider, "find_orphan_sprites", None)
     if not callable(finder):
         await provider.aclose()
@@ -100,6 +107,8 @@ async def reap_orphan_sprites_once(
     reclaimed = 0
     try:
         orphans = await finder(known_resource_ids, app_env=app_env)
+        if dry_run:
+            return len(orphans)
         for item in orphans:
             name = item.get("name")
             if not name:

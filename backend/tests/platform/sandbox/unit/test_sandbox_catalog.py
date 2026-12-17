@@ -276,19 +276,26 @@ def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", sprites_digest)
     sprites = provider("sprites")
-    assert new_binding(sprites)["provider"] == "sprites"
+    assert new_binding(sprites)["provider"] == "sprites_v2"
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
     # Sprites 2 ships the unified desktop-capable image natively.
     cat_ver = get_catalog().catalog_version
     desktop = new_binding(sprites, {"sandbox_settings": {"desktop": True}})
     assert desktop == {
-        "provider": "sprites",
+        "provider": "sprites_v2",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
         "profile": "desktop",
         "artifact": sprites_digest,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "sprites/debian-12/x86_64",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": cat_ver,
     }
     # When sprites image is missing while fly is retained, falls back to fly.
@@ -305,5 +312,5 @@ def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
     }
     # Without any retained provider shipping it, fails closed.
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "")
-    with pytest.raises(ValueError, match="no sprites image"):
+    with pytest.raises(ValueError, match="No artifact configured"):
         new_binding(sprites, {"sandbox_settings": {"desktop": True}})

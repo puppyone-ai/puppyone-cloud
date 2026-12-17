@@ -1,6 +1,6 @@
 """Shared Windows clean-machine bootstrap metadata and command builder (M3).
 
-Analogous to ``providers/sprites/bootstrap.py`` on Linux, but owned by the
+Analogous to ``providers/sprites_v1/bootstrap.py`` on Linux, but owned by the
 ``platforms/`` slot so every Windows compute provider (EC2, Azure, GCP, bare
 metal, ...) reuses the exact same clean-image bootstrap script, pinned Node.js
 22 + Git for Windows toolchains, and worker bundle format without duplicating
