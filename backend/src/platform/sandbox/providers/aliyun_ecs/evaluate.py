@@ -138,7 +138,7 @@ class Remote:
         raise StageFailed("Cloud Assistant command did not finish")
 
 
-def wait_for_desktop(remote: Remote, boot_before: str, *, attempts: int = 60) -> dict:
+def wait_for_desktop(remote: Remote, boot_before: str, *, attempts: int = 120) -> dict:
     """The machine rebooted and Windows signed the desktop account in without a person."""
     last = "not reachable"
     for _ in range(attempts):
