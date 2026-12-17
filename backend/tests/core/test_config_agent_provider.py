@@ -72,3 +72,37 @@ def test_roles_without_workspaces_need_no_workspace_credentials(role):
 def test_workspace_roles_still_fail_fast_without_provider_credentials(role):
     with pytest.raises(ValueError, match="SPRITES_TOKEN"):
         hosted(SERVICE_ROLE=role, CLOUD_AGENT_SANDBOX_PROVIDER="sprites").enforce_hosted_sandbox_safety()
+
+
+def test_hosted_explicit_v2_rejects_unmapped_legacy_token_and_cross_generation_reuse():
+    value = hosted(
+        CLOUD_AGENT_SANDBOX_PROVIDER="sprites_v2",
+        CLOUD_AGENT_SPRITES_API_MODE="v1",
+        CLOUD_AGENT_SPRITES_TOKEN="legacy",
+        CLOUD_AGENT_SPRITES_IMAGE="repo@sha256:" + "c" * 64,
+    )
+    with pytest.raises(ValueError, match="CLOUD_AGENT_SPRITES_V2_TOKEN"):
+        value.enforce_hosted_sandbox_safety()
+    value.CLOUD_AGENT_SPRITES_V2_TOKEN = "fixture-v2"
+    assert value.enforce_hosted_sandbox_safety() is value
+    assert not value.sprites_token("sprites_v1")
+    value.CLOUD_AGENT_SPRITES_LEGACY_API_MODE = "v1"
+    assert value.sprites_token("sprites_v1") == "legacy"
+    value.CLOUD_AGENT_SPRITES_V2_TOKEN = "legacy"
+    with pytest.raises(ValueError, match="separate organization tokens"):
+        value.enforce_hosted_sandbox_safety()
+
+
+def test_hosted_fly_rollback_requires_credentials_for_retained_sprites():
+    value = hosted(
+        CLOUD_AGENT_SANDBOX_PROVIDER="fly",
+        CLOUD_AGENT_FLY_APP="app",
+        CLOUD_AGENT_FLY_TOKEN="fixture",
+        CLOUD_AGENT_FLY_IMAGE="registry.fly.io/app@sha256:" + "a" * 64,
+        CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS="sprites_v1,sprites_v2",
+        CLOUD_AGENT_SPRITES_V1_TOKEN="first",
+    )
+    with pytest.raises(ValueError, match="CLOUD_AGENT_SPRITES_V2_TOKEN"):
+        value.enforce_hosted_sandbox_safety()
+    value.CLOUD_AGENT_SPRITES_V2_TOKEN = "second"
+    assert value.enforce_hosted_sandbox_safety() is value

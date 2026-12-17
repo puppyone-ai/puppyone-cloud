@@ -52,7 +52,7 @@ def test_prepull_image_creates_and_deletes_disposable_smoke_sprite():
     assert [m for m, *_ in seen] == ["POST", "DELETE"]
     post_headers = {k.lower(): v for k, v in seen[0][2].items()}
     assert post_headers["authorization"] == "Bearer spr-tok"
-    assert post_headers["sprites-api-beta"] == "2026-12-01"
+    assert post_headers["sprites-api-version"] == "2026-12-01"
     assert seen[0][3]["config"]["image_url"] == ref
     assert seen[0][3]["config"]["image_auth"] == encoded_auth
     assert seen[0][3]["config"]["ephemeral_disk"] is True

@@ -1,0 +1,22 @@
+[
+  {
+    "os_version": "ubuntu-26.04",
+    "arch": "x86_64",
+    "api_version": "v1",
+    "image": {
+      "kind": "bundle",
+      "ref": "bundle:sprites_v1"
+    },
+    "regions": [
+      "auto"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]

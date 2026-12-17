@@ -1,9 +1,7 @@
-"""Sprites 1.0 REST endpoint facade & verified worker bundle loader.
+"""Unversioned Sprites 1 endpoints and verified worker bundle loader.
 
-Used when ``CLOUD_AGENT_SPRITES_API_MODE=v1`` (or when resuming an existing
-Sprite whose persisted binding pins ``api_version="v1"``). Never sends the
-Sprites 2 ``Sprites-Api-Beta`` header so Sprites 1 orgs run cleanly until
-upgraded to Sprites 2 (``api/v2.py``).
+The registry selects this adapter before a request is built. V1 clients omit
+the version header and receive only the credentials of their own organization.
 """
 
 from __future__ import annotations
@@ -16,7 +14,7 @@ from urllib.parse import quote
 
 from src.config import settings
 
-from .client import SpritesApiClient
+from ...integrations.sprites.client import SpritesApiClient
 
 MAX_BUNDLE_BYTES = 256 * 1024 * 1024
 DEFAULT_BAKED_BUNDLE_PATH = Path("/opt/runtime/worker.tar.gz")
@@ -85,8 +83,11 @@ class SpritesV1Api:
         *,
         max_results: int = 100,
         prefix: str | None = None,
+        continuation_token: str | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"max_results": max_results}
+        if continuation_token:
+            params["continuation_token"] = continuation_token
         if prefix:
             params["prefix"] = prefix
         data = await self.client.request("GET", "/v1/sprites", params=params)
@@ -110,7 +111,9 @@ class SpritesV1Api:
     # -- Network egress policy ------------------------------------------------
 
     async def get_network_policy(self, name: str) -> dict[str, Any]:
-        data = await self.client.request("GET", _sprite_path(name) + "/policy/network", missing=True)
+        data = await self.client.request(
+            "GET", _sprite_path(name) + "/policy/network", missing=True
+        )
         return data if isinstance(data, dict) else {"rules": []}
 
     async def set_network_policy(self, name: str, rules: list[dict[str, Any]]) -> Any:

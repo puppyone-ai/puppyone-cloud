@@ -170,7 +170,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.token }}
           SPRITES_IMAGE_REPO: ${{ vars.CLOUD_AGENT_SPRITES_IMAGE_REPO }}
-          CLOUD_AGENT_SPRITES_TOKEN: ${{ secrets.CLOUD_AGENT_SPRITES_TOKEN }}
+          CLOUD_AGENT_SPRITES_V2_TOKEN: ${{ secrets.CLOUD_AGENT_SPRITES_V2_TOKEN }}
           CLOUD_AGENT_SPRITES_IMAGE_AUTH: ${{ secrets.CLOUD_AGENT_SPRITES_IMAGE_AUTH }}
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}

@@ -427,7 +427,7 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
 async def test_screen_session_never_replaces_running_compute_synchronously(streaming_provider):
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     stale_row = workspace(
-        binding={**DESKTOP, "artifact": "registry.fly.io/app@sha256:old"},
+        binding={**DESKTOP, "provider": "fly", "artifact": "registry.fly.io/app@sha256:old"},
         resource={"provider": "fly", "resource_id": "m-old"},
     )
     service = service_for(stale_row)
@@ -579,6 +579,7 @@ async def test_session_recovers_when_running_personal_agent_compute_was_lost():
 @pytest.mark.asyncio
 async def test_open_workspace_wakes_existing_paused_personal_agent_without_creating_new():
     from fastapi import Response
+
     from src.platform.access.adapters.api.workbench_router import open_workspace
 
     host_row = {

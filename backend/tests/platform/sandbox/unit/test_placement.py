@@ -32,12 +32,12 @@ from src.platform.workspace.lifecycle import WorkbenchLifecycle, new_binding
 @pytest.mark.parametrize(
     ("sandbox_provider", "sandbox_type", "e2b_key", "expected"),
     [
-        ("sprites", "docker", "", "sprites"),
+        ("sprites", "docker", "", "sprites_v2"),
         ("fly", "docker", "", "fly"),
         ("docker", "fly", "", "docker"),
         ("e2b", "docker", "", "e2b"),
         ("auto", "fly", "", "fly"),
-        ("auto", "sprites", "", "sprites"),
+        ("auto", "sprites", "", "sprites_v2"),
         ("auto", "auto", "key-123", "e2b"),
         ("auto", "auto", "", "docker"),
     ],
@@ -64,14 +64,14 @@ def test_workspace_providers_and_project_host_affinity_parity(monkeypatch):
     monkeypatch.setattr(settings, "APP_ENV", "staging")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly,sprites")
-    assert workspace_providers() == ("sprites", "fly")
+    assert workspace_providers() == ("sprites_v2", "fly")
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "docker")
     with pytest.raises(ValueError, match="cannot use Docker"):
         workspace_providers()
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
-    assert project_provider(None) == "sprites"
+    assert project_provider(None) == "sprites_v2"
     assert project_provider({"binding": {"provider": "fly"}}) == "fly"
 
     # Placement follows project host affinity onto Fly even when default is Sprites v1.
@@ -93,34 +93,50 @@ def test_sprites_v1_vs_v2_new_binding_metadata(monkeypatch):
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_SHA256", "a" * 64)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_BUNDLE", "fixture")
     sprites_v1_prov = SimpleNamespace(
         name="sprites", artifact=Mock(return_value="sha256:" + "a" * 64)
     )
     b_v1 = new_binding(sprites_v1_prov, {"is_default": True, "workbench_kind": "project_host"})
     assert b_v1 == {
-        "provider": "sprites",
+        "provider": "sprites_v1",
+        "binding_version": 2,
+        "target_id": "sprites-v1",
+        "topology": "single_host",
+        "workspace_link": "none",
+        "transport": "provider_exec",
+        "artifact_kind": "bundle",
         "profile": "desktop",
         "artifact": "sha256:" + "a" * 64,
         "platform": "linux",
         "os_version": "ubuntu-26.04",
         "arch": "x86_64",
-        "offering": "sprites/ubuntu-26.04/x86_64",
+        "offering": "sprites_v1/ubuntu-26.04/x86_64",
         "catalog_version": cat.catalog_version,
         "api_version": "v1",
     }
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2")
     v2_img = "ghcr.io/puppyone/sandbox@sha256:" + "b" * 64
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", v2_img)
     sprites_v2_prov = SimpleNamespace(name="sprites", artifact=Mock(return_value=v2_img))
     b_v2 = new_binding(sprites_v2_prov, {"is_default": True, "workbench_kind": "project_host"})
     assert b_v2 == {
-        "provider": "sprites",
+        "provider": "sprites_v2",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
         "profile": "base",
         "artifact": v2_img,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "sprites/debian-12/x86_64",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": cat.catalog_version,
     }
 

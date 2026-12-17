@@ -7,9 +7,8 @@ import httpx
 import pytest
 
 from src.config import settings
-from src.platform.sandbox.providers.sprites.api.client import SpritesApiClient
-from src.platform.sandbox.providers.sprites.api.v2 import SpritesV2Api
-from src.platform.sandbox.providers.sprites.policy import (
+from src.platform.sandbox.integrations.sprites.client import SpritesApiClient
+from src.platform.sandbox.integrations.sprites.policy import (
     POLICY_HOST,
     POLICY_OPEN,
     POLICY_STANDARD,
@@ -19,6 +18,7 @@ from src.platform.sandbox.providers.sprites.policy import (
     task_internet_mode,
     update_policy,
 )
+from src.platform.sandbox.providers.sprites_v2.api import SpritesV2Api
 
 
 def test_policy_profile_selection_separates_host_and_agents(monkeypatch):

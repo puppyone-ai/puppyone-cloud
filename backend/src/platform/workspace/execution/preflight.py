@@ -13,11 +13,11 @@ from src.infra.dependency_diagnostics import dependency_failure, network_environ
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.repository import AuthorizationRepository
 from src.platform.sandbox import (
+    ComputerRequest,
     default_profile,
     profile_artifact,
-    profile_provider,
     runtime_provider,
-    workspace_providers,
+    select_computer,
 )
 
 from ..repository import WorkbenchRepository
@@ -39,12 +39,13 @@ async def check():
         # New workspaces pin the default Profile's image on the provider that
         # ships it (a desktop default goes past Sprites); preflight that pair.
         profile = default_profile()
-        name = profile_provider(profile, provider.name, workspace_providers(provider.name))
+        decision = select_computer(ComputerRequest(profile=profile.id), default_provider_name=provider.name)
+        name = decision.provider
         if name != provider.name:
             await provider.aclose()
             provider = None
             provider = runtime_provider(name)
-        artifact = profile_artifact(profile, provider)
+        artifact = decision.artifact if decision.artifact is not None else profile_artifact(profile, provider)
         if not provider.capabilities.shared_workspace or not provider.capabilities.native_files:
             raise ValueError("Configured provider does not support hosted workspaces")
         async with asyncio.timeout(25):

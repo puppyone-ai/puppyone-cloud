@@ -158,3 +158,14 @@ test('split image only admits a Host with a launcher, personal role, network and
     await rm(root, {recursive:true,force:true});
   }
 });
+
+test('explicit roles override legacy hints and reject incompatible machine kinds', async () => {
+  const {superviseComputerHost} = await import('./host-supervisor.mjs');
+  const env = {PUPPYONE_WORKBENCH_KIND: 'project_host', PUPPYONE_SANDBOX_FEATURES: 'puppyone_host'};
+  const run = extra => superviseComputerHost({...env, ...extra}, () => 'started');
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'combined'}), 'started');
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'files_only', PUPPYONE_SPRITES_API_VERSION: 'v1'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'personal_executor'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'files_only', PUPPYONE_WORKBENCH_KIND: 'personal_agent'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'combined', PUPPYONE_WORKBENCH_KIND: 'external_agent'}), null);
+});

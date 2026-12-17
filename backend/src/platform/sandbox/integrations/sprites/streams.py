@@ -6,7 +6,7 @@ from typing import Any
 
 from src.platform.sandbox.port import STREAM_COMMANDS, RuntimeStream
 
-from .api.exec import SpritesExecClient
+from .exec import SpritesExecClient
 from .naming import validate_sprite_name
 
 SUPPORTED_STREAMS = frozenset({"screen", "screen_signal"})
