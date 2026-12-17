@@ -360,3 +360,20 @@ async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_re
         "catalog_version": get_catalog().catalog_version,
     }
     assert result["binding"] == written_binding
+
+
+@pytest.mark.parametrize("region", ["cn-mainland", "auto", "  "])
+def test_explicit_windows_region_never_falls_back_to_another_market(region):
+    with pytest.raises(ValueError, match=r"region|No enabled offering"):
+        select_computer(
+            ComputerRequest(profile="desktop", os_version="windows-11-24h2", region=region),
+            catalog=_multi_os_catalog(),
+        )
+
+
+def test_windows_region_is_preserved_in_the_binding():
+    result = select_computer(
+        ComputerRequest(profile="desktop", os_version="windows-11-24h2", region=" EU "),
+        catalog=_multi_os_catalog(),
+    )
+    assert result.binding("pinned")["region"] == "eu"

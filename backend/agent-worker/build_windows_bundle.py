@@ -84,6 +84,9 @@ REQUIRED_AGENT_FILES = (
     "layers/windows-system-base/install.ps1",
     "layers/windows-computer-use/install.ps1",
     "layers/windows-desktop/install.ps1",
+    "platform/win32/unattended-desktop.ps1",
+    "platform/win32/run-in-desktop.ps1",
+    "tests/windows-unattended.acceptance.ps1",
 )
 
 EXCLUDED_DIR_NAMES = frozenset(
@@ -97,6 +100,19 @@ EXCLUDED_DIR_NAMES = frozenset(
     }
 )
 EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo", ".DS_Store"})
+
+
+DYNAMIC_VC_RUNTIME = (b"VCRUNTIME140", b"MSVCP140", b"CONCRT140", b"VCOMP140")
+
+
+def _assert_static_runtime(name: str, data: bytes) -> None:
+    """A clean Windows image has no Visual C++ redistributable: refuse binaries that import it."""
+    upper = data.upper()
+    for needle in DYNAMIC_VC_RUNTIME:
+        if needle in upper:
+            raise ValueError(
+                f"{name} imports the dynamic Visual C++ runtime; build with +crt-static"
+            )
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -132,6 +148,8 @@ def build(
     helper_exe: Path,
     stream_exe: Path,
     output: Path,
+    host_exe: Path | None = None,
+    host_sha256: str | None = None,
     runtime_manifest_path: Path | None = None,
 ) -> dict[str, object]:
     """Assemble the deterministic Windows guest bundle ZIP and return metadata + SHA-256."""
@@ -177,6 +195,24 @@ def build(
         raise ValueError(f"Missing Windows computer-use skill: {skill_src}")
     cua_entries["skills/computer-use/SKILL.windows.md"] = skill_src
 
+    # Legacy desktop-only bundles are still used by the F1/F2 bootstrap probes.
+    if (host_exe is None) != (host_sha256 is None):
+        raise ValueError("Windows Host requires both --host-exe and --host-sha256")
+    host_bytes = None
+    if host_exe is not None:
+        host_bytes = host_exe.read_bytes()
+        if not host_bytes or _sha256_bytes(host_bytes) != host_sha256:
+            raise ValueError("Windows Host checksum mismatch")
+        for asset in (
+            "agent-compute/catalog.json",
+            "layers/windows-host/install.ps1",
+            "layers/windows-host/check.ps1",
+            "platform/win32/host.ps1",
+            "platform/win32/enroll-host.ps1",
+        ):
+            if not (agent_dir / asset).is_file():
+                raise ValueError(f"Missing Windows Host asset: {asset}")
+
     # Collect all entries deterministically as arcname -> bytes.
     entries: dict[str, bytes] = {}
     for file_path in sorted(agent_dir.rglob("*")):
@@ -192,6 +228,9 @@ def build(
 
     helper_bytes = helper_exe.read_bytes()
     stream_bytes = stream_exe.read_bytes()
+    _assert_static_runtime("puppyone-stream.exe", stream_bytes)
+    if host_bytes is not None:
+        _assert_static_runtime("puppyone-host.exe", host_bytes)
     entries["bin/PuppyOneTaskHelper.exe"] = helper_bytes
     entries["bin/puppyone-stream.exe"] = stream_bytes
 
@@ -220,6 +259,13 @@ def build(
         "runtime_manifest": runtime_manifest,
         "file_count": len(entries) + 1,
     }
+    if host_bytes is not None:
+        entries["bin/puppyone-host.exe"] = host_bytes
+        bundle_manifest["binaries"]["bin/puppyone-host.exe"] = {
+            "sha256": host_sha256,
+            "size_bytes": len(host_bytes),
+        }
+        bundle_manifest["file_count"] = len(entries) + 1
     entries["bundle-manifest.json"] = (
         json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
@@ -254,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--helper-exe", type=Path, required=True)
     parser.add_argument("--stream-exe", type=Path, required=True)
+    parser.add_argument("--host-exe", type=Path)
+    parser.add_argument("--host-sha256")
     parser.add_argument("--runtime-manifest", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sha256-output", type=Path, default=None)
@@ -264,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
         agent_dir=args.agent_dir,
         helper_exe=args.helper_exe,
         stream_exe=args.stream_exe,
+        host_exe=args.host_exe,
+        host_sha256=args.host_sha256,
         output=args.output,
         runtime_manifest_path=args.runtime_manifest,
     )

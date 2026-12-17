@@ -43,6 +43,7 @@ test('real layers/versions.lock.json matches current layer files', async () => {
     'system-base',
     'windows-computer-use',
     'windows-desktop',
+    'windows-host',
     'windows-system-base',
   ]);
 });

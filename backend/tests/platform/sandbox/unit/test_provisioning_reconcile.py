@@ -256,6 +256,7 @@ async def test_windows_reconcile_resolves_windows_desktop_and_enforces_d10_never
             "windows-system-base",
             "windows-computer-use",
             "windows-desktop",
+            "windows-host",
         }
 
         win_row = {
@@ -316,6 +317,7 @@ async def test_windows_reconcile_resolves_windows_desktop_and_enforces_d10_never
                 "windows-system-base",
                 "windows-computer-use",
                 "windows-desktop",
+                "windows-host",
             ]
             for argv in captured_calls
         )
