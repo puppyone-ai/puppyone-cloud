@@ -3039,7 +3039,7 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--po-ade-tool-action);
+  color: var(--po-ade-tool-step);
   font-family: var(--po-font-sans);
   font-size: var(--po-ade-font-text);
   display: flex;
@@ -3060,7 +3060,7 @@
 }
 
 .ade-tool-glyph {
-  color: var(--po-ade-tool-glyph);
+  color: var(--po-ade-tool-step);
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -3074,7 +3074,7 @@
 .ade-tool-subject {
   flex: 1;
   min-width: 0;
-  color: var(--po-ade-tool-glyph);
+  color: var(--po-ade-tool-step);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3087,7 +3087,7 @@
 }
 
 .ade-tool-chevron {
-  color: var(--po-text-subtle);
+  color: var(--po-ade-tool-step);
   display: flex;
   align-items: center;
   opacity: 0;
