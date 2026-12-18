@@ -449,6 +449,8 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
         authorization=SimpleNamespace(authorize_facts=authorize_facts),
     )
 
+    service.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
+
     # Non-admin Editor cannot toggle project-wide isolated Agent sandboxes.
     with pytest.raises(HTTPException) as denied:
         await service.set_sandbox_settings("editor-1", "proj-1", {"isolated_agent_sandboxes": True})

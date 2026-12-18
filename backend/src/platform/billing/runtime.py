@@ -285,7 +285,19 @@ class RuntimeMeteringService:
             ),
         )
         if run is None:
-            return await operation()
+            # Shadow is an observation, never a reservation on the paying ledger.
+            started = time.monotonic()
+            try:
+                maximum_seconds = int(audit_context.get("maximum_runtime_seconds") or 0)
+                if maximum_seconds > 0:
+                    async with asyncio.timeout(maximum_seconds):
+                        return await operation()
+                return await operation()
+            finally:
+                logger.info(
+                    "runtime_shadow_observed",
+                    extra={"run_id": run_id, "runtime_seconds": int(time.monotonic() - started)},
+                )
 
         started = time.monotonic()
         await run_blocking(
@@ -319,6 +331,19 @@ class RuntimeMeteringService:
             return None
         identity = str(audit_context["run_id"])
         existing = await run_blocking(self._repo.get, identity)
+        if (
+            existing is not None
+            and existing.status == "unmetered"
+            and existing.metadata.get("shadow") is True
+            and settings.RUNTIME_METERING_MODE == "shadow"
+        ):
+            if (existing.org_id, existing.project_id, existing.metadata.get("actor_id")) != (
+                audit_context["org_id"],
+                audit_context.get("project_id"),
+                audit_context.get("user_id"),
+            ):
+                raise ValueError("Runtime organization binding changed")
+            return None
         if existing is not None and existing.status == "running":
             if existing.org_id != audit_context["org_id"]:
                 raise ValueError("Runtime organization binding changed")
@@ -661,6 +686,9 @@ class RuntimeMeteringService:
         initial_metadata: dict[str, Any] = {"schema_version": "1.0", "actor_id": actor_id}
         if rolling:
             initial_metadata["rolling"] = True
+        shadow = settings.RUNTIME_METERING_MODE == "shadow"
+        if shadow:
+            initial_metadata["shadow"] = True
         run, created = await run_blocking(
             self._repo.create_or_get,
             {
@@ -669,7 +697,8 @@ class RuntimeMeteringService:
                 "project_id": project_id,
                 "runtime_kind": source,
                 "compute_profile": compute_profile,
-                "status": "pending_reservation",
+                "status": "unmetered" if shadow else "pending_reservation",
+                **({"started_at": datetime.now(UTC).isoformat()} if shadow else {}),
                 "idempotency_key": idempotency_key,
                 "estimated_units": maximum_units,
                 "metadata": initial_metadata,
@@ -689,11 +718,25 @@ class RuntimeMeteringService:
                 message="Runtime run identifier conflicts with an existing billing run",
                 details={"code": "runtime_run_identity_conflict", "run_id": run_id},
             )
+        if created and shadow:
+            logger.info("runtime_shadow_admitted", extra={"run_id": run_id, "source": source})
+            return None
         if not created:
             claim_status: str | None = None
             stale_before: datetime | None = None
             claimed: RuntimeBillingRun | None = None
-            if run.status == "reservation_failed" and run.reservation_id is None:
+            if (
+                retry_credit_denial
+                and run.status == "unmetered"
+                and run.metadata.get("shadow") is True
+                and run.reservation_id is None
+                and run.compute_profile == compute_profile
+                and bool(run.metadata.get("rolling")) == rolling
+                and run.metadata.get("actor_id") == actor_id
+            ):
+                # After promotion charge only from the successful new admission.
+                claim_status = "unmetered"
+            elif run.status == "reservation_failed" and run.reservation_id is None:
                 claim_status = "reservation_failed"
             elif (
                 retry_credit_denial
@@ -718,7 +761,8 @@ class RuntimeMeteringService:
                         updated_at = updated_at.replace(tzinfo=UTC)
                     if updated_at <= stale_before:
                         claim_status = "pending_reservation"
-            if claim_status is not None:
+            # A shadow request must never reclaim an existing reservation for billing.
+            if claim_status is not None and not shadow:
                 claimed = await run_blocking(
                     self._repo.claim_reservation_retry,
                     run_id=run_id,
@@ -757,13 +801,7 @@ class RuntimeMeteringService:
                 },
             )
         except BillingGatewayError as exc:
-            failure_status = (
-                "unmetered"
-                if settings.RUNTIME_METERING_MODE == "shadow"
-                else "denied"
-                if exc.status_code < 500
-                else "reservation_failed"
-            )
+            failure_status = "denied" if exc.status_code < 500 else "reservation_failed"
             await run_blocking(
                 self._repo.update,
                 run_id,
@@ -773,13 +811,7 @@ class RuntimeMeteringService:
                     "last_error": _billing_error_code(exc),
                 },
             )
-            if settings.RUNTIME_METERING_MODE == "required":
-                raise _runtime_error(exc) from exc
-            logger.warning(
-                "runtime_reservation_shadow_failed",
-                extra={"run_id": run_id, "reason": _billing_error_code(exc)},
-            )
-            return None
+            raise _runtime_error(exc) from exc
         reserved: dict[str, Any] = {
             "status": "reserved",
             "reservation_id": response["reservation_id"],
@@ -787,9 +819,11 @@ class RuntimeMeteringService:
             "heartbeat_at": datetime.now(UTC).isoformat(),
             "last_error": None,
         }
+        if run.metadata.get("shadow"):
+            reserved["metadata"] = initial_metadata
         if rolling:
             reserved["metadata"] = {
-                **run.metadata,
+                **reserved.get("metadata", run.metadata),
                 "rolling": True,
                 "billing_state": str(response.get("state") or "ok"),
             }
@@ -930,9 +964,7 @@ class RuntimeMeteringService:
                 # A checkpoint raced the seal and reported more time than the
                 # sealed stop. The checkpoint is already charged; settle there.
                 try:
-                    checkpointed = int(
-                        _billing_error_details(exc).get("checkpointed_seconds") or 0
-                    )
+                    checkpointed = int(_billing_error_details(exc).get("checkpointed_seconds") or 0)
                 except (TypeError, ValueError):
                     checkpointed = 0
                 if checkpointed > stable_runtime_seconds:

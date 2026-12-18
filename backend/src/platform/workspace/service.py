@@ -283,7 +283,7 @@ class WorkbenchService(WorkbenchAdmission):
     async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
         """Merge the caller's Cloud Computer Screen choices on their own Personal Agent VM.
 
-        ``desktop`` requires a paid plan or paid credit top-up; when ``apply_now``
+        ``desktop`` requires a paid seat in this Space; when ``apply_now``
         is true, an unprovisioned Personal Agent VM is opened and an existing one
         is upgraded in place while preserving its persistent ``/home/node`` disk.
         ``isolated_agent_sandboxes`` updates the project's external-Agent
@@ -316,7 +316,7 @@ class WorkbenchService(WorkbenchAdmission):
                     {
                         "code": "desktop_plan_required",
                         "reason": reason,
-                        "message": "Upgrade your plan or top up credits to enable Cloud Computer Screen",
+                        "message": "A paid seat in this Space is required to enable Cloud Computer Screen",
                     },
                 )
         host_row = context.get("workbench") if isinstance(context, dict) else None

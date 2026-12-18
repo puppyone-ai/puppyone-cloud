@@ -102,6 +102,10 @@ class EntitlementService:
             cache[org_id] = snapshot
         return snapshot
 
+    def fresh_snapshot(self, org_id: str) -> EntitlementSnapshot:
+        """Revalidate a long-lived connection without using any request memo."""
+        return self._compute_snapshot(org_id)
+
     def published_snapshot(self, org_id: str) -> EntitlementSnapshot | None:
         """The snapshot PuppyPay last published, read from the table and not memoized."""
 
