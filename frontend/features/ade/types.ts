@@ -187,6 +187,8 @@ export interface TranscriptSessionState {
   reasoningEffort?: string | null;
   providerKind?: 'hosted' | 'byo';
   personalAgentId?: CliAgentId | null;
+  /** The message on its way while the computer wakes, before the run receipt exists. */
+  pending?: { prompt: string; draft: string; at: number } | null;
 }
 
 export type AdeCreatingMachine = {

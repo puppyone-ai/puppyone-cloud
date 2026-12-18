@@ -87,7 +87,7 @@ function resolveDefaultWorkspaceView(): WorkspaceViewMode {
 export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   workspaceView: resolveDefaultWorkspaceView(),
   leftSidebarCardMark: 'minimap',
-  leftSidebarLayout: 'default',
+  leftSidebarLayout: 'computer_grid',
   leftSidebarHideComputerLogo: false,
   leftSidebarSectionPreviewCap: true,
   leftSidebarRailTwoLine: false,

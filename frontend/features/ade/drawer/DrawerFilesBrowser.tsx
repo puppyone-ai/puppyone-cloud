@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AdeLoadingMark } from '../loading/AdeLoadingMark';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import { resolveDataTransferSnapshot, snapshotDataTransfer } from '@/lib/dropFiles';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { computerPower } from '../computer/power';
 import { useAdeFilesStatus } from './AdeFilesProvider';
 import {
   DeleteFileConfirmModal,
@@ -178,6 +179,24 @@ function FilesUploadInputs({
 }
 
 /** Exact port of Rust `right_sidebar/files_browser/views.rs` (38px nav, 82px Icons, 30px List, 32px Outline). */
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+/** Paths that appeared since the folder was first shown, so they can land rather than just be there. */
+function useFreshPaths(entries: readonly NodeInfo[], loading: boolean): ReadonlySet<string> {
+  const seen = useRef<Set<string> | null>(null);
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(NO_PATHS);
+  useLayoutEffect(() => {
+    if (loading) return;
+    const paths = new Set(entries.map(entry => entry.path));
+    const before = seen.current;
+    seen.current = paths;
+    if (!before) return;
+    const added = [...paths].filter(path => !before.has(path));
+    if (added.length) setFresh(new Set(added));
+  }, [entries, loading]);
+  return fresh;
+}
+
 export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
   const { userId, activeMachine, libraryState } = useAdeRuntime();
   const canEdit = activeMachine?.id === projectId && activeMachine.canWrite;
@@ -262,6 +281,10 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
   const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const segments = useMemo(() => (currentDir ? currentDir.split('/').filter(Boolean) : []), [currentDir]);
   const displayedEntries = searchQuery.trim() ? searchResults : entries;
+  const freshPaths = useFreshPaths(entries, loading);
+  // The computer's top folder is its desktop: its wallpaper, lit by whether it's awake.
+  const desk = filesView === 'icons' && !currentDir;
+  const power = computerPower(pool.getComputeState(projectId));
   const canBack = filesView !== 'outline' && dirHistoryIndex > 0;
   const canForward = filesView !== 'outline' && (dirHistoryIndex < dirHistory.length - 1 || forwardFile !== null);
 
@@ -311,6 +334,8 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
     <div
       className="ade-files-browser"
       data-drop-active={dragHover ? 'true' : 'false'}
+      data-desk={desk ? 'true' : undefined}
+      data-power={desk ? power : undefined}
       onDragOver={e => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -424,6 +449,7 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
         <FilesBody
           projectId={projectId}
           entries={displayedEntries}
+          freshPaths={freshPaths}
           filesView={filesView}
           dark={dark}
           canEdit={canEdit}

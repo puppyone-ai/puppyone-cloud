@@ -685,7 +685,9 @@ export class AdeMachinePool {
     this.historyLoads.get(localSessionId)?.abort();
     this.library.setSubmitting(localSessionId, true);
     this.failedSubmissions.delete(localSessionId);
-    this.patchTranscript(localSessionId, { submitting: true, error: null });
+    this.patchTranscript(localSessionId, {
+      submitting: true, error: null, pending: { prompt: effectivePrompt, draft: current.draft, at: Date.now() },
+    });
 
     try {
       const receipt = retry ? await this.recoverReceipt(params) : null;
@@ -696,7 +698,7 @@ export class AdeMachinePool {
     } catch (error) {
       if (!this.owningCard(params)) return false;
       this.failedSubmissions.set(localSessionId, params);
-      this.patchTranscript(localSessionId, { submitting: false, waking: false, error: formatError(error) });
+      this.patchTranscript(localSessionId, { submitting: false, waking: false, pending: null, error: formatError(error) });
       return false;
     } finally {
       this.library.setSubmitting(localSessionId, false);
@@ -715,7 +717,7 @@ export class AdeMachinePool {
     this.library.recovery.forget(localSessionId);
     if (!draft) this.library.recovery.setDraft(localSessionId, '');
     this.patchTranscript(localSessionId, {
-      sessionId: run.session_id, runs, draft, attachments, submitting: false, waking: false, error: null,
+      sessionId: run.session_id, runs, draft, attachments, submitting: false, waking: false, pending: null, error: null,
     });
     this.library.bindRemoteSession(card.id, localSessionId, {
       remoteSessionId: run.session_id,
