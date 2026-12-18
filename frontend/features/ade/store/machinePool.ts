@@ -684,7 +684,10 @@ export class AdeMachinePool {
     this.historyLoads.get(localSessionId)?.abort();
     this.library.setSubmitting(localSessionId, true);
     this.failedSubmissions.delete(localSessionId);
-    this.patchTranscript(localSessionId, { submitting: true, error: null, retryable: undefined });
+    this.patchTranscript(localSessionId, {
+      submitting: true, error: null, retryable: undefined,
+      pending: { prompt: effectivePrompt, draft: params.state.draft, at: Date.now() },
+    });
 
     let checkingReceipt = Boolean(retry && ref && this.library.recovery.pending(ref));
     try {
@@ -699,7 +702,7 @@ export class AdeMachinePool {
       // A denied GET says nothing about whether the preceding POST ran.
       if (checkingReceipt) {
         this.failedSubmissions.set(localSessionId, params);
-        this.patchTranscript(localSessionId, { submitting: false, error: formatError(error) });
+        this.patchTranscript(localSessionId, { submitting: false, waking: false, pending: null, error: formatError(error) });
         return false;
       }
       return this.submissionFailure(error, params, retry);
@@ -717,7 +720,7 @@ export class AdeMachinePool {
       merged.set(params.remoteSessionId, origins?.get(params.remoteSessionId) ?? { channel: 'Slack', askers: new Map() });
       this.emit({ slackOrigins: { ...this.snapshot.slackOrigins, [params.projectId]: merged } });
       this.library.recovery.forget(localSessionId);
-      this.patchTranscript(localSessionId, { submitting: false, waking: false, error: adeT('chat.privateSlack') });
+      this.patchTranscript(localSessionId, { submitting: false, waking: false, pending: null, error: adeT('chat.privateSlack') });
       // Only move an unchanged draft after a definitive pre-admission refusal.
       const latest = this.getTranscript(localSessionId);
       if (retry || latest.draft !== params.state.draft || latest.attachments !== params.state.attachments) return false;
@@ -726,7 +729,7 @@ export class AdeMachinePool {
     const { message, retryable } = startFailure(error);
     if (retryable !== false) this.failedSubmissions.set(localSessionId, params);
     else this.library.recovery.forget(localSessionId);
-    this.patchTranscript(localSessionId, { submitting: false, waking: false, error: message, retryable });
+    this.patchTranscript(localSessionId, { submitting: false, waking: false, pending: null, error: message, retryable });
     return false;
   }
 
@@ -742,7 +745,7 @@ export class AdeMachinePool {
     this.library.recovery.forget(localSessionId);
     if (!draft) this.library.recovery.setDraft(localSessionId, '');
     this.patchTranscript(localSessionId, {
-      sessionId: run.session_id, runs, draft, attachments, submitting: false, waking: false, error: null,
+      sessionId: run.session_id, runs, draft, attachments, submitting: false, waking: false, pending: null, error: null,
       binding: 'verified',
       ...(parseCliAgentId(run.provider_id) ? { providerKind: 'byo', personalAgentId: parseCliAgentId(run.provider_id) } : {}),
     });

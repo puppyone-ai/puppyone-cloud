@@ -188,6 +188,8 @@ it('Enter in the ADE pane sends once and the reply body appears', async () => {
 
 it('does not bind Alpha’s delayed receipt to Bravo after switching machines', async () => {
   const finish = await submitAndPause();
+  expect(screen.getByText('hello alpha')).toBeTruthy();
+  expect(textBox().value).toBe('');
   fireEvent.click(screen.getByText('Alpha'));
   fireEvent.click(screen.getByRole('menuitem', { name: /Bravo/ }));
   expect(library.getSnapshot().active.projectId).toBe('project-2');

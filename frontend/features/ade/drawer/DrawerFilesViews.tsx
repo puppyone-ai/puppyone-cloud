@@ -429,6 +429,7 @@ function makeFolderDropHandlers(params: {
 export function FilesBody({
   projectId,
   entries,
+  freshPaths,
   filesView,
   dark,
   canEdit,
@@ -448,6 +449,8 @@ export function FilesBody({
 }: {
   projectId: string;
   entries: readonly NodeInfo[];
+  /** Entries that just appeared; the icon view lands them. */
+  freshPaths?: ReadonlySet<string>;
   filesView: AdeFilesViewMode;
   dark: boolean;
   canEdit: boolean;
@@ -516,6 +519,7 @@ export function FilesBody({
             type="button"
             className="ade-icon-tile"
             data-drop-folder={dropFolderPath === node.path ? 'true' : 'false'}
+            data-fresh={freshPaths?.has(node.path) ? 'true' : undefined}
             title={node.name}
             draggable
             onDragStart={e => {

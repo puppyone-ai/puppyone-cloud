@@ -1597,6 +1597,145 @@
   margin: 0 14px;
 }
 
+/* ── Web first scene: the computer, named and lit by whether it's awake ── */
+.ade-launcher-intro {
+  margin: 0 0 44px;
+  text-align: center;
+}
+
+.ade-launcher-intro .ade-launcher-heading {
+  margin: 0;
+}
+
+.ade-launcher-sub {
+  margin: 10px auto 0;
+  max-width: 440px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--po-text-muted);
+}
+
+.ade-power {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--po-text-muted);
+  white-space: nowrap;
+}
+
+.ade-power-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--po-text) 30%, transparent);
+  transition: background 300ms ease, box-shadow 300ms ease;
+}
+
+.ade-power[data-power='waking'] .ade-power-dot {
+  background: #f0b45a;
+  box-shadow: 0 0 6px rgba(240, 180, 90, 0.7);
+  animation: ade-power-pulse 1s ease-in-out infinite;
+}
+
+.ade-power[data-power='awake'] .ade-power-dot {
+  background: var(--po-ade-led-phosphor, #8ef0a8);
+  box-shadow: 0 0 6px rgba(142, 240, 168, 0.6);
+}
+
+@property --ade-desk-dim {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0.5;
+}
+
+.ade-files-browser[data-desk='true'] .ade-files-scroll {
+  --ade-desk-dim: 0.5;
+  background:
+    linear-gradient(rgba(0, 0, 0, var(--ade-desk-dim)), rgba(0, 0, 0, var(--ade-desk-dim))),
+    #0d0d0e url('/assets/ade/cloud-wallpaper.png') center / cover no-repeat;
+  transition: --ade-desk-dim 1400ms ease;
+}
+
+.ade-files-browser[data-power='waking'] .ade-files-scroll {
+  --ade-desk-dim: 0.34;
+}
+
+.ade-files-browser[data-power='awake'] .ade-files-scroll {
+  --ade-desk-dim: 0;
+}
+
+.ade-files-browser[data-desk='true'] .ade-icons-grid {
+  padding: 14px 12px 16px;
+}
+
+.ade-files-browser[data-desk='true'] .ade-icon-tile-label {
+  color: #f4f4f5;
+  opacity: 0.92;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+.ade-files-browser[data-desk='true'] .ade-icon-tile:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ade-icon-tile[data-fresh='true'] {
+  animation: ade-tile-land 560ms cubic-bezier(0.2, 0.8, 0.2, 1.2);
+}
+
+.ade-wake-card {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--po-text) 4%, transparent);
+  border: 1px solid var(--po-divider);
+}
+
+.ade-wake-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  color: var(--po-text);
+}
+
+.ade-wake-bar {
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--po-text) 9%, transparent);
+  overflow: hidden;
+}
+
+.ade-wake-bar i {
+  display: block;
+  height: 100%;
+  background: #f0b45a;
+  transform-origin: left center;
+  transition: transform 900ms ease;
+}
+
+.ade-wake-sub {
+  font-size: 12.5px;
+  color: var(--po-text-muted);
+}
+
+@keyframes ade-power-pulse {
+  50% { opacity: 0.35; }
+}
+
+@keyframes ade-tile-land {
+  0% { opacity: 0; transform: translateY(-22px) scale(0.7); }
+  70% { opacity: 1; transform: translateY(2px) scale(1.04); }
+  100% { transform: none; }
+}
+
+
+
 .ade-place-tray-strip {
   position: relative;
   width: 100%;
@@ -3119,6 +3258,18 @@
   gap: 8px;
   font-size: 12.5px;
   color: var(--po-text);
+}
+
+.ade-pending-status {
+  align-items: center;
+  width: fit-content;
+  min-width: 300px;
+}
+
+.ade-turn-pending .ade-assistant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .ade-status-card[data-tone='danger'] {

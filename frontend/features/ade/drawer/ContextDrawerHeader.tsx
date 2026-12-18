@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { ComputerMark } from '../computer/ComputerMark';
+import { PowerStatus } from '../computer/PowerStatus';
 import { useAdeRuntime } from '../store/adeRuntime';
 import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
 import { useAdeI18n } from '../i18n';
@@ -235,7 +236,8 @@ function DrawerComputerChip() {
         </span>
       </span>
       <span className="ade-drawer-chip-name">{identity.name || activeMachine.name}</span>
-      {live && <span className="ade-live-dot" title={t('dr.running')} />}
+      {live && <span className="ade-live-dot" title={t('dr.running')} hidden />}
+      <PowerStatus projectId={activeMachine.id} />
     </button>
   );
 }

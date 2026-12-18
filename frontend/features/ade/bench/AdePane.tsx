@@ -167,6 +167,19 @@ function usePaneDimensions(paneRef: React.RefObject<HTMLElement>) {
   return size;
 }
 
+/** What this pane talks to: the asker's own computer, named, before the first message. */
+function LauncherHeading({ projectId }: { projectId: string }) {
+  const { t } = useAdeI18n();
+  const { getIdentity, machines } = useAdeRuntime();
+  const name = getIdentity(projectId).name || machines.find(m => m.id === projectId)?.name || '';
+  return (
+    <div className="ade-launcher-intro">
+      <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
+      {name && <p className="ade-launcher-sub">{t('pc.intro', { computer: name })}</p>}
+    </div>
+  );
+}
+
 function PaneLauncherStage({
   projectId,
   isTeamSpace,
@@ -199,7 +212,7 @@ function PaneLauncherStage({
     <div className="ade-launcher-stage">
       <div className="ade-launcher-spacer" />
       <div className="ade-launcher-column">
-        <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
+        <LauncherHeading projectId={projectId} />
         <PlaceTray projectId={projectId} onSelectProject={onSelectProject} />
         <AdeComposer
           {...composerProps}
@@ -241,7 +254,8 @@ function derivePaneSessionFlags(
   transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
   userId: string | null,
 ) {
-  const isBlank = session.remoteSessionId === null && transcript.runs.length === 0;
+  // A message on its way already belongs to a conversation, even before its receipt.
+  const isBlank = session.remoteSessionId === null && transcript.runs.length === 0 && !transcript.pending;
   const lastRun = transcript.runs.at(-1);
   const isRunning = runActive(lastRun);
   const isBusy = transcript.submitting || transcript.waking || transcript.loading || Boolean(transcript.resolving);
@@ -400,9 +414,11 @@ function buildPaneComposerProps(opts: {
     onSelectAgentOverride,
     onSubmit,
   } = opts;
+  // The sent text is shown as a message; the composer does not repeat it while it is on its way.
+  const sending = transcript.pending && transcript.draft === transcript.pending.draft;
   return {
     projectId: session.projectId,
-    draft: transcript.draft,
+    draft: sending ? '' : transcript.draft,
     attachments: transcript.attachments,
     dark,
     isRunning,
@@ -641,6 +657,12 @@ export function AdePane({
         />
       ) : (
         <div className="ade-conversation-stage">
+          {transcript.pending && session.remoteSessionId === null && (
+            <PlaceTray
+              projectId={session.projectId}
+              onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
+            />
+          )}
           <AdeTranscript
             projectId={session.projectId}
             transcript={transcript}

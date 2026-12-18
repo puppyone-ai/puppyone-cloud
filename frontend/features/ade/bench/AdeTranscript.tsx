@@ -33,6 +33,7 @@ import { useAdeRuntime } from '../store/adeRuntime';
 import { replyParts } from '@/features/agent/runtime/replyParts';
 import { QuestionDock } from '@/features/agent/components/QuestionDock';
 import { HostArtifact } from './HostArtifact';
+import { wakeProgress } from '../computer/power';
 import { AdeFileChipCard } from './AdeArtifactCard';
 import {
   AssistantCodeBlock,
@@ -428,11 +429,12 @@ function TranscriptStatusBand({
 }) {
   const { t } = useAdeI18n();
   const [showDiag, setShowDiag] = useState(false);
-  if (!transcript.waking && !transcript.reconnecting && !transcript.error) return null;
+  const wakingHere = transcript.waking && !transcript.pending;
+  if (!wakingHere && !transcript.reconnecting && !transcript.error) return null;
   return (
     <div className="ade-status-band">
       <div className="ade-status-band-inner">
-        {transcript.waking && (
+        {wakingHere && (
           <div className="ade-status-card" data-tone="neutral">
             <AdeLoadingMark layout="inline" size="xs" ariaHidden />
             <span>{t('tr.wakingBeforeTask')}</span>
@@ -621,6 +623,48 @@ function resolveTurnHandoff(
 // A keystroke changes the composer, not every historical Markdown tree.
 // During streaming only the replaced run (or a changed handoff) needs to paint.
 const StableTurn = React.memo(TranscriptTurnPair);
+/** The message just sent, shown at once; under it, the computer waking up or taking the task. */
+function PendingTurn({ projectId, pending, waking }: {
+  projectId: string;
+  pending: NonNullable<TranscriptSessionState['pending']>;
+  waking: boolean;
+}) {
+  const { t } = useAdeI18n();
+  const { pool, getIdentity, machines } = useAdeRuntime();
+  const progress = wakeProgress(pool.getComputeState(projectId));
+  const name = getIdentity(projectId).name || machines.find(m => m.id === projectId)?.name || '';
+  return (
+    <div className="ade-turn-pair ade-turn-pending">
+      <div className="ade-user-turn">
+        <div className="ade-user-row">
+          <div className="ade-user-bubble" data-teammate="false">
+            <div className="ade-user-text">{pending.prompt}</div>
+          </div>
+        </div>
+      </div>
+      <div className="ade-assistant-turn">
+        {waking ? (
+          <div className="ade-wake-card" role="status">
+            <div className="ade-wake-row">
+              <AdeLoadingMark layout="inline" size="xs" ariaHidden />
+              <span>{t('pc.wakingTitle', { computer: name })}</span>
+            </div>
+            <div className="ade-wake-bar" aria-hidden="true">
+              <i style={{ transform: `scaleX(${Math.max(0.04, progress)})` }} />
+            </div>
+            <div className="ade-wake-sub">{t('pc.wakingSub')}</div>
+          </div>
+        ) : (
+          <div className="ade-status-card ade-pending-status" data-tone="neutral" role="status">
+            <AdeLoadingMark layout="inline" size="xs" ariaHidden />
+            <span>{t('tr.working')}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const TranscriptHistory = React.memo(function TranscriptHistory({ runs, slack, ...props }: Pick<AdeTranscriptProps,
   'slack' | 'projectId' | 'currentUserId' | 'onOpenFile' | 'onOpenUrl' | 'onOpenHtmlArtifact'> & {
     runs: readonly AgentRun[]; dark: boolean;
@@ -773,6 +817,7 @@ export function AdeTranscript({
               onOpenUrl={onOpenUrl}
               onOpenHtmlArtifact={onOpenHtmlArtifact}
             />
+            {transcript.pending && <PendingTurn projectId={projectId} pending={transcript.pending} waking={transcript.waking} />}
           </div>
         </div>
 

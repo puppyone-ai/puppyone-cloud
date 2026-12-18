@@ -36,7 +36,7 @@ it.each(['retained', 'cleanup_pending', 'foreign', '401', '403', '503'])('preser
   else api.raw.mockResolvedValueOnce(problem === 'foreign' ? agent('running', 'other') : agent(problem));
   expect(await send()).toBe(false);
   expect(calls('/turns')).toEqual([]);
-  expect(pool.getTranscript(id)).toMatchObject({ submitting: false, waking: false, draft: 'important', error: expect.any(String) });
+  expect(pool.getTranscript(id)).toMatchObject({ submitting: false, waking: false, pending: null, draft: 'important', error: expect.any(String) });
   expect(pool.getSnapshot().agentCompute?.[project]?.status).toBe('failed');
 });
 
@@ -192,6 +192,7 @@ it('retains the original receipt marker across a temporary loss of read permissi
   expect(requestId).toBeTruthy();
   api.raw.mockRejectedValueOnce(Object.assign(new Error('permission revoked'), { status: 403 }));
   await pool.retry(ref);
+  expect(pool.getTranscript(ref.id)).toMatchObject({ pending: null, submitting: false, waking: false });
   expect(library.recovery.pending(ref)).toBe(requestId);
   api.raw.mockResolvedValueOnce(makeRun({ state: 'succeeded', request_id: requestId }));
   await pool.retry(ref);
