@@ -8,18 +8,24 @@ idempotent; an unknown provider or pool fails closed.
 
 from __future__ import annotations
 
+from .identity import SPRITES
+from .identity import target_id as configured_target
 from .port import RESOURCE_POOLS
 from .registry import runtime_provider
 
 
-def _checked_pool(pool: str) -> str:
+def _checked_pool(pool: str, provider: str, target_id: str | None) -> str:
+    if provider == "sprites" or (provider in SPRITES and target_id != configured_target(provider)):
+        raise ValueError("Resource cleanup requires an explicit provider and matching target")
     if pool not in RESOURCE_POOLS:
         raise ValueError("Unknown sandbox resource pool")
     return pool
 
 
-async def destroy_resource(provider: str, resource_id: str, *, pool: str = "runtime") -> None:
-    pool = _checked_pool(pool)
+async def destroy_resource(
+    provider: str, resource_id: str, *, pool: str = "runtime", target_id: str | None = None
+) -> None:
+    pool = _checked_pool(pool, provider, target_id)
     runtime = runtime_provider(provider)
     try:
         await runtime.destroy_resource(resource_id, pool=pool)
@@ -27,8 +33,10 @@ async def destroy_resource(provider: str, resource_id: str, *, pool: str = "runt
         await runtime.aclose()
 
 
-async def resource_absent(provider: str, resource_id: str, *, pool: str = "runtime") -> bool:
-    pool = _checked_pool(pool)
+async def resource_absent(
+    provider: str, resource_id: str, *, pool: str = "runtime", target_id: str | None = None
+) -> bool:
+    pool = _checked_pool(pool, provider, target_id)
     runtime = runtime_provider(provider)
     try:
         return await runtime.resource_absent(resource_id, pool=pool)

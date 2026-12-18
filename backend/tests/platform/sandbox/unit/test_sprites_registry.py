@@ -13,10 +13,11 @@ from src.platform.workspace.lifecycle import WorkbenchLifecycle, new_binding
 
 def test_project_provider_follows_project_host_and_defaults_for_new_projects(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    assert project_provider(None) == "sprites"
+    assert project_provider(None) == "sprites_v2"
     assert project_provider({"binding": {"provider": "fly"}}) == "fly"
     assert project_provider({"resource": {"provider": "fly"}}) == "fly"
-    assert project_provider({"binding": {"provider": "sprites"}}) == "sprites"
+    with pytest.raises(ValueError, match="identity"):
+        project_provider({"binding": {"provider": "sprites"}})
 
 
 def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_use_sprites(
@@ -25,6 +26,7 @@ def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
 
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "fixture@sha256:" + "a" * 64)
     sprites_prov = SimpleNamespace(
         name="sprites",
         artifact=Mock(return_value="ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "a" * 64),
@@ -33,7 +35,9 @@ def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_
         name="fly",
         artifact=Mock(return_value="registry.fly.io/app@sha256:" + "b" * 64),
     )
-    providers = lambda name: {"sprites": sprites_prov, "fly": fly_prov}[name]
+
+    def providers(name):
+        return {"sprites": sprites_prov, "fly": fly_prov}[name]
 
     # New Project Host -> sprites.
     host_binding = new_binding(
@@ -41,24 +45,32 @@ def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_
         {"is_default": True, "workbench_kind": "project_host"},
         providers=providers,
     )
-    assert host_binding["provider"] == "sprites"
+    assert host_binding["provider"] == "sprites_v2"
     assert host_binding["profile"] == "base"
 
     # New Personal Agent on a Sprites Project -> sprites.
-    sprites_host_row = {"id": "host-sp", "binding": host_binding, "resource": {"provider": "sprites"}}
+    sprites_host_row = {
+        "id": "host-sp",
+        "binding": host_binding,
+        "resource": {"provider": "sprites"},
+    }
     pa_sprites = new_binding(
         sprites_prov,
         {"is_default": False, "workbench_kind": "personal_agent", "host_workbench_id": "host-sp"},
         host_row=sprites_host_row,
         providers=providers,
     )
-    assert pa_sprites["provider"] == "sprites"
+    assert pa_sprites["provider"] == "sprites_v2"
     assert pa_sprites["profile"] == "personal_agent"
 
     # New Personal Agent on a legacy Fly Project -> stays on fly (never crosses providers).
     fly_host_row = {
         "id": "host-fly",
-        "binding": {"provider": "fly", "profile": "base", "artifact": "registry.fly.io/app@sha256:" + "b" * 64},
+        "binding": {
+            "provider": "fly",
+            "profile": "base",
+            "artifact": "registry.fly.io/app@sha256:" + "b" * 64,
+        },
         "resource": {"provider": "fly"},
     }
     pa_fly = new_binding(
@@ -73,7 +85,8 @@ def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_
 
 
 @pytest.mark.asyncio
-async def test_ensure_and_revoke_host_export_manages_sprites_service_grant_even_when_host_paused():
+@pytest.mark.parametrize("fail_mount", [False, True])
+async def test_workspace_link_revokes_sprites_grant_on_mount_failure_or_host_pause(fail_mount):
     host_id = str(uuid4())
     agent_id = str(uuid4())
     host_sprite = "pw-" + "1" * 32
@@ -81,11 +94,17 @@ async def test_ensure_and_revoke_host_export_manages_sprites_service_grant_even_
 
     host_row = {
         "id": host_id,
+        "project_id": "proj-1",
         "generation": str(uuid4()),
         "compute_epoch": 3,
         "state": "running",
         "owner_deleted_at": None,
-        "binding": {"provider": "sprites", "profile": "base", "artifact": "img"},
+        "binding": {
+            "provider": "sprites",
+            "api_version": "v2",
+            "profile": "base",
+            "artifact": "img",
+        },
         "resource": {
             "provider": "sprites",
             "resource_id": host_sprite,
@@ -99,7 +118,12 @@ async def test_ensure_and_revoke_host_export_manages_sprites_service_grant_even_
         "project_id": "proj-1",
         "host_workbench_id": host_id,
         "collaboration_mode": "fly_host_export",
-        "binding": {"provider": "sprites", "profile": "personal_agent", "artifact": "img"},
+        "binding": {
+            "provider": "sprites",
+            "api_version": "v2",
+            "profile": "personal_agent",
+            "artifact": "img",
+        },
         "resource": {
             "provider": "sprites",
             "resource_id": agent_sprite,
@@ -163,6 +187,8 @@ async def test_ensure_and_revoke_host_export_manages_sprites_service_grant_even_
             if action == "host-export-client-key":
                 return {"public_key": "ssh-ed25519 AAAA" + "C" * 40, "agent_ip": None}
             if action == "host-export-mount":
+                if fail_mount:
+                    raise RuntimeError("mount failed")
                 return {"mounted": True, "reused": False, "fstype": "nfs4"}
             return {}
 
@@ -178,6 +204,17 @@ async def test_ensure_and_revoke_host_export_manages_sprites_service_grant_even_
         check=AsyncMock(),
     )
     lc = WorkbenchLifecycle(service)
+
+    with pytest.raises(PermissionError, match="project"):
+        await lc.ensure_host_export_mounted({**agent_row, "project_id": "other"}, host_row=host_row)
+    assert not host_controls and not agent_controls
+    if fail_mount:
+        with pytest.raises(RuntimeError, match="mount failed"):
+            await lc.ensure_host_export_mounted(agent_row, host_row=host_row)
+        sprites_runtime.revoke_host_export_grant.assert_awaited_once_with("ws-grant-123")
+        assert host_controls[-1][0] == "host-export-revoke"
+        assert host_controls[-1][1]["agent_id"] == agent_id
+        return
 
     receipt = await lc.ensure_host_export_mounted(agent_row, host_row=host_row)
     assert receipt["transport"] == "sprites_internal"

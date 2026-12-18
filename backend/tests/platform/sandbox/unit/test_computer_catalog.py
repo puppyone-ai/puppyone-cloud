@@ -49,16 +49,16 @@ def test_real_catalog_loads_validates_and_matches_registered_providers():
     assert set(cat.os_versions) == {"ubuntu-26.04", "debian-12"}
     assert set(cat.offerings_by_provider) == set(PROVIDERS)
     assert set(cat.offerings) == {
-        "sprites/ubuntu-26.04/x86_64",
-        "sprites/debian-12/x86_64",
+        "sprites_v1/ubuntu-26.04/x86_64",
+        "sprites_v2/debian-12/x86_64",
         "fly/debian-12/x86_64",
         "docker/debian-12/x86_64",
         "e2b/debian-12/x86_64",
     }
-    assert cat.offerings["sprites/ubuntu-26.04/x86_64"].regions == ("auto",)
+    assert cat.offerings["sprites_v1/ubuntu-26.04/x86_64"].regions == ("auto",)
     assert cat.os_versions["ubuntu-26.04"].family == "linux"
     assert cat.os_versions["debian-12"].family == "linux"
-    assert cat.placement["linux"].providers == ("sprites", "fly", "docker", "e2b")
+    assert cat.placement["linux"].providers == ("sprites_v2", "sprites_v1", "fly", "docker", "e2b")
     assert cat.placement["linux"].prefer == "listed_order"
 
 
@@ -115,13 +115,13 @@ def test_catalog_validation_rejects_enabled_offering_for_retired_version(tmp_pat
         load_catalog(cat_dir)
 
     # Disabling the offering for the retired version allows the catalog to load.
-    sprites_path = cat_dir / "offerings" / "sprites.json"
+    sprites_path = cat_dir / "offerings" / "sprites_v1.json"
     sprites_rows = json.loads(sprites_path.read_text(encoding="utf-8"))
     sprites_rows[0]["status"] = "disabled"
     sprites_path.write_text(json.dumps(sprites_rows), encoding="utf-8")
     loaded = load_catalog(cat_dir)
     assert loaded.os_versions["ubuntu-26.04"].status == "retired"
-    assert loaded.offerings["sprites/ubuntu-26.04/x86_64"].status == "disabled"
+    assert loaded.offerings["sprites_v1/ubuntu-26.04/x86_64"].status == "disabled"
 
 
 def test_catalog_validation_requires_offering_for_available_version_unless_not_offered(tmp_path):
@@ -177,7 +177,7 @@ def test_catalog_validation_rejects_invalid_prefer_rule_and_missing_family_layer
 
 
 def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeypatch, tmp_path):
-    """True snapshot parity test against unmodified origin/qubits@64fe1234 across all 84 matrix scenarios."""
+    """Keep the 84 legacy scenarios and explicitly account for the split and fixed affinity."""
     baseline = json.loads(PARITY_BASELINE_PATH.read_text(encoding="utf-8"))
     assert len(baseline) == 84
 
@@ -266,7 +266,31 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
         monkeypatch.setattr(settings, "APP_ENV", app_env)
 
         scenario = f"{default}|{mode}|{images}|{existing}|{app_env}"
-        expected = baseline[scenario]
+        expected = dict(baseline[scenario])
+        active = f"sprites_{mode}" if default == "sprites" else default
+        expected["default_provider"] = active
+        expected["workspace_providers"] = [
+            f"sprites_{mode}" if p == "sprites" else p for p in expected["workspace_providers"]
+        ]
+        for label in hosts:
+            owner = {"sprites_v1_host": "sprites_v1", "sprites_v2_host": "sprites_v2",
+                     "fly_host": "fly"}.get(label, active)
+            expected[f"project_provider[{label}]"] = owner
+            for kind in rows:
+                key = f"new_binding[{kind},{label}]"
+                if label == "retired_host":
+                    expected[key] = expected[f"new_binding[{kind},none]"]
+                if owner not in {"sprites_v1", "sprites_v2"}:
+                    continue
+                profile = "personal_agent" if kind == "personal_agent" else (
+                    "desktop" if kind == "project_host" and owner == "sprites_v1" else "base")
+                if images == "empty":
+                    expected[key] = f"ERR ValueError: No artifact configured for {owner}/{profile}"
+                else:
+                    expected[key] = {"provider": owner, "profile": profile,
+                        "api_version": owner[-2:], "artifact": "sha256:" + "c" * 64 if owner == "sprites_v1"
+                        else images_set["CLOUD_AGENT_SPRITES_IMAGE"]}
+
         res: dict = {}
 
         res["default_provider"] = _capture(default_provider)
@@ -320,15 +344,15 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
     assert set(actual) == set(baseline)
 
 
-def test_sprites_v2_sha256_fallback_matches_legacy_contract(monkeypatch):
+def test_sprites_v2_never_falls_back_to_a_bundle(monkeypatch):
     sha_hex = "d" * 64
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_SHA256", sha_hex)
 
-    # base & personal_agent fall back to sha256:<hex>.
-    assert resolve_profile_artifact("base", "sprites") == f"sha256:{sha_hex}"
-    assert resolve_profile_artifact("personal_agent", "sprites") == f"sha256:{sha_hex}"
+    # V1 bundle digests cannot identify a V2 OCI image.
+    assert resolve_profile_artifact("base", "sprites") == ""
+    assert resolve_profile_artifact("personal_agent", "sprites") == ""
     # desktop profile does NOT fall back to sha256 when CLOUD_AGENT_SPRITES_IMAGE is empty.
     with pytest.raises(ValueError, match="Sandbox profile desktop has no sprites image"):
         resolve_profile_artifact("desktop", "sprites")
