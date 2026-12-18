@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({ raw: vi.fn(), stream: vi.fn() }));
 vi.mock('@/lib/apiClient', () => ({ apiRawRequest: api.raw, apiStreamRequest: api.stream }));
 const project = 'project-1';
 const workspace = (state: string, project_id = project) => ({ workspace: { id: 'wb', generation: '1', project_id, state } });
+const agent = (state: string, pid = project) => ({ personal_agent: workspace(state, pid).workspace });
 let library: AdeLibraryStore;
 let pool: AdeMachinePool;
 const cards = () => library.getSnapshot().cards;
@@ -32,11 +33,11 @@ it.each(['retained', 'cleanup_pending', 'foreign', '401', '403', '503'])('preser
   const id = library.createBlankCard(project).focusedSessionId;
   pool.setDraft(id, project, 'important');
   if (Number(problem)) api.raw.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { status: Number(problem) }));
-  else api.raw.mockResolvedValueOnce(problem === 'foreign' ? workspace('running', 'other') : workspace(problem));
+  else api.raw.mockResolvedValueOnce(problem === 'foreign' ? agent('running', 'other') : agent(problem));
   expect(await send()).toBe(false);
   expect(calls('/turns')).toEqual([]);
   expect(pool.getTranscript(id)).toMatchObject({ submitting: false, waking: false, draft: 'important', error: expect.any(String) });
-  expect(pool.getComputeState(project).status).toBe('failed');
+  expect(pool.getSnapshot().agentCompute?.[project]?.status).toBe('failed');
 });
 
 it.each(['allocating', 'checking_files', 'resuming', 'connecting', 'initializing'])('coalesces wake during %s without duplicate start', async phase => {
@@ -49,11 +50,11 @@ it.each(['allocating', 'checking_files', 'resuming', 'connecting', 'initializing
 
 it('times out at the polling budget, unlocks the session and allows a later explicit wake', async () => {
   library.createBlankCard(project);
-  api.raw.mockResolvedValue(workspace('connecting'));
+  api.raw.mockResolvedValue(agent('connecting'));
   const pending = send();
-  await vi.advanceTimersByTimeAsync(90000);
+  await vi.advanceTimersByTimeAsync(180000);
   expect(await pending).toBe(false);
-  expect(pool.getComputeState(project)).toMatchObject({ status: 'failed', message: expect.stringMatching(/Timed out/) });
+  expect(pool.getSnapshot().agentCompute?.[project]).toMatchObject({ status: 'failed', message: expect.stringMatching(/Timed out/) });
   expect(calls('/turns')).toEqual([]);
   api.raw.mockResolvedValueOnce(workspace('running'));
   expect(await pool.ensureWorkbench(project)).toBe('wb');
@@ -100,7 +101,7 @@ it.each(['text', 'attachment', 'failed submission'])('keeps a touched launcherâ€
   if (kind === 'attachment') pool.addAttachments(id, [{ ...image('private'), previewUrl: '' }]);
   else pool.setDraft(id, project, 'draft A');
   if (kind === 'failed submission') {
-    api.raw.mockResolvedValueOnce(workspace('running')).mockRejectedValueOnce(new Error('Not acknowledged'));
+    api.raw.mockResolvedValueOnce(agent('running')).mockRejectedValueOnce(new Error('Not acknowledged'));
     expect(await send()).toBe(false);
   }
   library.mergeRemoteSessions('other', [session]);
@@ -160,7 +161,7 @@ it('persists only bounded history and draft tails after repeated switching', asy
   }
   expect(Object.values(loadPersistedDrafts())).toEqual(Array.from({ length: 32 }, (_, i) => `draft-${i + 38}`));
   await tick(); // jsdom also schedules a storage event for every persistence write
-  expect(vi.getTimerCount()).toBe(1);
+  expect(vi.getTimerCount()).toBe(0); // Drafts no longer schedule a speculative wake.
   pool.dispose();
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -183,10 +184,26 @@ it.each(['resolve', 'reject'])('pagination cannot overwrite refreshed history on
   expect(pool.getTranscript(id)).toMatchObject({ error: null, loading: false, runs: [newest] });
 });
 
+it('retains the original receipt marker across a temporary loss of read permission', async () => {
+  const ref = library.createBlankCard(project).sessions[0]!;
+  api.raw.mockResolvedValueOnce(agent('running')).mockRejectedValueOnce(new Error('receipt lost'));
+  expect(await send()).toBe(false);
+  const requestId = library.recovery.pending(ref)!;
+  expect(requestId).toBeTruthy();
+  api.raw.mockRejectedValueOnce(Object.assign(new Error('permission revoked'), { status: 403 }));
+  await pool.retry(ref);
+  expect(library.recovery.pending(ref)).toBe(requestId);
+  api.raw.mockResolvedValueOnce(makeRun({ state: 'succeeded', request_id: requestId }));
+  await pool.retry(ref);
+  expect(calls('/turns')).toHaveLength(1);
+  expect(calls(`/requests/${requestId}`)).toHaveLength(2);
+  expect(pool.getTranscript(ref.id).runs[0]?.state).toBe('succeeded');
+});
+
 it.each(['succeeded', 'outcome_unknown', 'conflict'] as const)('lost submission recovers %s once even under double retry', async state => {
   const blank = library.createBlankCard(project);
   let requestId = '';
-  api.raw.mockResolvedValueOnce(workspace('running')).mockImplementationOnce((_, opts) => {
+  api.raw.mockResolvedValueOnce(agent('running')).mockImplementationOnce((_, opts) => {
     requestId = JSON.parse(opts.body).request_id;
     throw new Error('receipt lost');
   });

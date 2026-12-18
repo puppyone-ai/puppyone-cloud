@@ -153,6 +153,18 @@ it('preserves an existing same-name project and retries a failed wake on the ori
   expect(within(sidebar()).getAllByText('Bondi')).toHaveLength(2);
 });
 
+it('keeps the existing computer without presenting a retry for a non-retryable start refusal', async () => {
+  vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench').mockResolvedValue(null);
+  vi.spyOn(AdeMachinePool.prototype, 'getComputeState').mockReturnValue({ status: 'failed', message: 'Plan required', retryable: false });
+  await create();
+  await within(sidebar()).findByText('Failed');
+  fireEvent.click(progress());
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText('Plan required')).toBeTruthy();
+  expect(dialog.queryByText('Retry')).toBeNull();
+  expect(api.create).toHaveBeenCalledOnce();
+});
+
 it('replays the same idempotency key only when project creation itself is uncertain', async () => {
   api.create.mockRejectedValueOnce(new Error('response lost'));
   const wake = vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench').mockResolvedValue('wb');

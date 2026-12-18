@@ -36,6 +36,7 @@ export interface ByoProjectState {
   loggingOut: CliAgentId | null;
   lastError: string | null;
   catalog: CliAgentId[];
+  hostedModels?: DiscoveredCli['models'];
 }
 
 export const EMPTY_BYO_PROJECT: ByoProjectState = {

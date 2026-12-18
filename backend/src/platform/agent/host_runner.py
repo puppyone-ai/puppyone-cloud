@@ -163,6 +163,20 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
             state["assistantText"] = str(state.get("assistantText") or "") + str(
                 kind.get("delta") or ""
             )
+            if kind.get("delta"):
+                state["replyPhase"] = "streaming"
+        elif etype == "questions_updated":
+            state["questions"] = copy.deepcopy(kind.get("questions") or [])
+        elif etype == "artifact_published":
+            artifact = kind.get("artifact")
+            if isinstance(artifact, dict) and artifact.get("id"):
+                artifacts = state.setdefault("artifacts", [])
+                for idx, existing in enumerate(artifacts):
+                    if existing.get("id") == artifact["id"]:
+                        artifacts[idx] = copy.deepcopy(artifact)
+                        break
+                else:
+                    artifacts.append(copy.deepcopy(artifact))
         elif etype in ("tool_started", "tool_updated", "tool_completed"):
             if isinstance(kind.get("tool"), dict):
                 upsert_tool(kind["tool"])
@@ -174,6 +188,11 @@ def _apply_events(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str
             code = kind.get("error_code") or kind.get("errorCode")
             if code is not None:
                 state["errorCode"] = code
+            state.pop("error_message", None)
+            state.pop("errorMessage", None)
+            message = kind.get("error_message") or kind.get("errorMessage")
+            if message:
+                state["errorMessage"] = message
         if seq is not None:
             state["sequence"] = max(int(state.get("sequence") or 0), seq)
     state["tools"] = tools
@@ -202,6 +221,7 @@ def _project_web_tool(tool: dict[str, Any]) -> dict[str, Any]:
         "name": str(tool.get("name") or ""),
         "input": tool.get("input") if isinstance(tool.get("input"), dict) else {},
         "state": raw_state,
+        **({"text_offset": tool["textOffset"]} if type(tool.get("textOffset")) is int and tool["textOffset"] >= 0 else {}),
         "result": result,
     }
 
@@ -218,8 +238,8 @@ def durable_run_to_web_run(
     merged = _apply_events(run, list(events or ()))
     created = str(merged.get("createdAt") or merged.get("created_at") or _now_iso())
     updated = str(merged.get("updatedAt") or merged.get("updated_at") or created)
-    provider_id = str(merged.get("providerId") or merged.get("provider_id") or BUILT_IN_PROVIDER_ID)
-    raw_state = str(merged.get("state") or "failed")
+    provider_id = str(merged.get("providerId") or merged.get("provider_id") or "")
+    raw_state = str(merged.get("state") or "failed").replace("-", "_")
     if raw_state in ("interrupted", "cancelled", "canceled"):
         raw_state = "stopped"
     elif raw_state not in (
@@ -243,7 +263,14 @@ def durable_run_to_web_run(
     code = merged.get("errorCode") or merged.get("error_code")
     if code:
         snapshot["code"] = str(code)
+    message = merged.get("errorMessage") or merged.get("error_message")
+    if isinstance(message, str) and message.strip():
+        snapshot["error_message"] = message.strip()[:2000]
+    phase = merged.get("replyPhase")
+    if phase in ("streaming", "completed"):
+        snapshot["reply_phase"] = phase
     return {
+        **{key: merged[key] for key in ("questions", "artifacts") if key in merged},
         "id": str(merged.get("id") or ""),
         "project_id": project_id,
         "agent_id": agent_id or provider_id,
@@ -272,7 +299,7 @@ def session_summary_to_web_session(
     owner_user_id: str,
 ) -> dict[str, Any]:
     """Converts a Host Channel 1 ``SessionSummary`` into the web ``AgentSession`` contract."""
-    provider_id = str(item.get("providerId") or item.get("provider_id") or BUILT_IN_PROVIDER_ID)
+    provider_id = str(item.get("providerId") or item.get("provider_id") or "")
     now = _now_iso()
     created = str(item.get("createdAt") or item.get("created_at") or now)
     updated = str(item.get("updatedAt") or item.get("updated_at") or created)
@@ -371,7 +398,7 @@ def _machine_stage(machine: dict[str, Any]) -> str:
     Host, and a turn should wait for it. A computer from before the Host has no
     such layer, and one whose layer failed will not get a Host by waiting.
     """
-    if machine.get("state") != "running":
+    if machine.get("state") != "running" or machine.get("open_requested"):
         return "machine"
     if machine.get("host_device_id"):
         return "connection"
@@ -503,10 +530,14 @@ class HostAgentRunner:
         delay = max(0.01, self._poll_initial)
 
         stage = "machine"
+        request_open = wake
         while True:
             try:
                 async with asyncio.timeout_at(deadline if budget > 0 else None):
-                    machine = self._machine_resolver(owner, project_id, wake)
+                    # Record the intent once. Reopening on every poll can replace
+                    # a failed operation before the caller sees its refusal.
+                    machine = self._machine_resolver(owner, project_id, request_open)
+                    request_open = False
                     if inspect.isawaitable(machine):
                         machine = await machine
             except TimeoutError as exc:
@@ -525,7 +556,7 @@ class HostAgentRunner:
                     },
                 )
             state = str(machine.get("state") or "")
-            if wake and state != "running" and machine.get("operation_error") in _NO_HOURS_ERRORS:
+            if wake and machine.get("operation_error") in _NO_HOURS_ERRORS:
                 # The start was refused because the computer's hours ran out: say
                 # so now (chat apps answer "no hours left") instead of waiting out
                 # the Host budget and reporting a timeout.
@@ -536,6 +567,15 @@ class HostAgentRunner:
                         "message": "The cloud computer's hours have run out.",
                     },
                 )
+            if wake and machine.get("operation_error"):
+                code = machine["operation_error"]
+                status = {
+                    "workbench_plan_required": 402,
+                    "workbench_access_denied": 403,
+                    "workbench_billing_unavailable": 503,
+                    "workbench_start_timeout": 503,
+                }.get(code, 409)
+                raise HTTPException(status, {"code": code, "retryable": bool(machine.get("operation_retryable"))})
             stage = _machine_stage(machine)
             if stage == "connection":
                 try:
@@ -560,7 +600,7 @@ class HostAgentRunner:
                     # The open RPC records intent before the worker takes the
                     # lease. A fresh personal computer is still retired here.
                     or (
-                        state in ("retired", "pausing")
+                        state in ("retired", "pausing", "running")
                         and machine.get("open_requested") is True
                         and not machine.get("operation_error")
                     )

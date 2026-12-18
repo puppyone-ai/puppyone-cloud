@@ -42,7 +42,14 @@ export function projectHostEndpoint(projectId: string): string {
 
 function validRunContent(run: AgentRun) {
   if (!run.snapshot || typeof run.snapshot !== 'object') return false;
-  if ([run.snapshot.text, run.snapshot.reasoning, run.snapshot.thinking].some(v => v != null && typeof v !== 'string')) return false;
+  if ([run.snapshot.text, run.snapshot.reasoning, run.snapshot.thinking, run.snapshot.error_message]
+    .some(v => v != null && typeof v !== 'string')) return false;
+  if (run.questions != null && (!Array.isArray(run.questions) || !run.questions.every(q => q &&
+      typeof q.requestId === 'string' && q.requestId && Array.isArray(q.questions) && q.questions.every(p =>
+        p && typeof p.question === 'string' && typeof p.header === 'string' && Array.isArray(p.options) &&
+        p.options.every(o => o && typeof o.label === 'string' && typeof o.description === 'string'))))) return false;
+  if (run.artifacts != null && (!Array.isArray(run.artifacts) || !run.artifacts.every(a => a &&
+      typeof a.id === 'string' && typeof a.kind === 'string' && (a.title == null || typeof a.title === 'string') && a.source))) return false;
   return run.tools == null || (Array.isArray(run.tools) && run.tools.every(t =>
     t && typeof t.call_id === 'string' && typeof t.name === 'string' && t.input && typeof t.input === 'object'));
 }
@@ -54,6 +61,8 @@ export interface HostCapabilitiesResponse {
   capabilities: {
     machineKind?: string;
     providers?: Array<Record<string, unknown>>;
+    agentList?: Array<{ id: string; displayName?: string; availability: string; canSignIn?: boolean }>;
+    runtimeReadiness?: { provider: string; status: string; code: string };
     [key: string]: unknown;
   } | null;
 }
@@ -102,11 +111,17 @@ export class WebAgentClient {
     return run;
   }
 
-  async capabilities(wake = false, signal?: AbortSignal): Promise<HostCapabilitiesResponse> {
-    const query = wake ? '?wake=true' : '';
+  async capabilities(wake = false, signal?: AbortSignal, catalog?: 'summary' | 'detailed', refresh = false,
+    runtimeId?: string): Promise<HostCapabilitiesResponse> {
+    const params = new URLSearchParams();
+    if (wake) params.set('wake', 'true');
+    if (catalog) params.set('catalog', catalog);
+    if (refresh) params.set('refresh', 'true');
+    if (runtimeId) params.set('runtime_id', runtimeId);
+    const query = params.size ? `?${params}` : '';
     const raw = await apiRawRequest<HostCapabilitiesResponse>(`${this.base}/capabilities${query}`, {
       signal,
-      timeoutMs: wake ? 120_000 : 30_000,
+      timeoutMs: wake ? 150_000 : 30_000,
     });
     return unwrapMaybeEnvelope<HostCapabilitiesResponse>(raw);
   }
@@ -122,6 +137,8 @@ export class WebAgentClient {
     const raw = await apiRawRequest<AgentRun>(`${this.base}/turns`, {
       method: 'POST',
       body: JSON.stringify(payload),
+      // Host enrollment and engine admission can consume 120 seconds before the receipt.
+      timeoutMs: 150_000,
     });
     const run = this.owned(unwrapMaybeEnvelope<AgentRun>(raw));
     if (run.request_id !== input.request_id || (input.session_id && run.session_id !== input.session_id)) {
@@ -175,6 +192,11 @@ export class WebAgentClient {
   }
 
   async runs(session: string, signal?: AbortSignal, before?: string) {
+    const { runs } = await this.history(session, signal);
+    return before ? runs.filter(run => run.created_at < before) : runs;
+  }
+
+  async history(session: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ after: '0' });
     const raw = await apiRawRequest<HostChatHistoryEventsResponse | AgentRun[]>(
       `${this.base}/sessions/${encodeURIComponent(session)}/events?${query}`,
@@ -186,7 +208,7 @@ export class WebAgentClient {
         this.owned(run);
         if (run.session_id !== session) throw new AgentProtocolError('Cloud Agent returned a different session.');
       }
-      return before ? unwrapped.filter(run => run.created_at < before) : unwrapped;
+      return { runs: unwrapped, session: null };
     }
     if (
       !unwrapped ||
@@ -205,7 +227,30 @@ export class WebAgentClient {
       this.owned(run);
       if (run.session_id !== session) throw new AgentProtocolError('Cloud Agent returned a different session.');
     }
-    return before ? runs.filter(run => run.created_at < before) : runs;
+    return { runs, session: unwrapped.session };
+  }
+
+  /** Missing persisted metadata can be repaired only by a currently reachable Host. */
+  async liveProvider(session: string, signal: AbortSignal): Promise<string> {
+    try {
+      const result = unwrapMaybeEnvelope<{ session?: AgentSession; runs: AgentRun[] } | AgentRun[]>(
+        await apiRawRequest(`${this.base}/sessions/${encodeURIComponent(session)}/runs?include_session=true`, { signal }),
+      );
+      const row = Array.isArray(result) ? undefined : result.session;
+      if (row && row.id !== session) throw new AgentProtocolError('Cloud Agent returned a different session.');
+      const runs = Array.isArray(result) ? result : result.runs;
+      const identity = row?.provider_id?.trim() ?? '';
+      if (!identity) return '';
+      for (const run of runs) {
+        if (this.owned(run).session_id !== session || (run.provider_id && run.provider_id !== identity)) {
+          throw new AgentProtocolError('Cloud Agent returned an inconsistent session.');
+        }
+      }
+      return identity;
+    } catch (error) {
+      if (signal.aborted || error instanceof AgentProtocolError || [401, 403].includes((error as {status?: number})?.status ?? 0)) throw error;
+      return '';
+    }
   }
 
   async projectAgents(signal?: AbortSignal): Promise<string[]> {

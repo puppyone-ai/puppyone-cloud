@@ -155,9 +155,9 @@ it('does not send a fresh turn twice while the workbench is waking or bind it af
   const first = send();
   expect(await send()).toBe(false);
   library.removeMachine(card.projectId);
-  wake.resolve({ workspace: { id: 'w', state: 'running', generation: '1' } });
+  wake.resolve({ personal_agent: { id: 'w', state: 'running', generation: '1' } });
   expect(await first).toBe(false);
-  expect(api.raw.mock.calls.map(([url]) => url)).toEqual(['/api/v1/projects/project-1/workbench']);
+  expect(api.raw.mock.calls.map(([url]) => url)).toEqual(['/api/v1/projects/project-1/agent-compute']);
   expect(pool.getSnapshot().transcripts[id]).toBeUndefined();
 });
 
@@ -168,7 +168,7 @@ it('consumes only submitted attachments and persists the following draft', async
   pool.addAttachments(id, [image]);
   pool.setDraft(id, card.projectId, 'first');
   const receipt = deferred<AgentRun>();
-  api.raw.mockResolvedValueOnce({ workspace: { id: 'w', state: 'running', generation: '1' } })
+  api.raw.mockResolvedValueOnce({ personal_agent: { id: 'w', state: 'running', generation: '1' } })
     .mockReturnValueOnce(receipt.promise);
   const send = pool.sendMessage({ cardId: card.id, projectId: card.projectId, localSessionId: id,
     prompt: 'first', agentId: null, remoteSessionId: null, isTeamProject: false });

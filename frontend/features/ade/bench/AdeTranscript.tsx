@@ -21,12 +21,18 @@ import { DisclosureReveal } from '../motion/motionPrimitives';
 import {
   runActive,
   runCanApprove,
+  pendingQuestion,
+  replyStreaming,
+  type QuestionResolution,
   type AgentRun,
   type AgentTool,
   type SessionVisibility,
 } from '@/features/agent/runtime/types';
 import { memberAvatarColor, memberAvatarInitial } from '../livery/liveryEngine';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { replyParts } from '@/features/agent/runtime/replyParts';
+import { QuestionDock } from '@/features/agent/components/QuestionDock';
+import { HostArtifact } from './HostArtifact';
 import { AdeFileChipCard } from './AdeArtifactCard';
 import {
   AssistantCodeBlock,
@@ -63,6 +69,7 @@ export interface AdeTranscriptProps {
   onOpenFile: (path: string) => void;
   onOpenUrl?: (url: string) => void;
   onOpenHtmlArtifact: (html: string, title: string) => void;
+  onResolveQuestion?: (run: string, request: string, body: QuestionResolution) => void;
   onRetry?: () => void;
   onDismissError: () => void;
 }
@@ -118,6 +125,7 @@ function AssistantRunBlock({
   const tools = useMemo(() => run.tools ?? [], [run.tools]);
   const touchedFiles = useMemo(() => extractTouchedFiles(tools), [tools]);
   const { reasoning, cleanText: text } = useMemo(() => extractReasoningFromRun(run), [run]);
+  const parts = useMemo(() => replyParts(run.snapshot.text ?? '', text, tools), [run.snapshot.text, text, tools]);
   const copy = useCopyFeedback(text, 'tr.copyResponse');
   const active = runActive(run);
   const durationSec = Math.max(
@@ -129,10 +137,10 @@ function AssistantRunBlock({
     <div className="ade-assistant-turn" data-copied={copy.copied ? 'true' : 'false'}>
       <TurnTimelineRibbon run={run} active={active} />
       {reasoning && <ThinkingBlock reasoning={reasoning} durationSec={durationSec} />}
-      {tools.length > 0 && <SemanticToolList tools={tools} active={active} onOpenFile={onOpenFile} />}
-
-      {text && (
-        <div className="ade-assistant-prose">
+      {parts.map((part, index) => 'tools' in part ? (
+        <SemanticToolList key={`tools:${part.tools[0]?.call_id}`} tools={part.tools} active={active} onOpenFile={onOpenFile} />
+      ) : (
+        <div className="ade-assistant-prose" key={`prose:${index}`}>
           <ReactMarkdown
             remarkPlugins={[remarkGfm, remarkBreaks]}
             components={{
@@ -195,7 +203,7 @@ function AssistantRunBlock({
                   <AssistantCodeBlock
                     className={className}
                     dark={dark}
-                    streaming={active}
+                    streaming={replyStreaming(run) && index === parts.length - 1}
                     onOpenHtmlArtifact={onOpenHtmlArtifact}
                   >
                     {children}
@@ -204,16 +212,25 @@ function AssistantRunBlock({
               },
             }}
           >
-            {text}
+            {part.text}
           </ReactMarkdown>
+        </div>
+      ))}
+      {run.state === 'failed' && (
+        <div role="alert" className="ade-status-card" data-tone="danger">{run.snapshot.error_message || adeT('tr.failed')}</div>
+      )}
+      {!!run.artifacts?.length && (
+        <div className="ade-artifact-strip">
+          {run.artifacts.map(artifact => <HostArtifact key={`${artifact.id}:${artifact.contentRevision ?? ''}`}
+            artifact={artifact} dark={dark} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} onOpenHtmlArtifact={onOpenHtmlArtifact} />)}
         </div>
       )}
 
-      {active && (
+      {active && !pendingQuestion(run) && (
         <LiveThinkingTail startedAtIso={run.created_at} hasTools={tools.length > 0} />
       )}
 
-      {touchedFiles.length > 0 && !active && (
+      {touchedFiles.length > 0 && !run.artifacts?.length && !active && (
         <div className="ade-artifact-strip">
           {touchedFiles.slice(0, 6).map(filePath => (
             <AdeFileChipCard key={filePath} path={filePath} dark={dark} onOpen={onOpenFile} />
@@ -621,17 +638,21 @@ function TranscriptBottomDock({
   resolving,
   footerComposer,
   onApprove,
+  onResolveQuestion,
   onFork,
 }: {
+  onResolveQuestion?: AdeTranscriptProps['onResolveQuestion'];
   meta: ReturnType<typeof deriveTranscriptMeta>;
   resolving: string | null;
   footerComposer?: React.ReactNode;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
   onFork: () => void;
 }) {
+  const { t } = useAdeI18n();
   const showApprovals = meta.isOwner && Boolean(meta.lastRun && meta.waitingTools.length > 0);
   const showReadOnly = !meta.isOwner && meta.hasRuns;
-  if (!showApprovals && !showReadOnly && !footerComposer) return null;
+  const question = meta.isOwner && onResolveQuestion ? pendingQuestion(meta.lastRun) : undefined;
+  if (!question && !showApprovals && !showReadOnly && !footerComposer) return null;
 
   return (
     <div className="ade-chat-dock">
@@ -646,6 +667,12 @@ function TranscriptBottomDock({
           />
         )}
 
+        {!showApprovals && question && meta.lastRun && onResolveQuestion && (
+          <QuestionDock key={JSON.stringify([meta.lastRun.id, question.requestId, question.sequence, question.questions])}
+            className="ade-approval-dock" labels={{ custom: t('run.custom'), skip: t('run.skip'), answer: t('run.answer') }}
+            question={question} busy={resolving !== null}
+            onResolve={body => onResolveQuestion(meta.lastRun!.id, question.requestId, body)} />
+        )}
         {showReadOnly ? (
           <TranscriptReadOnlyDock
             ownerId={meta.effectiveOwnerId}
@@ -673,6 +700,7 @@ export function AdeTranscript({
   footerComposer,
   onLoadEarlier,
   onApprove,
+  onResolveQuestion,
   onFork,
   onOpenFile,
   onOpenUrl,
@@ -767,6 +795,7 @@ export function AdeTranscript({
         resolving={transcript.resolving}
         footerComposer={footerComposer}
         onApprove={onApprove}
+        onResolveQuestion={canRun ? onResolveQuestion : undefined}
         onFork={onFork}
       />
     </div>

@@ -218,6 +218,9 @@ describe('Web ADE Shell End-to-End Interactions', () => {
           sandbox: { features: [{ id: 'screen_stream', enabled: true, installed: true }] },
         } };
       }
+      if (path.endsWith('/agent-compute')) {
+        return { personal_agent: { id: 'personal', state: 'running', project_id: 'proj-alpha' } };
+      }
       if (path.endsWith('/screen/session')) {
         throw Object.assign(new Error('Ticket refused'), { detail });
       }

@@ -71,7 +71,8 @@ function firstNonEmptyRecord(
 }
 
 function mapRunState(raw: string | undefined | null, fallback: RunState = 'running'): RunState {
-  return RUN_STATE_MAP[(raw ?? '').toLowerCase()] ?? fallback;
+  const key = (raw ?? '').toLowerCase().replaceAll('-', '_');
+  return Object.hasOwn(RUN_STATE_MAP, key) ? RUN_STATE_MAP[key]! : fallback;
 }
 
 function mapToolState(raw: string | undefined | null, kind: string): AgentTool['state'] {
@@ -144,7 +145,9 @@ function upsertToolFromEvent(
   const state = mapToolState(firstNonEmpty(src.state, src.status), kind);
   const result = buildToolResult(src, kind, state, existing);
 
-  builder.tools.set(callId, { call_id: callId, name, input, state, result });
+  const offset = src.textOffset ?? src.text_offset ?? existing?.text_offset;
+  builder.tools.set(callId, { call_id: callId, name, input, state, result,
+    ...(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 ? { text_offset: offset } : {}) });
   builder.run.tools = [...builder.tools.values()];
 }
 
@@ -157,6 +160,7 @@ function applyTextEvent(
   if (kind === 'assistant.delta' || kind === 'text.delta' || kind === 'assistant.text_delta') {
     const delta = firstNonEmpty(payload.delta, payload.text);
     if (delta) {
+      builder.run.snapshot.reply_phase = 'streaming';
       builder.run.snapshot.text = upsertSlot(
         builder.textSlots,
         builder.textOrder,
@@ -168,6 +172,7 @@ function applyTextEvent(
     return true;
   }
   if (kind === 'assistant.completed' || kind === 'assistant.message') {
+    builder.run.snapshot.reply_phase = 'completed';
     const text = firstNonEmpty(payload.text, payload.content);
     if (text) {
       builder.run.snapshot.text = upsertSlot(
@@ -218,6 +223,17 @@ function applyReasoningEvent(
   return false;
 }
 
+function reconcileLastState(last: AgentRun | undefined, state: string | undefined, finished: Set<string>) {
+  if (!last || finished.has(last.id) || !state) return;
+  const next = mapRunState(state, last.state);
+  if (last.state === 'running' || !['queued', 'running', 'waiting_approval', 'publishing'].includes(next)) last.state = next;
+}
+
+function failureMessage(payload: Record<string, unknown>) {
+  return firstNonEmpty(payload.errorMessage, payload.error_message, payload.message, payload.error,
+    asRecord(payload.error).message).trim().slice(0, 2000);
+}
+
 function applyTurnEvent(
   builder: TurnBuilder,
   event: HostChatRecordEvent,
@@ -247,6 +263,7 @@ function applyTurnEvent(
   if (!terminalFallback) return;
   builder.run.state = mapRunState(asString(payload.status), terminalFallback);
   if (builder.run.state === 'stopped') builder.run.stop_requested = true;
+  if (builder.run.state === 'succeeded') delete builder.run.snapshot.error_message;
   const code = firstNonEmpty(payload.errorCode, payload.error_code, payload.code);
   if (code) builder.run.snapshot.code = code;
 }
@@ -261,7 +278,7 @@ export function projectChatHistoryToRuns(
   history: HostChatHistoryEventsResponse,
 ): AgentRun[] {
   const { session } = history;
-  const providerId = session.provider_id || 'puppyone-agent';
+  const providerId = asString(session.provider_id).trim();
   const resolvedAgentId = agentId || providerId;
   const sorted = [...(history.events ?? [])].sort((a, b) => a.sequence - b.sequence);
   const turns = new Map<string, TurnBuilder>();
@@ -310,19 +327,23 @@ export function projectChatHistoryToRuns(
     const payload = extractPayload(event);
     const kind = event.kind || asString(envelope.type);
     const turnId = firstNonEmpty(event.turn_id, envelope.turnId, payload.turnId);
-    if (!turnId || finished.has(turnId)) continue;
-
+    if (!turnId) continue;
+    const closed = finished.has(turnId);
+    if (closed && (kind.startsWith('turn.') || kind.includes('approval'))) continue;
     const builder = ensureTurn(turnId, event, payload);
+    const priorState = builder.run.state;
+    if (kind === 'provider.error' || kind === 'turn.failed') {
+      const message = failureMessage(payload);
+      if (message) builder.run.snapshot.error_message = message;
+    }
     builder.run.sequence = Math.max(builder.run.sequence, event.sequence);
     if (event.emitted_at) builder.run.updated_at = event.emitted_at;
     applyTurnEvent(builder, event, payload, kind);
-    if (Object.hasOwn(TERMINAL_EVENT_FALLBACKS, kind)) finished.add(turnId);
+    if (closed) builder.run.state = priorState;
+    else if (Object.hasOwn(TERMINAL_EVENT_FALLBACKS, kind)) finished.add(turnId);
   }
 
   const runs = turnOrder.map(id => turns.get(id)!.run);
-  const last = runs.at(-1);
-  if (last && last.state === 'running' && session.last_state) {
-    last.state = mapRunState(session.last_state, last.state);
-  }
+  reconcileLastState(runs.at(-1), session.last_state, finished);
   return runs;
 }

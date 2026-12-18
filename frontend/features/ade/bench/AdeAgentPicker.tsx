@@ -14,7 +14,7 @@ import { Check, ChevronDown, RefreshCw, X } from 'lucide-react';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
 import { useAdeI18n } from '../i18n';
 import { CLI_CATALOG, cliEntry, type CliAgentId, type CloudCliModel, type DiscoveredCli } from '../byo/api';
-import { byoStore, useByoProject } from '../byo/byoStore';
+import { useByoStore, useByoProject } from '../byo/byoStore';
 import { byoErrorText } from '../byo/errors';
 import { cliReadiness, type ByoProjectState, type CliReadiness } from '../byo/readiness';
 import { HOSTED_MODELS, HOSTED_REASONING_EFFORTS, type ProjectAgentConfig } from './hostedAgents';
@@ -83,7 +83,7 @@ function MenuCliRows({
           <RefreshCw size={11} className={project.loading ? 'ade-spin' : undefined} />
         </button>
       </div>
-      {CLI_CATALOG.map(entry => {
+      {CLI_CATALOG.filter(entry => !project.discovered || project.catalog.includes(entry.id)).map(entry => {
         const readiness = cliReadiness(project, entry.id);
         const active = activeCli === entry.id;
         return (
@@ -237,8 +237,9 @@ export function pickerChoices(opts: {
   selectedModel: string | null;
   reasoningEffort: string | null;
   autoLabel: string;
+  hostedModels?: DiscoveredCli['models'];
 }): { models: ModelChoice[]; efforts: readonly string[]; effort: string | null; modelHint: string | null } {
-  if (opts.providerKind === 'hosted') {
+  if (opts.providerKind === 'hosted' && opts.hostedModels === undefined) {
     return {
       models: [{ id: null, label: opts.autoLabel }, ...HOSTED_MODELS.map(id => ({ id, label: id }))],
       efforts: HOSTED_REASONING_EFFORTS,
@@ -246,8 +247,9 @@ export function pickerChoices(opts: {
       modelHint: opts.selectedModel,
     };
   }
-  const models = opts.cli?.models ?? [];
-  const current = models.find(m => m.id === opts.selectedModel) ?? defaultCliModel(opts.cli);
+  const models = opts.providerKind === 'hosted' ? opts.hostedModels ?? [] : opts.cli?.models ?? [];
+  const current = models.find(m => m.id === opts.selectedModel) ?? (opts.providerKind === 'hosted'
+    ? models.find(m => m.isDefault) ?? models[0] : defaultCliModel(opts.cli));
   const efforts = current?.reasoning ?? [];
   const effort =
     opts.reasoningEffort && (efforts as readonly string[]).includes(opts.reasoningEffort)
@@ -276,6 +278,7 @@ function sessionMenuView(opts: {
   const choices = pickerChoices({
     providerKind: byo ? 'byo' : 'hosted',
     cli: byo ? project.clis[byo] : undefined,
+    hostedModels: project.hostedModels,
     selectedModel: opts.selectedModel,
     reasoningEffort: opts.reasoningEffort,
     autoLabel: t('picker.auto'),
@@ -335,6 +338,7 @@ export function ComposerSessionMenu({
   onSelectReasoningEffort: (effort: string) => void;
 }) {
   const { t } = useAdeI18n();
+  const byoStore = useByoStore();
   const project = useByoProject(projectId, open || providerKind === 'byo');
   const view = sessionMenuView({
     project,
@@ -433,6 +437,7 @@ function RetryButton({ label, onClick }: { label: string; onClick: () => void })
 }
 
 function SignInCard({ ctx, expired, setup }: { ctx: StripContext; expired: boolean; setup: boolean }) {
+  const byoStore = useByoStore();
   const { t, params, cli, projectId } = ctx;
   const signInTitle = expired ? 'byo.signedOutTitle' : 'byo.firstUseTitle';
   return (
@@ -451,6 +456,7 @@ function SignInCard({ ctx, expired, setup }: { ctx: StripContext; expired: boole
 }
 
 function StripBody({ ctx, readiness }: { ctx: StripContext; readiness: CliReadiness }) {
+  const byoStore = useByoStore();
   const { t, params, projectId } = ctx;
   const thenSend = ctx.queued ? ` · ${t('byo.status.thenSend')}` : '';
   switch (readiness.kind) {

@@ -172,5 +172,5 @@ async def test_scheduled_task_wakes_sleeping_cloud_computer_and_waits_for_host(m
     assert result["run_id"] == "run-1"
     assert result["session_id"] == "sess-1"
     assert calls["resolver"] >= 3
-    assert all(calls["wake_flags"])
+    assert calls["wake_flags"] == [True] + [False] * (calls["resolver"] - 1)
     assert calls["connect_wait"] and calls["connect_wait"][0] > 0

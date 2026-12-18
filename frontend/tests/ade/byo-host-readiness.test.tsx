@@ -21,7 +21,7 @@ const host = (...providers: unknown[]) => ({
 function respond(snapshot: unknown, catalog = ['codex', 'claude', 'copilot']) {
   raw.mockImplementation(async (url: string) => {
     if (url === '/api/v1/projects/bondi/agent-compute/catalog') return { agents: catalog.map(id => ({ id })) };
-    if (url === '/api/v1/projects/bondi/host/capabilities?wake=true') return { code: 0, data: snapshot };
+    if (url.startsWith('/api/v1/projects/bondi/host/capabilities?catalog=detailed')) return { code: 0, data: snapshot };
     throw new Error(url);
   });
 }

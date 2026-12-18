@@ -199,8 +199,8 @@ export function slackMessage(text: string): string {
 
 export const chatAppsApi = {
   async origins(projectId: string, sessionId?: string) {
-    const suffix = sessionId ? `?session_id=${seg(sessionId)}` : '';
-    return slackOrigins(await call(`${base(projectId)}/sessions${suffix}`));
+    const sessions = `${base(projectId)}/sessions`;
+    return slackOrigins(await call(sessionId ? `${sessions}?session_id=${seg(sessionId)}` : sessions));
   },
   remove(projectId: string, conversationId: string): Promise<void> {
     return call(`${base(projectId)}/conversations/${seg(conversationId)}`, { method: 'DELETE' });
