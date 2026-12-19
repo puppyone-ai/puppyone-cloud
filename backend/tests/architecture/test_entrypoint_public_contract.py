@@ -967,6 +967,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert expected["contract"]["schemas"]["DeviceRegistration"] == change["before"]
     expected["contract"]["schemas"]["DeviceRegistration"] = change["after"]
     assert "identity" not in app.openapi()["components"]["schemas"]["DeviceRegistration"]["required"]
+    # Outbound registration is additive; it must not change the Host registration schema.
+    pinned = json.loads(Path(__file__).with_name("host_client_access_contract_delta.json").read_text())
+    clients = {key: {item["name"]: item["sha256"] for item in rows} for key, rows in pinned.items()}
+    assert set(clients["paths"]) == {"/api/v1/hosts/clients", "/api/v1/hosts/clients/{client_id}"}
+    assert set(clients["schemas"]) == {"ClientRegistration"}
+    for category in ("paths", "schemas"):
+        assert not clients[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(clients[category])
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()

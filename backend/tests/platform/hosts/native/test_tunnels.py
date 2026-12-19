@@ -19,7 +19,7 @@ import src.platform.auth.dependencies as auth_dependencies
 import src.platform.hosts.router as hosts_router
 from src.platform.auth.models import CurrentUser
 from src.platform.hosts.ssh_authority import HostSshAuthority
-from tests.platform.hosts.native.support import _exit, caller_headers, connect, users
+from tests.platform.hosts.native.support import _exit, caller_headers, client_registration, connect, users
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def scene(database, api, monkeypatch):
             identities = {"owner-token": owner, "stranger-token": stranger}
             if token not in identities:
                 raise ValueError("bad token")
-            return CurrentUser(user_id=identities[token], role="authenticated")
+            return CurrentUser(user_id=identities[token], role="authenticated", session_id=actor.get("session"))
 
     monkeypatch.setattr(auth_dependencies, "get_auth_service", lambda: Auth())
     actor["id"] = owner
@@ -169,6 +169,30 @@ def test_a_client_leaving_closes_its_tunnel_on_the_host_and_never_the_device_soc
         # The device socket is still the same, serving the next request.
         socket.send_json({"type": "heartbeat"})
         assert socket.receive_json() == {"type": "heartbeat_ack"}
+
+
+def test_revoking_the_android_caller_cuts_its_tunnel_but_not_the_host(scene):
+    client, folder, owner = scene["client"], scene["folder"], scene["owner"]
+    scene["actor"]["session"] = str(uuid4())
+    key = Ed25519PrivateKey.generate()
+    result = client.post("/api/v1/hosts/clients", json=client_registration(key, owner, "android"))
+    client_id = result.json()["client_id"]
+    headers = caller_headers(owner, "client:" + client_id, key, "tunnel", folder)
+    path = f"/api/v1/hosts/folders/{folder}/tunnel"
+    with ExitStack() as sockets:
+        host = connect(client, sockets, owner, scene["device"], scene["key"])
+        with client.websocket_connect(path, subprotocols=["version.bearer.owner-token"], headers=headers) as tunnel:
+            stream = host.receive_json()["stream"]
+            host.send_json({"type": "tunnel_opened", "stream": stream})
+            assert tunnel.receive_json() == {"type": "ready"}
+            proof = caller_headers(owner, "client:" + client_id, key, "revoke-client", client_id)
+            assert client.delete(f"/api/v1/hosts/clients/{client_id}", headers=proof).json()["revoked"]
+            with pytest.raises(WebSocketDisconnect) as closed:
+                tunnel.receive_bytes()
+            assert closed.value.code == 4004
+        assert host.receive_json() == {"type": "tunnel_close", "stream": stream}
+        host.send_json({"type": "heartbeat"})
+        assert host.receive_json() == {"type": "heartbeat_ack"}
 
 
 def test_a_tunnel_that_falls_behind_ends_without_buffering_without_limit():

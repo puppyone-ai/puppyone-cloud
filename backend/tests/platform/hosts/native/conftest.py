@@ -85,11 +85,13 @@ def deployed(database, repository, monkeypatch):
     monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", "")
     monkeypatch.setattr(gateway_service, "_gateway", HostGateway(repository))
 
+    client_session = str(uuid4())
+
     class Auth:
         def get_current_user(self, token):
             if token != "owner-token":
                 raise ValueError("bad token")
-            return CurrentUser(user_id=owner, role="authenticated")
+            return CurrentUser(user_id=owner, role="authenticated", session_id=client_session)
 
     monkeypatch.setattr(auth_dependencies, "get_auth_service", lambda: Auth())
     # Every deployed fixture owns a fresh port and event loop. Reusing
@@ -107,7 +109,7 @@ def deployed(database, repository, monkeypatch):
     api = FastAPI(lifespan=lifespan)
     api.include_router(router)
     api.dependency_overrides[require_host_devices_enabled] = lambda: None
-    api.dependency_overrides[get_current_user] = lambda: CurrentUser(user_id=owner, role="authenticated")
+    api.dependency_overrides[get_current_user] = lambda: Auth().get_current_user("owner-token")
     api.dependency_overrides[get_host_service] = lambda: HostService(repository)
     api.dependency_overrides[get_connection_auth] = lambda: HostConnectionAuth(repository)
     # The API must not hold device sockets itself.

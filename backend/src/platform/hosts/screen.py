@@ -20,6 +20,7 @@ from .connection_auth import (
     CALLER_DEVICE_HEADER,
     CALLER_SIGNATURE_HEADER,
     CALLER_TIMESTAMP_HEADER,
+    caller_key,
     sign_in_session,
 )
 from .socket_auth import is_person, token_from
@@ -165,10 +166,11 @@ async def serve_screen(gateway, ws, device, authenticate):
         if not is_person(user):
             raise ValueError()
         owner = str(user.user_id)
+        address = (ws.headers.get(CALLER_DEVICE_HEADER) or "").strip()
         caller = await run_blocking(
             gateway.authentication.verify_caller,
             owner,
-            ws.headers.get(CALLER_DEVICE_HEADER),
+            address,
             ws.headers.get(CALLER_TIMESTAMP_HEADER),
             ws.headers.get(CALLER_SIGNATURE_HEADER),
             scope="screen",
@@ -201,12 +203,8 @@ async def serve_screen(gateway, ws, device, authenticate):
         person = authenticate(token)
         if not is_person(person) or str(person.user_id) != owner:
             return False
-        record = gateway.authentication.repository.command(
-            "host_caller_key",
-            p_owner=owner,
-            p_device=str(caller),
-            p_session=sign_in_session(getattr(person, "session_id", None)),
-        )
+        session_id = sign_in_session(getattr(person, "session_id", None))
+        record = caller_key(gateway.authentication.repository, owner, address, caller, session_id)
         return bool(record) and _personal(owner, caller, device)
 
     relay = asyncio.create_task(_relay(ws, conn, stream, session, owner, current, authorized))

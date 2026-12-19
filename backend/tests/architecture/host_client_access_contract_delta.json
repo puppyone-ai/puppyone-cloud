@@ -1,0 +1,18 @@
+{
+  "paths": [
+    {
+      "name": "/api/v1/hosts/clients",
+      "sha256": "0ee265faa20730c0ca6334453024b111fec86dce451e1ce9e687e62fbfeaaaf3"
+    },
+    {
+      "name": "/api/v1/hosts/clients/{client_id}",
+      "sha256": "76a4dcfd1042a5da8a264cd78423c187f0d60751d45e4adb0809991dc8a33049"
+    }
+  ],
+  "schemas": [
+    {
+      "name": "ClientRegistration",
+      "sha256": "4b4b44289126e91b7b4be686366bb3e3c0e465e189d66e3741f41242fab1f6d8"
+    }
+  ]
+}
