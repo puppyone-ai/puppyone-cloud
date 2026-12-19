@@ -90,6 +90,14 @@ class DeviceRegistration(BaseModel):
     identity: DeviceIdentityProof | None = None
 
 
+class ClientRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_key: str = Field(min_length=44, max_length=44)
+    name: str = Field(min_length=1, max_length=120)
+    platform: Literal["darwin", "win32", "linux", "ios", "android"]
+    timestamp: int = Field(ge=0, le=2**40)
+    signature: str = Field(min_length=88, max_length=88)
+
 class DeviceChallengeRequest(BaseModel):
     """Signed by the device key over owner, device and time; no human JWT."""
     model_config = ConfigDict(extra="forbid")
@@ -313,6 +321,32 @@ def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person
     return {"devices": service.catalog(user.user_id),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL.rstrip("/") or None}
 
+
+@router.post("/clients", status_code=201)
+def register_client(body: ClientRegistration, user: CurrentUser = Depends(get_person),
+                    service: HostService = Depends(get_host_service)):
+    """Register an outbound caller, not a computer or a listening endpoint."""
+    return {"client_id": service.register_client(user.user_id, session_of(user), **body.model_dump())}
+
+@router.get("/clients")
+def list_clients(response: Response, user: CurrentUser = Depends(get_signed_in_person),
+                 service: HostService = Depends(get_host_service)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"clients": service.clients(user.user_id)}
+
+@router.delete("/clients/{client_id}")
+async def revoke_client(client_id: UUID, request: Request, user: CurrentUser = Depends(get_signed_in_person),
+                        service: HostService = Depends(get_host_service),
+                        connection: HostConnectionAuth = Depends(get_connection_auth),
+                        route=Depends(get_file_route), broadcaster=Depends(get_status_broadcaster)):
+    await run_blocking(connection.verify_caller, user.user_id, request.headers.get(CALLER_DEVICE_HEADER),
+                       request.headers.get(CALLER_TIMESTAMP_HEADER), request.headers.get(CALLER_SIGNATURE_HEADER),
+                       scope="revoke-client", target=str(client_id), session_id=session_of(user))
+    revoked = await run_blocking(service.revoke_client, user.user_id, client_id, session_of(user))
+    if revoked:
+        await route.revoked(client_id)
+        await broadcaster.revoke_device(str(client_id))
+    return {"revoked": bool(revoked)}
 
 @router.post("/devices", status_code=201)
 def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_person),

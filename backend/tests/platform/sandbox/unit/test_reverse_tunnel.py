@@ -600,8 +600,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 35, (
-        f"Expected 35 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 38, (
+        f"Expected 38 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -627,6 +627,10 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         http_cases = [
             ("POST", access_path, None),
             ("GET", "/api/v1/hosts", None),
+            ("GET", "/api/v1/hosts/clients", None),
+            ("POST", "/api/v1/hosts/clients", {"public_key": "A" * 44, "name": "Phone", "platform": "ios",
+                                              "timestamp": int(time.time()), "signature": "A" * 88}),
+            ("DELETE", f"/api/v1/hosts/clients/{device_id}", None),
             ("PUT", mobile_push_path, signed(owner=owner_id)),
             (
                 "POST",
@@ -704,7 +708,7 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         ]
         for method, path, payload in http_cases:
             resp = client.request(method, path, headers=headers, json=payload)
-            if path in {mobile_push_path, access_path}:
+            if path in {mobile_push_path, access_path} or path.startswith("/api/v1/hosts/clients"):
                 assert resp.status_code in {401, 403}, (method, path, resp.status_code)
             if "/chat-records/" in path:
                 assert resp.status_code in {401, 422}, (method, path, resp.status_code, resp.text)
@@ -748,8 +752,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             pytest.fail("A computer tunnel credential opened a personal screen")
         assert screen_denied.value.code == 1008
 
-        # 31 protected HTTP routes, one public CA endpoint and three WebSockets.
-        assert len(http_cases) + 1 + 3 == len(mounted_routes) == 35
+        # 34 protected HTTP routes, one public CA endpoint and three WebSockets.
+        assert len(http_cases) + 1 + 3 == len(mounted_routes) == 38
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!
