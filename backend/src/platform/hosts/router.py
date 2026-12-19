@@ -72,12 +72,22 @@ class MachineProof(BaseModel):
     timestamp: int = Field(ge=0, le=2**40)
 
 
+class DeviceIdentityProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: UUID
+    identity_key: str = Field(min_length=44, max_length=44)
+    timestamp: int = Field(ge=0, le=2**40)
+    signature: str = Field(min_length=88, max_length=88)
+    identity_signature: str = Field(min_length=88, max_length=88)
+
+
 class DeviceRegistration(BaseModel):
     model_config = ConfigDict(extra="forbid")
     public_key: str = Field(min_length=40, max_length=64)
     name: str = Field(min_length=1, max_length=120)
     platform: Literal["darwin", "win32", "linux"]
     refresh: MachineProof | None = None
+    identity: DeviceIdentityProof | None = None
 
 
 class DeviceChallengeRequest(BaseModel):
@@ -307,6 +317,13 @@ def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person
 @router.post("/devices", status_code=201)
 def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_person),
                     service: HostService = Depends(get_host_service)):
+    if body.identity is not None:
+        if body.refresh is not None:
+            raise HTTPException(400, "Use a separate request to rotate a registration key")
+        registration = service.register_identity(
+            user.user_id, body.public_key, body.name, body.platform,
+            session_id=session_of(user), **body.identity.model_dump())
+        return {"device_id": str(body.identity.device_id), "registration_id": registration}
     if body.refresh is not None:
         identity = service.refresh_device(user.user_id, body.public_key, body.name, body.platform,
                                           session_id=session_of(user), **body.refresh.model_dump())
@@ -344,6 +361,33 @@ async def revoke_device(device_id: UUID, user: CurrentUser = Depends(get_signed_
                         service: HostService = Depends(get_host_service), route=Depends(get_file_route),
                         broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster)):
     revoked = bool(await run_blocking(service.revoke_device, user.user_id, device_id))
+    return await _finish_revocation(device_id, user, revoked, route, broadcaster)
+
+
+@router.post("/devices/{device_id}/access/{action}")
+async def change_device_access(
+    device_id: UUID, action: Literal["pause", "resume", "revoke"], request: Request,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+    connection: HostConnectionAuth = Depends(get_connection_auth),
+    route=Depends(get_file_route),
+    broadcaster: HostStatusBroadcaster = Depends(get_status_broadcaster),
+):
+    """Only the listener reports its own pause. Only a different device can revoke access."""
+    caller = await run_blocking(
+        connection.verify_caller, user.user_id, request.headers.get(CALLER_DEVICE_HEADER),
+        request.headers.get(CALLER_TIMESTAMP_HEADER), request.headers.get(CALLER_SIGNATURE_HEADER),
+        scope=f"{action}-access", target=str(device_id),
+        expected_device=None if action == "revoke" else device_id, session_id=session_of(user),
+    )
+    if action != "revoke":
+        paused = await run_blocking(service.set_paused, user.user_id, device_id, action == "pause")
+        return {"paused": paused}
+    revoked = await run_blocking(service.revoke_access, user.user_id, device_id, caller, session_of(user))
+    return await _finish_revocation(device_id, user, revoked, route, broadcaster)
+
+
+async def _finish_revocation(device_id, user, revoked, route, broadcaster):
     if revoked:
         # New requests are already denied by the database; this closes both
         # inbound host sockets AND outbound client tunnels + SSE streams of the
