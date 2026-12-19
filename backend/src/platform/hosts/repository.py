@@ -5,6 +5,7 @@ from src.infra.supabase.dependencies import get_supabase_client
 # Every service-only RPC the hosts module may call. A name missing here fails
 # closed at runtime, so tests pin this set against the migration and callers.
 HOST_COMMANDS = frozenset({
+    "host_client_register", "host_client_catalog", "host_client_key", "host_client_bind", "host_client_revoke",
     "host_device_revoke_access", "host_device_set_paused",
     "host_device_register", "host_device_refresh", "host_device_catalog", "host_device_revoke",
     "host_personal_home_register", "host_folder_register", "host_folder_update", "host_folder_remove", "host_challenge_issue",

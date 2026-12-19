@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import HTTPException
 
-from .connection_auth import DEVICE_REQUEST_SKEW_SECONDS, sign_in_session
+from .connection_auth import DEVICE_REQUEST_SKEW_SECONDS, caller_refusal, sign_in_session
 from .repository import HostRepository
 
 
@@ -42,6 +42,34 @@ class HostService:
             if code == "PT409":
                 raise HTTPException(409, {"code": "folder_changed"}) from exc
             raise HTTPException(503, "Host inventory unavailable") from exc
+
+    def register_client(self, owner: str, session_id: str | None, *, public_key: str, name: str,
+                        platform: str, timestamp: int, signature: str):
+        session = sign_in_session(session_id)
+        if not session:
+            raise HTTPException(401, {"code": "session_required"})
+        if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew"})
+        message = f"puppyone-client-v1\n{owner}\n{public_key}\n{platform}\n{timestamp}\n{name}".encode()
+        try:
+            key = base64.b64decode(public_key, validate=True)
+            Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(signature, validate=True), message)
+        except (ValueError, InvalidSignature, binascii.Error) as exc:
+            raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        try:
+            return self.repository.command("host_client_register", p_owner=owner, p_key="\\x" + key.hex(),
+                                           p_name=name, p_platform=platform, p_session=session)
+        except Exception as exc:
+            if getattr(exc, "code", "") == "22023":
+                raise HTTPException(400, {"code": "invalid_client"}) from exc
+            raise caller_refusal(exc) from exc
+
+    def clients(self, owner: str):
+        return self._command(self.repository, "host_client_catalog", p_owner=owner)
+
+    def revoke_client(self, owner: str, client_id: UUID, session_id: str | None):
+        return self._command(self.repository, "host_client_revoke", p_owner=owner, p_client=str(client_id),
+                             p_session=sign_in_session(session_id))
 
     def register_device(self, owner: str, key: str, name: str, platform: str,
                         session_id: str | None = None):
