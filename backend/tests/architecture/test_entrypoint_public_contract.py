@@ -953,6 +953,20 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }
+    # Signed device access is additive. Older clients can still send a registration
+    # without an identity proof. Pin both sides of the one changed input type.
+    device = json.loads(Path(__file__).with_name("host_device_identity_contract_delta.json").read_text())
+    assert set(device["added_paths"]) == {"/api/v1/hosts/devices/{device_id}/access/{action}"}
+    assert set(device["added_schemas"]) == {"DeviceIdentityProof"}
+    assert set(device["changed_schemas"]) == {"DeviceRegistration"}
+    for category in ("paths", "schemas"):
+        additions = device["added_" + category]
+        assert not additions.keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(additions)
+    change = device["changed_schemas"]["DeviceRegistration"]
+    assert expected["contract"]["schemas"]["DeviceRegistration"] == change["before"]
+    expected["contract"]["schemas"]["DeviceRegistration"] = change["after"]
+    assert "identity" not in app.openapi()["components"]["schemas"]["DeviceRegistration"]["required"]
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()
