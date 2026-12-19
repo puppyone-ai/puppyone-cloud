@@ -1,7 +1,8 @@
 import { apiRawRequest } from '@/lib/apiClient';
 import { workspaceEndpoint } from '@/lib/workspaceFiles';
 import { WebAgentClient } from '@/features/agent/runtime/client';
-import { AgentProtocolError, runActive, type AgentEvent, type AgentRun } from '@/features/agent/runtime/types';
+import { AgentProtocolError, runActive, type AgentEvent, type AgentRun, type AgentSession } from '@/features/agent/runtime/types';
+import { chatAppsApi, type SlackOrigin } from '../chatApps/api';
 import type { ComputeState, MachinePresence, WorkbenchMemberPresence } from '../types';
 import {
   delay,
@@ -232,4 +233,21 @@ export async function runSseObservationLoop(params: {
       await delay(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), signal);
     }
   }
+}
+
+export async function fetchProjectSessionBundle(projectId: string): Promise<{
+  defaultAgentId: string | null;
+  sessions: AgentSession[];
+  origins: Map<string, SlackOrigin> | null;
+}> {
+  const client = new WebAgentClient(projectId);
+  const [agentIds, hostSessions, origins] = await Promise.all([
+    client.projectAgents().catch(() => [] as string[]),
+    client.projectSessions(),
+    chatAppsApi.origins(projectId).catch(() => null),
+  ]);
+  const deduped = new Map<string, AgentSession>();
+  for (const item of hostSessions) deduped.set(item.id, item);
+  const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  return { defaultAgentId: agentIds[0] ?? null, sessions, origins };
 }

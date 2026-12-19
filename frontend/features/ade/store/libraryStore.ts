@@ -72,6 +72,8 @@ export class AdeLibraryStore {
   private readonly drafts = new Set<string>();
   private readonly removedMachines = new Set<string>();
   private readonly removalListeners = new Set<(projectId: string) => void>();
+  /** Explicitly tracks the card currently visible and read by the user (null when hidden in Home). */
+  private readingCardOverride: string | null | undefined = undefined;
 
   onMachineRemoved(listener: (projectId: string) => void) {
     this.removalListeners.add(listener);
@@ -435,12 +437,16 @@ export class AdeLibraryStore {
     });
   }
 
+  setReadingCard(cardId: string | null) {
+    this.readingCardOverride = cardId;
+    if (!cardId || !this.state.cards.some(c => c.id === cardId && c.unread)) return;
+    this.commit({ ...this.state, cards: this.state.cards.map(c => (c.id === cardId ? { ...c, unread: false } : c)) });
+  }
+
   markCardUnread(cardId: string) {
-    if (this.state.active.cardId === cardId) return;
-    this.commit({
-      ...this.state,
-      cards: this.state.cards.map(c => (c.id === cardId ? { ...c, unread: true } : c)),
-    });
+    const reading = this.readingCardOverride !== undefined ? this.readingCardOverride : this.state.active.cardId;
+    if (reading === cardId) return;
+    this.commit({ ...this.state, cards: this.state.cards.map(c => (c.id === cardId ? { ...c, unread: true } : c)) });
   }
 
   renameCard(cardId: string, title: string) {
@@ -844,10 +850,7 @@ export class AdeLibraryStore {
   }
 
   setSettingsSubview(subview: SettingsSubview) {
-    this.commit({
-      ...this.state,
-      drawer: { ...this.state.drawer, open: true, surface: 'settings', settingsSubview: subview },
-    });
+    this.commit({ ...this.state, drawer: { ...this.state.drawer, open: true, surface: 'settings', settingsSubview: subview } });
   }
 
   setFilesView(view: AdeFilesViewMode) {
@@ -855,20 +858,9 @@ export class AdeLibraryStore {
     this.commit({ ...this.state, drawer: { ...this.state.drawer, filesView: view } });
   }
 
-  navigateDir(dirPath: string) {
-    const drawer = drawerNavigateDir(this.state.drawer, dirPath);
-    if (drawer) this.commit({ ...this.state, drawer }, false);
-  }
-
-  goBackDir() {
-    const drawer = drawerGoBack(this.state.drawer);
-    if (drawer) this.commit({ ...this.state, drawer }, false);
-  }
-
-  goForwardDir() {
-    const drawer = drawerGoForward(this.state.drawer);
-    if (drawer) this.commit({ ...this.state, drawer }, false);
-  }
+  navigateDir(dirPath: string) { const d = drawerNavigateDir(this.state.drawer, dirPath); if (d) this.commit({ ...this.state, drawer: d }, false); }
+  goBackDir() { const d = drawerGoBack(this.state.drawer); if (d) this.commit({ ...this.state, drawer: d }, false); }
+  goForwardDir() { const d = drawerGoForward(this.state.drawer); if (d) this.commit({ ...this.state, drawer: d }, false); }
 
   openPreview(target: PreviewTarget) {
     if (this.machineRemoved(target.projectId) || (this.state.active.projectId && this.state.active.projectId !== target.projectId)) return;

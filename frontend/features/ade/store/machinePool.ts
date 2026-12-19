@@ -24,6 +24,7 @@ import type {
 import type { AdeLibraryStore } from './libraryStore';
 
 import {
+  BoundedProjectQueue,
   TRANSCRIPT_LRU_MAX,
   delay,
   createEmptyTranscript,
@@ -44,7 +45,7 @@ import {
   type MachinePoolSnapshot,
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
-import { createWorkbenchReader, projectPresence, type PresencePayload, runSseObservationLoop, runWorkbenchWakeFlow, workspaceFromPayload } from './machinePoolNetwork';
+import { createWorkbenchReader, fetchProjectSessionBundle, projectPresence, type PresencePayload, runSseObservationLoop, runWorkbenchWakeFlow, workspaceFromPayload } from './machinePoolNetwork';
 import { controlFeedback, decisionKey, LiveApprovalQueue, questionKey, readSessionRuns, sendRunControl } from './machinePoolRun';
 import { parseCliAgentId, vmIsRunning, type CliAgentId } from '../byo/api';
 import { startFailure } from '../byo/byoTurn';
@@ -71,8 +72,10 @@ export class AdeMachinePool {
     transcripts: {},
     sessionsLoading: {},
     sessionsLoaded: {},
+    sessionsError: {},
     revision: 0,
   };
+  private readonly sessionSyncQueue = new BoundedProjectQueue<AgentSession[]>(4);
   private transcriptLru = loadPersistedSwrCache();
   private wakeInFlight = new Map<string, Promise<string | null>>();
   private readonly readWorkbench = createWorkbenchReader((projectId, payload) =>
@@ -166,6 +169,7 @@ export class AdeMachinePool {
       }
     }
     this.admission.gate.dispose();
+    this.sessionSyncQueue.clear();
     for (const ctrl of this.sseControllers.values()) ctrl.abort();
     this.sseControllers.clear();
     for (const ctrl of this.historyLoads.values()) ctrl.abort();
@@ -323,43 +327,32 @@ export class AdeMachinePool {
     this.patchTranscript(localSessionId, { error: null, retryable: undefined });
   }
 
-  /** Plane 1: Session sync via owner-only Host proxy — 0 sandbox wake, never loops on error. */
+  /** Plane 1: Session sync via owner-only Host proxy — 0 sandbox wake, bounded concurrency (<=4), never loops on error. */
   async syncMachineSessions(projectId: string, force = false): Promise<AgentSession[]> {
-    if (this.disposed || this.library.machineRemoved(projectId) || this.snapshot.sessionsLoading[projectId]) return [];
-    if (!force && this.snapshot.sessionsLoaded[projectId]) return [];
-    this.emit({
-      sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: true },
+    const skip = () =>
+      this.disposed || this.library.machineRemoved(projectId) ||
+      (!force && Boolean(this.snapshot.sessionsLoaded[projectId]) && !this.snapshot.sessionsError?.[projectId]);
+    if (skip()) return [];
+    return this.sessionSyncQueue.run(projectId, async () => {
+      if (skip()) return [];
+      this.emit({ sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: true }, sessionsError: { ...this.snapshot.sessionsError, [projectId]: false } });
+      try {
+        const { defaultAgentId, sessions, origins } = await fetchProjectSessionBundle(projectId);
+        if (this.disposed || this.library.machineRemoved(projectId)) return [];
+        this.library.mergeRemoteSessions(projectId, sessions, this.currentUserId);
+        this.emit({
+          ...(origins && { slackOrigins: { ...this.snapshot.slackOrigins, [projectId]: new Map([...this.snapshot.slackOrigins?.[projectId] ?? [], ...origins]) } }),
+          defaultAgentIds: { ...this.snapshot.defaultAgentIds, [projectId]: defaultAgentId },
+          sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: false },
+          sessionsLoaded: { ...this.snapshot.sessionsLoaded, [projectId]: true },
+          sessionsError: { ...this.snapshot.sessionsError, [projectId]: false },
+        });
+        return sessions;
+      } catch {
+        if (!this.disposed) this.emit({ sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: false }, sessionsLoaded: { ...this.snapshot.sessionsLoaded, [projectId]: true }, sessionsError: { ...this.snapshot.sessionsError, [projectId]: true } });
+        return [];
+      }
     });
-    try {
-      const client = new WebAgentClient(projectId);
-      const [agentIds, hostSessions, origins] = await Promise.all([
-        client.projectAgents().catch(() => [] as string[]),
-        client.projectSessions(),
-        chatAppsApi.origins(projectId).catch(() => null),
-      ]);
-      if (this.disposed || this.library.machineRemoved(projectId)) return [];
-      const defaultAgentId = agentIds[0] ?? null;
-      const deduped = new Map<string, AgentSession>();
-      for (const item of hostSessions) deduped.set(item.id, item);
-      const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-      this.library.mergeRemoteSessions(projectId, sessions, this.currentUserId);
-      this.emit({
-        // Origin is immutable even after a channel is removed or its route
-        // rotates. Keep exact historical lookups outside the recent index.
-        ...(origins && { slackOrigins: { ...this.snapshot.slackOrigins, [projectId]:
-          new Map([...this.snapshot.slackOrigins?.[projectId] ?? [], ...origins]) } }),
-        defaultAgentIds: { ...this.snapshot.defaultAgentIds, [projectId]: defaultAgentId },
-        sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: false },
-        sessionsLoaded: { ...this.snapshot.sessionsLoaded, [projectId]: true },
-      });
-      return sessions;
-    } catch {
-      this.emit({
-        sessionsLoading: { ...this.snapshot.sessionsLoading, [projectId]: false },
-        sessionsLoaded: { ...this.snapshot.sessionsLoaded, [projectId]: true },
-      });
-      return [];
-    }
   }
 
   private sessionBusy(id: string) {

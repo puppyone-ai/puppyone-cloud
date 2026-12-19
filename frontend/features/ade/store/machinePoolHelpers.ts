@@ -256,7 +256,42 @@ export interface MachinePoolSnapshot {
   transcripts: Record<string, TranscriptSessionState>;
   sessionsLoading: Record<string, boolean>;
   sessionsLoaded: Record<string, boolean>;
+  sessionsError?: Record<string, boolean>;
   revision: number;
+}
+
+/** Deduplicated FIFO concurrency limiter for passive multi-machine session listing (P01). */
+export class BoundedProjectQueue<T> {
+  private active = 0;
+  private readonly inFlight = new Map<string, Promise<T>>();
+  private readonly pending: Array<() => void> = [];
+
+  constructor(private readonly maxConcurrent = 4) {}
+
+  run(key: string, task: () => Promise<T>): Promise<T> {
+    const existing = this.inFlight.get(key);
+    if (existing) return existing;
+    const promise = (async () => {
+      if (this.active >= this.maxConcurrent) {
+        await new Promise<void>(resolve => this.pending.push(resolve));
+      }
+      this.active += 1;
+      try {
+        return await task();
+      } finally {
+        this.active -= 1;
+        this.inFlight.delete(key);
+        this.pending.shift()?.();
+      }
+    })();
+    this.inFlight.set(key, promise);
+    return promise;
+  }
+
+  clear() {
+    this.inFlight.clear();
+    while (this.pending.length > 0) this.pending.shift()?.();
+  }
 }
 
 export interface WorkbenchStatusPayload {

@@ -15,7 +15,15 @@ import { useTheme } from 'next-themes';
 import { ByoStore, ByoStoreContext } from '../byo/byoStore';
 import { buildMachineCatalog, type MachineRow } from './machineCatalog';
 import { MachineCreationController, type MachineCreateInput } from './machineCreation';
-import { resolveTargetMachineId } from './machineSelection';
+import { AdeHomeStore, type AdeWorkspaceView, type HomeDetailSurface, type HomePresentationState } from './homeStore';
+import {
+  computeMachineSummary,
+  deriveSessionStatus,
+  projectMachineActivities,
+  type MachineActivityItem,
+} from './machineActivity';
+import { AdeScreenRuntime, type ScreenRuntimeSnapshot } from '../screen/screenRuntime';
+import { useAdeNavigation } from './useAdeNavigation';
 import { useAuth } from '@/contexts/SupabaseAuthProvider';
 import { useOrganization } from '@/contexts/OrganizationContext';
 import { useCloudAppearanceSync } from './appearanceSync';
@@ -26,7 +34,7 @@ import {
   type ProjectInfo,
 } from '@/lib/projectsApi';
 import { getMembers, type OrgMember, type OrganizationInfo } from '@/lib/organizationsApi';
-import { AdeLibraryStore, isCardListed, type AdeLibraryState } from './libraryStore';
+import { AdeLibraryStore, type AdeLibraryState } from './libraryStore';
 import { AdeMachinePool, type MachinePoolSnapshot } from './machinePool';
 import type {
   AdeCard,
@@ -36,18 +44,28 @@ import type {
   ComputerIdentity,
   MachinePresence,
   MachineSummary,
+  RightDrawerSurface,
   SidebarStatusPriority,
-  TranscriptSessionState,
   WorkbenchMemberPresence,
 } from '../types';
-import { runActive } from '@/features/agent/runtime/types';
 import { adeT } from '../i18n';
+
+export interface SpaceAccessInfo {
+  orgId: string | null;
+  spaceName: string | null;
+  /** `true` if verified space owner, `false` if verified non-owner, `null` if unknown. */
+  isSpaceOwner: boolean | null;
+}
 
 export interface AdeRuntimeContextValue {
   library: AdeLibraryStore;
   libraryState: AdeLibraryState;
   pool: AdeMachinePool;
   poolState: MachinePoolSnapshot;
+  home: AdeHomeStore;
+  homeState: HomePresentationState;
+  screen: AdeScreenRuntime;
+  screenState: ScreenRuntimeSnapshot;
   dark: boolean;
   userId: string | null;
   userEmail: string | null;
@@ -62,14 +80,36 @@ export interface AdeRuntimeContextValue {
   machines: CloudMachineCatalogItem[];
   machineRows: MachineRow[];
   machinesLoading: boolean;
+  catalogSettled: boolean;
   machinesError: string | null;
   refreshMachines: () => Promise<void>;
   activeMachine: CloudMachineCatalogItem | null;
   activeCard: AdeCard | null;
   getIdentity: (projectId: string) => ComputerIdentity;
   getMachineSummary: (projectId: string) => MachineSummary;
+  getMachineActivities: (
+    projectId: string,
+    options?: { narrow?: boolean },
+  ) => {
+    activities: MachineActivityItem[];
+    allActivities: MachineActivityItem[];
+    latestActivityAt: number | null;
+    hasWaiting: boolean;
+  };
   getSessionStatus: (localSessionId: string) => SidebarStatusPriority | null;
   getPresence: (projectId: string) => MachinePresence;
+  getSpaceAccess: (projectId: string) => SpaceAccessInfo;
+  goHome: () => void;
+  enterComputer: (
+    projectId: string,
+    opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface },
+  ) => void;
+  openChatCard: (cardId: string, focusedSessionId?: string) => void;
+  openNewChat: (explicitProjectId?: string | null, spaceId?: string | null) => void;
+  openChatResource: (resource: HomeDetailSurface) => void;
+  retryRouteSession: () => void;
+  newChatPickerOpen: boolean;
+  setNewChatPickerOpen: (open: boolean) => void;
   newMachineOpen: boolean;
   setNewMachineOpen: (open: boolean) => void;
   creatingMachine: AdeCreatingMachine | null;
@@ -88,58 +128,6 @@ export interface AdeRuntimeContextValue {
 }
 
 const AdeRuntimeContext = createContext<AdeRuntimeContextValue | null>(null);
-
-function statusWeight(status: SidebarStatusPriority | null): number {
-  switch (status) {
-    case 'waiting':
-      return 4;
-    case 'running':
-      return 3;
-    case 'failed':
-      return 2;
-    case 'unread':
-      return 1;
-    default:
-      return 0;
-  }
-}
-
-function deriveSessionStatus(tr: TranscriptSessionState | undefined): SidebarStatusPriority | null {
-  if (!tr) return null;
-  const tail = tr.runs.at(-1);
-  if (tail?.state === 'waiting_approval') return 'waiting';
-  if (tr.submitting || tr.waking || runActive(tail)) return 'running';
-  if (tail?.state === 'failed' || tail?.state === 'conflict' || tail?.state === 'outcome_unknown' || Boolean(tr.error)) return 'failed';
-  return null;
-}
-
-function computeMachineSummary(
-  cards: readonly AdeCard[],
-  projectId: string,
-  transcripts: Record<string, TranscriptSessionState>,
-): MachineSummary {
-  const projectCards = cards.filter(c => c.projectId === projectId && isCardListed(c));
-  let running = 0;
-  let waiting = 0;
-  let failed = 0;
-  let unread = 0;
-  let topMark: SidebarStatusPriority | null = null;
-
-  for (const card of projectCards) {
-    let cardMark: SidebarStatusPriority | null = card.unread ? 'unread' : null;
-    for (const s of card.sessions) {
-      const st = deriveSessionStatus(transcripts[s.id]);
-      if (statusWeight(st) > statusWeight(cardMark)) cardMark = st;
-    }
-    if (cardMark === 'waiting') waiting += 1;
-    else if (cardMark === 'running') running += 1;
-    else if (cardMark === 'failed') failed += 1;
-    else if (cardMark === 'unread') unread += 1;
-    if (statusWeight(cardMark) > statusWeight(topMark)) topMark = cardMark;
-  }
-
-  return { count: projectCards.length, mark: topMark, running, waiting, failed, unread };
-}
 
 function extractUserProfile(session: ReturnType<typeof useAuth>['session']) {
   const meta = session?.user?.user_metadata as Record<string, unknown> | undefined;
@@ -200,10 +188,11 @@ function buildFallbackPresence(params: {
 
 function useMultiOrgProjects(args: {
   hasSession: boolean;
+  userId: string | null;
   orgs: readonly OrganizationInfo[];
   currentOrgId: string | null;
 }) {
-  const { hasSession, orgs, currentOrgId } = args;
+  const { hasSession, userId, orgs, currentOrgId } = args;
   const {
     projects: currentOrgProjects,
     isLoading: currentLoading,
@@ -221,12 +210,13 @@ function useMultiOrgProjects(args: {
     [currentOrgId, orgs],
   );
   const otherOrgKey = otherOrgIds.join(',');
+  const settledToken = `${userId ?? 'anon'}:${otherOrgKey}`;
 
   useEffect(() => {
     const ids = otherOrgKey ? otherOrgKey.split(',').filter(Boolean) : [];
+    setExtraProjects([]);
     if (!hasSession || ids.length === 0) {
-      setExtraProjects([]);
-      setExtraSettledKey(otherOrgKey);
+      setExtraSettledKey(settledToken);
       return;
     }
     // A creation can finish after an org switch or during an older list read.
@@ -246,13 +236,13 @@ function useMultiOrgProjects(args: {
       }
       setExtraProjects([...merged, ...(additions ?? [])]);
       additions = null;
-      setExtraSettledKey(otherOrgKey);
+      setExtraSettledKey(settledToken);
     });
     return () => {
       cancelled = true;
       publishExtra.current = null;
     };
-  }, [extraTick, hasSession, otherOrgKey]);
+  }, [extraTick, hasSession, otherOrgKey, settledToken, userId]);
 
   const allProjects = useMemo(() => {
     const byId = new Map<string, ProjectInfo>();
@@ -280,7 +270,7 @@ function useMultiOrgProjects(args: {
     publishProject,
     isLoading: currentLoading,
     /** Every organization's computers have arrived, not only the current one's. */
-    complete: !currentLoading && (!hasSession || extraSettledKey === otherOrgKey),
+    complete: !currentLoading && (!hasSession || extraSettledKey === settledToken),
     error: currentError,
     refreshAll,
   };
@@ -291,22 +281,23 @@ function usePresenceHeartbeat(args: {
   activeProjectId: string | null;
   activeComputeStatus: string;
   previewPath: string | null;
-  library: AdeLibraryStore;
   pool: AdeMachinePool;
 }) {
-  const { authToken, activeProjectId, activeComputeStatus, previewPath, library, pool } = args;
+  const { authToken, activeProjectId, activeComputeStatus, previewPath, pool } = args;
+  const previewPathRef = useRef<string | null>(previewPath);
+  previewPathRef.current = previewPath;
   useEffect(() => {
     if (!authToken || !activeProjectId || activeComputeStatus !== 'live') return;
-    void pool.heartbeatPresence(activeProjectId, previewPath, false);
+    void pool.heartbeatPresence(activeProjectId, previewPathRef.current, false);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
-      void pool.heartbeatPresence(activeProjectId, library.getSnapshot().drawer.preview?.path ?? null, false);
+      void pool.heartbeatPresence(activeProjectId, previewPathRef.current, false);
     }, 15_000);
     return () => {
       window.clearInterval(interval);
       void pool.heartbeatPresence(activeProjectId, null, true);
     };
-  }, [activeComputeStatus, activeProjectId, authToken, library, pool, previewPath]);
+  }, [activeComputeStatus, activeProjectId, authToken, pool, previewPath]);
 }
 
 function useRecoveryLifecycle(args: {
@@ -352,20 +343,35 @@ function useRecoveryLifecycle(args: {
   }, [activeProjectId, authToken, pool, pushNotice]);
 }
 
-function useScopedAdeStores(scopeKey: string, userId: string | null) {
+function useScopedAdeStores(scopeKey: string, userId: string | null, initialView: AdeWorkspaceView) {
   const storesRef = useRef<{
-    key: string; library: AdeLibraryStore; pool: AdeMachinePool; creation: MachineCreationController;
+    key: string;
+    library: AdeLibraryStore;
+    pool: AdeMachinePool;
+    creation: MachineCreationController;
+    home: AdeHomeStore;
+    screen: AdeScreenRuntime;
   } | null>(null);
   if (!storesRef.current || storesRef.current.key !== scopeKey) {
     storesRef.current?.creation.dispose();
+    storesRef.current?.screen.dispose();
     storesRef.current?.pool.dispose();
     const library = new AdeLibraryStore(scopeKey);
     const pool = new AdeMachinePool(library);
-    storesRef.current = { key: scopeKey, library, pool, creation: new MachineCreationController(library, pool) };
+    const home = new AdeHomeStore(initialView);
+    const screen = new AdeScreenRuntime(pool, userId);
+    storesRef.current = {
+      key: scopeKey,
+      library,
+      pool,
+      creation: new MachineCreationController(library, pool),
+      home,
+      screen,
+    };
   }
   storesRef.current.pool.setCurrentUserId(userId);
   // React StrictMode runs cleanup + setup synchronously on first mount. Only a
-  // real unmount should permanently dispose the pool and its subscriptions.
+  // real unmount should permanently dispose the pool, screen and subscriptions.
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -374,6 +380,7 @@ function useScopedAdeStores(scopeKey: string, userId: string | null) {
       queueMicrotask(() => {
         if (mounted.current) return;
         storesRef.current?.creation.dispose();
+        storesRef.current?.screen.dispose();
         storesRef.current?.pool.dispose();
       });
     };
@@ -381,15 +388,92 @@ function useScopedAdeStores(scopeKey: string, userId: string | null) {
   return storesRef.current;
 }
 
+function useTeamOrgMembersCache(args: {
+  authToken: string | null;
+  activeMachine: CloudMachineCatalogItem | null;
+  focusedScreenMachine: CloudMachineCatalogItem | null;
+}) {
+  const { authToken, activeMachine, focusedScreenMachine } = args;
+  const [orgMembersCache, setOrgMembersCache] = useState<Record<string, OrgMember[]>>({});
+  const memberOrgIds = useMemo(() => {
+    const ids: string[] = [];
+    if (activeMachine?.isTeamSpace && activeMachine.orgId) ids.push(activeMachine.orgId);
+    if (focusedScreenMachine?.isTeamSpace && focusedScreenMachine.orgId && !ids.includes(focusedScreenMachine.orgId)) {
+      ids.push(focusedScreenMachine.orgId);
+    }
+    return ids;
+  }, [activeMachine?.isTeamSpace, activeMachine?.orgId, focusedScreenMachine?.isTeamSpace, focusedScreenMachine?.orgId]);
+
+  useEffect(() => {
+    if (!authToken || memberOrgIds.length === 0) return;
+    let cancelled = false;
+    for (const orgId of memberOrgIds) {
+      if (orgMembersCache[orgId]) continue;
+      void getMembers(orgId)
+        .then(list => {
+          if (!cancelled) setOrgMembersCache(prev => ({ ...prev, [orgId]: list }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, memberOrgIds, orgMembersCache]);
+
+  return orgMembersCache;
+}
+
+function resolveVisiblePreviewPath(
+  activeProjectId: string | null,
+  homeState: HomePresentationState,
+  drawer: AdeLibraryState['drawer'],
+): string | null {
+  if (!activeProjectId) return null;
+  if (homeState.view === 'home') {
+    return homeState.detail?.kind === 'preview' && homeState.detail.projectId === activeProjectId
+      ? homeState.detail.target.path
+      : null;
+  }
+  if (drawer.open && drawer.surface === 'preview') {
+    return drawer.preview?.projectId === activeProjectId ? drawer.preview.path : null;
+  }
+  return null;
+}
+
+function resolveSpaceAccess(
+  projectId: string,
+  machines: readonly CloudMachineCatalogItem[],
+  orgs: readonly OrganizationInfo[],
+  orgMembersCache: Readonly<Record<string, OrgMember[]>>,
+  userId: string | null,
+): SpaceAccessInfo {
+  const machine = machines.find(m => m.id === projectId);
+  if (!machine) return { orgId: null, spaceName: null, isSpaceOwner: null };
+  const org = orgs.find(o => o.id === machine.orgId) ?? null;
+  if (org && !machine.isTeamSpace && machine.canManage) {
+    return { orgId: org.id, spaceName: org.name, isSpaceOwner: true };
+  }
+  const members = machine.orgId ? orgMembersCache[machine.orgId] : undefined;
+  const me = members && userId ? members.find(m => m.user_id === userId) : undefined;
+  return {
+    orgId: machine.orgId || null,
+    spaceName: org?.name ?? null,
+    isSpaceOwner: me ? me.role === 'owner' : null,
+  };
+}
+
 export function AdeRuntimeProvider({
+  initialView,
   initialProjectId,
   initialSessionId,
   children,
 }: {
+  initialView?: AdeWorkspaceView;
   initialProjectId?: string | null;
   initialSessionId?: string | null;
   children: ReactNode;
 }) {
+  const resolvedInitialView: AdeWorkspaceView = initialView ?? (initialProjectId ? 'computer' : 'home');
   const { session, userId, isAuthReady, signOut } = useAuth();
   const { orgs, currentOrg, switchOrg, refreshOrgs, isLoading: orgsLoading, error: orgsError } =
     useOrganization();
@@ -405,25 +489,28 @@ export function AdeRuntimeProvider({
     publishProject,
   } = useMultiOrgProjects({
     hasSession: Boolean(session),
+    userId,
     orgs,
     currentOrgId: currentOrg?.id ?? null,
   });
 
   // Scope stores by userId only so switching orgs/machines never wipes open streams/splits.
   const scopeKey = userId ?? 'anon';
-  const { library, pool, creation } = useScopedAdeStores(scopeKey, userId);
+  const { library, pool, creation, home, screen } = useScopedAdeStores(scopeKey, userId, resolvedInitialView);
   const catalog = useMemo(() => new ByoStore(project => pool.ensureAgentCompute(project)), [pool]);
   useCloudAppearanceSync(library, projects);
 
   const libraryState = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
   const poolState = useSyncExternalStore(pool.subscribe, pool.getSnapshot, pool.getSnapshot);
+  const homeState = useSyncExternalStore(home.subscribe, home.getSnapshot, home.getSnapshot);
+  const screenState = useSyncExternalStore(screen.subscribe, screen.getSnapshot, screen.getSnapshot);
 
   const { newMachineOpen, creatingMachine } = useSyncExternalStore(
     creation.subscribe, creation.getSnapshot, creation.getSnapshot,
   );
   const [notices, setNotices] = useState<AdeNotice[]>([]);
   const [searchRequestTick, setSearchRequestTick] = useState(0);
-  const [orgMembersCache, setOrgMembersCache] = useState<Record<string, OrgMember[]>>({});
+  const [newChatPickerOpen, setNewChatPickerOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
     'account' | 'appearance' | 'integrations' | 'experimental' | 'about' | null
   >(null);
@@ -444,8 +531,9 @@ export function AdeRuntimeProvider({
     creation.start(input, projects, {
       publishProject,
       notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
+      onForegroundArrived: () => home.enterComputer(),
     });
-  }, [creation, projects, publishProject, pushNotice]);
+  }, [creation, home, projects, publishProject, pushNotice]);
 
   const requestSidebarSearch = useCallback(() => {
     library.setSidebarCollapsed(false);
@@ -466,58 +554,70 @@ export function AdeRuntimeProvider({
   );
 
   const catalogSettled = projectsComplete && !orgsLoading;
-  useEffect(() => {
-    if (!isAuthReady || !session || machines.length === 0) return;
-    const targetId = resolveTargetMachineId(machines, {
-      initialProjectId,
-      currentActiveId: libraryState.active.projectId,
-      restoredProjectId: libraryState.restoredProjectId,
-      catalogSettled,
-    });
-    if (targetId) library.ensureActiveProject(targetId, initialSessionId);
-  }, [
-    catalogSettled,
+
+  const {
+    goHome,
+    enterComputer,
+    openChatCard,
+    openNewChat,
+    openChatResource,
+    retryRouteSession,
+  } = useAdeNavigation({
+    initialView: resolvedInitialView,
     initialProjectId,
     initialSessionId,
     isAuthReady,
-    library,
-    libraryState.active.projectId,
-    libraryState.restoredProjectId,
+    hasSession: Boolean(session),
+    catalogSettled,
     machines,
-    session,
-  ]);
+    library,
+    libraryState,
+    pool,
+    poolState,
+    home,
+    homeState,
+    screen,
+    setNewMachineOpen: creation.setOpen,
+    setNewChatPickerOpen,
+  });
 
-  const activeProjectId = libraryState.active.projectId;
+  // Reconcile the single screen runtime whenever pool compute/sandbox state changes.
+  useEffect(() => {
+    screen.reconcileTarget();
+  }, [poolState.agentCompute, poolState.sandbox, screen]);
+
   const authToken = session?.access_token ?? null;
+
+  // Determine the active chat context strictly without falling back to machines[0] in Home.
+  const activeProjectId = useMemo(() => {
+    if (homeState.view === 'home') return homeState.chat?.projectId ?? null;
+    if (homeState.routeError) return null;
+    return libraryState.active.projectId;
+  }, [homeState.chat?.projectId, homeState.routeError, homeState.view, libraryState.active.projectId]);
+
   useEffect(() => {
     if (!authToken || !activeProjectId) return;
     void pool.syncMachineSessions(activeProjectId);
-    void pool.peekWorkbench(activeProjectId);
-  }, [activeProjectId, authToken, pool]);
+    // Only peek workbench passively when in single-computer mode (or when active chat exists);
+    // Home pure grid never pokes workbench automatically (S01 / P01).
+    if (homeState.view === 'computer') {
+      void pool.peekWorkbench(activeProjectId);
+    }
+  }, [activeProjectId, authToken, homeState.view, pool]);
 
   const activeMachine = useMemo(
-    () => machines.find(m => m.id === activeProjectId) ?? machines[0] ?? null,
+    () => (activeProjectId ? machines.find(m => m.id === activeProjectId) ?? null : null),
     [activeProjectId, machines],
   );
-
-  // Lazy-load org members once per team space so Presence popover has teammate roster even if /presence 404s.
-  useEffect(() => {
-    if (!authToken || !activeMachine?.isTeamSpace || !activeMachine.orgId) return;
-    if (orgMembersCache[activeMachine.orgId]) return;
-    let cancelled = false;
-    void getMembers(activeMachine.orgId)
-      .then(list => {
-        if (!cancelled) {
-          setOrgMembersCache(prev => ({ ...prev, [activeMachine.orgId]: list }));
-        }
-      })
-      .catch(() => {
-        // Non-fatal; fallback stays self-only.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeMachine?.isTeamSpace, activeMachine?.orgId, authToken, orgMembersCache]);
+  const focusedScreenMachine = useMemo(
+    () => (homeState.focusedProjectId ? machines.find(m => m.id === homeState.focusedProjectId) ?? null : null),
+    [homeState.focusedProjectId, machines],
+  );
+  const orgMembersCache = useTeamOrgMembersCache({ authToken, activeMachine, focusedScreenMachine });
+  const visiblePreviewPath = useMemo(
+    () => resolveVisiblePreviewPath(activeProjectId, homeState, libraryState.drawer),
+    [activeProjectId, homeState, libraryState.drawer],
+  );
 
   const activeComputeStatus = activeProjectId
     ? poolState.compute[activeProjectId]?.status ?? 'cold'
@@ -526,8 +626,7 @@ export function AdeRuntimeProvider({
     authToken,
     activeProjectId,
     activeComputeStatus,
-    previewPath: libraryState.drawer.preview?.path ?? null,
-    library,
+    previewPath: visiblePreviewPath,
     pool,
   });
   useRecoveryLifecycle({ authToken, activeProjectId, pool, pushNotice });
@@ -538,22 +637,40 @@ export function AdeRuntimeProvider({
     return () => window.clearTimeout(timer);
   }, [library, libraryState.arrivedMachineId]);
 
-  const activeCard = useMemo(
-    () => libraryState.cards.find(c => c.id === libraryState.active.cardId) ?? null,
-    [libraryState.active.cardId, libraryState.cards],
-  );
+  const activeCard = useMemo(() => {
+    if (homeState.view === 'home') {
+      const chatCardId = homeState.chat?.cardId;
+      return chatCardId ? libraryState.cards.find(c => c.id === chatCardId) ?? null : null;
+    }
+    if (homeState.routeError) return null;
+    return libraryState.cards.find(c => c.id === libraryState.active.cardId) ?? null;
+  }, [homeState.chat?.cardId, homeState.routeError, homeState.view, libraryState.active.cardId, libraryState.cards]);
+
   const getIdentity = useCallback(
     (projectId: string) => library.resolveIdentity(projectId),
-    // Re-resolve when looks change (cloud looks arrive in the library too).
     [library, libraryState.identities],
   );
   const getSessionStatus = useCallback(
-    (localSessionId: string) => deriveSessionStatus(poolState.transcripts[localSessionId]),
-    [poolState.transcripts],
+    (localSessionId: string) => {
+      const sessionRef = libraryState.cards
+        .flatMap(c => c.sessions)
+        .find(s => s.id === localSessionId);
+      return deriveSessionStatus(poolState.transcripts[localSessionId], sessionRef);
+    },
+    [libraryState.cards, poolState.transcripts],
   );
   const getMachineSummary = useCallback(
     (projectId: string) => computeMachineSummary(libraryState.cards, projectId, poolState.transcripts),
     [libraryState.cards, poolState.transcripts],
+  );
+  const getMachineActivities = useCallback(
+    (projectId: string, options?: { narrow?: boolean }) =>
+      projectMachineActivities(libraryState.cards, projectId, poolState.transcripts, options),
+    [libraryState.cards, poolState.transcripts],
+  );
+  const getSpaceAccess = useCallback(
+    (projectId: string) => resolveSpaceAccess(projectId, machines, orgs, orgMembersCache, userId),
+    [machines, orgMembersCache, orgs, userId],
   );
 
   const { userEmail, userName, userAvatarUrl } = extractUserProfile(session);
@@ -607,6 +724,10 @@ export function AdeRuntimeProvider({
       libraryState,
       pool,
       poolState,
+      home,
+      homeState,
+      screen,
+      screenState,
       dark,
       userId,
       userEmail,
@@ -620,14 +741,25 @@ export function AdeRuntimeProvider({
       machines,
       machineRows,
       machinesLoading: !isAuthReady || !session || orgsLoading || projectsLoading,
+      catalogSettled,
       machinesError: orgsError ?? projectsError ?? null,
       refreshMachines,
       activeMachine,
       activeCard,
       getIdentity,
       getMachineSummary,
+      getMachineActivities,
       getSessionStatus,
       getPresence,
+      getSpaceAccess,
+      goHome,
+      enterComputer,
+      openChatCard,
+      openNewChat,
+      openChatResource,
+      retryRouteSession,
+      newChatPickerOpen,
+      setNewChatPickerOpen,
       newMachineOpen,
       setNewMachineOpen: creation.setOpen,
       creatingMachine,
@@ -645,12 +777,14 @@ export function AdeRuntimeProvider({
       deleteCloudMachine,
     }),
     [
-      activeCard, activeMachine, creatingMachine, currentOrg, dark, deleteCloudMachine,
-      dismissNotice, getIdentity, getMachineSummary, getPresence, getSessionStatus, isAuthReady,
-      library, libraryState, machines, machineRows, newMachineOpen, notices, orgs, orgsError, orgsLoading,
-      pool, poolState, projectsError, projectsLoading, pushNotice, refreshMachines, refreshOrgs,
-      requestSidebarSearch, creation, createMachine, searchRequestTick, session, settingsTab,
-      signOut, switchOrg, userAvatarUrl, userEmail, userId, userName,
+      activeCard, activeMachine, catalogSettled, creatingMachine, currentOrg, dark, deleteCloudMachine,
+      dismissNotice, enterComputer, getIdentity, getMachineActivities, getMachineSummary, getPresence,
+      getSessionStatus, getSpaceAccess, goHome, home, homeState, isAuthReady, library, libraryState,
+      machines, machineRows, newChatPickerOpen, newMachineOpen, notices, openChatCard, openChatResource,
+      openNewChat, orgs, orgsError, orgsLoading, pool, poolState, projectsError, projectsLoading,
+      pushNotice, refreshMachines, refreshOrgs, requestSidebarSearch, retryRouteSession, screen,
+      screenState, creation, createMachine, searchRequestTick, session, settingsTab, signOut, switchOrg,
+      userAvatarUrl, userEmail, userId, userName,
     ],
   );
 
