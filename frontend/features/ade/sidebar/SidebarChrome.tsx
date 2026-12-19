@@ -30,13 +30,12 @@ export function newChatShortcut(): string {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌥N' : 'Alt+N';
 }
 
-/** New chat on the active computer (else the first); with none yet, make one. */
+/** New chat following L07: active/open chat computer, picker in pure Home grid, or create when empty. */
 export function useNewChat(): () => void {
-  const { library, activeMachine, setNewMachineOpen } = useAdeRuntime();
+  const { openNewChat } = useAdeRuntime();
   return useCallback(() => {
-    if (activeMachine) library.createBlankCard(activeMachine.id, null);
-    else setNewMachineOpen(true);
-  }, [activeMachine, library, setNewMachineOpen]);
+    openNewChat();
+  }, [openNewChat]);
 }
 
 /**

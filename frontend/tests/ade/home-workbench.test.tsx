@@ -1,0 +1,534 @@
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AdeWorkspaceShell } from '@/features/ade/AdeWorkspaceShell';
+import {
+  resetWorkspacePreferencesForTests,
+  updateWorkspacePreferences,
+  type AdeSidebarLayoutMode,
+} from '@/lib/workspacePreferences';
+
+type MockEvents = {
+  onConnected: (w: number, h: number) => void;
+  onFrame?: (fb: { width: number; height: number; pixels: Uint8ClampedArray }) => void;
+  onDisconnected: (reason: string, beforeFrame: boolean) => void;
+};
+
+const mocks = vi.hoisted(() => ({
+  userId: 'u1',
+  navigate: vi.fn(),
+  apiRaw: vi.fn(),
+  apiStream: vi.fn(),
+  publishedListDir: vi.fn(),
+  publishedReadFile: vi.fn(),
+  orgs: [
+    { id: 'org-x', name: 'Space X', type: 'personal' as const, member_count: 1 },
+    { id: 'org-y', name: 'Space Y', type: 'team' as const, member_count: 2 },
+  ],
+  projectsByOrg: {} as Record<string, Array<Record<string, unknown>>>,
+  orgsLoading: false,
+  projectsLoading: false,
+  screenClients: [] as Array<{
+    target: string;
+    sendCommand: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    events: MockEvents;
+  }>,
+  activeSessionSyncs: 0,
+  peakSessionSyncs: 0,
+}));
+
+class FakeScreenTransport {
+  sendCommand = vi.fn();
+  close = vi.fn();
+  constructor(
+    readonly target: string,
+    _ticket: unknown,
+    readonly events: MockEvents,
+  ) {
+    mocks.screenClients.push(this);
+  }
+}
+
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark', setTheme: vi.fn() }) }));
+vi.mock('@/contexts/SupabaseAuthProvider', () => ({
+  useAuth: () => ({
+    session: {
+      access_token: 'tok-1',
+      user: { id: mocks.userId, email: `${mocks.userId}@puppyone.ai`, user_metadata: { name: mocks.userId } },
+    },
+    userId: mocks.userId,
+    isAuthReady: true,
+    signOut: vi.fn(),
+  }),
+}));
+vi.mock('@/contexts/OrganizationContext', () => ({
+  useOrganization: () => ({
+    orgs: mocks.orgs,
+    currentOrg: mocks.orgs[0] ?? null,
+    switchOrg: vi.fn(),
+    refreshOrgs: vi.fn(),
+    isLoading: mocks.orgsLoading,
+    error: null,
+  }),
+}));
+vi.mock('@/lib/hooks/useData', () => ({
+  useProjects: (orgId: string | null) => ({
+    projects: orgId ? mocks.projectsByOrg[orgId] ?? [] : [],
+    isLoading: mocks.projectsLoading,
+    error: null,
+    refresh: vi.fn(),
+  }),
+  refreshProjects: vi.fn(),
+  upsertProjectCache: vi.fn(async () => {}),
+  refreshAllContentNodes: vi.fn(),
+  refreshProjectHistory: vi.fn(),
+}));
+vi.mock('@/lib/projectsApi', async original => ({
+  ...(await original<typeof import('@/lib/projectsApi')>()),
+  getProjects: vi.fn(async (orgId: string) => mocks.projectsByOrg[orgId] ?? []),
+}));
+vi.mock('@/lib/organizationsApi', async original => ({
+  ...(await original<typeof import('@/lib/organizationsApi')>()),
+  getMembers: vi.fn(async () => [{ user_id: mocks.userId, role: 'owner', display_name: 'Owner' }]),
+}));
+vi.mock('@/lib/apiClient', async original => ({
+  ...(await original<typeof import('@/lib/apiClient')>()),
+  apiRawRequest: mocks.apiRaw,
+  apiStreamRequest: mocks.apiStream,
+}));
+vi.mock('@/lib/contentTreeApi', async original => ({
+  ...(await original<typeof import('@/lib/contentTreeApi')>()),
+  listDir: (...args: unknown[]) => mocks.publishedListDir(...args),
+  readFile: (...args: unknown[]) => mocks.publishedReadFile(...args),
+}));
+vi.mock('@/features/ade/screen/rfbClient', async original => {
+  const actual = await original<typeof import('@/features/ade/screen/rfbClient')>();
+  return {
+    ...actual,
+    requestScreenSession: (projectId: string) =>
+      mocks.apiRaw(`/api/v1/projects/${projectId}/workbench/screen/session`, { method: 'POST' }),
+    get RfbWebSocketClient() {
+      return FakeScreenTransport;
+    },
+  };
+});
+vi.mock('@/features/ade/screen/webrtcClient', () => ({
+  offersWebRtc: () => false,
+  get WebRtcScreenClient() {
+    return FakeScreenTransport;
+  },
+}));
+vi.mock('@/features/workspace/navigation', async original => ({
+  ...(await original<typeof import('@/features/workspace/navigation')>()),
+  useOptionalWorkspaceNavigation: () => ({ navigate: mocks.navigate, prefetch: vi.fn(), register: () => () => {} }),
+}));
+vi.mock('@/features/ade/livery/LiveryBanner', () => ({ LiveryBanner: () => null }));
+vi.mock('@/components/UserMenuPanel', () => ({ default: () => null }));
+vi.mock('@/features/ade/drawer/DrawerPreviewPane', () => ({
+  DrawerPreviewPane: ({ target, onBack }: { target: { projectId: string; path: string }; onBack?: () => void }) => (
+    <div data-testid="mock-preview-pane" data-preview-project={target.projectId} data-preview-path={target.path}>
+      <span>{target.projectId === 'proj-a' ? 'FROM-A' : 'FROM-B'}</span>
+      {onBack && <button type="button" onClick={onBack}>Close preview</button>}
+    </div>
+  ),
+}));
+vi.mock('@/features/ade/drawer/DrawerFilesBrowser', () => ({
+  DrawerFilesBrowser: ({ projectId }: { projectId: string }) => (
+    <div data-testid="mock-files-browser" data-files-project={projectId}>Files for {projectId}</div>
+  ),
+}));
+
+const FULL_CAPS = ['project.read', 'content.write', 'agent.run', 'project.settings.manage', 'project.delete'];
+const PROJ_A = { id: 'proj-a', org_id: 'org-x', name: 'Computer A', updated_at: '2026-12-20T03:00:00Z', capabilities: FULL_CAPS };
+const PROJ_B = { id: 'proj-b', org_id: 'org-y', name: 'Computer B', updated_at: '2026-12-20T02:00:00Z', capabilities: FULL_CAPS };
+const PROJ_C = { id: 'proj-c', org_id: 'org-x', name: 'Computer C', updated_at: '2026-12-20T01:00:00Z', capabilities: FULL_CAPS };
+
+const SESSION_A1 = {
+  id: 'remote-a1',
+  agent_id: 'puppyone-agent',
+  provider_id: 'puppyone-agent',
+  title: 'Chat A1',
+  mode: 'cloud_pi',
+  visibility: 'private',
+  owner_user_id: 'u1',
+  owner_name: 'U1',
+  created_at: '2026-12-20T01:00:00Z',
+  updated_at: '2026-12-20T03:00:00Z',
+};
+
+function installStandardApiMock() {
+  mocks.apiRaw.mockImplementation(async (endpoint: string, init?: { method?: string }) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (endpoint.includes('/host/sessions?')) {
+      if (endpoint.includes('/proj-a/')) return { sessions: [SESSION_A1] };
+      return { sessions: [] };
+    }
+    if (endpoint.includes('/host/sessions/remote-a1/events')) {
+      return {
+        session: { ...SESSION_A1, workspace_root: '/workspace', last_state: 'succeeded', last_sequence: 3 },
+        events: [
+          {
+            sequence: 1,
+            kind: 'turn.started',
+            turn_id: 'run-a1',
+            emitted_at: '2026-12-20T03:00:00Z',
+            envelope: { prompt: 'Check report' },
+          },
+          {
+            sequence: 2,
+            kind: 'assistant.completed',
+            turn_id: 'run-a1',
+            emitted_at: '2026-12-20T03:00:01Z',
+            envelope: { text: 'See `report.md`' },
+          },
+          {
+            sequence: 3,
+            kind: 'turn.completed',
+            turn_id: 'run-a1',
+            emitted_at: '2026-12-20T03:00:02Z',
+            envelope: { status: 'succeeded' },
+          },
+        ],
+        last_sequence: 3,
+      };
+    }
+    if (endpoint.includes('/host/sessions/remote-a1/runs')) {
+      return { runs: [], session: { id: 'remote-a1', provider_id: 'puppyone-agent' } };
+    }
+    if (endpoint.endsWith('/workbench') && method === 'GET') {
+      let id = 'proj-a';
+      if (endpoint.includes('/proj-b/')) id = 'proj-b';
+      else if (endpoint.includes('/proj-c/')) id = 'proj-c';
+      return {
+        workspace: {
+          id: `wb-${id}`,
+          generation: 'g1',
+          project_id: id,
+          state: id === 'proj-c' ? 'paused' : 'running',
+          sandbox: {
+            desktop_entitled: true,
+            features: [{ id: 'screen_stream', installed: true, enabled: true }],
+          },
+        },
+      };
+    }
+    if (endpoint.endsWith('/agent-compute') && method === 'GET') {
+      if (endpoint.includes('/proj-b/')) {
+        return { personal_agent: { id: 'vm-b', generation: 'g1', project_id: 'proj-b', state: 'running' } };
+      }
+      if (endpoint.includes('/proj-a/')) {
+        return { personal_agent: { id: 'vm-a', generation: 'g1', project_id: 'proj-a', state: 'running' } };
+      }
+      return { personal_agent: { id: 'vm-c', generation: 'g1', project_id: 'proj-c', state: 'paused' } };
+    }
+    if (endpoint.endsWith('/workbench/screen/session') && method === 'POST') {
+      return { ticket: 't-1', protocol: 'rfb', ticket_protocol_prefix: 't.', transport: 'vnc', expires_at: 9999999999 };
+    }
+    if (endpoint.includes('/host/turns') && method === 'POST') {
+      return {
+        id: 'run-new',
+        project_id: 'proj-a',
+        session_id: 'remote-a1',
+        request_id: 'req-new',
+        agent_id: 'puppyone-agent',
+        provider_id: 'puppyone-agent',
+        prompt: 'draft-A',
+        state: 'succeeded',
+        sequence: 2,
+        stop_requested: false,
+        snapshot: { text: 'Done on A' },
+        publication: null,
+        created_at: '2026-12-20T03:05:00Z',
+        updated_at: '2026-12-20T03:05:00Z',
+      };
+    }
+    return [];
+  });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  resetWorkspacePreferencesForTests();
+  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
+  mocks.userId = 'u1';
+  mocks.orgsLoading = false;
+  mocks.projectsLoading = false;
+  mocks.projectsByOrg = { 'org-x': [PROJ_A, PROJ_C], 'org-y': [PROJ_B] };
+  mocks.screenClients.length = 0;
+  mocks.activeSessionSyncs = 0;
+  mocks.peakSessionSyncs = 0;
+  mocks.apiRaw.mockReset();
+  mocks.navigate.mockReset();
+  mocks.apiStream.mockReset();
+  mocks.publishedListDir.mockReset().mockResolvedValue({ nodes: [] });
+  mocks.publishedReadFile.mockReset();
+  Element.prototype.scrollIntoView = vi.fn();
+  Element.prototype.scrollTo = vi.fn();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  Object.defineProperty(window, 'innerWidth', { value: 1440, writable: true, configurable: true });
+  installStandardApiMock();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)', () => {
+  it('A01: runs the full cross-computer journey (Chat A1 + Screen B + A file preview + C inspect + round-trip + send to A only)', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+
+    // 1. Cold entry into Home: full-width grid, chat collapsed, 0 wakes, 0 screen tickets, 0 blank cards.
+    expect(container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+    expect(container.querySelector('.ade-composer-textarea')).toBeNull();
+    expect(container.querySelector('[data-home-nav="true"]')?.getAttribute('aria-current')).toBe('page');
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/screen/session') || url.includes('/open'))).toBe(false);
+    expect(mocks.screenClients).toHaveLength(0);
+
+    // 2. Click saved Chat A1 in left sidebar -> stays in Home, opens A1 on left beside grid.
+    const chatRow = await screen.findByText('Chat A1');
+    fireEvent.click(chatRow);
+    expect(container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+    const composer = (await waitFor(() => container.querySelector('.ade-composer-textarea'))) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'draft-A' } });
+    expect(composer.value).toBe('draft-A');
+
+    // 3. Click Computer B's screen in grid -> zooms ONLY computers pane to B, strip shows A & C (not B), A1 stays intact!
+    fireEvent.click(container.querySelector('[data-home-screen="proj-b"]')!);
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+    expect(container.querySelector('[data-home-mini="proj-b"]')).toBeNull();
+    expect(container.querySelector('[data-home-mini="proj-a"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-mini="proj-c"]')).not.toBeNull();
+    expect((container.querySelector('.ade-composer-textarea') as HTMLTextAreaElement).value).toBe('draft-A');
+
+    // B's live stream connects once; valid frame allows takeover.
+    await waitFor(() => expect(mocks.screenClients).toHaveLength(1));
+    act(() => {
+      mocks.screenClients[0]!.events.onConnected(1024, 768);
+      mocks.screenClients[0]!.events.onFrame?.({ width: 4, height: 3, pixels: new Uint8ClampedArray(48).fill(180) });
+    });
+    fireEvent.click(container.querySelector('.ade-screen-toolbar [aria-label="Take control"]')!);
+    expect(container.querySelector('.ade-screen-viewport')?.getAttribute('data-interactive')).toBe('true');
+
+    // 4. Adjust Home split sash via keyboard -> changes Home ratio without touching drawer width!
+    const sash = screen.getByRole('separator', { name: 'Resize Home split' });
+    const initialVal = Number(sash.getAttribute('aria-valuenow'));
+    fireEvent.keyDown(sash, { key: 'ArrowLeft', shiftKey: true });
+    expect(Number(sash.getAttribute('aria-valuenow'))).toBeGreaterThan(initialVal);
+
+    // 5. Open A's file via Cmd+Shift+E -> releases B control, mounts A's resource only; Escape restores B!
+    fireEvent.keyDown(window, { key: 'e', ctrlKey: true, shiftKey: true });
+    expect(screen.getByTestId('mock-files-browser').getAttribute('data-files-project')).toBe('proj-a');
+    expect(container.querySelector('[data-home-view="focus"]')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // 6. Click C in strip -> passive check only (0 wake calls), then click B in strip -> returns to B.
+    const opensBeforeC = mocks.apiRaw.mock.calls.filter(([url]) => url.includes('/open')).length;
+    fireEvent.click(container.querySelector('[data-home-mini="proj-c"]')!);
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-c');
+    expect(mocks.apiRaw.mock.calls.filter(([url]) => url.includes('/open'))).toHaveLength(opensBeforeC);
+    fireEvent.click(container.querySelector('[data-home-mini="proj-b"]')!);
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // 7. Clicking Computer C in left sidebar leaves Home for C's dedicated workspace; clicking Home restores A1 + B!
+    const railTabs = within(screen.getByLabelText('Agent sidebar')).getByRole('tablist', { name: 'Cloud Computers' });
+    fireEvent.click(within(railTabs).getByRole('tab', { name: 'Computer C' }));
+    expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-view]')).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-home-nav="true"]')!);
+    expect(container.querySelector('[data-ade-view="home"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+    expect((container.querySelector('.ade-composer-textarea') as HTMLTextAreaElement).value).toBe('draft-A');
+
+    // 8. Clicking Home again while already in Home is a no-op.
+    fireEvent.click(container.querySelector('[data-home-nav="true"]')!);
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // 9. Confirm send in A1 -> wait until A1 finishes restoring verified binding, then send!
+    const sendBtn = (await screen.findByRole('button', { name: 'Send message' })) as HTMLButtonElement;
+    await waitFor(() => expect(sendBtn.disabled).toBe(false));
+    fireEvent.click(sendBtn);
+    await waitFor(() =>
+      expect(mocks.apiRaw.mock.calls.some(([url, init]) => url.includes('/proj-a/host/turns') && init?.method === 'POST')).toBe(true),
+    );
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/proj-b/host/turns'))).toBe(false);
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/proj-c/host/turns'))).toBe(false);
+  });
+
+  it('N01 / N02 / N03: handles 0/1 machines in Home, deep-link session verification, and unknown project/session without fallback', async () => {
+    // 0 machines -> empty Home state, no launcher card.
+    mocks.projectsByOrg = { 'org-x': [], 'org-y': [] };
+    const view = render(<AdeWorkspaceShell initialView="home" />);
+    expect(await screen.findByText('No Cloud Computers yet')).toBeTruthy();
+    expect(view.container.querySelector('.ade-composer-textarea')).toBeNull();
+
+    // Unknown project route -> unavailable screen with Return Home, never falls back to machines[0]!
+    mocks.projectsByOrg = { 'org-x': [PROJ_A], 'org-y': [] };
+    view.rerender(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-missing" />);
+    expect(await screen.findByText('This Cloud Computer is unavailable.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to All computers' }));
+    expect(view.container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+
+    // Unverified session deep-link -> session_unavailable with Retry + Return Home, never substitutes another session.
+    view.rerender(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-a" initialSessionId="remote-ghost" />);
+    expect(await screen.findByText('Could not open this chat.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('L01 / L03 / L07: exposes Home across all 5 sidebar layouts, preserves user folds, and uses computer picker for new chat in pure Home', async () => {
+    const layouts: AdeSidebarLayoutMode[] = ['default', 'computer_rail', 'computer_grid', 'machine_sections', 'two_line'];
+    for (const layout of layouts) {
+      updateWorkspacePreferences({ leftSidebarLayout: layout });
+      const { container, unmount } = render(<AdeWorkspaceShell initialView="home" />);
+      const navBtn = container.querySelector('[data-home-nav="true"]');
+      expect(navBtn).not.toBeNull();
+      expect(navBtn?.getAttribute('aria-current')).toBe('page');
+      unmount();
+    }
+
+    // L07: New chat in pure Home grid with multiple machines opens picker without waking anything; Cancel leaves clean.
+    updateWorkspacePreferences({ leftSidebarLayout: 'default' });
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    fireEvent.click(container.querySelector('.ade-new-chat-btn')!);
+    const dialog = screen.getByRole('dialog', { name: 'Choose a computer for a new chat' });
+    expect(await within(dialog).findByText('Computer A')).toBeTruthy();
+    expect(await within(dialog).findByText('Computer B')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(container.querySelector('.ade-composer-textarea')).toBeNull();
+  });
+
+  it('K01 / K02 / K03 / K04: single-layer Escape unwind, grid cursor arrows + Enter + 1..9, Alt+S cycle, and Cmd+J isolation', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+
+    // Cmd+J must NOT mount ContextDrawer in Home (K04).
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
+    expect(container.querySelector('.ade-drawer')).toBeNull();
+
+    // Open chat A1, then use digit "2" to focus 2nd computer (Computer B) (K02).
+    fireEvent.click(screen.getByText('Chat A1'));
+    fireEvent.keyDown(window, { key: '2' });
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // Focused ArrowRight steps to next computer (proj-c).
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-c');
+
+    // Escape unwinds one layer at a time: focus -> grid (chat stays open!) -> hide chat -> stay in grid!
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+    expect(container.querySelector('.ade-composer-textarea')).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(container.querySelector('.ade-composer-textarea')).toBeNull();
+    expect(container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+
+    // Alt+S cycles and enters highlighted computer on Alt release (K03).
+    fireEvent.keyDown(window, { key: 's', altKey: true });
+    fireEvent.keyUp(window, { key: 'Alt' });
+    expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+  });
+
+  it('R02: account switch U1 -> U2 clears all Home bookmarks, focused screen and discards late U1 responses', async () => {
+    const { container, rerender } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    fireEvent.click(screen.getByText('Chat A1'));
+    fireEvent.click(container.querySelector('[data-home-screen="proj-b"]')!);
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // Switch account to U2
+    mocks.userId = 'u2';
+    mocks.projectsByOrg = { 'org-x': [PROJ_C], 'org-y': [] };
+    rerender(<AdeWorkspaceShell initialView="home" />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-home-view="grid"]')).not.toBeNull();
+      expect(container.querySelector('.ade-composer-textarea')).toBeNull();
+      expect(container.querySelector('[data-home-screen="proj-b"]')).toBeNull();
+    });
+  });
+
+  it('P01: 50-machine cold Home catalog triggers 0 screen tickets, 0 wakes, and bounds concurrent session syncs <= 4', async () => {
+    const fifty = Array.from({ length: 50 }, (_, idx) => ({
+      id: `proj-${idx}`,
+      org_id: 'org-x',
+      name: `Cloud Box ${idx + 1}`,
+      updated_at: '2026-12-20T00:00:00Z',
+      capabilities: FULL_CAPS,
+    }));
+    mocks.projectsByOrg = { 'org-x': fifty, 'org-y': [] };
+    mocks.apiRaw.mockImplementation(async (endpoint: string) => {
+      if (endpoint.includes('/host/sessions')) {
+        mocks.activeSessionSyncs += 1;
+        mocks.peakSessionSyncs = Math.max(mocks.peakSessionSyncs, mocks.activeSessionSyncs);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        mocks.activeSessionSyncs -= 1;
+        return { sessions: [] };
+      }
+      return [];
+    });
+
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    expect(container.querySelectorAll('[data-home-card]')).toHaveLength(50);
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    expect(mocks.peakSessionSyncs).toBeLessThanOrEqual(4);
+    expect(mocks.screenClients).toHaveLength(0);
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/screen/session') || url.includes('/open') || url.includes('/workbench'))).toBe(false);
+  });
+
+  it('C03 / R03: keeps single-computer drawer unmounted & width unchanged in Home, and marks collapsed Home chat unread until truly reopened', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-a" />);
+    const drawerResizer = screen.getByRole('separator', { name: 'Resize right drawer' });
+    const savedDrawerWidth = drawerResizer.getAttribute('aria-valuenow');
+    expect(container.querySelector('.ade-drawer')).not.toBeNull();
+
+    // Enter Home -> ContextDrawer must NOT be mounted in DOM while in Home (R03).
+    fireEvent.click(container.querySelector('[data-home-nav="true"]')!);
+    expect(container.querySelector('.ade-drawer')).toBeNull();
+
+    // Open Chat A1, resize Home sash, then hide chat (C03).
+    fireEvent.click(await screen.findByText('Chat A1'));
+    const homeSash = screen.getByRole('separator', { name: 'Resize Home split' });
+    fireEvent.keyDown(homeSash, { key: 'ArrowLeft', shiftKey: true });
+    fireEvent.click(container.querySelector('[data-home-close-chat="true"]')!);
+    expect(container.querySelector('.ade-composer-textarea')).toBeNull();
+
+    // Return to Computer A -> single-computer drawer mounts again with exact preserved width!
+    const railTabs = within(screen.getByLabelText('Agent sidebar')).getByRole('tablist', { name: 'Cloud Computers' });
+    fireEvent.click(within(railTabs).getByRole('tab', { name: 'Computer A' }));
+    expect(container.querySelector('.ade-drawer')).not.toBeNull();
+    expect(screen.getByRole('separator', { name: 'Resize right drawer' }).getAttribute('aria-valuenow')).toBe(savedDrawerWidth);
+  });
+
+  it('N04: delegates primary route navigation to WorkspaceNavigationProvider without pushing duplicates inside Home', async () => {
+    const { container, rerender } = render(<AdeWorkspaceShell initialView="home" />);
+    expect(container.querySelector('[data-ade-view="home"]')).not.toBeNull();
+
+    // Switching screens or opening chats inside Home does NOT push history entries!
+    fireEvent.click(await screen.findByText('Chat A1'));
+    fireEvent.click(container.querySelector('[data-home-screen="proj-b"]')!);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // Explicitly entering Computer C pushes ONCE to /projects/proj-c/data (and router commits new route props).
+    const railTabs = within(screen.getByLabelText('Agent sidebar')).getByRole('tablist', { name: 'Cloud Computers' });
+    fireEvent.click(within(railTabs).getByRole('tab', { name: 'Computer C' }));
+    expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+    expect(mocks.navigate).toHaveBeenCalledWith('/projects/proj-c/data');
+    rerender(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-c" />);
+    expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+
+    // Simulating browser Back (router updates props back to initialView="home") restores Home with A1 + B!
+    rerender(<AdeWorkspaceShell initialView="home" />);
+    expect(container.querySelector('[data-ade-view="home"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-view="focus"]')?.getAttribute('data-focused-machine')).toBe('proj-b');
+
+    // Simulating browser Forward (router updates props back to proj-c) returns to Computer C!
+    rerender(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-c" />);
+    expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+  });
+});

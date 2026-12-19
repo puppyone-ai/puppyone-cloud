@@ -69,7 +69,7 @@
   --po-ade-choice-border-active: color-mix(in srgb, var(--po-ade-accent) 42%, var(--po-border));
   --po-ade-choice-bg-active: color-mix(in srgb, var(--po-selected) 72%, var(--po-panel));
   --po-ade-choice-ring: color-mix(in srgb, var(--po-ade-accent) 26%, transparent);
-  --po-ade-chrome-h: 48px;
+  --po-ade-chrome-h: 40px;
   --po-ade-subbar-h: 38px;
   --po-ade-column-max: 680px;
   --po-ade-gutter: 24px;
@@ -82,6 +82,14 @@
   --po-ade-font-micro-line: 15px;
   --po-ade-font-hero: 25px;
   --po-ade-font-hero-line: 31px;
+  --po-ade-chat-body: 14px;
+  --po-ade-chat-line: 22.4px;
+  --po-ade-drawer-title: 14px;
+  --po-ade-drawer-title-line: 20px;
+  --po-ade-drawer-body: 14px;
+  --po-ade-drawer-body-line: 24px;
+  --po-ade-drawer-edge: 20px;
+  --po-ade-drawer-divider-inset: 14px;
   --po-ade-screen-bezel: #000000;
   --po-ade-screen-glass: #070709;
   --po-ade-screen-surface: #0c0c0c;

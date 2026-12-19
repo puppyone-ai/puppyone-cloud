@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import { computeSubtreeMinSize, countLeaves } from '../store/paneTree';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { DrawerToggleChip } from '../drawer/ContextDrawerHeader';
@@ -161,12 +161,28 @@ function SplitTreeView({
 /** Center column: renders the active Card's binary split tree + the drawer toggle. */
 export function AgentBench() {
   const { t } = useAdeI18n();
-  const { libraryState, machineRows, machinesLoading, activeMachine, activeCard, setNewMachineOpen } =
-    useAdeRuntime();
-  // The web has no title bar: the sidebar's rail carries its own show control,
-  // so the bench band holds only the drawer's toggle.
-  const trailingChrome =
-    !libraryState.drawer.open && activeMachine ? <DrawerToggleChip /> : null;
+  const runtime = useAdeRuntime();
+  const { libraryState, machineRows, machinesLoading, activeMachine, activeCard, setNewMachineOpen } = runtime;
+  const inHome = runtime.homeState?.view === 'home';
+  // In Home view, the chat header carries only Hide chat (no screen controls or drawer toggle).
+  // In single-computer view, the bench band holds only the drawer's toggle.
+  let trailingChrome: React.ReactNode = null;
+  if (inHome) {
+    trailingChrome = (
+      <button
+        type="button"
+        className="ade-home-close-chat-btn"
+        data-home-close-chat="true"
+        aria-label={t('home.closeChat')}
+        title={t('home.closeChat')}
+        onClick={() => runtime.home?.closeChat()}
+      >
+        <X size={14} strokeWidth={1.85} />
+      </button>
+    );
+  } else if (!libraryState.drawer.open && activeMachine) {
+    trailingChrome = <DrawerToggleChip />;
+  }
 
   if (!activeCard) {
     return (
