@@ -47,7 +47,9 @@ def seat(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["active", "change_pending", "cancel_scheduled"])
-async def test_personal_uses_any_paid_seat_but_cloud_requires_its_own_space(seat, status):
+@pytest.mark.parametrize("plan_id", ["team_v2", "enterprise_v2"])
+async def test_personal_uses_any_paid_seat_but_cloud_requires_its_own_space(seat, status, plan_id):
+    seat.snapshot.plan_id = plan_id
     seat.snapshot.status = status
     seat.orgs.membership_ids.return_value = ["free", "paid"]
     free = seat.snapshot.model_copy(update={"org_id": "free", "plan_id": "free"})

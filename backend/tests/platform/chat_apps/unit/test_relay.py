@@ -99,8 +99,12 @@ def test_finished_runs():
     partway = show(run("failed", tools=[tool("edit", path="a.md")]))
     assert partway.message.text == "Something went wrong partway. Changed so far: a.md"
     hours = show(run("failed", code="runtime_credit_unavailable"))
-    assert (
-        hours.message.text == "This space has no Agent hours left. Alex can add more in PuppyOne."
+    assert hours.message.text == (
+        "This space has run out of cloud computer hours. "
+        "Check the plan with the space owner or wait for the monthly reset."
+    )
+    assert notice_text("no_hours", "zh", name="小林") == (
+        "这个空间的云电脑时长已用完。请联系空间所有者核对套餐，或等待下次月度重置。"
     )
     # Out of AI credit: say so, not "ask again" (a real Slack run said that).
     credit = show(run("failed", code="ai_balance_insufficient"))
