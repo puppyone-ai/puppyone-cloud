@@ -149,6 +149,25 @@ def test_access_upgrade_preserves_history_and_retires_all_bound_logins():
             assert psql(url, f"SELECT public.host_session_retired('{OWNER}','{session}')") == "t"
 
 
+def test_client_upgrade_neither_reclassifies_empty_linux_hosts_nor_revives_sessions():
+    module = native()
+    migration = ROOT / "supabase/migrations/20261219010000_expand_host_client_access.sql"
+    with module.native_postgres(through="20261218020000_expand_host_device_identity.sql") as cluster:
+        url = cluster["url"]
+        login = "33333333-3333-4333-8333-333333333333"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}');
+          SELECT public.host_device_register('{OWNER}',decode(repeat('12',32),'hex'),'Server','linux');
+          SELECT public.host_device_revoke('{OWNER}',public.host_device_register_session(
+            '{OWNER}',decode(repeat('34',32),'hex'),'Old','linux','{login}'));
+        """)
+        before = psql(url, f"SELECT public.host_device_catalog('{OWNER}')")
+        psql(url, module.product_migration_sql(migration))
+        assert psql(url, f"SELECT public.host_device_catalog('{OWNER}')") == before
+        assert psql(url, f"SELECT public.host_session_retired('{OWNER}','{login}')") == "t"
+        assert psql(url, f"SET ROLE service_role; SELECT public.host_client_catalog('{OWNER}')") == "[]"
+
+
 def test_device_id_upgrade_keeps_the_registration_and_existing_resources():
     module = native()
     migration = ROOT / "supabase/migrations/20261218020000_expand_host_device_identity.sql"

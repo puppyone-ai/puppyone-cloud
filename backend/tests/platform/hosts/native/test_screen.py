@@ -22,11 +22,14 @@ from src.platform.entitlements.models import (
 from src.platform.hosts.connection_auth import device_request_message, proof_message
 from src.platform.workspace import repository as workbenches
 from src.platform.workspace.screen import ice
-from tests.platform.hosts.native.support import caller_headers
+from tests.platform.hosts.native.support import caller_headers, client_registration
 
 
 @pytest.mark.asyncio
-async def test_no_path_screen_relay_and_revocation(deployed, repository, database, monkeypatch):
+@pytest.mark.parametrize("client_only", [False, True])
+async def test_no_path_screen_relay_and_revocation(
+    deployed, repository, database, monkeypatch, client_only
+):
     owner, address = deployed["owner"], deployed["api"]
     monkeypatch.setattr(workbenches, "get_supabase_client", lambda: repository.client)
     monkeypatch.setattr(settings, "ENTITLEMENTS_MODE", "db")
@@ -68,7 +71,15 @@ async def test_no_path_screen_relay_and_revocation(deployed, repository, databas
             return row.json()["device_id"], key
 
         target, key = await register("CNM", "win32")
-        caller, client_key = await register("Mac", "darwin")
+        if client_only:
+            client_key = Ed25519PrivateKey.generate()
+            result = await http.post("/hosts/clients", json=client_registration(client_key, owner))
+            result.raise_for_status()
+            caller = "client:" + result.json()["client_id"]
+            catalog = (await http.get("/hosts")).json()
+            assert [d["id"] for d in catalog["devices"]] == [target]
+        else:
+            caller, client_key = await register("Mac", "darwin")
         timestamp = int(time.time())
         challenge = (
             await http.post(
@@ -142,7 +153,12 @@ async def test_no_path_screen_relay_and_revocation(deployed, repository, databas
                 assert json.loads(await host.recv())["data"] == {"type": "offer", "sdp": "v=0"}
                 await reply("answer", sdp="v=0")
                 assert json.loads(await viewer.recv())["type"] == "answer"
-                assert (await http.delete(f"/hosts/devices/{caller}")).json()["revoked"]
+                if client_only:
+                    client_id = caller.removeprefix("client:")
+                    removal = caller_headers(owner, caller, client_key, "revoke-client", client_id)
+                    assert (await http.delete(f"/hosts/clients/{client_id}", headers=removal)).json()["revoked"]
+                else:
+                    assert (await http.delete(f"/hosts/devices/{caller}")).json()["revoked"]
                 assert json.loads(await host.recv())["data"]["type"] == "close"
                 with pytest.raises(websockets.exceptions.ConnectionClosed):
                     await viewer.recv()
