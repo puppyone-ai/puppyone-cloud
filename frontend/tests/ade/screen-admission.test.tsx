@@ -11,7 +11,11 @@ const runtime = { pool, poolState: { compute: { a: live }, agentCompute, sandbox
 vi.mock('@/features/ade/store/adeRuntime', () => ({ useAdeRuntime: () => runtime }));
 vi.mock('@/features/workspace/navigation', () => ({ useOptionalWorkspaceNavigation: () => null }));
 
-type Events = { onConnected: (w: number, h: number) => void; onDisconnected: (reason: string, beforeFrame: boolean) => void };
+type Events = {
+  onConnected: (w: number, h: number) => void;
+  onFrame?: (fb: { width: number; height: number; pixels: Uint8ClampedArray }) => void;
+  onDisconnected: (reason: string, beforeFrame: boolean) => void;
+};
 const clients: Transport[] = [];
 class Transport {
   sendCommand = vi.fn();
@@ -59,14 +63,21 @@ it('releases held keys before closing, ignores stale callbacks and resets WebRTC
   act(() => clients[0]!.events.onDisconnected('no video', true));
   await waitFor(() => expect(clients[1]?.target).toBe('rfb:a'));
   const rfb = clients[1]!;
-  act(() => rfb.events.onConnected(800, 600));
+  act(() => {
+    rfb.events.onConnected(800, 600);
+    rfb.events.onFrame?.({ width: 2, height: 2, pixels: new Uint8ClampedArray(2 * 2 * 4) });
+  });
   fireEvent.click(container.querySelector('.ade-screen-hover-veil button')!);
   fireEvent.keyDown(container.querySelector('.ade-screen-viewport')!, { key: 'a', code: 'KeyA' });
   rerender(<DrawerScreenPane projectId="b" />);
   expect(rfb.sendCommand).toHaveBeenCalledWith({ kind: 'key', down: false, keysym: 97 });
   expect(rfb.sendCommand.mock.invocationCallOrder.at(-1)).toBeLessThan(rfb.close.mock.invocationCallOrder[0]!);
   await waitFor(() => expect(clients[2]?.target).toBe('b'));
-  act(() => { rfb.events.onConnected(300, 400); rfb.events.onDisconnected('late', false); });
+  act(() => {
+    rfb.events.onConnected(300, 400);
+    rfb.events.onFrame?.({ width: 2, height: 2, pixels: new Uint8ClampedArray(2 * 2 * 4) });
+    rfb.events.onDisconnected('late', false);
+  });
   expect(container.querySelector('.ade-screen-viewport')?.getAttribute('data-interactive')).toBe('false');
   expect(screen.getByText('Connecting this computer…')).toBeTruthy();
   expect(clients[2]!.close).not.toHaveBeenCalled();
