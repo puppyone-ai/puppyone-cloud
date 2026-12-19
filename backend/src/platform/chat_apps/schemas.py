@@ -40,7 +40,7 @@ class BindChannel(Strict):
     connection_id: UUID
     channel_id: str = Field(pattern=r"^[CG][A-Z0-9]{2,30}$")
     #: "members": people of this project, matched by their Slack email.
-    who_can_ask: WhoCanAsk = "members"
+    who_can_ask: Literal["members"] = "members"
     locale: Locale = "en"
 
 

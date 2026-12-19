@@ -12,6 +12,7 @@ from src.exceptions import AppException
 from src.internal.dependencies import verify_internal_secret
 from src.platform.authorization.service import redacted_project_ref
 from src.platform.billing.facts import BillingFactsService
+from src.platform.billing.operations import BillingOperationRepository
 from src.platform.entitlements.dependencies import get_entitlement_service
 from src.platform.entitlements.models import EntitlementUpsert
 from src.platform.entitlements.service import EntitlementService
@@ -122,6 +123,19 @@ def upsert_organization_entitlements(
     entitlement_service: EntitlementService = Depends(get_entitlement_service),
 ):
     acknowledgement = entitlement_service.publish(payload)
+    # Replays must also finish a previously interrupted operation update. A
+    # different quote's success can never settle or reopen this checkout.
+    if payload.event_type in {"checkout.expired", "checkout.failed"} and payload.source_quote_id:
+        operations = BillingOperationRepository()
+        operation = operations.get_by_quote_id(payload.org_id, payload.source_quote_id)
+        if operation is not None and (
+            operation.kind == "checkout"
+            or operation.request_payload.get("application_mode") == "checkout"
+        ):
+            operations.update_nonterminal(
+                operation.id,
+                {"status": "canceled", "completed_at": payload.effective_at.isoformat()},
+            )
     return {
         "ok": True,
         "data": acknowledgement.model_dump(mode="json"),

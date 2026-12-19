@@ -66,6 +66,7 @@ interface UserMenuPanelProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: UserMenuTab;
+  chatIntegration?: React.ReactNode;
 }
 
 export type UserMenuTab = 'account' | 'appearance' | 'experimental' | 'integrations' | 'about';
@@ -169,6 +170,7 @@ export default function UserMenuPanel({
   isOpen,
   onClose,
   initialTab = 'account',
+  chatIntegration,
 }: UserMenuPanelProps) {
   const mobilePanelRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
@@ -1175,6 +1177,7 @@ export default function UserMenuPanel({
             {/* Integrations Tab */}
             {activeTab === 'integrations' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {chatIntegration}
                 <div
                   style={{
                     fontSize: 12,

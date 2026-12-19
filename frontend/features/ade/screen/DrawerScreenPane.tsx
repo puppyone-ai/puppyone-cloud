@@ -18,8 +18,8 @@ import {
   ScreenToolbar,
   type StreamPhase,
 } from './ScreenChrome';
-import type { WorkbenchSandboxInfo } from '../types';
-import { getErrorCode } from '../store/machinePoolHelpers';
+import type { ComputeState, WorkbenchSandboxInfo } from '../types';
+import { getErrorCode, getErrorStatus } from '../store/machinePoolHelpers';
 import { useAdeI18n, adeT } from '../i18n';
 
 const WHEEL_STEP_PX = 24;
@@ -210,6 +210,7 @@ function openScreenClient(opts: {
 function useScreenStreamConnection(opts: {
   projectId: string;
   computeStatus: string;
+  machineKey: string;
   disabled: boolean;
   reconnectSeq: number;
   clientRef: React.MutableRefObject<ScreenTransportClient | null>;
@@ -218,14 +219,14 @@ function useScreenStreamConnection(opts: {
   paintVideo: (video: HTMLVideoElement) => void;
   triggerWakePulse: () => void;
   setFrameDims: (dims: [number, number]) => void;
-  setInteractive: (next: boolean) => void;
+  releaseControl: () => void;
   setPlanLocked: (next: boolean) => void;
   setReconnectSeq: React.Dispatch<React.SetStateAction<number>>;
 }) {
-  const { t } = useAdeI18n();
   const {
     projectId,
     computeStatus,
+    machineKey,
     disabled,
     reconnectSeq,
     clientRef,
@@ -234,7 +235,7 @@ function useScreenStreamConnection(opts: {
     paintVideo,
     triggerWakePulse,
     setFrameDims,
-    setInteractive,
+    releaseControl,
     setPlanLocked,
     setReconnectSeq,
   } = opts;
@@ -248,17 +249,17 @@ function useScreenStreamConnection(opts: {
     if (disabled) {
       clientRef.current?.close();
       clientRef.current = null;
-      setInteractive(false);
       return;
     }
     if (computeStatus !== 'live') {
       clientRef.current?.close();
       clientRef.current = null;
-      setPhase(computeStatus === 'connecting' ? 'connecting' : 'asleep');
+      setPhase(computeStatus === 'connecting' || computeStatus === 'failed' ? computeStatus : 'asleep');
       return;
     }
 
     const ctrl = new AbortController();
+    let disconnected = false;
     let retryTimer = 0;
     setPhase('connecting');
     setStatusError(null);
@@ -276,6 +277,7 @@ function useScreenStreamConnection(opts: {
     };
 
     const onConnected = (w: number, h: number) => {
+      if (ctrl.signal.aborted || disconnected) return;
       retryCountRef.current = 0;
       setFrameDims([w, h]);
       setPhase('connected');
@@ -290,12 +292,14 @@ function useScreenStreamConnection(opts: {
           ticket,
           preferWebRtc: preferWebRtcRef.current,
           onConnected,
-          paintFrame,
-          paintVideo,
-          onStats: setStats,
+          paintFrame: frame => { if (!ctrl.signal.aborted && !disconnected) paintFrame(frame); },
+          paintVideo: video => { if (!ctrl.signal.aborted && !disconnected) paintVideo(video); },
+          onStats: value => { if (!ctrl.signal.aborted && !disconnected) setStats(value); },
           onDisconnected: ({ reason, webrtcNeverShowed }) => {
-            setInteractive(false);
-            if (ctrl.signal.aborted) return;
+            if (ctrl.signal.aborted || disconnected) return;
+            disconnected = true;
+            releaseControl();
+            setPhase('connecting');
             if (webrtcNeverShowed) {
               // No picture over WebRTC (old image, blocked UDP): straight to RFB with a fresh ticket.
               preferWebRtcRef.current = false;
@@ -311,7 +315,13 @@ function useScreenStreamConnection(opts: {
         if (ctrl.signal.aborted) return;
         const code = getErrorCode(err);
         if (code === 'desktop_plan_required') setPlanLocked(true);
-        else if (code === 'desktop_entitlement_unavailable') {
+        else if (getErrorStatus(err) === 403 || getErrorStatus(err) === 401) {
+          setPhase('failed');
+          setStatusError(adeT('run.denied'));
+        } else if (code === 'screen_unavailable' || code === 'screen_install_failed') {
+          setPhase('failed');
+          setStatusError(adeT('dr.screenUnavailable'));
+        } else if (code === 'desktop_entitlement_unavailable') {
           setPhase('failed');
           setStatusError(adeT('dr.accessUnavailable'));
         } else if (code === 'workbench_not_running' || code === 'workbench_not_found') setPhase('asleep');
@@ -321,12 +331,14 @@ function useScreenStreamConnection(opts: {
     return () => {
       ctrl.abort();
       if (retryTimer) window.clearTimeout(retryTimer);
+      releaseControl();
       clientRef.current?.close();
       clientRef.current = null;
     };
   }, [
     clientRef,
     computeStatus,
+    machineKey,
     disabled,
     paintFrame,
     paintVideo,
@@ -334,7 +346,7 @@ function useScreenStreamConnection(opts: {
     reconnectSeq,
     retryCountRef,
     setFrameDims,
-    setInteractive,
+    releaseControl,
     setPlanLocked,
     setReconnectSeq,
     triggerWakePulse,
@@ -369,6 +381,15 @@ async function copyCanvasPngToClipboard(canvas: HTMLCanvasElement): Promise<void
 
 /** Exact port of Rust `features/cloud/screen/{mod.rs, stage.rs, motion.rs}` + Tight/Continuous/Fence + Lightbox. */
 export function DrawerScreenPane({ projectId }: { projectId: string }) {
+  // An input lease, framebuffer and fallback transport are scoped to exactly one computer.
+  return <MachineScreen key={projectId} projectId={projectId} />;
+}
+
+function liveMachineKey(compute?: ComputeState) {
+  return compute?.status === 'live' ? JSON.stringify([compute.workbenchId, compute.generation]) : '';
+}
+
+function MachineScreen({ projectId }: { projectId: string }) {
   const { t } = useAdeI18n();
   const navigation = useOptionalWorkspaceNavigation();
   const openBilling = () => {
@@ -383,7 +404,9 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
   const retryCountRef = useRef(0);
   const preExpandResRef = useRef<[number, number] | null>(null);
 
-  const compute = poolState.compute[projectId] ?? { status: 'cold' as const };
+  const compute = poolState.agentCompute?.[projectId] ?? { status: 'cold' as const };
+  const [inspecting, setInspecting] = useState(true);
+  const machineKey = liveMachineKey(compute);
   const agentWorking = getMachineSummary(projectId).running > 0;
   const operatorName = agentWorking ? 'PuppyOne Agent' : null;
 
@@ -410,9 +433,15 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
   );
 
   useEffect(() => {
-    setPlanLocked(false);
-    void pool.peekWorkbench(projectId);
+    const ctrl = new AbortController();
+    setInspecting(true);
+    void Promise.all([pool.peekWorkbench(projectId), pool.peekAgentCompute(projectId, ctrl.signal)]).finally(() => {
+      if (!ctrl.signal.aborted) setInspecting(false);
+    });
+    return () => ctrl.abort();
   }, [pool, projectId]);
+
+  useEffect(() => { setHasPicture(false); }, [machineKey]);
 
   const restoreExpandedRes = useCallback(() => {
     const restore = preExpandResRef.current;
@@ -485,7 +514,8 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
 
   const { phase, setPhase, statusError, stats } = useScreenStreamConnection({
     projectId,
-    computeStatus: compute.status,
+    computeStatus: inspecting ? 'connecting' : compute.status,
+    machineKey,
     disabled: needsActivation || planRequired || streamOff || displaySleeping,
     reconnectSeq,
     clientRef,
@@ -494,7 +524,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     paintVideo,
     triggerWakePulse,
     setFrameDims,
-    setInteractive,
+    releaseControl,
     setPlanLocked,
     setReconnectSeq,
   });
@@ -520,7 +550,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
         screen_stream: true,
         apply_now: true,
       });
-      await pool.ensureWorkbench(projectId);
+      await pool.wakeForScreen(projectId);
       retryCountRef.current = 0;
       setReconnectSeq(n => n + 1);
     } catch (err) {
@@ -538,7 +568,9 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
     setDisplaySleeping(false);
     setPhase('connecting');
     triggerWakePulse();
-    void pool.ensureWorkbench(projectId).then(() => setReconnectSeq(n => n + 1));
+    // A stale live status may have produced an asleep ticket response. Retry even if the VM ID didn't change.
+    const wasLive = compute.status === 'live';
+    void pool.wakeForScreen(projectId).then(id => { if (id && wasLive) setReconnectSeq(n => n + 1); });
   };
 
   const handleSleepDisplay = () => {
@@ -585,6 +617,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
   };
 
   const handleReconnect = () => {
+    if (compute.status === 'failed') return handleWake();
     retryCountRef.current = 0;
     setReconnectSeq(n => n + 1);
   };
@@ -637,7 +670,7 @@ export function DrawerScreenPane({ projectId }: { projectId: string }) {
           interactive={interactive}
           agentWorking={agentWorking}
           operatorName={operatorName}
-          statusError={statusError}
+          statusError={compute.status === 'failed' ? compute.message : statusError}
           activating={activating}
           onTakeControl={takeControl}
           onWakeDisplay={handleWakeDisplay}

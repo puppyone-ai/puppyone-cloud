@@ -7,7 +7,7 @@ import { makeRun, session } from './fixtures';
 let client: WebAgentClient;
 let controller: WebAgentController;
 const disposers: Array<() => void> = [];
-const missing = Object.assign(new Error('not found'), { status: 404 });
+const missing = Object.assign(new Error('not found'), { status: 404, detail: { code: 'host_receipt_not_found' } });
 beforeEach(() => {
   sessionStorage.clear();
   vi.useFakeTimers();
@@ -45,6 +45,33 @@ describe('durable Web Agent conversations', () => {
     await controller.load(); vi.mocked(client.submit).mockRejectedValueOnce(new Error('lost'));
     await controller.submit('Write'); const input = controller.getSnapshot().pending;
     await controller.submit('Write'); expect(vi.mocked(client.submit).mock.calls[1][0]).toEqual(input);
+  });
+  it('does not replay or release the request ID on an unrelated 404', async () => {
+    await controller.load();
+    vi.mocked(client.submit).mockRejectedValueOnce(new Error('lost'));
+    await controller.submit('Write');
+    const pending = controller.getSnapshot().pending;
+    vi.mocked(client.receipt).mockRejectedValueOnce(Object.assign(new Error('device missing'), { status: 404 }));
+    expect(await controller.submit('Write')).toBe(false);
+    expect(controller.getSnapshot().pending).toEqual(pending);
+    expect(client.submit).toHaveBeenCalledOnce();
+  });
+  it('answers only the current Host question and follows its scoped live cursor', async () => {
+    const questions = [{ requestId: 'q', questions: [{ header: 'Plan', question: 'Which?', options: [], multiple: false, custom: true }] }];
+    const run = makeRun({ id: 'host-run-live', state: 'running', sequence: 1, questions });
+    vi.mocked(client.sessions).mockResolvedValue([session]);
+    vi.mocked(client.runs).mockResolvedValue([makeRun({ id: 'turn', request_id: run.id, sequence: 99, state: 'running' })]);
+    vi.mocked(client.snapshot).mockResolvedValueOnce(run);
+    await controller.load();
+    expect(client.snapshot).toHaveBeenCalledWith(run.id, undefined, session.id);
+    const resolved = { ...run, sequence: 2, questions: [] };
+    vi.spyOn(client, 'resolveQuestion').mockResolvedValue(resolved);
+    vi.mocked(client.snapshot).mockResolvedValue(resolved);
+    const answer = { answers: [{ questionId: '0', answers: ['A'] }], rejected: false };
+    await controller.answerQuestion(run.id, 'stale', answer);
+    await Promise.all([controller.answerQuestion(run.id, 'q', answer), controller.answerQuestion(run.id, 'q', answer)]);
+    expect(client.resolveQuestion).toHaveBeenCalledExactlyOnceWith(run.id, 'q', answer);
+    expect(controller.getSnapshot().runs).toEqual([resolved]);
   });
   it('restores a pending receipt across reload and isolates another actor', async () => {
     await controller.load(); vi.mocked(client.submit).mockRejectedValueOnce(new Error('lost')); await controller.submit('Write');
@@ -98,7 +125,7 @@ describe('durable Web Agent conversations', () => {
     vi.mocked(client.events).mockImplementationOnce(async function* () {});
     vi.mocked(client.snapshot).mockResolvedValue(makeRun({ state: 'running', sequence: 4 }));
     await settled(); expect(controller.getSnapshot().runs[0].state).toBe('running');
-    await settled(); expect(client.events).toHaveBeenLastCalledWith('run-1', 4, expect.any(AbortSignal));
+    await settled(); expect(client.events).toHaveBeenLastCalledWith('run-1', 4, expect.any(AbortSignal), 'session-1');
   });
   it('accepts reset and text_reset, and invalidates publication only once', async () => {
     const published = observe(); await settled(); await controller.submit('Read');

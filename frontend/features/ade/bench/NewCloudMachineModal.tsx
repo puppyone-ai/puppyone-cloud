@@ -292,9 +292,11 @@ function MachineBootCard({
               <button type="button" className="ade-btn ade-btn-secondary" onClick={onDismissError}>
                 {t(creating.project ? 'close' : 'nm.back')}
               </button>
-              <button type="button" className="ade-btn ade-btn-primary" onClick={onRetry}>
-                {t('retry')}
-              </button>
+              {creating.retryable !== false && (
+                <button type="button" className="ade-btn ade-btn-primary" onClick={onRetry}>
+                  {t('retry')}
+                </button>
+              )}
             </>
           ) : (
             <button type="button" className="ade-btn ade-btn-secondary" onClick={onKeepWorking}>

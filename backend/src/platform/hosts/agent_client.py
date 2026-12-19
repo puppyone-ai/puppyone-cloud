@@ -441,17 +441,32 @@ class HostAgentClient:
                 )
             return result
 
-    async def capabilities(self) -> dict[str, Any]:
-        res = await self._rpc({"op": "capabilities"}, "capabilities")
+    async def capabilities(
+        self, *, catalog: str | None = None, refresh: bool = False, runtime_id: str | None = None
+    ) -> dict[str, Any]:
+        request: dict[str, Any] = {"op": "capabilities"}
+        if catalog is not None:
+            request["catalog"] = catalog
+        if refresh:
+            request["refresh"] = True
+        if runtime_id:
+            request["runtime_id"] = runtime_id
+        res = await self._rpc(request, "capabilities")
         return res["capabilities"]
 
-    async def list_sessions(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        res = await self._rpc({"op": "list_sessions", "limit": limit}, "sessions")
+    async def list_sessions(self, *, limit: int = 50, include_archived: bool = False) -> list[dict[str, Any]]:
+        request: dict[str, Any] = {"op": "list_sessions", "limit": limit}
+        if include_archived:
+            request["include_archived"] = True
+        res = await self._rpc(request, "sessions")
         return res["sessions"]
 
+    async def get_session_runs(self, session_id: str) -> dict[str, Any]:
+        """New Hosts also attest the session identity, even when there are no runs."""
+        return await self._rpc({"op": "get_runs", "session_id": session_id}, "runs")
+
     async def get_runs(self, session_id: str) -> list[dict[str, Any]]:
-        res = await self._rpc({"op": "get_runs", "session_id": session_id}, "runs")
-        return res["runs"]
+        return (await self.get_session_runs(session_id))["runs"]
 
     async def submit(
         self,

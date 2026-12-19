@@ -20,7 +20,6 @@ import {
   type ChatsOverview,
   type SlackChannel,
   type SlackChannels,
-  type WhoCanAsk,
 } from './api';
 import { rememberPlatforms } from './platformsCache';
 
@@ -71,7 +70,6 @@ export interface ChatAddState {
   error: FlowError | null;
   channels: SlackChannels | null;
   channel: string | null;
-  who: WhoCanAsk;
   /** Slack: this Cloud has no channel list; the invite line and the knock. */
   legacy: boolean;
   deadline: number;
@@ -147,7 +145,6 @@ function freshFlow(platform: ChatPlatform): Pick<
   | 'error'
   | 'channels'
   | 'channel'
-  | 'who'
   | 'legacy'
   | 'deadline'
   | 'turnedAway'
@@ -162,7 +159,6 @@ function freshFlow(platform: ChatPlatform): Pick<
     error: null,
     channels: null,
     channel: null,
-    who: 'members',
     legacy: false,
     deadline: 0,
     turnedAway: null,
@@ -280,17 +276,18 @@ export class ChatAddFlow {
   private receive(overview: ChatsOverview) {
     rememberPlatforms(this.projectId, overview.platforms);
     const first = !this.state.known;
+    // Settings owns Slack; the computer menu may only switch among other apps.
+    const platforms = overview.platforms.filter(p => (p === 'slack') === (this.requested === 'slack'));
     const patch: Partial<ChatAddState> = {
       known: true,
       canManage: overview.can_manage,
-      platforms: overview.platforms,
+      platforms,
       connections: overview.connections,
       mentions: overview.mentions,
     };
     // The app asked for, or the first this Cloud offers.
-    if (first && overview.platforms.length > 0) {
-      const platform =
-        this.requested && overview.platforms.includes(this.requested) ? this.requested : overview.platforms[0];
+    if (first && platforms.length > 0) {
+      const platform = this.requested && platforms.includes(this.requested) ? this.requested : platforms[0];
       if (platform !== this.state.platform) Object.assign(patch, freshFlow(platform));
     }
     this.set(patch);
@@ -443,17 +440,13 @@ export class ChatAddFlow {
     this.set({ channel: channelId, error: null });
   }
 
-  pickWho(who: WhoCanAsk) {
-    this.set({ who });
-  }
-
   /** Slack: the Agent joins the channel picked and is in it at once, speaking `locale`. */
   async bind(locale: string) {
-    const { connection, channel, busy, stage, who } = this.state;
+    const { connection, channel, busy, stage } = this.state;
     if (!connection || !channel || busy || stage.kind !== 'pick') return;
     this.set({ busy: true, error: null });
     try {
-      const chat = await this.api.bind(this.projectId, connection.id, channel, who, locale);
+      const chat = await this.api.bind(this.projectId, connection.id, channel, 'members', locale);
       if (this.state.stage.kind !== 'pick') return;
       this.set({ busy: false, stage: { kind: 'in', chat } });
     } catch (error) {

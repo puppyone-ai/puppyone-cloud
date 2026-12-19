@@ -1,3 +1,16 @@
+/* Chat origin belongs to the conversation, never the machine drawer. */
+.ade-slack-mark { display: inline-flex; flex: none; align-items: center; }
+.ade-slack-channel {
+  color: var(--po-text-muted); font-size: 12px; max-width: 40%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.ade-slack-private { text-align: center; font-size: 12px; color: var(--po-text-muted); margin: 5px 0; }
+.ade-slack-settings { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--po-border); border-radius: 10px; font-size: 13px; }
+.ade-slack-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ade-slack-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ade-slack-row select { max-width: 100%; min-width: 0; flex: 1; }
+.ade-slack-settings p { margin: 0; font-size: 12px; color: var(--po-text-muted); }
+
 /* "Add to chat" dialog — same quiet modal language as the new-machine dialog. */
 
 .ade-btn-sm {
@@ -360,27 +373,11 @@
 }
 
 .ade-chat-list-foot,
-.ade-chat-who,
 .ade-chat-put {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-.ade-chat-who {
-  align-items: flex-start;
-  padding-top: 4px;
-  border-top: 1px solid var(--po-divider);
-  font-size: 13px;
-}
-
-.ade-chat-who-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding-top: 6px;
 }
 
 .ade-chat-put .ade-btn {

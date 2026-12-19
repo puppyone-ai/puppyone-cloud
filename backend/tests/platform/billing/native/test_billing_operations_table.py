@@ -40,6 +40,32 @@ def commercial(repository: BillingOperationRepository, team: dict, **changes):
     return repository.create_commercial_operation(**values), values
 
 
+def test_checkout_expiry_only_ends_its_correlated_open_operation(pg, postgrest, monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src.internal import router
+
+    team = space(pg)
+    repo = BillingOperationRepository(postgrest)
+    old, _ = commercial(repo, team, kind="checkout", application_mode="checkout")
+    new, _ = commercial(repo, team, kind="checkout", application_mode="checkout")
+    repo.update(old.id, {"status": "submitted"})
+    monkeypatch.setattr(router, "BillingOperationRepository", lambda: repo)
+    payload = SimpleNamespace(
+        event_type="checkout.expired",
+        source_quote_id=old.quote_id,
+        org_id=team["org"],
+        effective_at=datetime.now(UTC),
+    )
+    for _ in range(2):
+        router.upsert_organization_entitlements(payload, Mock())
+    assert repo.get_by_id(team["org"], old.id).public_view().state == "canceled"
+    assert repo.get_by_id(team["org"], old.id).public_view().terminal
+    assert not repo.get_by_id(team["org"], new.id).public_view().terminal
+
+
 def test_an_operation_is_recorded_once_per_key_and_once_per_quote(pg, postgrest, monkeypatch):
     team = space(pg)
     repository = BillingOperationRepository(postgrest)

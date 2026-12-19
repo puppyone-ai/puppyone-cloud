@@ -44,6 +44,8 @@ function syncSessionWithRemote(
   const nextTitle = remote.title ?? session.title;
   const nextVis: SessionVisibility = remote.visibility === 'project' ? 'project' : 'private';
   const changed =
+    Boolean(remote.agent_id && remote.agent_id !== session.agentId) ||
+    Boolean(remote.provider_id && remote.provider_id !== session.providerId) ||
     nextTitle !== session.title ||
     nextVis !== session.visibility ||
     remote.owner_user_id !== session.ownerUserId ||
@@ -55,6 +57,7 @@ function syncSessionWithRemote(
     next: {
       ...session,
       agentId: remote.agent_id || session.agentId,
+      providerId: remote.provider_id || session.providerId,
       title: nextTitle,
       visibility: nextVis,
       ownerUserId: remote.owner_user_id ?? session.ownerUserId,
@@ -72,6 +75,7 @@ function buildRemoteCard(projectId: string, remote: AgentSession): AdeCard {
     projectId,
     remoteSessionId: remote.id,
     agentId: remote.agent_id || null,
+    providerId: remote.provider_id || null,
     title: remote.title,
     visibility: remote.visibility === 'project' ? 'project' : 'private',
     ownerUserId: remote.owner_user_id ?? null,

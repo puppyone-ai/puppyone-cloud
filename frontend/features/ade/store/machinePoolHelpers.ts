@@ -1,5 +1,6 @@
 import type { LiveWorkspace } from '@/lib/workspaceFiles';
-import type { AgentRun, CloudImageAttachment, SessionVisibility } from '@/features/agent/runtime/types';
+import { getErrorCode, getErrorStatus } from '@/features/agent/runtime/errors';
+import { runActive, type AgentRun, type CloudImageAttachment, type SessionVisibility } from '@/features/agent/runtime/types';
 import type {
   ComputeState,
   MachinePresence,
@@ -76,7 +77,6 @@ export function remainingDraft(latest: TranscriptSessionState, sent: SentDraft) 
 }
 
 export const TRANSCRIPT_LRU_MAX = 64;
-export const TYPING_WAKE_DEBOUNCE_MS = 400;
 
 const SWR_STORAGE_KEY = 'puppyone_ade_transcript_swr_v1';
 const DRAFT_STORAGE_KEY = 'puppyone_ade_composer_drafts_v1';
@@ -246,8 +246,10 @@ export function createEmptyTranscript(visibility: SessionVisibility = 'private')
 }
 
 export interface MachinePoolSnapshot {
+  slackOrigins?: Record<string, Map<string, import('../chatApps/api').SlackOrigin>>;
   compute: Record<string, ComputeState>;
-  workspaces: Record<string, LiveWorkspace | null>;
+  agentCompute?: Record<string, ComputeState>;
+  workspaces: Record<string, WorkbenchStatusPayload['workspace']>;
   sandbox: Record<string, WorkbenchSandboxInfo | null>;
   defaultAgentIds: Record<string, string | null>;
   presence: Record<string, MachinePresence>;
@@ -259,28 +261,13 @@ export interface MachinePoolSnapshot {
 
 export interface WorkbenchStatusPayload {
   workspace?: (LiveWorkspace & {
-    operation?: { pending?: boolean; phase?: string } | null;
+    operation?: import('../byo/api').PersonalAgentOperation | null;
     sandbox?: WorkbenchSandboxInfo | null;
   }) | null;
   sandbox?: WorkbenchSandboxInfo | null;
 }
 
-export function getErrorStatus(error: unknown): number | undefined {
-  return (error as { status?: number } | null)?.status;
-}
-
-export function getErrorCode(error: unknown): string | undefined {
-  type Detail = { code?: unknown };
-  // apiRawRequest puts a non-2xx JSON body under detail. The Cloud error
-  // envelope keeps the specific workspace code in the nested data field.
-  const err = error as (Detail & { detail?: Detail & { data?: Detail }; data?: Detail & { detail?: Detail } }) | null;
-  if (typeof err?.detail?.data?.code === 'string') return err.detail.data.code;
-  if (typeof err?.detail?.code === 'string') return err.detail.code;
-  if (typeof err?.code === 'string') return err.code;
-  if (typeof err?.data?.code === 'string') return err.data.code;
-  if (typeof err?.data?.detail?.code === 'string') return err.data.detail.code;
-  return undefined;
-}
+export { getErrorCode, getErrorStatus };
 
 export function isWorkbenchStaleError(error: unknown): boolean {
   const status = getErrorStatus(error);
@@ -315,6 +302,6 @@ export function sortRuns(runs: AgentRun[]): AgentRun[] {
 
 export function mergeRun(runs: AgentRun[], next: AgentRun): AgentRun[] {
   const existing = runs.find(r => r.id === next.id);
-  if (existing && existing.sequence > next.sequence) return runs;
+  if (existing && (existing.sequence > next.sequence || (!runActive(existing) && runActive(next)))) return runs;
   return sortRuns([...runs.filter(r => r.id !== next.id), next]);
 }

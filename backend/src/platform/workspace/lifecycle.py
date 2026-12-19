@@ -11,9 +11,10 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from src.config import settings
-from src.exceptions import NotFoundException
+from src.exceptions import AppException
 from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
+from src.platform.billing.gateway import BillingGatewayError
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     ComputerRequest,
@@ -220,23 +221,58 @@ def meter_max_units(row) -> int:
     return settings.RUNTIME_AGENT_MAX_UNITS
 
 
+def _billing_failure(exc):
+    """A refusal at the internal meter says nothing about project membership."""
+    details = (
+        exc.payload.get("error")
+        if isinstance(exc, BillingGatewayError)
+        else getattr(exc, "details", None)
+    )
+    code = details.get("code") if isinstance(details, dict) else None
+    if exc.status_code == 402:
+        if code == "runtime_credit_insufficient":
+            return "workbench_hours_exhausted", False
+        return "workbench_plan_required", False
+    if code == "runtime_run_in_progress":
+        return "workbench_billing_pending", True
+    if exc.status_code == 409:
+        return "workbench_billing_conflict", False
+    retryable = exc.status_code >= 500 or exc.status_code in {408, 429}
+    if isinstance(details, dict) and details.get("retryable") is False:
+        retryable = False
+    return "workbench_billing_unavailable", retryable
+
+
 def failure(exc):
     if isinstance(exc, WorkspaceUnavailable):
         return exc.code, exc.retryable
-    if getattr(exc, "status_code", None) == 402:
-        details = getattr(exc, "details", None)
-        if isinstance(details, dict) and details.get("code") == "runtime_credit_insufficient":
-            return "workbench_hours_exhausted", False
-        return "workbench_plan_required", False
+    status = getattr(exc, "status_code", None)
+    details = getattr(exc, "details", None)
+    code = details.get("code") if isinstance(details, dict) else None
     if (
-        isinstance(exc, (PermissionError, NotFoundException))
-        or getattr(exc, "status_code", None) is not None
+        isinstance(exc, BillingGatewayError)
+        or status == 402
+        or (
+            isinstance(exc, AppException)
+            and isinstance(code, str)
+            and code.startswith(("billing_", "runtime_run_"))
+        )
     ):
+        return _billing_failure(exc)
+    if isinstance(exc, PermissionError) or status == 403:
         return "workbench_access_denied", False
-    if isinstance(exc, TimeoutError):
+    if status == 404:
+        return "workbench_unavailable", False
+    if status == 409:
+        return "workbench_start_conflict", True
+    if status == 429:
+        return "workbench_busy", True
+    if isinstance(exc, TimeoutError) or status in {408, 504}:
         return "workbench_start_timeout", True
     if isinstance(exc, WorkerLost):
         return "workbench_requires_recovery", False
+    if status is not None:
+        return "workbench_start_failed", status >= 500
     return "workbench_connection_unavailable", True
 
 
@@ -805,8 +841,16 @@ class WorkbenchLifecycle:
 
     async def _start_host(self, row, grant, host):
         # One meter per compute epoch, shared by every Chat and file channel.
-        await self.billing.ensure_session(audit_context=meter_context(row, grant.org_id))
-        await self.billing.check_session(meter_id(row))
+        audit_context = meter_context(row, grant.org_id)
+        try:
+            await self.billing.ensure_session(audit_context=audit_context)
+            await self.billing.check_session(meter_id(row))
+        except ValueError as exc:
+            # A mismatched or expired meter cannot be resumed safely.
+            raise WorkspaceUnavailable("workbench_billing_conflict") from exc
+        except (AppException, BillingGatewayError) as exc:
+            code, retryable = _billing_failure(exc)
+            raise WorkspaceUnavailable(code, retryable=retryable) from exc
         if is_host_export_row(row):
             return await self._start_host_export(row, grant, host)
         was_allocating = row["state"] == "allocating"

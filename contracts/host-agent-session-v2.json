@@ -1092,6 +1092,12 @@
         ]
       }
     },
+    "push_agent_catalog_changed": {
+      "id": 0,
+      "push": {
+        "type": "agent_catalog_changed"
+      }
+    },
     "push_subscription_closed": {
       "id": 0,
       "push": {
