@@ -15,6 +15,7 @@ from src.exceptions import AppException
 from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
 from src.platform.billing.gateway import BillingGatewayError
+from src.platform.billing.runtime import RuntimeReservationInactive
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     ComputerRequest,
@@ -206,6 +207,32 @@ def meter_context(row, org_id) -> dict:
 
 def meter_id(row):
     return f"cloud-workbench:{row['id']}:{row['generation']}:{row['compute_epoch']}"
+
+
+class WorkbenchBillingConflict(WorkspaceError):
+    def __init__(self, *, settled: bool):
+        self.settled = settled
+        super().__init__(409, {"code": "workbench_billing_conflict", "retryable": False})
+
+
+async def check_meter(billing, row):
+    run_id = meter_id(row)
+    try:
+        await billing.check_session(run_id)
+    except RuntimeReservationInactive as exc:
+        run = exc.run
+        # Only a terminal record owned by this exact compute epoch can
+        # authorize maintenance to pause it. Missing or late renewals cannot.
+        settled = (
+            run is not None
+            and run.status == "settled"
+            and run.run_id == run_id
+            and bool(run.project_id)
+            and run.project_id == row["project_id"]
+            and bool(row["user_id"])
+            and run.metadata.get("actor_id") == row["user_id"]
+        )
+        raise WorkbenchBillingConflict(settled=settled) from exc
 
 
 def meter_max_units(row) -> int:
@@ -1701,10 +1728,10 @@ class WorkbenchLifecycle:
                             await host.runtime.aclose()
                         await self._maybe_backup_running(row)
                     except Exception as exc:
-                        # Revoked access and lost compute both end the session.
-                        # Pausing lost compute verifies the disk survives; the
-                        # next open recreates compute on it.
-                        if not (access_failure(exc) or isinstance(exc, WorkerLost)):
+                        # A settled meter cannot be renewed. Use the same fenced
+                        # pause as revoked access or lost compute to keep the disk.
+                        settled = isinstance(exc, WorkbenchBillingConflict) and exc.settled
+                        if not (access_failure(exc) or isinstance(exc, WorkerLost) or settled):
                             raise
                         claimed = await run_blocking(
                             self.repository.lifecycle_claim, row, suspend=True

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.platform.billing.runtime import RuntimeReservationInactive
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.filesystem.port import FilesystemError
 from src.platform.workspace.lifecycle import meter_id
@@ -68,7 +69,7 @@ class Billing:
         self.checked.append(run_id)
         self.journal.append("billing:end")
         if run_id in self.expired:
-            raise ValueError("Runtime reservation expired or was exhausted")
+            raise RuntimeReservationInactive(None)
 
 
 class Authorization:
@@ -262,10 +263,19 @@ async def test_billing_rechecks_the_current_compute_after_a_stale_snapshot(works
     assert workspace.billing.checked == [meter_id(ROW), meter_id({**ROW, "compute_epoch": 2})]
 
 
-async def test_an_expired_reservation_fails_closed(workspace):
-    workspace.billing.expired.add(meter_id(ROW))
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("epoch", [1, 2])
+async def test_an_expired_reservation_fails_closed(workspace, cached, epoch):
+    if not cached:
+        workspace.service.snapshots.discard(USER, PROJECT)
+    workspace.repository.compute_epoch = epoch
+    current = meter_id({**ROW, "compute_epoch": epoch})
+    workspace.billing.expired.add(current)
+    with pytest.raises(WorkspaceError) as rejected:
         await workspace.service.file_operation(USER, PROJECT, GENERATION, dict(WRITE))
+    assert rejected.value.status_code == 409
+    assert rejected.value.detail == {"code": "workbench_billing_conflict", "retryable": False}
+    assert workspace.billing.checked == ([meter_id(ROW), current] if epoch == 2 else [current])
     await workspace.service.settle_audits()
     assert "operation" not in workspace.journal
     assert [status for status, *_ in workspace.repository.audits] == ["intent", "rejected"]

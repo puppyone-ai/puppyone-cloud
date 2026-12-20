@@ -11,7 +11,7 @@ from src.config import settings
 from src.exceptions import AppException, ErrorCode
 from src.platform.billing.facts import merge_computer_usage, summarize_computer_usage
 from src.platform.billing.gateway import BillingGatewayError
-from src.platform.billing.runtime import RuntimeMeteringService
+from src.platform.billing.runtime import RuntimeMeteringService, RuntimeReservationInactive
 from src.platform.sandbox import WorkspaceUnavailable
 from src.platform.workspace.lifecycle import WorkbenchLifecycle, failure, meter_context
 from tests.platform.billing.runtime_support import _Gateway, _Repository
@@ -170,6 +170,21 @@ async def test_settle_behind_a_racing_checkpoint_settles_at_the_checkpoint(rolli
     assert repository.get(run_id).status == "settled"
     assert attempts[1]["body"]["runtime_seconds"] == 900
     assert attempts[1]["idempotency_key"].endswith(":checkpoint")
+
+
+@pytest.mark.asyncio
+async def test_a_settled_session_rejects_admission_without_a_second_charge(rolling):
+    repository, gateway = _Repository(), _Gateway()
+    service = RuntimeMeteringService(repository=repository, gateway=gateway)
+    run_id = await _started(service, repository)
+    assert await service.finish_session(run_id)
+    calls = list(gateway.calls)
+    with pytest.raises(RuntimeReservationInactive) as conflict:
+        await service.check_session(run_id)
+    assert conflict.value.run.status == "settled"
+    assert conflict.value.run.metadata["actor_id"] == "user-1"
+    assert await service.finish_session(run_id)
+    assert gateway.calls == calls
 
 
 def test_usage_groups_meter_rows_by_computer():
