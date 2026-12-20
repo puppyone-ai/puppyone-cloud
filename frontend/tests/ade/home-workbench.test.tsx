@@ -17,13 +17,14 @@ type MockEvents = {
 const mocks = vi.hoisted(() => ({
   userId: 'u1',
   navigate: vi.fn(),
+  switchOrg: vi.fn(),
   apiRaw: vi.fn(),
   apiStream: vi.fn(),
   publishedListDir: vi.fn(),
   publishedReadFile: vi.fn(),
   orgs: [
-    { id: 'org-x', name: 'Space X', type: 'personal' as const, member_count: 1 },
-    { id: 'org-y', name: 'Space Y', type: 'team' as const, member_count: 2 },
+    { id: 'org-x', name: "u1's Workspace", is_default: true, member_count: 1 },
+    { id: 'org-y', name: 'Space Y', is_default: false, type: 'team' as const, member_count: 2 },
   ],
   projectsByOrg: {} as Record<string, Array<Record<string, unknown>>>,
   orgsLoading: false,
@@ -66,7 +67,7 @@ vi.mock('@/contexts/OrganizationContext', () => ({
   useOrganization: () => ({
     orgs: mocks.orgs,
     currentOrg: mocks.orgs[0] ?? null,
-    switchOrg: vi.fn(),
+    switchOrg: mocks.switchOrg,
     refreshOrgs: vi.fn(),
     isLoading: mocks.orgsLoading,
     error: null,
@@ -261,6 +262,7 @@ beforeEach(() => {
   mocks.peakSessionSyncs = 0;
   mocks.apiRaw.mockReset();
   mocks.navigate.mockReset();
+  mocks.switchOrg.mockReset();
   mocks.apiStream.mockReset();
   mocks.publishedListDir.mockReset().mockResolvedValue({ nodes: [] });
   mocks.publishedReadFile.mockReset();
@@ -277,16 +279,52 @@ afterEach(() => {
 });
 
 describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)', () => {
-  it('scopes a fresh Home to the current space, with an explicit option to see both namesakes', async () => {
+  it('switches Home spaces only from the footer and keeps duplicate machine names distinguishable on hover', async () => {
     resetWorkspacePreferencesForTests();
     mocks.projectsByOrg['org-y'] = [{ ...PROJ_B, name: PROJ_A.name }];
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
     await screen.findByText('Chat A1');
     expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
     expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/proj-b/'))).toBe(false);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Computer space' }), { target: { value: '' } });
-    await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')?.textContent).toContain('Space Y'));
-    expect(container.querySelector('[data-home-name="proj-a"]')?.textContent).toContain('Space X');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByText("u1's Workspace")).toBeNull();
+    const footer = within(container.querySelector<HTMLElement>('.ade-sidebar-footer')!);
+    fireEvent.click(footer.getByRole('button', { name: 'Personal' }));
+    expect(footer.getByRole('menuitemradio', { name: 'Personal', checked: true })).toBeTruthy();
+    fireEvent.click(footer.getByRole('menuitemradio', { name: 'All spaces' }));
+    await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')).toBeTruthy());
+    for (const [id, space] of [['proj-a', 'Personal'], ['proj-b', 'Space Y']]) {
+      const name = container.querySelector(`[data-home-name="${id}"]`)!;
+      expect(name.textContent).toBe(PROJ_A.name);
+      expect(name.getAttribute('title')).toContain(space);
+      expect(name.getAttribute('aria-label')).toContain(space);
+    }
+    fireEvent.click(footer.getByRole('button', { name: 'All spaces' }));
+    expect(footer.getByRole('menuitemradio', { name: 'All spaces', checked: true })).toBeTruthy();
+    fireEvent.click(footer.getByRole('menuitemradio', { name: 'Personal' }));
+    expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
+    expect(footer.queryByRole('menu')).toBeNull();
+  });
+
+  it('orders Home actions like the desktop and only offers layout controls for multiple computers', async () => {
+    mocks.projectsByOrg['org-x'] = [PROJ_A];
+    updateWorkspacePreferences({ adeAllSpaces: false });
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    const header = within(container.querySelector<HTMLElement>('[data-in-end="false"] > .ade-home-header')!);
+    const add = header.getByRole('button', { name: 'Add computer…' });
+    expect(header.getAllByRole('button')).toEqual([add]);
+    fireEvent.click(container.querySelector('.ade-account-footer-btn')!);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'All spaces' }));
+    const grid = await header.findByRole('button', { name: 'Grid view' });
+    const list = header.getByRole('button', { name: 'Single column' });
+    expect(header.getAllByRole('button')).toEqual([add, grid, list]);
+    fireEvent.click(list);
+    expect(list.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(grid);
+    expect(grid.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByText('Chat A1'));
+    expect(container.querySelector('[data-in-end="true"] > .ade-home-header h1')?.textContent).toBe('All computers');
   });
 
   it('opens the named file, follows Back to a folder and Forward to the preview without a second navigation', async () => {
@@ -605,6 +643,23 @@ describe('Desktop navigation across Home and computers', () => {
     await menuAction('Open files');
     expect(container.querySelector('[data-home-view="grid"]')).toBeTruthy();
     expect(screen.queryByTestId('mock-files-browser')).toBeNull();
+  });
+
+  it('keeps the current space when navigation is blocked and switches from the footer on retry', async () => {
+    const { container } = render(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    await screen.findByTestId('mock-files-browser');
+    const footer = within(container.querySelector<HTMLElement>('.ade-sidebar-footer')!);
+    const selectTeam = () => {
+      fireEvent.click(footer.getByRole('button', { name: 'Personal' }));
+      fireEvent.click(footer.getByRole('menuitemradio', { name: 'Space Y' }));
+    };
+    mocks.navigate.mockReturnValueOnce(false);
+    selectTeam();
+    expect(mocks.switchOrg).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mock-files-browser')).toBeTruthy();
+    selectTeam();
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/home');
+    expect(mocks.switchOrg).toHaveBeenCalledWith('org-y');
   });
 
   it('new chat from the Home menu stays visible after explicitly changing computer', async () => {

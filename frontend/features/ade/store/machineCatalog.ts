@@ -2,6 +2,10 @@ import type { OrganizationInfo } from '@/lib/organizationsApi';
 import { projectAllows, type ProjectInfo } from '@/lib/projectsApi';
 import type { AdeCreatingMachine, CloudMachineCatalogItem } from '../types';
 
+export function spaceDisplayName(org: OrganizationInfo, personalLabel: string): string {
+  return (org.is_default ?? org.type === 'personal') ? personalLabel : org.name;
+}
+
 export function isTeamOrg(org: OrganizationInfo | undefined): boolean {
   return Boolean(org && ((org.member_count ?? 1) > 1 || org.type === 'team'));
 }
@@ -17,10 +21,11 @@ export type MachineRow =
  * A later wake of an existing (cold) computer does not make it a creation.
  */
 export function buildMachineCatalog({
-  projects, orgs, fallbackOrgId, sessionsLoaded, sessionsLoading, creation,
+  projects, orgs, personalLabel, fallbackOrgId, sessionsLoaded, sessionsLoading, creation,
 }: {
   projects: readonly ProjectInfo[];
   orgs: readonly OrganizationInfo[];
+  personalLabel: string;
   fallbackOrgId: string;
   sessionsLoaded: Record<string, boolean>;
   sessionsLoading: Record<string, boolean>;
@@ -42,10 +47,11 @@ export function buildMachineCatalog({
     })
     .map(project => {
       const orgId = project.org_id ?? fallbackOrgId;
+      const org = orgById.get(orgId);
       return {
         id: project.id,
         orgId,
-        spaceLabel: orgs.length > 1 ? orgById.get(orgId)?.name ?? orgId : undefined,
+        spaceLabel: orgs.length > 1 && org ? spaceDisplayName(org, personalLabel) : undefined,
         name: project.name,
         description: project.description,
         visibility: project.visibility,
@@ -54,7 +60,7 @@ export function buildMachineCatalog({
         canManage: projectAllows(project, 'project.settings.manage'),
         canWrite: projectAllows(project, 'content.write'),
         canRun: projectAllows(project, 'agent.run'),
-        isTeamSpace: isTeamOrg(orgById.get(orgId)),
+        isTeamSpace: isTeamOrg(org),
         sessions: [],
         sessionsLoaded: Boolean(sessionsLoaded[project.id]),
         // Not loaded yet reads as loading: "Empty" is only said after the list came back.

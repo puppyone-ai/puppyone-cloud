@@ -22,6 +22,8 @@ const nextConfig: NextConfig = {
   // Run production verification without overwriting a live dev server's cache.
   distDir: process.env.PUPPYONE_NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
+  // The default dev badge sits on top of the sidebar's account and space switcher.
+  devIndicators: false,
   // Resource folders have a canonical trailing slash, files do not.
   skipTrailingSlashRedirect: true,
   // Native bulk suppressions are applied by the ESLint CLI, not Next 15's API pass.

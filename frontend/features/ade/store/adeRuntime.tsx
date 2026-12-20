@@ -51,7 +51,7 @@ import type {
   SidebarStatusPriority,
   WorkbenchMemberPresence,
 } from '../types';
-import { adeT } from '../i18n';
+import { adeT, useAdeI18n } from '../i18n';
 
 export interface SpaceAccessInfo {
   orgId: string | null;
@@ -102,7 +102,7 @@ export interface AdeRuntimeContextValue {
   getSessionStatus: (localSessionId: string) => SidebarStatusPriority | null;
   getPresence: (projectId: string) => MachinePresence;
   getSpaceAccess: (projectId: string) => SpaceAccessInfo;
-  goHome: () => void;
+  goHome: () => boolean;
   enterComputer: (
     projectId: string,
     opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface; settingsSubview?: AdeLibraryState['drawer']['settingsSubview'] },
@@ -486,9 +486,28 @@ function resolveSpaceAccess(
   };
 }
 
-function useVisibleCatalog(catalog: ReturnType<typeof buildMachineCatalog>, orgId: string | undefined, inHome: boolean) {
+function useVisibleCatalog({
+  projects, orgs, currentOrg, poolState, creation, inHome,
+}: {
+  projects: readonly ProjectInfo[];
+  orgs: readonly OrganizationInfo[];
+  currentOrg: OrganizationInfo | null;
+  poolState: MachinePoolSnapshot;
+  creation: AdeCreatingMachine | null;
+  inHome: boolean;
+}) {
   const { adeAllSpaces } = useWorkspacePreferences();
+  const personalLabel = useAdeI18n().t('sb.personal');
+  const orgId = currentOrg?.id;
+  const { sessionsLoaded, sessionsLoading } = poolState;
+  const catalog = useMemo(
+    () => buildMachineCatalog({
+      projects, orgs, personalLabel, fallbackOrgId: orgId ?? '', sessionsLoaded, sessionsLoading, creation,
+    }),
+    [projects, orgs, personalLabel, orgId, sessionsLoaded, sessionsLoading, creation],
+  );
   return useMemo(() => {
+    // A named computer URL always resolves against all authorized projects.
     if (adeAllSpaces || !orgId || !inHome) return catalog;
     return {
       machines: catalog.machines.filter(machine => machine.orgId === orgId),
@@ -574,22 +593,10 @@ export function AdeRuntimeProvider({
     setSearchRequestTick(t => t + 1);
   }, [library]);
 
-  const fullCatalog = useMemo(
-    () =>
-      buildMachineCatalog({
-        projects,
-        orgs,
-        fallbackOrgId: currentOrg?.id ?? '',
-        sessionsLoaded: poolState.sessionsLoaded,
-        sessionsLoading: poolState.sessionsLoading,
-        creation: creatingMachine,
-      }),
-    [creatingMachine, currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
-  );
-
-  // A named computer URL always resolves against all authorized projects.
-  const { machines, machineRows } = useVisibleCatalog(fullCatalog, currentOrg?.id,
-    homeState.view === 'home' && resolvedInitialView === 'home');
+  const { machines, machineRows } = useVisibleCatalog({
+    projects, orgs, currentOrg, poolState, creation: creatingMachine,
+    inHome: homeState.view === 'home' && resolvedInitialView === 'home',
+  });
   const catalogSettled = projectsComplete && !orgsLoading;
   useHomeDiscovery(pool, machines, Boolean(userId && homeState.view === 'home'));
 
