@@ -45,6 +45,7 @@ export function buildMachineCatalog({
       return {
         id: project.id,
         orgId,
+        spaceLabel: orgs.length > 1 ? orgById.get(orgId)?.name ?? orgId : undefined,
         name: project.name,
         description: project.description,
         visibility: project.visibility,

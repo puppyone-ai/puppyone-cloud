@@ -251,7 +251,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   resetWorkspacePreferencesForTests();
-  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
+  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid', adeAllSpaces: true });
   mocks.userId = 'u1';
   mocks.orgsLoading = false;
   mocks.projectsLoading = false;
@@ -277,6 +277,18 @@ afterEach(() => {
 });
 
 describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)', () => {
+  it('scopes a fresh Home to the current space, with an explicit option to see both namesakes', async () => {
+    resetWorkspacePreferencesForTests();
+    mocks.projectsByOrg['org-y'] = [{ ...PROJ_B, name: PROJ_A.name }];
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/proj-b/'))).toBe(false);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Computer space' }), { target: { value: '' } });
+    await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')?.textContent).toContain('Space Y'));
+    expect(container.querySelector('[data-home-name="proj-a"]')?.textContent).toContain('Space X');
+  });
+
   it('A01: runs the full cross-computer journey (Chat A1 + Screen B + A file preview + C inspect + round-trip + send to A only)', async () => {
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
 

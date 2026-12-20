@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, Plus, Search, SquarePen, X } from 'lucide-react';
-import { useWorkspacePreferences } from '@/lib/workspacePreferences';
+import { updateWorkspacePreferences, useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { ComputerCustomizePopover } from '../computer/ComputerCustomizePopover';
@@ -36,6 +36,28 @@ import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDial
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { SidebarTopBar, newChatShortcut, useNewChat } from './SidebarChrome';
+
+function SpaceFilter() {
+  const { t } = useAdeI18n();
+  const { homeState, orgs, currentOrg, switchOrg } = useAdeRuntime();
+  const { adeAllSpaces } = useWorkspacePreferences();
+  if (homeState.view !== 'home' || orgs.length < 2 || !currentOrg) return null;
+  return (
+    <select
+      aria-label={t('sb.spaceFilter')}
+      className="ade-space-filter"
+      value={adeAllSpaces ? '' : currentOrg.id}
+      onChange={event => {
+        const id = event.target.value;
+        if (id && id !== currentOrg.id) switchOrg(id);
+        updateWorkspacePreferences({ adeAllSpaces: !id });
+      }}
+    >
+      {orgs.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
+      <option value="">{t('sb.allSpaces')}</option>
+    </select>
+  );
+}
 
 function HistoryStatus() {
   const { t } = useAdeI18n();
@@ -621,6 +643,7 @@ export function AgentSidebar() {
         onCollapse={() => library.setSidebarCollapsed(true)}
       />
 
+      <SpaceFilter />
       <HistoryStatus />
 
       {chosenLayout === 'computer_grid' && (

@@ -33,6 +33,7 @@ import {
   getProjects,
   type ProjectInfo,
 } from '@/lib/projectsApi';
+import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { getMembers, type OrgMember, type OrganizationInfo } from '@/lib/organizationsApi';
 import { AdeLibraryStore, type AdeLibraryState } from './libraryStore';
 import { AdeMachinePool, type MachinePoolSnapshot } from './machinePool';
@@ -483,6 +484,17 @@ function resolveSpaceAccess(
   };
 }
 
+function useVisibleCatalog(catalog: ReturnType<typeof buildMachineCatalog>, orgId: string | undefined, inHome: boolean) {
+  const { adeAllSpaces } = useWorkspacePreferences();
+  return useMemo(() => {
+    if (adeAllSpaces || !orgId || !inHome) return catalog;
+    return {
+      machines: catalog.machines.filter(machine => machine.orgId === orgId),
+      machineRows: catalog.machineRows.filter(row => row.kind === 'creation' || row.machine.orgId === orgId),
+    };
+  }, [adeAllSpaces, catalog, inHome, orgId]);
+}
+
 function useAdeNotices() {
   const [notices, setNotices] = useState<AdeNotice[]>([]);
   const pushNotice = useCallback((message: string, tone: AdeNotice['tone'] = 'info') => {
@@ -558,7 +570,7 @@ export function AdeRuntimeProvider({
     setSearchRequestTick(t => t + 1);
   }, [library]);
 
-  const { machines, machineRows } = useMemo(
+  const fullCatalog = useMemo(
     () =>
       buildMachineCatalog({
         projects,
@@ -571,6 +583,9 @@ export function AdeRuntimeProvider({
     [creatingMachine, currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
   );
 
+  // A named computer URL always resolves against all authorized projects.
+  const { machines, machineRows } = useVisibleCatalog(fullCatalog, currentOrg?.id,
+    homeState.view === 'home' && resolvedInitialView === 'home');
   const catalogSettled = projectsComplete && !orgsLoading;
   useHomeDiscovery(pool, machines, Boolean(userId && homeState.view === 'home'));
 
@@ -677,7 +692,7 @@ export function AdeRuntimeProvider({
 
   const getIdentity = useCallback(
     (projectId: string) => library.resolveIdentity(projectId),
-    [library, libraryState.identities],
+    [library],
   );
   const getSessionStatus = useCallback(
     (localSessionId: string) => {

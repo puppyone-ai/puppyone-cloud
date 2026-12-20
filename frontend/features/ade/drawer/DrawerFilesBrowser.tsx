@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { getErrorStatus } from '@/features/agent/runtime/errors';
 import { RefreshCw } from 'lucide-react';
 import { AdeLoadingMark } from '../loading/AdeLoadingMark';
+import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import { resolveDataTransferSnapshot, snapshotDataTransfer } from '@/lib/dropFiles';
 import type { NodeInfo } from '@/lib/contentTreeApi';
@@ -308,7 +309,11 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
   const openPreview = (target: import('../types').PreviewTarget) => {
     openChatResource({ kind: 'preview', projectId, cardId: libraryState.active.cardId, target, fromFiles: true });
   };
-  const displayedEntries = searchQuery.trim() ? searchResults : entries;
+  const { adeShowHiddenFiles } = useWorkspacePreferences();
+  const candidates = searchQuery.trim() ? searchResults : entries;
+  const displayedEntries = adeShowHiddenFiles ? candidates : candidates.filter(node =>
+    !node.path.slice(targetPath ? targetPath.length + 1 : 0).split('/').some(part => part.startsWith('.')),
+  );
   const freshPaths = useFreshPaths(entries, loading);
   // The computer's top folder is its desktop: its wallpaper, lit by whether it's awake.
   const desk = filesView === 'icons' && !currentDir;

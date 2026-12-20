@@ -205,6 +205,7 @@ function MachineHomeCard({
           <span className="ade-home-card-name" data-active={isChatOwner ? 'true' : 'false'}>
             {title}
           </span>
+          {machine.spaceLabel && <span className="ade-space-label">{machine.spaceLabel}</span>}
         </button>
 
         {waiting && (

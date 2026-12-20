@@ -49,6 +49,8 @@ export interface WorkspacePreferences {
   leftSidebarRailTwoLine: boolean;
   /** Computer grid: two-line chat rows. */
   leftSidebarGridTwoLine: boolean;
+  adeAllSpaces: boolean;
+  adeShowHiddenFiles: boolean;
   adeFilesView: AdeFilesViewMode;
   adeSubTheme: AdeSubTheme;
   adeUiScale: AdeUiScale;
@@ -87,11 +89,13 @@ function resolveDefaultWorkspaceView(): WorkspaceViewMode {
 export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   workspaceView: resolveDefaultWorkspaceView(),
   leftSidebarCardMark: 'minimap',
-  leftSidebarLayout: 'default',
+  leftSidebarLayout: 'computer_grid',
   leftSidebarHideComputerLogo: false,
   leftSidebarSectionPreviewCap: true,
   leftSidebarRailTwoLine: false,
   leftSidebarGridTwoLine: false,
+  adeAllSpaces: false,
+  adeShowHiddenFiles: false,
   adeFilesView: 'icons',
   adeSubTheme: 'neutral',
   adeUiScale: 'medium',
@@ -140,6 +144,9 @@ function parsePreferences(raw: string | null): WorkspacePreferences {
         parsed.leftSidebarGridTwoLine,
         DEFAULT_WORKSPACE_PREFERENCES.leftSidebarGridTwoLine,
       ),
+      // Existing Web installations used the cross-space overview.
+      adeAllSpaces: flag(parsed.adeAllSpaces, Boolean(parsed.leftSidebarLayout)),
+      adeShowHiddenFiles: flag(parsed.adeShowHiddenFiles, DEFAULT_WORKSPACE_PREFERENCES.adeShowHiddenFiles),
       adeFilesView:
         parsed.adeFilesView === 'icons' ||
         parsed.adeFilesView === 'list' ||
@@ -177,6 +184,8 @@ function samePreferences(a: WorkspacePreferences, b: WorkspacePreferences): bool
     a.leftSidebarSectionPreviewCap === b.leftSidebarSectionPreviewCap &&
     a.leftSidebarRailTwoLine === b.leftSidebarRailTwoLine &&
     a.leftSidebarGridTwoLine === b.leftSidebarGridTwoLine &&
+    a.adeAllSpaces === b.adeAllSpaces &&
+    a.adeShowHiddenFiles === b.adeShowHiddenFiles &&
     a.adeFilesView === b.adeFilesView &&
     a.adeSubTheme === b.adeSubTheme &&
     a.adeUiScale === b.adeUiScale &&

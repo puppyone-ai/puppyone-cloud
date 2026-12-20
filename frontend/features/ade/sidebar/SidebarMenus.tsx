@@ -1,5 +1,8 @@
 'use client';
 
+import { setLeftSidebarLayout } from '@/lib/workspacePreferences';
+import { ADE_DRAWER_WIDTH, GRID_SIDEBAR_WIDTH } from '../store/libraryPersistence';
+
 import React, { useRef } from 'react';
 import {
   ArrowLeft,
@@ -70,6 +73,7 @@ export function SidebarAccountFooter({
 }) {
   const { t } = useAdeI18n();
   const {
+    library,
     userEmail,
     userName,
     signOut,
@@ -148,6 +152,21 @@ export function SidebarAccountFooter({
           >
             <SlidersHorizontal size={14} strokeWidth={1.7} />
             <span className="ade-menu-item-label">{t('sb.experimental')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="ade-menu-item"
+            onClick={() => {
+              onCloseMenu();
+              setLeftSidebarLayout('computer_grid');
+              library.setSidebarWidth(GRID_SIDEBAR_WIDTH);
+              library.setDrawerWidth(ADE_DRAWER_WIDTH);
+              library.setSidebarCollapsed(false);
+            }}
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('sb.desktopLayout')}</span>
           </button>
           <button
             type="button"
@@ -600,7 +619,7 @@ export function SidebarDeleteMachineModal({
         <h3 className="ade-confirm-title">{t('sb.deleteTitle')}</h3>
         <p className="ade-confirm-desc">
           {t('sb.deleteDesc', {
-            name: getIdentity(target.id).name || target.name,
+            name: [getIdentity(target.id).name || target.name, target.spaceLabel].filter(Boolean).join(' · '),
           })}
         </p>
         <div className="ade-confirm-actions">

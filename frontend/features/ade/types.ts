@@ -223,6 +223,7 @@ export interface AdeNotice {
 }
 
 export interface CloudMachineCatalogItem {
+  spaceLabel?: string;
   id: string;
   orgId: string;
   name: string;

@@ -16,7 +16,7 @@ import {
 import { ComputerMark } from '../computer/ComputerMark';
 import { PowerStatus } from '../computer/PowerStatus';
 import { useAdeRuntime } from '../store/adeRuntime';
-import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
+import { updateWorkspacePreferences, useWorkspacePreferences, type AdeFilesViewMode } from '@/lib/workspacePreferences';
 import { useAdeI18n } from '../i18n';
 import { AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
 
@@ -63,6 +63,7 @@ export function DrawerExpandIcon({ size = 15 }: { size?: number }) {
 }
 
 function DrawerActionsMenu({
+  fileMenu,
   filesView,
   historyActive,
   accessActive,
@@ -74,6 +75,7 @@ function DrawerActionsMenu({
   onOpenProjectSettings,
   onCollapse,
 }: {
+  fileMenu: boolean;
   filesView: AdeFilesViewMode;
   historyActive: boolean;
   accessActive: boolean;
@@ -86,42 +88,57 @@ function DrawerActionsMenu({
   onCollapse: () => void;
 }) {
   const { t } = useAdeI18n();
+  const { adeShowHiddenFiles } = useWorkspacePreferences();
   return (
     <AdeMenu className="ade-drawer-menu" label={t('dr.computerActions')}>
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked={filesView === 'icons'}
-        className="ade-menu-item"
-        onClick={() => onSelectView('icons')}
-      >
-        <LayoutGrid size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">{t('dr.icons')}</span>
-        {filesView === 'icons' && <Check size={13} strokeWidth={2} />}
-      </button>
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked={filesView === 'list'}
-        className="ade-menu-item"
-        onClick={() => onSelectView('list')}
-      >
-        <List size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">{t('dr.list')}</span>
-        {filesView === 'list' && <Check size={13} strokeWidth={2} />}
-      </button>
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked={filesView === 'outline'}
-        className="ade-menu-item"
-        onClick={() => onSelectView('outline')}
-      >
-        <ListTree size={14} strokeWidth={1.7} />
-        <span className="ade-menu-item-label">{t('dr.outline')}</span>
-        {filesView === 'outline' && <Check size={13} strokeWidth={2} />}
-      </button>
-      <div className="ade-menu-divider" />
+      {fileMenu && (
+        <>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={filesView === 'icons'}
+            className="ade-menu-item"
+            onClick={() => onSelectView('icons')}
+          >
+            <LayoutGrid size={14} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('dr.icons')}</span>
+            {filesView === 'icons' && <Check size={13} strokeWidth={2} />}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={filesView === 'list'}
+            className="ade-menu-item"
+            onClick={() => onSelectView('list')}
+          >
+            <List size={14} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('dr.list')}</span>
+            {filesView === 'list' && <Check size={13} strokeWidth={2} />}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={filesView === 'outline'}
+            className="ade-menu-item"
+            onClick={() => onSelectView('outline')}
+          >
+            <ListTree size={14} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('dr.outline')}</span>
+            {filesView === 'outline' && <Check size={13} strokeWidth={2} />}
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={adeShowHiddenFiles}
+            className="ade-menu-item"
+            onClick={() => updateWorkspacePreferences({ adeShowHiddenFiles: !adeShowHiddenFiles })}
+          >
+            <span className="ade-menu-item-label">{t('dr.showHidden')}</span>
+            {adeShowHiddenFiles && <Check size={13} strokeWidth={2} />}
+          </button>
+          <div className="ade-menu-divider" />
+        </>
+      )}
       <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onOpenSurface('history')}>
         <History size={14} strokeWidth={1.7} />
         <span className="ade-menu-item-label">{t('dr.history')}</span>
@@ -243,7 +260,7 @@ function DrawerComputerChip() {
 }
 
 /**
- * The drawer's band, as on the desktop: `[mark] Name •  Files  Screen   ···`
+ * The drawer's band, as on the desktop: `[mark] Name •  Screen  Files   ···`
  * over a 1px divider, at the web's 48px chrome height.
  */
 export function ContextDrawerHeader({
@@ -252,7 +269,7 @@ export function ContextDrawerHeader({
   onOpenProjectSettings: () => void;
 }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, pool, poolState, activeMachine, pushNotice } = useAdeRuntime();
+  const { library, libraryState, poolState, activeMachine } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -265,9 +282,9 @@ export function ContextDrawerHeader({
   const screenNeedsActivate = Boolean(screenFeature && !screenFeature.installed);
   const { surface, filesView } = libraryState.drawer;
 
-  const filesActive = surface === 'files' || surface === 'preview';
+  const filesActive = surface === 'files' || surface === 'preview' || surface === 'browser';
   const screenActive = surface === 'screen';
-  const browserActive = surface === 'browser';
+  const showScreen = screenActive || (activeMachine.canRun && screenFeature?.reason !== 'user_disabled');
   const historyActive = surface === 'history';
   const accessActive = surface === 'access';
   const settingsActive = surface === 'settings';
@@ -278,6 +295,16 @@ export function ContextDrawerHeader({
       <DrawerComputerChip />
 
       <nav className="ade-drawer-tabs" aria-label={t('dr.surfaces')}>
+        {showScreen && (
+          <button
+            type="button"
+            className="ade-drawer-tab"
+            data-selected={screenActive ? 'true' : 'false'}
+            onClick={() => library.openDrawerSurface('screen')}
+          >
+            {t('dr.screen')}
+          </button>
+        )}
         <button
           type="button"
           className="ade-drawer-tab"
@@ -286,24 +313,6 @@ export function ContextDrawerHeader({
         >
           {t('dr.files')}
         </button>
-        <button
-          type="button"
-          className="ade-drawer-tab"
-          data-selected={screenActive ? 'true' : 'false'}
-          onClick={() => library.openDrawerSurface('screen')}
-        >
-          {t('dr.screen')}
-        </button>
-        {libraryState.drawer.browserUrl && (
-          <button
-            type="button"
-            className="ade-drawer-tab"
-            data-selected={browserActive ? 'true' : 'false'}
-            onClick={() => library.openDrawerSurface('browser')}
-          >
-            Browser
-          </button>
-        )}
       </nav>
 
       <div className="ade-drawer-header-spacer" />
@@ -323,11 +332,12 @@ export function ContextDrawerHeader({
 
         {menuOpen && (
           <DrawerActionsMenu
+            fileMenu={surface === 'files'}
             filesView={filesView}
             historyActive={historyActive}
             accessActive={accessActive}
             settingsActive={settingsActive}
-            screenNeedsActivate={screenNeedsActivate}
+            screenNeedsActivate={showScreen && screenNeedsActivate && activeMachine.canRun}
             canManage={activeMachine.canManage}
             onSelectView={mode => {
               library.setFilesView(mode);
@@ -335,23 +345,8 @@ export function ContextDrawerHeader({
               setMenuOpen(false);
             }}
             onOpenSurface={next => {
-              if (next === 'screen' && screenNeedsActivate) {
-                library.openDrawerSurface('screen');
-                void pool
-                  .updateSandboxSettings(activeMachine.id, {
-                    desktop: true,
-                    screen_stream: true,
-                    apply_now: true,
-                  })
-                  .catch(err => {
-                    pushNotice(
-                      err instanceof Error ? err.message : t('dr.activateFailed'),
-                      'error',
-                    );
-                  });
-              } else {
-                library.openDrawerSurface(next);
-              }
+              // Activation belongs to the screen pane, after entitlement checks and confirmation.
+              library.openDrawerSurface(next);
               setMenuOpen(false);
             }}
             onOpenProjectSettings={() => {

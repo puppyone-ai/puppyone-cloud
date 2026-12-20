@@ -85,6 +85,7 @@ function PlacePickerMenu({
             />
             <span className="ade-place-menu-name-wrap">
               <span className="ade-place-menu-name">{mId.name || m.name}</span>
+              {m.spaceLabel && <span className="ade-space-label">{m.spaceLabel}</span>}
               {mState.status === 'connecting' && (
                 <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
               )}
@@ -243,7 +244,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const machine = machines.find(m => m.id === projectId) ?? activeMachine;
   const effectiveId = machine?.id ?? projectId;
   const identity = getIdentity(effectiveId);
-  const displayName = identity.name || machine?.name || t('place.cloudComputer');
+  const displayName = [identity.name || machine?.name || t('place.cloudComputer'), machine?.spaceLabel].filter(Boolean).join(' · ');
   const compute = pool.getComputeState(effectiveId);
   const presence = getPresence(effectiveId);
   const allMembers = presence?.members ?? [];

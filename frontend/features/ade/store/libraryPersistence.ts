@@ -51,7 +51,10 @@ export function makeLibraryId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function createInitialDrawer(open = true, width = 560): AdeDrawerState {
+export const GRID_SIDEBAR_WIDTH = 290;
+export const ADE_DRAWER_WIDTH = 360;
+
+export function createInitialDrawer(open = true, width = ADE_DRAWER_WIDTH): AdeDrawerState {
   return {
     open,
     width,
@@ -77,9 +80,9 @@ export function createEmptyLibraryState(): AdeLibraryState {
     arrivedMachineId: null,
     restoredProjectId: null,
     active: { generation: 1, projectId: null, cardId: null, focusedSessionId: null },
-    sidebarWidth: 320,
+    sidebarWidth: getWorkspacePreferences().leftSidebarLayout === 'computer_grid' ? GRID_SIDEBAR_WIDTH : 320,
     sidebarCollapsed: false,
-    drawer: createInitialDrawer(true, 560),
+    drawer: createInitialDrawer(),
   };
 }
 
@@ -186,13 +189,13 @@ export function hydrateLibraryState(storageKey: string): AdeLibraryState {
     sidebarWidth:
       typeof saved.sidebarWidth === 'number'
         ? Math.min(520, Math.max(220, saved.sidebarWidth))
-        : 320,
+        : base.sidebarWidth,
     sidebarCollapsed: saved.sidebarCollapsed === true,
     drawer: createInitialDrawer(
       typeof saved.drawerOpen === 'boolean' ? saved.drawerOpen : true,
       typeof saved.drawerWidth === 'number'
         ? Math.max(320, saved.drawerWidth)
-        : 560,
+        : base.drawer.width,
     ),
   };
 }
