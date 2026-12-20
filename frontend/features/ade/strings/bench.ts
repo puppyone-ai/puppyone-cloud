@@ -1,6 +1,9 @@
 /** ADE chat area, shell and new-machine strings; Chinese follows the desktop wording. */
 export const BENCH_EN = {
   // Panes
+  'composer.wrongComputer': 'Choose a file on this computer.',
+  'composer.removeReferences': 'Remove file references before switching computers, then select files on the new computer.',
+  'composer.cannotMove': 'Cannot switch computers while sending or without permission to run an Agent.',
   'pane.drag': 'Drag to rearrange or move pane',
   'pane.splitRight': 'Split right',
   'pane.splitDown': 'Split down',
@@ -104,6 +107,7 @@ export const BENCH_EN = {
   'tr.deny': 'Deny',
   'tr.allowOnce': 'Allow once',
   'tr.startOwn': 'Start my own task',
+  'tr.viewOnlyTask': 'This task belongs to {owner}. You have read-only access.',
   'tr.readOnlyTask': 'This task belongs to {owner}. You can read it here or start your own task.',
   'tr.wakingBeforeTask': 'Waking Cloud Computer before running your task…',
   'tr.reconnecting': 'Reconnecting to live stream…',
@@ -176,6 +180,9 @@ export const BENCH_EN = {
 export type BenchMessageKey = keyof typeof BENCH_EN;
 
 export const BENCH_ZH: Record<BenchMessageKey, string> = {
+  'composer.wrongComputer': '请选择当前电脑上的文件。',
+  'composer.removeReferences': '请先移除文件引用，切换电脑后再选择目标电脑上的文件。',
+  'composer.cannotMove': '正在发送或没有运行 Agent 的权限，暂时无法切换电脑。',
   'pane.drag': '拖动以调整位置或移动窗格',
   'pane.splitRight': '左右分屏',
   'pane.splitDown': '上下分屏',
@@ -273,6 +280,7 @@ export const BENCH_ZH: Record<BenchMessageKey, string> = {
   'tr.deny': '拒绝',
   'tr.allowOnce': '仅允许一次',
   'tr.startOwn': '开始我自己的任务',
+  'tr.viewOnlyTask': '这是{owner}的任务，你只有阅读权限。',
   'tr.readOnlyTask': '这是{owner}的任务。你可以在这里查看，或开始自己的任务。',
   'tr.wakingBeforeTask': '正在唤醒云电脑，然后运行你的任务…',
   'tr.reconnecting': '正在重新连接实时输出…',

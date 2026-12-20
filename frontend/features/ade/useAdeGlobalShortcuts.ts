@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { setWorkspaceViewMode } from '@/lib/workspacePreferences';
+import { useSelectWorkspaceView } from '@/lib/workspacePreferences';
 import type { useAdeRuntime } from './store/adeRuntime';
 import { isComposingKey } from './keys';
 
@@ -16,7 +16,7 @@ function hasOpenModalOrMenu(): boolean {
   );
 }
 
-function handleModShortcut(event: KeyboardEvent, ctx: Runtime): boolean {
+function handleModShortcut(event: KeyboardEvent, ctx: Runtime, selectView: ReturnType<typeof useSelectWorkspaceView>): boolean {
   const key = event.key.toLowerCase();
   if (!event.shiftKey) {
     if (key === 'k') {
@@ -58,7 +58,7 @@ function handleModShortcut(event: KeyboardEvent, ctx: Runtime): boolean {
     return true;
   }
   if (key === 'a') {
-    setWorkspaceViewMode('ide');
+    selectView('ide');
     return true;
   }
   return false;
@@ -66,7 +66,7 @@ function handleModShortcut(event: KeyboardEvent, ctx: Runtime): boolean {
 
 function handleAltShortcut(event: KeyboardEvent, ctx: Runtime): boolean {
   const key = event.key.toLowerCase();
-  if (!event.shiftKey && key === 'n') {
+  if (!event.shiftKey && (key === 'n' || event.code === 'KeyN')) {
     ctx.openNewChat();
     return true;
   }
@@ -184,6 +184,7 @@ function handleHomeUnmodifiedKey(event: KeyboardEvent, ctx: Runtime, gridCols: n
 }
 
 export function useAdeGlobalShortcuts(ctx: Runtime, gridColsRef: React.MutableRefObject<number>) {
+  const selectView = useSelectWorkspaceView();
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
 
@@ -197,7 +198,7 @@ export function useAdeGlobalShortcuts(ctx: Runtime, gridColsRef: React.MutableRe
       const mod = event.metaKey || event.ctrlKey;
       let handled = false;
       if (mod && !event.altKey) {
-        handled = handleModShortcut(event, cur);
+        handled = handleModShortcut(event, cur, selectView);
       } else if (event.altKey && !mod) {
         handled = handleAltShortcut(event, cur);
       } else if (!mod && !event.altKey && !event.shiftKey) {
@@ -230,5 +231,5 @@ export function useAdeGlobalShortcuts(ctx: Runtime, gridColsRef: React.MutableRe
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [gridColsRef]);
+  }, [gridColsRef, selectView]);
 }

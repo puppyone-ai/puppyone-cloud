@@ -27,6 +27,7 @@ export interface PersistedLibrary {
   drawerWidth: number;
   /** The computer that was active, restored on the next visit. */
   lastProjectId?: string | null;
+  lastCards?: Record<string, string>;
 }
 
 export interface AdeLibraryState {
@@ -51,7 +52,10 @@ export function makeLibraryId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function createInitialDrawer(open = true, width = 560): AdeDrawerState {
+export const GRID_SIDEBAR_WIDTH = 290;
+export const ADE_DRAWER_WIDTH = 360;
+
+export function createInitialDrawer(open = true, width = ADE_DRAWER_WIDTH): AdeDrawerState {
   return {
     open,
     width,
@@ -77,9 +81,9 @@ export function createEmptyLibraryState(): AdeLibraryState {
     arrivedMachineId: null,
     restoredProjectId: null,
     active: { generation: 1, projectId: null, cardId: null, focusedSessionId: null },
-    sidebarWidth: 320,
+    sidebarWidth: getWorkspacePreferences().leftSidebarLayout === 'computer_grid' ? GRID_SIDEBAR_WIDTH : 320,
     sidebarCollapsed: false,
-    drawer: createInitialDrawer(true, 560),
+    drawer: createInitialDrawer(),
   };
 }
 
@@ -98,6 +102,20 @@ function loadPersisted(storageKey: string): Partial<PersistedLibrary> {
 /** Rust `Sessions::listed`: a card appears in the Left Sidebar ONLY once at least one session has started. */
 export function isCardListed(card: AdeCard): boolean {
   return card.sessions.some(s => s.remoteSessionId !== null);
+}
+
+export function findEntryCard(
+  { cards, active }: AdeLibraryState,
+  recent: ReadonlyMap<string, string>,
+  projectId: string,
+  preferredSessionId?: string | null,
+) {
+  if (preferredSessionId) {
+    return cards.find(c => c.projectId === projectId && c.sessions.some(s => s.remoteSessionId === preferredSessionId));
+  }
+  const id = active.projectId === projectId ? active.cardId : recent.get(projectId);
+  const previous = cards.find(c => c.projectId === projectId && c.id === id);
+  return previous ?? cards.find(c => c.projectId === projectId && isCardListed(c));
 }
 
 /** Enforces 1:1 thread ownership on hydration (no remoteSessionId appears in two cards). */
@@ -168,16 +186,22 @@ function recoverCards(saved: AdeCard[]) {
   return deduplicateCardThreads(result.filter(isCardListed));
 }
 
-export function hydrateLibraryState(storageKey: string): AdeLibraryState {
+export function hydrateLibraryState(storageKey: string, recent?: Map<string, string>): AdeLibraryState {
   const saved = loadPersisted(storageKey);
   const base = createEmptyLibraryState();
+  const cards = Array.isArray(saved.cards) ? recoverCards(saved.cards) : [];
+  if (recent && saved.lastCards) {
+    for (const card of cards) {
+      if (saved.lastCards[card.projectId] === card.id) recent.set(card.projectId, card.id);
+    }
+  }
   const dismissed = Array.isArray(saved.dismissedCloud)
     ? saved.dismissedCloud.filter((v): v is string => typeof v === 'string').slice(-MAX_DISMISSED_CLOUD)
     : [];
   return {
     ...base,
     spaces: Array.isArray(saved.spaces) ? saved.spaces.filter(s => typeof s?.id === 'string' && typeof s.name === 'string' && typeof s.projectId === 'string') : [],
-    cards: Array.isArray(saved.cards) ? recoverCards(saved.cards) : [],
+    cards,
     identities: saved.identities && typeof saved.identities === 'object' ? saved.identities : {},
     foldedMachines:
       saved.foldedMachines && typeof saved.foldedMachines === 'object' ? saved.foldedMachines : {},
@@ -186,22 +210,24 @@ export function hydrateLibraryState(storageKey: string): AdeLibraryState {
     sidebarWidth:
       typeof saved.sidebarWidth === 'number'
         ? Math.min(520, Math.max(220, saved.sidebarWidth))
-        : 320,
+        : base.sidebarWidth,
     sidebarCollapsed: saved.sidebarCollapsed === true,
     drawer: createInitialDrawer(
       typeof saved.drawerOpen === 'boolean' ? saved.drawerOpen : true,
       typeof saved.drawerWidth === 'number'
         ? Math.max(320, saved.drawerWidth)
-        : 560,
+        : base.drawer.width,
     ),
   };
 }
 
-export function persistLibraryState(storageKey: string, next: AdeLibraryState): void {
+export function persistLibraryState(storageKey: string, next: AdeLibraryState, recent?: ReadonlyMap<string, string>): void {
   if (typeof window === 'undefined') return;
+  const cards = next.cards.filter(isCardListed);
   const payload: PersistedLibrary = {
     spaces: next.spaces,
-    cards: next.cards.filter(isCardListed),
+    cards,
+    lastCards: Object.fromEntries(cards.filter(c => recent?.get(c.projectId) === c.id).map(c => [c.projectId, c.id])),
     identities: next.identities,
     foldedMachines: next.foldedMachines,
     dismissedCloud: next.dismissedCloud.slice(-MAX_DISMISSED_CLOUD),

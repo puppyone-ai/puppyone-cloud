@@ -38,13 +38,15 @@ export function HomeDetailPane({
   onClose: () => void;
 }) {
   const { t } = useAdeI18n();
-  const { dark, machines, getIdentity } = useAdeRuntime();
+  const { dark, machines, getIdentity, home, library } = useAdeRuntime();
   const machine = machines.find(m => m.id === detail.projectId) ?? null;
   if (!machine) return null;
 
   const identity = getIdentity(machine.id);
   const machineName = identity.name || machine.name;
   const heading = detailHeading(detail, t);
+  const showFiles = () => home.openDetail({ kind: 'files', projectId: machine.id, cardId: detail.cardId });
+  const goBack = detail.kind === 'preview' && detail.fromFiles ? showFiles : onClose;
 
   return (
     <section
@@ -60,7 +62,7 @@ export function HomeDetailPane({
           data-home-close-detail="true"
           aria-label={t('home.closeResource')}
           title={t('home.closeResource')}
-          onClick={onClose}
+          onClick={goBack}
         >
           <ArrowLeft size={14} strokeWidth={1.85} />
         </button>
@@ -99,8 +101,11 @@ export function HomeDetailPane({
                   <div className="ade-drawer-surface-stage">
                     <DrawerPreviewPane
                       target={detail.target}
-                      onBack={onClose}
-                      onNavigateDir={() => onClose()}
+                      onBack={goBack}
+                      onNavigateDir={path => {
+                        library.navigateDir(path);
+                        showFiles();
+                      }}
                     />
                   </div>
                 )}

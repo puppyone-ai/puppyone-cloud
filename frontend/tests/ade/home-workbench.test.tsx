@@ -251,7 +251,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   resetWorkspacePreferencesForTests();
-  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
+  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid', adeAllSpaces: true });
   mocks.userId = 'u1';
   mocks.orgsLoading = false;
   mocks.projectsLoading = false;
@@ -277,6 +277,53 @@ afterEach(() => {
 });
 
 describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)', () => {
+  it('scopes a fresh Home to the current space, with an explicit option to see both namesakes', async () => {
+    resetWorkspacePreferencesForTests();
+    mocks.projectsByOrg['org-y'] = [{ ...PROJ_B, name: PROJ_A.name }];
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/proj-b/'))).toBe(false);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Computer space' }), { target: { value: '' } });
+    await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')?.textContent).toContain('Space Y'));
+    expect(container.querySelector('[data-home-name="proj-a"]')?.textContent).toContain('Space X');
+  });
+
+  it('opens the named file, follows Back to a folder and Forward to the preview without a second navigation', async () => {
+    const location = (path: string[], typeHint: string) => ({
+      projectId: 'proj-a', path, typeHint, view: 'files' as const, href: '/projects/proj-a/data/' + path.join('/'),
+    });
+    const file = location(['docs', '记录 1.md'], 'markdown');
+    const renderAt = (target: typeof file) => <AdeWorkspaceShell initialProjectId="proj-a" initialLocation={target} />;
+    const { rerender } = render(renderAt(file));
+    expect((await screen.findByTestId('mock-preview-pane')).dataset.previewPath).toBe('docs/记录 1.md');
+    rerender(renderAt(location(['docs'], 'folder')));
+    expect((await screen.findByTestId('mock-files-browser')).dataset.filesProject).toBe('proj-a');
+    rerender(renderAt(file));
+    expect((await screen.findByTestId('mock-preview-pane')).dataset.previewProject).toBe('proj-a');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('temporarily opens the collapsed sidebar over a narrow computer view without changing saved widths', async () => {
+    window.innerWidth = 680;
+    const { container } = render(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show sidebar' }));
+    expect(container.querySelector('[data-sidebar-overlay="true"]')).toBeTruthy();
+    window.innerWidth = 1440;
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(container.querySelector('[data-sidebar-overlay="true"]')).toBeNull());
+    expect(container.querySelector('[data-pane-side="left"]')?.getAttribute('data-pane-open')).toBe('true');
+  });
+
+  it('shows an unavailable state if access to the active computer disappears', async () => {
+    const { rerender } = render(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    await screen.findByTestId('mock-files-browser');
+    mocks.projectsByOrg['org-x'] = [PROJ_C];
+    rerender(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    expect(await screen.findByText('This Cloud Computer is unavailable.')).toBeTruthy();
+    expect(screen.queryByTestId('mock-files-browser')).toBeNull();
+  });
+
   it('A01: runs the full cross-computer journey (Chat A1 + Screen B + A file preview + C inspect + round-trip + send to A only)', async () => {
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
 
@@ -530,5 +577,67 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     // Simulating browser Forward (router updates props back to proj-c) returns to Computer C!
     rerender(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-c" />);
     expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
+  });
+});
+
+describe('Desktop navigation across Home and computers', () => {
+  async function menuAction(label: string, name = 'Computer A') {
+    const tab = await screen.findByRole('tab', { name });
+    fireEvent.contextMenu(tab);
+    fireEvent.click(within(screen.getByRole('menu')).getByText(label));
+  }
+
+  it.each(['Open files', 'Open screen', 'Computer settings'])('enters the requested computer from Home via %s', async label => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    await menuAction(label);
+    expect(container.querySelector('[data-ade-view="computer"]')).toBeTruthy();
+    expect(mocks.navigate).toHaveBeenCalledWith('/projects/proj-a/data?session=remote-a1');
+    if (label === 'Open files') expect(screen.getByTestId('mock-files-browser').getAttribute('data-files-project')).toBe('proj-a');
+    if (label === 'Open screen') expect(container.querySelector('.ade-drawer-tab[data-selected=true]')?.textContent).toBe('Screen');
+    if (label === 'Computer settings') expect(container.querySelector('.ade-drawer-more-btn[data-active=true]')).toBeTruthy();
+  });
+
+  it('respects leave protection before changing computer or resource', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    mocks.navigate.mockReturnValueOnce(false);
+    await menuAction('Open files');
+    expect(container.querySelector('[data-home-view="grid"]')).toBeTruthy();
+    expect(screen.queryByTestId('mock-files-browser')).toBeNull();
+  });
+
+  it('new chat from the Home menu stays visible after explicitly changing computer', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    await menuAction('New chat');
+    const composer = () => container.querySelector<HTMLTextAreaElement>('.ade-composer-textarea');
+    expect(composer()).toBeTruthy();
+    fireEvent.change(composer()!, { target: { value: 'sample unsent' } });
+    fireEvent.click(container.querySelector('.ade-place-trigger')!);
+    fireEvent.click(within(screen.getByRole('menu')).getByText('Computer B'));
+    await waitFor(() => expect(container.querySelector('.ade-place-trigger')?.textContent).toContain('Computer B'));
+    expect(composer()?.value).toBe('sample unsent');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('right-click B opens its files and route, then the A tile restores A1', async () => {
+    render(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-a" initialSessionId="remote-a1" />);
+    await screen.findByText('Chat A1', { selector: '.ade-pane-title' });
+    await menuAction('Open files', 'Computer B');
+    expect(screen.getByTestId('mock-files-browser').getAttribute('data-files-project')).toBe('proj-b');
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/projects/proj-b/data');
+    fireEvent.click(screen.getByRole('tab', { name: 'Computer A' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/projects/proj-a/data?session=remote-a1');
+    expect(screen.getByText('Chat A1', { selector: '.ade-pane-title' })).toBeTruthy();
+  });
+
+  it.each([8, 9, 50])('discovers A1 even at the tail of a cold %i-computer catalog without waking machines', async count => {
+    const rest = Array.from({ length: count - 1 }, (_, i) => ({ ...PROJ_C, name: 'X' + i, id: 'other-' + i }));
+    mocks.projectsByOrg = { 'org-x': [...rest, { ...PROJ_A, updated_at: '2025-01-01' }], 'org-y': [] };
+    render(<AdeWorkspaceShell initialView="home" />);
+    expect(await screen.findByText('Chat A1', {}, { timeout: 3000 })).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.filter(([url]) => url.includes('/host/sessions?')).length).toBe(count);
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/screen/session') || url.includes('/open'))).toBe(false);
   });
 });

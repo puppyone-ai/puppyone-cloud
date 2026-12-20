@@ -48,6 +48,11 @@ beforeEach(() => {
   pool = new AdeMachinePool(library);
   mocks.runtime = {
     library, pool, userId: 'u1', dark: false,
+    moveDraft: (card: string, session: string, project: string) => {
+      library.retargetBlankSession(card, session, project);
+      return true;
+    },
+    openNewChat: (projectId: string, spaceId: string | null) => library.createBlankCard(projectId, spaceId),
     machines: [{ id: 'project-1', name: 'Alpha', canRun: true }, { id: 'project-2', name: 'Bravo', canRun: true }],
     getPresence: () => null,
     getIdentity: () => ({ shape: 'lisa', color: 0x618f78, banner: { kind: 'neutral' } }),
@@ -525,6 +530,13 @@ it.each([['conflict', 'Conflict'], ['outcome_unknown', 'Outcome unknown — chec
     expect(mocks.raw.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toEqual([]);
   },
 );
+
+it('a read-only teammate cannot create a personal task or approve the shared one', async () => {
+  mocks.runtime.machines = [{ id: 'project-1', name: 'Alpha', canRun: false }];
+  await watch({ ...waiting, session_owner_user_id: 'someone-else' });
+  expect(screen.queryByRole('button', { name: 'Start my own task' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
+});
 
 it('a teammate cannot authorize a tool or send into the owner’s chat', async () => {
   await watch({ ...waiting, session_owner_user_id: 'someone-else' });

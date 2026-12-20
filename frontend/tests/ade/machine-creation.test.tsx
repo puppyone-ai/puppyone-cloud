@@ -181,6 +181,7 @@ it('replays the same idempotency key only when project creation itself is uncert
 });
 
 it('does not lose a background creation to a stale secondary-org read after switching orgs', async () => {
+  updateWorkspacePreferences({ adeAllSpaces: true });
   const boot = deferred<string>();
   const lateList = deferred<ProjectInfo[]>();
   const wake = vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench').mockReturnValue(boot.promise);

@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getErrorStatus } from '@/features/agent/runtime/errors';
 import { RefreshCw } from 'lucide-react';
 import { AdeLoadingMark } from '../loading/AdeLoadingMark';
+import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import { resolveDataTransferSnapshot, snapshotDataTransfer } from '@/lib/dropFiles';
+import type { PreviewTarget } from '../types';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { computerPower } from '../computer/power';
@@ -100,12 +103,17 @@ function useDirEntries(opts: {
 }) {
   const { t } = useAdeI18n();
   const { projectId, targetPath, cacheKey, identity, revision, filesRef, pool } = opts;
+  const { library } = useAdeRuntime();
+  const sequence = useRef(0);
+  const lifetime = useRef<AbortSignal>();
   const [entries, setEntries] = useState<NodeInfo[]>(() => dirCache.get(cacheKey) ?? []);
   const [loading, setLoading] = useState(() => !dirCache.has(cacheKey));
   const [error, setError] = useState<string | null>(null);
 
   const loadEntries = useCallback(
     async (signal?: AbortSignal) => {
+      const request = ++sequence.current;
+      signal ??= lifetime.current;
       const cached = dirCache.get(cacheKey);
       if (cached) {
         setEntries(cached);
@@ -120,25 +128,33 @@ function useDirEntries(opts: {
           targetPath,
           signal ? { signal } : undefined,
         );
-        if (signal?.aborted) return;
+        if (request !== sequence.current || signal?.aborted) return;
         const sorted = sortFileNodes(res.nodes);
         cacheDirEntries(cacheKey, sorted);
         setEntries(sorted);
       } catch (err) {
-        if (signal?.aborted) return;
+        if (request !== sequence.current || signal?.aborted) return;
+        dirCache.delete(cacheKey);
+        if (getErrorStatus(err) === 404 && targetPath && library.getSnapshot().active.projectId === projectId) {
+          library.navigateDir(targetPath.split('/').slice(0, -1).join('/'));
+          return;
+        }
         setError(err instanceof Error ? err.message : adeT('dr.loadFilesFailed'));
-        if (!cached) setEntries([]);
+        setEntries([]);
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (request === sequence.current && !signal?.aborted) setLoading(false);
       }
     },
-    [cacheKey, filesRef, projectId, targetPath],
+    [cacheKey, filesRef, library, projectId, targetPath],
   );
 
   useEffect(() => {
     const ctrl = new AbortController();
+    lifetime.current = ctrl.signal;
     void loadEntries(ctrl.signal);
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+    };
   }, [identity, loadEntries, revision]);
 
   useEffect(() => {
@@ -197,6 +213,21 @@ function useFreshPaths(entries: readonly NodeInfo[], loading: boolean): Readonly
   return fresh;
 }
 
+function useFolderScroll(cacheKey: string, filesView: string, loading: boolean, searchOpen: boolean) {
+  const { library } = useAdeRuntime();
+  const scroll = useRef<HTMLDivElement>(null);
+  const scrollKey = JSON.stringify([cacheKey, filesView]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!node || loading || searchOpen) return;
+    node.scrollTop = library.folderScroll(scrollKey);
+    const remember = () => library.folderScroll(scrollKey, node.scrollTop);
+    node.addEventListener('scroll', remember);
+    return () => node.removeEventListener('scroll', remember);
+  }, [library, loading, scrollKey, searchOpen]);
+  return scroll;
+}
+
 export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
   const { userId, activeMachine, libraryState } = useAdeRuntime();
   const canEdit = activeMachine?.id === projectId && activeMachine.canWrite;
@@ -207,7 +238,7 @@ export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
 
 function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, pool, dark, activeMachine, getIdentity, userId } = useAdeRuntime();
+  const { library, libraryState, pool, dark, activeMachine, getIdentity, userId, openChatResource } = useAdeRuntime();
   const { files, identity, revision, workspace } = useWorkspaceFiles();
   const { mode: filesSourceMode, retryLive } = useAdeFilesStatus();
   const { currentDir, dirHistory, dirHistoryIndex, forwardFile, filesView } = libraryState.drawer;
@@ -280,7 +311,15 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
 
   const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const segments = useMemo(() => (currentDir ? currentDir.split('/').filter(Boolean) : []), [currentDir]);
-  const displayedEntries = searchQuery.trim() ? searchResults : entries;
+  const scroll = useFolderScroll(cacheKey, filesView, loading, searchOpen);
+  const openPreview = (target: PreviewTarget) => {
+    openChatResource({ kind: 'preview', projectId, cardId: libraryState.active.cardId, target, fromFiles: true });
+  };
+  const { adeShowHiddenFiles } = useWorkspacePreferences();
+  const candidates = searchQuery.trim() ? searchResults : entries;
+  const displayedEntries = adeShowHiddenFiles ? candidates : candidates.filter(node =>
+    !node.path.slice(targetPath ? targetPath.length + 1 : 0).split('/').some(part => part.startsWith('.')),
+  );
   const freshPaths = useFreshPaths(entries, loading);
   // The computer's top folder is its desktop: its wallpaper, lit by whether it's awake.
   const desk = filesView === 'icons' && !currentDir;
@@ -290,7 +329,7 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
 
   const handleOpenNode = (node: NodeInfo) => {
     if (node.type === 'folder') library.navigateDir(node.path);
-    else library.openPreview({ projectId, path: node.path, name: node.name, mimeType: node.mime_type });
+    else openPreview({ projectId, path: node.path, name: node.name, mimeType: node.mime_type });
   };
 
   const runMutation = async (op: () => Promise<void>, fallbackMsg: string, label?: string) => {
@@ -323,7 +362,7 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
     void runMutation(
       async () => {
         await files.writeFile(projectId, fullPath, content);
-        if (!scope.current?.signal.aborted) library.openPreview({ projectId, path: fullPath, name: safeName, startEditing: true });
+        if (!scope.current?.signal.aborted) openPreview({ projectId, path: fullPath, name: safeName, startEditing: true });
       },
       t('dr.createFileFailed'),
       isLiveWorkspace ? t('dr.creatingFile', { name: safeName }) : undefined,
@@ -439,6 +478,7 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
       )}
 
       <div
+        ref={scroll}
         className="ade-files-scroll"
         onContextMenu={e => {
           if ((e.target as HTMLElement).closest('.ade-icon-tile, .ade-list-row, .ade-outline-row')) return;

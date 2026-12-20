@@ -1,5 +1,7 @@
 'use client';
 
+import type { WorkspaceLocation } from '@/features/workspace/navigation/routes';
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import UserMenuPanel from '@/components/UserMenuPanel';
@@ -82,6 +84,27 @@ function useShellWidth(shellRef: React.RefObject<HTMLDivElement>): number {
   return width;
 }
 
+function useSidebarDisclosure(runtime: ReturnType<typeof useAdeRuntime>, panes: ReturnType<typeof useAdePanes>, homeCollapsed: boolean) {
+  const { library, libraryState, activeMachine, activeCard, homeState } = runtime;
+  const inHome = homeState.view === 'home';
+  const compact = inHome ? homeCollapsed : panes.railOnly;
+  const [showOverlay, setShowOverlay] = useState(false);
+  const overlay = compact && showOverlay && !libraryState.sidebarCollapsed;
+  useEffect(() => {
+    setShowOverlay(false);
+  }, [activeMachine?.id, activeCard?.id, inHome]);
+  useEffect(() => {
+    if (libraryState.sidebarCollapsed || !compact) setShowOverlay(false);
+  }, [libraryState.sidebarCollapsed, compact]);
+  const sidebarOpen = overlay || (!compact && panes.sidebar.open);
+  const expandSidebar = useCallback(() => {
+    library.setSidebarCollapsed(false);
+    setShowOverlay(true);
+  }, [library]);
+
+  return { sidebarOpen, overlay, expandSidebar };
+}
+
 function AdeShellInner() {
   const { t } = useAdeI18n();
   const runtime = useAdeRuntime();
@@ -147,10 +170,10 @@ function AdeShellInner() {
   }, [activeCard, homeResponsive.mode, homeState, inHome, library]);
 
   const panes = useAdePanes(library, libraryState, !inHome && !hasRouteError && Boolean(activeMachine));
-  const sidebarOpen = inHome ? !homeResponsive.effectiveSidebarCollapsed && panes.sidebar.open : panes.sidebar.open;
-
+  const { sidebarOpen, overlay, expandSidebar } =
+    useSidebarDisclosure(runtime, panes, homeResponsive.effectiveSidebarCollapsed);
   const sidebarContent = useMemo(() => <AgentSidebar />, []);
-  const sidebarRail = useMemo(() => <CollapsedSidebarRail />, []);
+  const sidebarRail = useMemo(() => <CollapsedSidebarRail onExpand={expandSidebar} />, [expandSidebar]);
   const bench = useMemo(() => <AgentBench />, []);
   const drawerContent = useMemo(() => <ContextDrawer />, []);
 
@@ -232,6 +255,7 @@ function AdeShellInner() {
       className="ade-shell"
       data-workspace-view="ade"
       data-ade-view={homeState.view}
+      data-sidebar-overlay={overlay || undefined}
       data-resizing={panes.sidebar.dragging || panes.drawer.dragging ? 'true' : 'false'}
     >
       <CollapsiblePaneFrame
@@ -280,18 +304,21 @@ function AdeShellInner() {
 export interface AdeWorkspaceShellProps {
   initialView?: AdeWorkspaceView;
   initialProjectId?: string | null;
+  initialLocation?: WorkspaceLocation | null;
   initialSessionId?: string | null;
 }
 
 export function AdeWorkspaceShell({
   initialView,
   initialProjectId,
+  initialLocation,
   initialSessionId,
 }: AdeWorkspaceShellProps) {
   return (
     <AdeRuntimeProvider
       initialView={initialView}
       initialProjectId={initialProjectId}
+      initialLocation={initialLocation}
       initialSessionId={initialSessionId}
     >
       <AdeShellInner />

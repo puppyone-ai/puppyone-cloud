@@ -8,7 +8,7 @@ export type HomeGridLayoutMode = 'auto' | 'stack';
 
 export type HomeDetailSurface =
   | { kind: 'files'; projectId: string; cardId: string | null }
-  | { kind: 'preview'; projectId: string; cardId: string | null; target: PreviewTarget }
+  | { kind: 'preview'; projectId: string; cardId: string | null; target: PreviewTarget; fromFiles?: boolean }
   | { kind: 'browser'; projectId: string; cardId: string | null; url: string };
 
 export interface HomeChatBookmark {

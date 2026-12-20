@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, Plus, Search, SquarePen, X } from 'lucide-react';
-import { useWorkspacePreferences } from '@/lib/workspacePreferences';
+import { updateWorkspacePreferences, useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { ComputerCustomizePopover } from '../computer/ComputerCustomizePopover';
@@ -36,6 +36,46 @@ import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDial
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { SidebarTopBar, newChatShortcut, useNewChat } from './SidebarChrome';
+
+function SpaceFilter() {
+  const { t } = useAdeI18n();
+  const { homeState, orgs, currentOrg, switchOrg } = useAdeRuntime();
+  const { adeAllSpaces } = useWorkspacePreferences();
+  if (homeState.view !== 'home' || orgs.length < 2 || !currentOrg) return null;
+  return (
+    <select
+      aria-label={t('sb.spaceFilter')}
+      className="ade-space-filter"
+      value={adeAllSpaces ? '' : currentOrg.id}
+      onChange={event => {
+        const id = event.target.value;
+        if (id && id !== currentOrg.id) switchOrg(id);
+        updateWorkspacePreferences({ adeAllSpaces: !id });
+      }}
+    >
+      {orgs.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
+      <option value="">{t('sb.allSpaces')}</option>
+    </select>
+  );
+}
+
+function HistoryStatus() {
+  const { t } = useAdeI18n();
+  const { homeState, machines, poolState, pool } = useAdeRuntime();
+  if (homeState.view !== 'home') return null;
+  const failed = machines.filter(m => poolState.sessionsError?.[m.id]);
+  if (failed.length) {
+    return (
+      <button type="button" className="ade-menu-item" onClick={() => {
+        for (const machine of failed) void pool.syncMachineSessions(machine.id, true);
+      }}>
+        {t('sb.retryChats', { count: failed.length })}
+      </button>
+    );
+  }
+  if (!machines.some(m => !m.sessionsLoaded)) return null;
+  return <div role="status" className="ade-history-status">{t('sb.loadingChats')}</div>;
+}
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -602,6 +642,9 @@ export function AgentSidebar() {
         onSearch={openSearch}
         onCollapse={() => library.setSidebarCollapsed(true)}
       />
+
+      <SpaceFilter />
+      <HistoryStatus />
 
       {chosenLayout === 'computer_grid' && (
         <SidebarComputerGridLayout

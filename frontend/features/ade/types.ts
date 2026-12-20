@@ -135,6 +135,8 @@ export interface PreviewTarget {
   inlineHtml?: string;
   /** A file just created to be written: it opens with editing on. */
   startEditing?: boolean;
+  /** Plain project URLs may point to a directory even if the name has a suffix. */
+  resolveType?: boolean;
 }
 
 export interface ActiveContext {
@@ -223,6 +225,7 @@ export interface AdeNotice {
 }
 
 export interface CloudMachineCatalogItem {
+  spaceLabel?: string;
   id: string;
   orgId: string;
   name: string;

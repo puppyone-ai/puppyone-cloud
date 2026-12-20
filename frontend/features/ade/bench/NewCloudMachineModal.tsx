@@ -459,10 +459,12 @@ function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
       setInviteEmail('');
       setInviteList([]);
       setSelectedMemberIds([]);
-      setSelectedOrgId(teamOrgs[0]?.id ?? currentOrg?.id ?? orgs[0]?.id ?? '');
+      const team = teamOrgs.find(org => org.id === currentOrg?.id && isTeamOrg(org));
+      setOwnerChoice('personal');
+      setSelectedOrgId(team?.id ?? teamOrgs[0]?.id ?? currentOrg?.id ?? orgs[0]?.id ?? '');
     }
     wasOpenRef.current = newMachineOpen;
-  }, [creatingMachine, currentOrg?.id, existingNames, libraryState.identities, newMachineOpen, orgs, teamOrgs]);
+  }, [creatingMachine, currentOrg, existingNames, libraryState.identities, newMachineOpen, orgs, teamOrgs]);
 
   const effectiveTeamOrgId = selectedOrgId || teamOrgs[0]?.id || currentOrg?.id || orgs[0]?.id || '';
 

@@ -18,6 +18,46 @@
   -webkit-font-smoothing: antialiased;
 }
 
+.ade-space-filter {
+  margin: 0 12px 8px;
+  padding: 4px 6px;
+  color: var(--po-text);
+  background: var(--po-canvas);
+  border: 1px solid var(--po-border);
+  border-radius: 7px;
+  font: inherit;
+  min-width: 0;
+}
+
+.ade-space-label {
+  color: var(--po-text-muted);
+  font-size: 0.9em;
+  margin-inline-start: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-history-order {
+  margin: 4px 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--po-text-muted);
+}
+
+.ade-history-order:hover,
+.ade-history-order[aria-pressed='true'] {
+  color: var(--po-text);
+  background: var(--po-hover);
+}
+
+.ade-history-status {
+  padding: 4px 12px;
+  color: var(--po-text-muted);
+  font-size: 12px;
+}
+
 .ade-pane-wrap {
   position: relative;
   display: flex;
@@ -36,6 +76,37 @@
   height: 100%;
   min-height: 0;
   transition: none;
+}
+
+.ade-shell[data-sidebar-overlay='true'] > [data-pane-side='left'] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 6;
+  max-width: 100vw;
+  min-width: 0;
+  background: var(--po-canvas);
+}
+
+.ade-shell[data-sidebar-overlay='true'] [data-pane-side='left'] .ade-collapsible-content {
+  max-width: 100vw;
+  min-width: 0;
+}
+
+/* Keep the conversation at its readable width. Closing the drawer restores it without a resize. */
+@media (max-width: 700px) {
+  .ade-shell[data-ade-view='computer'] > .ade-collapsible-frame[data-pane-side='right'] {
+    position: absolute;
+    z-index: 5;
+    inset: 0 0 0 auto;
+    max-width: 100vw;
+    min-width: 0;
+    background: var(--po-canvas);
+  }
+
+  .ade-shell[data-ade-view='computer'] [data-pane-side='right'] .ade-collapsible-content {
+    min-width: 0;
+    max-width: 100vw;
+  }
 }
 
 .ade-collapsible-frame[data-pane-phase='expanding'],
@@ -2248,7 +2319,7 @@
 
 .ade-visibility-seg[data-active='true'] {
   background: var(--po-ade-chat-tint);
-  color: var(--po-text);
+  color: color-mix(in srgb, var(--po-text) 86%, transparent);
   font-weight: 500;
 }
 
@@ -2615,7 +2686,7 @@
   font-size: var(--po-ade-chat-body, 14px);
   font-weight: 500;
   line-height: var(--po-ade-chat-line, 22.4px);
-  color: color-mix(in srgb, var(--po-text) 94%, transparent);
+  color: color-mix(in srgb, var(--po-text) 86%, transparent);
   word-break: break-word;
 }
 
@@ -2636,7 +2707,7 @@
   font-size: var(--po-ade-font-text);
   line-height: 18.85px;
   font-weight: 600;
-  color: var(--po-text);
+  color: inherit;
   margin: 20px 0 4px;
 }
 
@@ -2645,7 +2716,7 @@
 }
 
 .ade-assistant-prose strong {
-  color: var(--po-text);
+  color: inherit;
   font-weight: 600;
 }
 

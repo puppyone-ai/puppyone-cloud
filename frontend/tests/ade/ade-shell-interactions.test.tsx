@@ -6,6 +6,7 @@ import {
   getWorkspacePreferences,
   resetWorkspacePreferencesForTests,
   setWorkspaceViewMode,
+  setLeftSidebarLayout,
 } from '@/lib/workspacePreferences';
 
 const mocks = vi.hoisted(() => ({
@@ -85,6 +86,7 @@ vi.mock('@/components/UserMenuPanel', () => ({
 describe('Web ADE Shell End-to-End Interactions', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    resetWorkspacePreferencesForTests();
     mocks.apiRaw.mockReset();
     mocks.apiStream.mockReset();
     mocks.deleteProject.mockReset();
@@ -124,6 +126,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
   );
 
   async function requestMachineDeletion() {
+    setLeftSidebarLayout('default');
     mocks.apiRaw.mockResolvedValue([]);
     mocks.publishedListDir.mockResolvedValue({ nodes: [] });
     render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
@@ -233,6 +236,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
   });
 
   it('loads files cleanly via published fallback on live 500 without retrying agent-config in a loop', async () => {
+    setLeftSidebarLayout('default');
     mocks.apiRaw.mockImplementation(async (endpoint: string) => {
       if (endpoint.includes('/api/v1/agent-config/')) {
         return { code: 0, data: [{ id: 'agent-default', is_default: true }] };
@@ -283,7 +287,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     // Blank launcher + Files + Screen header tabs appear immediately
     expect(screen.getByText('What do you want to do today?')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Files' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Screen' })).toBeTruthy();
+    expect(Array.from(document.querySelectorAll('.ade-drawer-tab'), b => b.textContent)).toEqual(['Screen', 'Files']);
 
     // Files fall back transparently from live 500 to Git published content tree & render Rust tactile SVG tiles
     await waitFor(() => {
@@ -334,6 +338,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
 
     // Overflow ··· menu in ContextDrawer exposes Rust exact labels & view modes
     fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    expect(within(drawer).queryByText('Icons')).toBeNull();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Files' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    const hidden = within(drawer).getByRole('menuitemcheckbox', { name: 'Show hidden files' });
+    fireEvent.click(hidden);
+    expect(getWorkspacePreferences().adeShowHiddenFiles).toBe(true);
     expect(within(drawer).getByText('Icons')).toBeTruthy();
     expect(within(drawer).getByText('List')).toBeTruthy();
     expect(within(drawer).getByText('Outline')).toBeTruthy();
