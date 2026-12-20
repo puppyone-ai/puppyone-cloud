@@ -103,6 +103,7 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
 
     # PuppyOne Host status reporting + read-only chat history (device owner) and cloud computer
     # chat-record persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
+    ("PUT", "/api/v1/hosts/mobile-push"): _owner("host.installation_owner"),
     ("POST", "/api/v1/hosts/devices/{device_id}/sessions/status"): _owner("host.device_owner"),
     ("PUT", "/api/v1/hosts/devices/{device_id}/sessions/snapshot"): _owner("host.device_owner"),
     ("GET", "/api/v1/hosts/devices/{device_id}/chat-history/sessions"): _owner("host.device_owner"),
