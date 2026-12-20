@@ -664,8 +664,16 @@ def create_app() -> FastAPI:
 
     app.include_router(agent_compute_router)
     app.include_router(agent_compute_legacy_router)
-    from src.platform.agent.web_host_router import router as web_host_router
+    from src.platform.agent.web_host_router import (
+        get_slack_session_check,
+        router as web_host_router,
+    )
+    from src.platform.chat_apps.dependencies import get_chat_app_service
 
+    def is_slack_session(owner: str, project_id: str, session_id: str) -> bool:
+        return get_chat_app_service().is_slack_session(owner, project_id, session_id)
+
+    app.dependency_overrides[get_slack_session_check] = lambda: is_slack_session
     app.include_router(web_host_router)
     from src.platform.hosts.router import get_host_service, router as hosts_router
     from src.platform.hosts.service import HostService

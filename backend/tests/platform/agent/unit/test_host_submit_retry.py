@@ -206,12 +206,21 @@ async def test_web_turn_cannot_write_into_slack_context_before_wake(monkeypatch)
         return True
 
     monkeypatch.setattr(web_host_router, "_authorize", owner)
-    monkeypatch.setattr(web_host_router, "get_chat_app_service", lambda: SimpleNamespace(is_slack_session=is_slack))
     body = web_host_router.WebHostTurnSubmit(request_id="web-key", prompt="private", session_id="slack-session")
     with pytest.raises(HTTPException) as denied:
-        await web_host_router.submit_host_turn("proj-1", body, Response(), runner=object())
+        await web_host_router.submit_host_turn(
+            "proj-1", body, Response(), runner=object(), is_slack_session=is_slack
+        )
     assert denied.value.status_code == 409
     assert denied.value.detail["code"] == "slack_private_chat_required"
+
+
+def test_unconfigured_session_guard_fails_closed():
+    from src.platform.agent.web_host_router import get_slack_session_check
+
+    with pytest.raises(HTTPException) as denied:
+        get_slack_session_check()("owner-1", "proj-1", "unverified-session")
+    assert denied.value.status_code == 503
 
 
 def test_late_confirmation_clears_uncertainty_and_rejects_other_run_events():

@@ -11,7 +11,7 @@ import pytest
 
 from src.platform.access.adapters.api.workbench_router import FileUploadChunk
 
-HELPER = Path(__file__).parents[3] / "agent-worker" / "workbench-files.py"
+HELPER = Path(__file__).parents[4] / "agent-worker" / "workbench-files.py"
 CHUNK = 4 * 1024 * 1024
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def test_core_inventory_counts_computers_once_and_reports_ambiguous_rows():
-    sql = (Path(__file__).resolve().parents[3] / "scripts/testing/core_model_inventory.sql").read_text()
+    sql = (Path(__file__).resolve().parents[5] / "scripts/testing/core_model_inventory.sql").read_text()
     with sqlite3.connect(":memory:") as db:
         db.row_factory = sqlite3.Row
         db.executescript("""
