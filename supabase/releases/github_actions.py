@@ -114,6 +114,8 @@ def prepare(source: dict[str, str]) -> Path:
     for key in ("api_url", "org_id", "email", "password"):
         if not config["acceptance"].get(key):
             raise ValueError("Release acceptance configuration is incomplete")
+    if environment == "staging":
+        config["acceptance"]["chunked_upload"] = True
     billing_reads = source.get("RELEASE_BILLING_READS_REQUIRED", "").strip()
     if billing_reads not in {"", "false", "true"}:
         raise ValueError("Billing read acceptance must be true or false")

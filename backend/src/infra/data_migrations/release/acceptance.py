@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
@@ -510,6 +511,45 @@ def accept_workbench(call, project_id: str, published: str) -> tuple[dict, str]:
     return workspace, edited
 
 
+def accept_chunked_upload(call, project_id: str, generation: str) -> dict:
+    """Exercise the deployed file helper on the disposable acceptance computer."""
+    endpoint = f"/projects/{project_id}/workbench"
+    params = {"generation": generation}
+    upload_id = str(uuid4())
+    path = f"release-{upload_id}.bin"
+    block = 4 * 1024 * 1024
+    source = bytes(range(256)) * (block // 256) + uuid4().bytes
+    revision = hashlib.sha256(source).hexdigest()
+    for offset in (0, block):
+        part = source[offset : offset + block]
+        receipt = call(
+            "PUT",
+            endpoint + "/file",
+            params=params,
+            json={
+                "upload_id": upload_id,
+                "path": path,
+                "offset": offset,
+                "total_bytes": len(source),
+                "content_base64": base64.b64encode(part).decode(),
+            },
+        )
+        if receipt.get("size") != offset + len(part):
+            raise RuntimeError("Chunked upload acknowledged the wrong byte count")
+        if offset == 0:
+            root = call("GET", endpoint + "/files", params={**params, "path": ""})
+            if any(entry.get("name") == path for entry in root["entries"]):
+                raise RuntimeError("Chunked upload exposed an incomplete file")
+    if receipt.get("revision") != revision:
+        raise RuntimeError("Chunked upload returned the wrong revision")
+    saved = call("GET", endpoint + "/file", params={**params, "path": path})
+    if base64.b64decode(saved["content_base64"], validate=True) != source:
+        raise RuntimeError("Chunked upload readback differs from the source")
+    # The outer acceptance also removes the entire fixture on any failure.
+    call("POST", endpoint + "/files", params=params, json={"action": "remove", "path": path})
+    return {"chunked_upload_verified": True, "chunked_upload_bytes": len(source)}
+
+
 def accept(config: dict) -> dict:
     with httpx.Client(
         base_url=config["api_url"].rstrip("/"), timeout=45, trust_env=False
@@ -574,6 +614,11 @@ def accept(config: dict) -> dict:
             if body.get("content_text") != nonce:
                 raise RuntimeError("Acceptance read differs from write")
             workspace, live_nonce = accept_workbench(call, project_id, nonce)
+            upload = (
+                accept_chunked_upload(call, project_id, workspace["generation"])
+                if config.get("chunked_upload")
+                else {}
+            )
             started = time.monotonic()
             run = call(
                 "POST",
@@ -611,6 +656,7 @@ def accept(config: dict) -> dict:
                         **login_page,
                         **openapi_contracts,
                         **billing_reads,
+                        **upload,
                         "leftover_projects_removed": cleared,
                         "authenticated_read_write": True,
                         "git_commit_created": True,
