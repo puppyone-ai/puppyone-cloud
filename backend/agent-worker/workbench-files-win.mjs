@@ -10,6 +10,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -155,6 +156,66 @@ async function removeTree(parentDir, name, budget) {
   }
 }
 
+// The file service serializes requests to one unprivileged helper. Never
+// expose a partial destination or replace a file created during transfer.
+const uploads = new Map();
+const CHUNK_BYTES = 4 * 1024 * 1024;
+async function discardUpload(id) {
+  const entry = uploads.get(id);
+  if (!entry) return;
+  uploads.delete(id);
+  clearTimeout(entry.expiry);
+  await entry.file.close().catch(() => {});
+  await unlink(entry.temp).catch(() => {});
+}
+
+async function uploadChunk(parentDir, name, request) {
+  const { upload_id: id, offset, total_bytes: total, content_base64: encoded } = request;
+  const data = Buffer.from(encoded, 'base64');
+  if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)
+      || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total)
+      || offset < 0 || offset >= total || total > 1_000_000_000
+      || data.length !== Math.min(CHUNK_BYTES, total - offset)
+      || data.toString('base64') !== encoded) throw new Error('Invalid upload range');
+  const target = path.join(parentDir, name);
+  let entry = uploads.get(id);
+  if (!entry && offset === 0) {
+    if (uploads.size >= 2) throw new Error('Too many unfinished uploads');
+    await lstat(target).then(
+      () => { throw new ConflictError('File already exists'); },
+      err => { if (err.code !== 'ENOENT') throw err; },
+    );
+    const temp = path.join(parentDir, '.puppy-save-' + randomUUID().replaceAll('-', ''));
+    entry = { file: await open(temp, 'wx', 0o600), temp, target, total, received: 0, hash: createHash('sha256') };
+    uploads.set(id, entry);
+  }
+  if (!entry || entry.target !== target || entry.total !== total || entry.received !== offset) {
+    throw new Error('Upload changed or expired');
+  }
+  clearTimeout(entry.expiry);
+  entry.expiry = null;
+  try {
+    await entry.file.writeFile(data);
+    entry.hash.update(data);
+    entry.received += data.length;
+    if (entry.received < total) {
+      entry.expiry = setTimeout(() => void discardUpload(id), 300_000);
+      entry.expiry.unref();
+      return { size: entry.received };
+    }
+    await entry.file.sync();
+    const opened = await entry.file.stat();
+    const current = await lstat(entry.temp);
+    if (!current.isFile() || current.ino !== opened.ino || current.size !== total) {
+      throw new Error('Staged file changed');
+    }
+    await link(entry.temp, target);
+    return { size: total, revision: entry.hash.digest('hex') };
+  } finally {
+    if (!entry.expiry || entry.received === total) await discardUpload(id);
+  }
+}
+
 export async function executeWorkspaceFileOp(rootDir, request) {
   const rootInfo = await lstat(rootDir);
   if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
@@ -205,6 +266,8 @@ export async function executeWorkspaceFileOp(rootDir, request) {
       revision: sha256Hex(data),
     };
   }
+
+  if (action === 'upload_chunk') return uploadChunk(parentDir, name, request);
 
   if (action === 'write') {
     const expected = request.expected_revision ?? null;

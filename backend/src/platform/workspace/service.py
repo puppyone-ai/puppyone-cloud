@@ -3,11 +3,12 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
+from src.platform.entitlements.dependencies import get_entitlement_service
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     SINGLE_HOST_COLLAB_ERROR_CODE,
@@ -31,7 +32,7 @@ from .repository import WorkbenchRepository
 from .sync import WorkspaceGit
 
 logger = logging.getLogger(__name__)
-MUTATIONS = frozenset({"write", "mkdir", "move", "remove"})
+MUTATIONS = frozenset({"write", "upload_chunk", "mkdir", "move", "remove"})
 
 
 def host_enrollment_deployment() -> str | None:
@@ -560,7 +561,29 @@ class WorkbenchService(WorkbenchAdmission):
         await self.channels.close()
         await close_provider_transports()
 
+    def _admit_upload(self, user, project, operation):
+        _, grant = self.context(user, project, ProjectAction.CONTENT_WRITE)
+        limit = get_entitlement_service().enforced_limit_value(
+            grant.org_id, "upload.max_single_file_bytes"
+        )
+        if limit is not None and operation["total_bytes"] > limit:
+            raise WorkspaceError(
+                413,
+                {
+                    "code": "file_too_large",
+                    "limit": "upload.max_single_file_bytes",
+                    "max_bytes": limit,
+                },
+            )
+
     async def file_operation(self, user, project, generation, operation):
+        if operation["action"] == "upload_chunk":
+            # The client cannot carry a large upload over to a new user,
+            # workbench generation or lower entitlement. Each chunk also
+            # crosses the normal revision, write, runtime and audit fences.
+            await run_blocking(self._admit_upload, user, project, operation)
+            key = uuid5(NAMESPACE_URL, f"{user}/{project}/{generation}/{operation['upload_id']}")
+            operation = {**operation, "upload_id": str(key)}
         write = operation["action"] in MUTATIONS
         audit_id = str(uuid4())
 

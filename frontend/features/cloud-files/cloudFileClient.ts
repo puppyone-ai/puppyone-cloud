@@ -157,6 +157,11 @@ export function createCloudFileClient(cloud: CloudProjectFiles, projectId: strin
     fetchRawBlob,
     writeFile,
     writeBinaryFile,
+    uploadFile: async (project, path, file) => {
+      assertProject(project);
+      await live.uploadFile(path, file);
+      versions.delete(path);
+    },
     mkdir,
     moveFile,
     removeFile,
