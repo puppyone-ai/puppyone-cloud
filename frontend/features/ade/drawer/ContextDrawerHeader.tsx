@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { ComputerMark } from '../computer/ComputerMark';
-import { PowerStatus } from '../computer/PowerStatus';
+import { computerPower } from '../computer/power';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { updateWorkspacePreferences, useWorkspacePreferences, type AdeFilesViewMode } from '@/lib/workspacePreferences';
 import { useAdeI18n } from '../i18n';
@@ -63,6 +63,7 @@ export function DrawerExpandIcon({ size = 15 }: { size?: number }) {
 }
 
 function DrawerActionsMenu({
+  left,
   fileMenu,
   filesView,
   historyActive,
@@ -75,6 +76,7 @@ function DrawerActionsMenu({
   onOpenProjectSettings,
   onCollapse,
 }: {
+  left: number;
   fileMenu: boolean;
   filesView: AdeFilesViewMode;
   historyActive: boolean;
@@ -90,7 +92,11 @@ function DrawerActionsMenu({
   const { t } = useAdeI18n();
   const { adeShowHiddenFiles } = useWorkspacePreferences();
   return (
-    <AdeMenu className="ade-drawer-menu" label={t('dr.computerActions')}>
+    <AdeMenu
+      className="ade-drawer-menu"
+      label={t('dr.computerActions')}
+      style={{ left: `min(${left}px, 100% - var(--ade-actions-width) - 8px)` }}
+    >
       {fileMenu && (
         <>
           <button
@@ -229,13 +235,15 @@ function DrawerComputerChip() {
   if (!activeMachine) return null;
   const identity = getIdentity(activeMachine.id);
   const summary = getMachineSummary(activeMachine.id);
-  const live = pool.getComputeState(activeMachine.id).status === 'live';
+  const power = computerPower(pool.getComputeState(activeMachine.id));
+  const name = identity.name || activeMachine.name;
+  const hint = `${name} · ${t(`pc.${power}`)} · ${t('dr.hideRightShortcut')}`;
   return (
     <button
       type="button"
       className="ade-drawer-computer-chip"
       aria-label={t('dr.hideRight')}
-      title={t('dr.hideRightShortcut')}
+      title={hint}
       onClick={() => library.setDrawerOpen(false)}
     >
       <span className="ade-drawer-chip-icon">
@@ -252,17 +260,14 @@ function DrawerComputerChip() {
           <DrawerCollapseIcon size={15} />
         </span>
       </span>
-      <span className="ade-drawer-chip-name">{identity.name || activeMachine.name}</span>
-      {live && <span className="ade-live-dot" title={t('dr.running')} hidden />}
-      <PowerStatus projectId={activeMachine.id} />
+      <span className="ade-drawer-chip-name">{name}</span>
+      {power === 'awake' && <span className="ade-live-dot" title={t('dr.running')} />}
     </button>
   );
 }
 
-/**
- * The drawer's band, as on the desktop: `[mark] Name •  Screen  Files   ···`
- * over a 1px divider, at the web's 48px chrome height.
- */
+// Rust context_drawer/header.rs keeps the computer and its actions together,
+// with the resource tabs at the trailing edge.
 export function ContextDrawerHeader({
   onOpenProjectSettings,
 }: {
@@ -270,10 +275,12 @@ export function ContextDrawerHeader({
 }) {
   const { t } = useAdeI18n();
   const { library, libraryState, poolState, activeMachine } = useAdeRuntime();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuLeft, setMenuLeft] = useState<number | null>(null);
+  const menuOpen = menuLeft !== null;
+  const closeMenu = () => setMenuLeft(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useAdeMenuDismiss({ rootRef: menuRef, open: menuOpen, onDismiss: () => setMenuOpen(false) });
+  useAdeMenuDismiss({ rootRef: menuRef, open: menuOpen, onDismiss: closeMenu });
 
   if (!activeMachine) return null;
 
@@ -294,29 +301,6 @@ export function ContextDrawerHeader({
     <header className="ade-drawer-header">
       <DrawerComputerChip />
 
-      <nav className="ade-drawer-tabs" aria-label={t('dr.surfaces')}>
-        {showScreen && (
-          <button
-            type="button"
-            className="ade-drawer-tab"
-            data-selected={screenActive ? 'true' : 'false'}
-            onClick={() => library.openDrawerSurface('screen')}
-          >
-            {t('dr.screen')}
-          </button>
-        )}
-        <button
-          type="button"
-          className="ade-drawer-tab"
-          data-selected={filesActive ? 'true' : 'false'}
-          onClick={() => library.openDrawerSurface('files')}
-        >
-          {t('dr.files')}
-        </button>
-      </nav>
-
-      <div className="ade-drawer-header-spacer" />
-
       <div className="ade-drawer-menu-anchor" ref={menuRef}>
         <button
           type="button"
@@ -325,13 +309,14 @@ export function ContextDrawerHeader({
           aria-label={t('dr.computerActions')}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          onClick={() => setMenuOpen(o => !o)}
+          onClick={event => setMenuLeft(menuOpen ? null : event.currentTarget.offsetLeft)}
         >
           <MoreHorizontal size={15} strokeWidth={1.7} />
         </button>
 
         {menuOpen && (
           <DrawerActionsMenu
+            left={menuLeft}
             fileMenu={surface === 'files'}
             filesView={filesView}
             historyActive={historyActive}
@@ -342,24 +327,47 @@ export function ContextDrawerHeader({
             onSelectView={mode => {
               library.setFilesView(mode);
               library.openDrawerSurface('files');
-              setMenuOpen(false);
+              closeMenu();
             }}
             onOpenSurface={next => {
               // Activation belongs to the screen pane, after entitlement checks and confirmation.
               library.openDrawerSurface(next);
-              setMenuOpen(false);
+              closeMenu();
             }}
             onOpenProjectSettings={() => {
-              setMenuOpen(false);
+              closeMenu();
               onOpenProjectSettings();
             }}
             onCollapse={() => {
-              setMenuOpen(false);
+              closeMenu();
               library.setDrawerOpen(false);
             }}
           />
         )}
       </div>
+
+      <nav className="ade-drawer-tabs" aria-label={t('dr.surfaces')}>
+        {showScreen && (
+          <button
+            type="button"
+            className="ade-drawer-tab"
+            aria-pressed={screenActive}
+            data-selected={screenActive ? 'true' : 'false'}
+            onClick={() => library.openDrawerSurface('screen')}
+          >
+            {t('dr.screen')}
+          </button>
+        )}
+        <button
+          type="button"
+          className="ade-drawer-tab"
+          aria-pressed={filesActive}
+          data-selected={filesActive ? 'true' : 'false'}
+          onClick={() => library.openDrawerSurface('files')}
+        >
+          {t('dr.files')}
+        </button>
+      </nav>
     </header>
   );
 }
