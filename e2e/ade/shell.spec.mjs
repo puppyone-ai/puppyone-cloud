@@ -18,7 +18,7 @@ test('7.1 switches to Web ADE, displays computer grid, and remembers the selecte
   await signInWithPassword(page, config);
   await switchToAdeWithComputerGrid(page, config);
 
-  const { sidebar, grid, tabs } = await waitForComputerGrid(page);
+  const { sidebar, tabs } = await waitForComputerGrid(page, { enterFromHome: true });
   const count = await tabs.count();
   expect(count, 'At least one Cloud Computer tile should appear in the computer grid').toBeGreaterThan(0);
 
