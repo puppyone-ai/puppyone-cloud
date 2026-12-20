@@ -197,7 +197,7 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     // No route project here: a route's project re-asserts itself over any switch.
     resetWorkspacePreferencesForTests();
     updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
-    render(<AdeWorkspaceShell />);
+    render(<AdeWorkspaceShell initialView="computer" />);
     const sidebar = screen.getByLabelText('Agent sidebar');
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Hide sidebar' }));
 

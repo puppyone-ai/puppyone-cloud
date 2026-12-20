@@ -2581,8 +2581,9 @@
   border-radius: 12px;
   background: var(--po-ade-chat-tint);
   color: var(--po-text);
-  font-size: var(--po-ade-font-text);
-  line-height: 21.45px;
+  font-size: var(--po-ade-chat-body, 14px);
+  font-weight: 430;
+  line-height: var(--po-ade-chat-line, 22.4px);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -2611,8 +2612,9 @@
 
 .ade-assistant-prose {
   padding: 2px 10px 0;
-  font-size: var(--po-ade-font-text);
-  line-height: 22.1px;
+  font-size: var(--po-ade-chat-body, 14px);
+  font-weight: 500;
+  line-height: var(--po-ade-chat-line, 22.4px);
   color: color-mix(in srgb, var(--po-text) 94%, transparent);
   word-break: break-word;
 }
@@ -3066,9 +3068,32 @@
   flex-shrink: 0;
 }
 
+@keyframes ade-tool-verb-sheen {
+  0% {
+    background-position: 140% 50%;
+  }
+  100% {
+    background-position: -40% 50%;
+  }
+}
+
 .ade-tool-action {
   font-weight: 400;
   flex-shrink: 0;
+}
+
+.ade-tool-action[data-running='true'] {
+  background: linear-gradient(
+    90deg,
+    var(--po-ade-tool-step) 0%,
+    var(--po-text) 50%,
+    var(--po-ade-tool-step) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ade-tool-verb-sheen 1.6s linear infinite;
 }
 
 .ade-tool-subject {
@@ -3509,16 +3534,26 @@
   min-width: 0;
 }
 
-/* Row 1: desktop `context_drawer/header.rs` at the web's 48px chrome
-   height — computer chip, Files / Screen, ⋯, over a 1px divider. */
+/* Row 1: desktop `context_drawer/header.rs` at 40px chrome height with inset 14px divider. */
 .ade-drawer-header {
+  position: relative;
   height: var(--po-ade-chrome-h);
   padding: 0 8px 0 10px;
-  border-bottom: 1px solid var(--po-divider);
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.ade-drawer-header::after {
+  content: '';
+  position: absolute;
+  left: var(--po-ade-drawer-divider-inset, 14px);
+  right: var(--po-ade-drawer-divider-inset, 14px);
+  bottom: 0;
+  height: 1px;
+  background: var(--po-divider);
+  pointer-events: none;
 }
 
 .ade-drawer-computer-chip {
@@ -5613,6 +5648,18 @@ body.ade-pane-resizing {
   color: var(--po-text-muted);
 }
 
+.ade-screen-activate-space {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--po-text-muted);
+}
+
+.ade-screen-activate-owner-hint {
+  font-size: 12px;
+  color: var(--po-text-muted);
+  margin-top: 2px;
+}
+
 .ade-screen-activate-btn {
   margin-top: 4px;
 }
@@ -5623,38 +5670,77 @@ body.ade-pane-resizing {
   color: var(--po-danger);
 }
 
+.ade-info-muted {
+  color: var(--po-text-muted);
+  font-size: var(--po-ade-font-meta);
+}
+
+/* Shared ADE monitor chassis (Desktop `5eb0bbf61` / `30f4750a0`): 16px outer padding,
+   12px rounded black bezel with 12px padding, 0px inner viewport radius, vertically centered with toolbar. */
 .ade-screen-pane {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
   background: var(--po-canvas);
   overflow: hidden;
 }
 
-/* Flush full-width pure-black Mac-style bezel (STAGE_BEZEL = 12px, 0px inner radius) */
+.ade-screen-monitor-unit {
+  width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: auto 0;
+}
+
 .ade-screen-bezel {
   width: 100%;
   padding: 12px;
   box-sizing: border-box;
+  border-radius: 12px;
   background: var(--po-ade-screen-bezel);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 1;
   min-height: 0;
-  max-height: calc(100% - 44px);
+  max-height: calc(100% - 36px);
 }
 
 .ade-screen-viewport {
   position: relative;
   width: 100%;
-  max-height: calc(100vh - 120px);
+  max-height: calc(100vh - 140px);
   margin: 0 auto;
   background: var(--po-ade-screen-surface);
   overflow: hidden;
   outline: none;
   border-radius: 0;
+}
+
+.ade-screen-reconnecting-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--po-ade-screen-overlay-border);
+  background: var(--po-ade-screen-overlay);
+  color: var(--po-ade-screen-overlay-ink);
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
 }
 
 .ade-screen-viewport[data-off='true'] {
@@ -5859,7 +5945,7 @@ body.ade-pane-resizing {
 .ade-screen-toolbar {
   height: 28px;
   margin-top: 8px;
-  padding: 0 12px;
+  padding: 0 2px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -7454,17 +7540,19 @@ body.ade-pane-resizing {
   background: var(--po-ade-screen-bezel);
   padding: 16px;
   box-sizing: border-box;
-  animation: ade-screen-lightbox-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: ade-screen-lightbox-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.ade-screen-lightbox[data-closing='true'] {
-  animation: ade-screen-lightbox-out 240ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+.ade-screen-lightbox .ade-screen-monitor-unit {
+  max-width: 1440px;
+  height: 100%;
+  justify-content: center;
 }
 
 .ade-screen-lightbox .ade-screen-bezel {
   flex: 1;
   max-height: calc(100vh - 76px);
-  animation: ade-screen-lightbox-stage-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: ade-screen-lightbox-stage-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .ade-screen-lightbox .ade-screen-viewport {
@@ -8138,6 +8226,7 @@ body.ade-pane-resizing {
   .ade-readonly-dock,
   .ade-pane-close-confirm,
   .ade-history-restore-bar,
+  .ade-tool-action[data-running='true'],
   .ade-tile-part-reel-l,
   .ade-tile-part-reel-r,
   .ade-tile-part-video-reel {
@@ -8182,4 +8271,779 @@ body.ade-pane-resizing {
   .ade-icon-tile:hover .ade-tile-part-curl {
     transform: none !important;
   }
+}
+
+/* ============================================================================
+   ADE Home (All computers) workbench & cross-computer monitor presentation
+   ============================================================================ */
+
+.ade-home-nav-wrap {
+  padding: 2px 8px 4px;
+  flex-shrink: 0;
+}
+
+.ade-home-nav-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--po-ade-sidebar-text);
+  font-family: var(--po-font-sans);
+  font-size: var(--po-ade-font-text);
+  line-height: var(--po-ade-font-line);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ade-home-nav-btn:hover {
+  background: var(--po-ade-card-cutout-hover);
+  color: var(--po-text);
+}
+
+.ade-home-nav-btn[data-selected='true'] {
+  background: var(--po-ade-card-cutout-selected);
+  color: var(--po-text);
+}
+
+.ade-home-nav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-computer-tile-home[data-selected='true'] {
+  background: var(--po-ade-tab-selected);
+  color: var(--po-text);
+}
+
+.ade-computer-tile[data-chat-owner='true']:not([data-selected='true']) {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--po-ade-accent) 65%, transparent);
+}
+
+.ade-computer-tile[data-screen-focused='true']:not([data-selected='true']) {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--po-text) 42%, transparent);
+}
+
+.ade-home-workbench {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--po-canvas);
+  overflow: hidden;
+}
+
+.ade-home-split-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.ade-home-chat-pane {
+  min-height: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.ade-home-computers-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.ade-home-split-sash {
+  width: 1px;
+  flex: 0 0 1px;
+  background: var(--po-divider);
+  position: relative;
+  cursor: col-resize;
+  z-index: 6;
+  outline: none;
+}
+
+.ade-home-split-sash::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
+
+.ade-home-split-sash:hover,
+.ade-home-split-sash:focus-visible,
+.ade-home-split-sash[data-dragging='true'] {
+  background: var(--po-ade-pane-resizer-active);
+}
+
+.ade-home-narrow-bar {
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--po-divider);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--po-canvas);
+  flex-shrink: 0;
+}
+
+.ade-home-narrow-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--po-text-muted);
+  font-size: var(--po-ade-font-meta);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ade-home-narrow-tab[data-active='true'] {
+  background: var(--po-ade-tab-selected);
+  color: var(--po-text);
+}
+
+.ade-home-surface {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--po-canvas);
+  overflow: hidden;
+}
+
+.ade-home-header {
+  position: relative;
+  z-index: 3;
+  background: var(--po-canvas);
+  height: var(--po-ade-chrome-h);
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ade-home-header::after {
+  content: '';
+  position: absolute;
+  left: var(--po-ade-drawer-divider-inset, 14px);
+  right: var(--po-ade-drawer-divider-inset, 14px);
+  bottom: 0;
+  height: 1px;
+  background: var(--po-divider);
+  pointer-events: none;
+}
+
+.ade-home-header-title {
+  margin: 0;
+  font-size: var(--po-ade-drawer-title, 14px);
+  line-height: var(--po-ade-drawer-title-line, 20px);
+  font-weight: 430;
+  color: var(--po-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-home-header-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.ade-home-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ade-home-layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--po-ade-control-surface);
+}
+
+.ade-home-icon-btn,
+.ade-home-close-chat-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--po-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ade-home-icon-btn:hover,
+.ade-home-close-chat-btn:hover {
+  background: var(--po-ade-tab-hover);
+  color: var(--po-text);
+}
+
+.ade-home-icon-btn[data-active='true'] {
+  background: var(--po-panel);
+  color: var(--po-text);
+}
+
+.ade-home-back-btn {
+  margin-left: -4px;
+}
+
+.ade-home-add-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--po-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--po-text);
+  font-size: var(--po-ade-font-meta);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease;
+}
+
+.ade-home-add-btn:hover {
+  background: var(--po-ade-tab-hover);
+}
+
+.ade-home-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ade-home-grid-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.ade-home-grid-row {
+  display: flex;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.ade-home-card {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.ade-home-card-creating {
+  opacity: 0.88;
+}
+
+.ade-home-screen-btn {
+  position: relative;
+  width: 100%;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  display: block;
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+
+.ade-home-screen-btn:hover {
+  border-color: var(--po-divider);
+}
+
+.ade-home-screen-btn[data-selected='true'] {
+  border-color: var(--po-ade-accent);
+}
+
+.ade-home-screen-btn:focus-visible {
+  outline: 2px solid var(--po-ade-accent);
+  outline-offset: 2px;
+}
+
+.ade-home-screen-zoom-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--po-ade-screen-bezel) 65%, transparent);
+  color: var(--po-ade-screen-overlay-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.ade-home-screen-btn:hover .ade-home-screen-zoom-badge,
+.ade-home-screen-btn:focus-visible .ade-home-screen-zoom-badge {
+  opacity: 1;
+}
+
+.ade-home-glass {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--po-ade-screen-glass);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.ade-home-glass[data-state='live'],
+.ade-home-glass[data-state='last'],
+.ade-home-glass[data-state='reconnecting'] {
+  background: var(--po-ade-screen-surface);
+}
+
+.ade-home-glass-canvas,
+.ade-home-glass-still {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.ade-home-glass-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 0 12px;
+  text-align: center;
+}
+
+.ade-home-glass-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--po-ade-screen-overlay-ink) 64%, transparent);
+}
+
+.ade-home-glass-hint {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--po-ade-screen-overlay-ink) 42%, transparent);
+}
+
+.ade-home-glass-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--po-ade-screen-led-sleep);
+  flex-shrink: 0;
+}
+
+.ade-home-glass-stamp {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--po-ade-screen-overlay);
+  color: var(--po-ade-screen-overlay-ink);
+  font-size: 10.5px;
+  line-height: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.ade-home-card-caption {
+  height: 40px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ade-home-card-title-btn {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--po-text);
+}
+
+.ade-home-card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--po-ade-font-text);
+  font-weight: 500;
+  color: var(--po-text);
+}
+
+.ade-home-card-name[data-active='true'] {
+  color: var(--po-ade-accent);
+}
+
+.ade-home-status-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--po-ade-control-surface);
+  color: var(--po-text-muted);
+}
+
+.ade-home-status-pill[data-tone='waiting'] {
+  background: color-mix(in srgb, var(--po-warning) 16%, transparent);
+  color: var(--po-warning);
+}
+
+.ade-home-status-pill[data-tone='failed'] {
+  background: color-mix(in srgb, var(--po-danger) 14%, transparent);
+  color: var(--po-danger);
+}
+
+.ade-home-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.ade-home-card-activities {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ade-home-activity-btn {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--po-divider);
+  border-radius: 6px;
+  background: var(--po-panel);
+  color: var(--po-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ade-home-activity-btn:hover {
+  background: var(--po-ade-tab-hover);
+}
+
+.ade-home-agent-glyph {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ade-home-activity-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--po-canvas);
+  background: var(--po-text-muted);
+}
+
+.ade-home-activity-dot[data-mark='waiting'] {
+  background: var(--po-warning);
+}
+
+.ade-home-activity-dot[data-mark='running'] {
+  background: var(--po-ade-accent);
+}
+
+.ade-home-activity-dot[data-mark='failed'] {
+  background: var(--po-danger);
+}
+
+.ade-home-activity-dot[data-mark='unread'] {
+  background: var(--po-ade-accent);
+}
+
+.ade-home-card-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--po-text-subtle);
+}
+
+.ade-home-focus-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ade-home-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ade-home-strip {
+  position: relative;
+  z-index: 2;
+  background: var(--po-canvas);
+  flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--po-divider);
+}
+
+.ade-home-strip-track {
+  display: inline-flex;
+  align-items: flex-start;
+  min-width: 100%;
+  justify-content: center;
+}
+
+.ade-home-mini-tile {
+  border: none;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.86;
+  transition: opacity 110ms ease;
+}
+
+.ade-home-mini-tile:hover,
+.ade-home-mini-tile:focus-visible {
+  opacity: 1;
+}
+
+.ade-home-mini-glass {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--po-divider);
+}
+
+.ade-home-mini-waiting {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--po-warning);
+}
+
+.ade-home-mini-name {
+  width: 100%;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--po-text-muted);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-home-focus-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.ade-home-detail {
+  background: var(--po-canvas);
+}
+
+.ade-home-detail-machine {
+  font-size: var(--po-ade-font-meta);
+  color: var(--po-text-muted);
+  flex-shrink: 0;
+}
+
+.ade-home-detail-sep {
+  color: var(--po-text-subtle);
+  flex-shrink: 0;
+}
+
+.ade-home-center-state {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px 24px;
+  text-align: center;
+}
+
+.ade-home-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--po-text);
+}
+
+.ade-home-empty-detail {
+  margin: 0;
+  max-width: 380px;
+  font-size: var(--po-ade-font-text);
+  line-height: 20px;
+  color: var(--po-text-muted);
+}
+
+.ade-route-error-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.ade-route-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ade-home-picker-dialog {
+  width: min(360px, calc(100vw - 32px));
+  border-radius: 12px;
+  border: 1px solid var(--po-border);
+  background: var(--po-panel-raised, var(--po-panel));
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--po-ade-screen-bezel) 32%, transparent);
+  overflow: hidden;
+}
+
+.ade-home-picker-header {
+  height: 40px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--po-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ade-home-picker-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--po-text);
+}
+
+.ade-home-picker-list {
+  padding: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ade-home-picker-item {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--po-text);
+  font-size: var(--po-ade-font-text);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ade-home-picker-item:hover {
+  background: var(--po-ade-tab-hover);
+}
+
+.ade-home-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Balanced drawer reading contract (T03 / e582fdc48) */
+.ade-preview-body {
+  font-size: var(--po-ade-drawer-body, 14px);
+  line-height: var(--po-ade-drawer-body-line, 24px);
+}
+
+[data-ade-scale='small'] .ade-shell {
+  --po-ade-chat-body: 13px;
+  --po-ade-chat-line: 20px;
+  --po-ade-drawer-title: 13px;
+  --po-ade-drawer-title-line: 18px;
+  --po-ade-drawer-body: 13px;
+  --po-ade-drawer-body-line: 22px;
+}
+
+[data-ade-scale='large'] .ade-shell {
+  --po-ade-chat-body: 15px;
+  --po-ade-chat-line: 24px;
+  --po-ade-drawer-title: 15px;
+  --po-ade-drawer-title-line: 22px;
+  --po-ade-drawer-body: 15px;
+  --po-ade-drawer-body-line: 26px;
 }

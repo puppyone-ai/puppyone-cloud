@@ -30,9 +30,70 @@ export const RESOLUTION_PRESETS = [
 
 export type StreamPhase = 'idle' | 'connecting' | 'connected' | 'asleep' | 'failed';
 
+function ScreenActivateActions({
+  activating,
+  planRequired,
+  entitlementUnavailable,
+  isSpaceOwner,
+  checkingAccess,
+  onActivate,
+  onOpenBilling,
+  onCheckAccess,
+}: {
+  activating: boolean;
+  planRequired: boolean;
+  entitlementUnavailable: boolean;
+  isSpaceOwner: boolean | null;
+  checkingAccess: boolean;
+  onActivate: () => void;
+  onOpenBilling: () => void;
+  onCheckAccess: () => void;
+}) {
+  const { t } = useAdeI18n();
+  if (entitlementUnavailable) {
+    return (
+      <button type="button" className="ade-btn ade-btn-secondary" disabled={checkingAccess} onClick={onCheckAccess}>
+        {checkingAccess && <AdeSpinner size={12} ariaLabel="" />}
+        <span>{t('picker.refresh')}</span>
+      </button>
+    );
+  }
+  if (planRequired) {
+    return (
+      <>
+        {isSpaceOwner === true ? (
+          <button type="button" className="ade-btn ade-btn-primary ade-screen-activate-btn" onClick={onOpenBilling}>
+            <span>{t('dr.upgradeTopUp')}</span>
+          </button>
+        ) : (
+          <div className="ade-screen-activate-owner-hint">{t('dr.contactSpaceOwner')}</div>
+        )}
+        <button type="button" className="ade-btn ade-btn-secondary" disabled={checkingAccess} onClick={onCheckAccess}>
+          {checkingAccess && <AdeSpinner size={12} ariaLabel="" />}
+          <span>{t('picker.refresh')}</span>
+        </button>
+      </>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="ade-btn ade-btn-primary ade-screen-activate-btn"
+      disabled={activating}
+      onClick={onActivate}
+    >
+      {activating ? <AdeSpinner size={12} ariaLabel={t('dr.activatingShort')} /> : <Monitor size={13} strokeWidth={1.8} />}
+      <span>{activating ? t('dr.activatingScreen') : t('dr.activateScreen')}</span>
+    </button>
+  );
+}
+
 export function ScreenActivateView({
   activating,
   planRequired,
+  entitlementUnavailable = false,
+  isSpaceOwner = true,
+  spaceName = null,
   error,
   onActivate,
   onOpenBilling,
@@ -41,6 +102,9 @@ export function ScreenActivateView({
 }: {
   activating: boolean;
   planRequired: boolean;
+  entitlementUnavailable?: boolean;
+  isSpaceOwner?: boolean | null;
+  spaceName?: string | null;
   error: string | null;
   onActivate: () => void;
   onOpenBilling: () => void;
@@ -53,39 +117,34 @@ export function ScreenActivateView({
   if (activating) {
     title = t('dr.activatingScreen');
     detail = t('dr.updatingDetail');
+  } else if (entitlementUnavailable) {
+    title = t('dr.screenUnavailable');
+    detail = t('dr.accessUnavailable');
   } else if (planRequired) {
     title = t('dr.upgradeUnlock');
-    detail = t('dr.planDetail');
+    detail = isSpaceOwner === true ? t('dr.planDetail') : t('dr.planDetailMember');
   }
 
   return (
-    <div className="ade-screen-activate">
+    <div className="ade-screen-activate" data-plan-required={planRequired ? 'true' : 'false'}>
       <div className="ade-screen-activate-badge">
         <Monitor size={22} strokeWidth={1.5} />
       </div>
       <div className="ade-screen-activate-title">{title}</div>
-      <div className="ade-screen-activate-detail">{detail}</div>
-      {planRequired ? (
-        <>
-          <button type="button" className="ade-btn ade-btn-primary ade-screen-activate-btn" onClick={onOpenBilling}>
-            <span>{t('dr.upgradeTopUp')}</span>
-          </button>
-          <button type="button" className="ade-btn ade-btn-secondary" disabled={checkingAccess} onClick={onCheckAccess}>
-            {checkingAccess && <AdeSpinner size={12} ariaLabel="" />}
-            <span>{t('picker.refresh')}</span>
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          className="ade-btn ade-btn-primary ade-screen-activate-btn"
-          disabled={activating}
-          onClick={onActivate}
-        >
-          {activating ? <AdeSpinner size={12} ariaLabel={t('dr.activatingShort')} /> : <Monitor size={13} strokeWidth={1.8} />}
-          <span>{activating ? t('dr.activatingScreen') : t('dr.activateScreen')}</span>
-        </button>
+      {spaceName && (planRequired || entitlementUnavailable) && (
+        <div className="ade-screen-activate-space">{spaceName}</div>
       )}
+      <div className="ade-screen-activate-detail">{detail}</div>
+      <ScreenActivateActions
+        activating={activating}
+        planRequired={planRequired}
+        entitlementUnavailable={entitlementUnavailable}
+        isSpaceOwner={isSpaceOwner}
+        checkingAccess={checkingAccess}
+        onActivate={onActivate}
+        onOpenBilling={onOpenBilling}
+        onCheckAccess={onCheckAccess}
+      />
       {error && <div className="ade-screen-activate-err">{error}</div>}
     </div>
   );
@@ -195,11 +254,87 @@ function ScreenDisplayMenu({
   );
 }
 
+function ToolbarPrimaryControls({
+  interactive,
+  liveConnected,
+  hasPicture,
+  compact,
+  screenshotCopied,
+  agentWorking,
+  operatorName,
+  onToggleControl,
+  onScreenshot,
+}: {
+  interactive: boolean;
+  liveConnected: boolean;
+  hasPicture: boolean;
+  compact: boolean;
+  screenshotCopied: boolean;
+  agentWorking: boolean;
+  operatorName: string | null;
+  onToggleControl: () => void;
+  onScreenshot: () => void;
+}) {
+  const { t } = useAdeI18n();
+  const screenshotLabel = screenshotCopied ? t('copied') : t('screenshot');
+  return (
+    <div className="ade-screen-toolbar-group">
+      {interactive ? (
+        <button
+          type="button"
+          className="ade-screen-tb-btn ade-screen-tb-btn-active"
+          aria-label={t('dr.releaseControl')}
+          title={t('dr.releaseControl')}
+          onClick={onToggleControl}
+        >
+          <MousePointer2 size={12.5} strokeWidth={1.8} />
+          {!compact && <span>{t('dr.releaseControl')}</span>}
+          {!compact && <kbd className="ade-screen-esc-hint">esc</kbd>}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="ade-screen-tb-btn"
+          aria-label={t('dr.takeControl')}
+          title={t('dr.takeControl')}
+          disabled={!liveConnected}
+          onClick={onToggleControl}
+        >
+          <MousePointer2 size={12.5} strokeWidth={1.75} />
+          {!compact && <span>{t('dr.takeControl')}</span>}
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="ade-screen-tb-btn"
+        aria-label={screenshotLabel}
+        title={screenshotLabel}
+        data-copied={screenshotCopied ? 'true' : 'false'}
+        disabled={!hasPicture || !liveConnected}
+        onClick={onScreenshot}
+      >
+        {screenshotCopied ? <Check size={12.5} strokeWidth={2} /> : <Scissors size={12.5} strokeWidth={1.75} />}
+        {!compact && <span>{screenshotLabel}</span>}
+      </button>
+
+      {agentWorking && operatorName && !compact && (
+        <span className="ade-screen-operator-badge" title={`${operatorName} is operating this desktop`}>
+          <Bot size={11.5} strokeWidth={1.9} />
+          <span>{operatorName}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function ScreenToolbar({
   phase,
   displaySleeping,
   interactive,
   hasPicture,
+  hasLiveFrame = hasPicture,
+  compact = false,
   screenshotCopied,
   expanded,
   agentWorking,
@@ -218,6 +353,8 @@ export function ScreenToolbar({
   displaySleeping: boolean;
   interactive: boolean;
   hasPicture: boolean;
+  hasLiveFrame?: boolean;
+  compact?: boolean;
   screenshotCopied: boolean;
   expanded: boolean;
   agentWorking: boolean;
@@ -233,7 +370,7 @@ export function ScreenToolbar({
   onPressPower: () => void;
 }) {
   const { t } = useAdeI18n();
-  const liveConnected = phase === 'connected' && !displaySleeping;
+  const liveConnected = phase === 'connected' && hasLiveFrame && !displaySleeping;
   const poweredOff = displaySleeping || phase === 'asleep';
   let ledTone: 'on' | 'sleep' | 'off' = 'off';
   if (poweredOff || phase === 'connecting') ledTone = 'sleep';
@@ -243,48 +380,18 @@ export function ScreenToolbar({
   const expandLabel = expanded ? t('dr.exitFullscreen') : t('dr.expandScreen');
 
   return (
-    <div className="ade-screen-toolbar">
-      <div className="ade-screen-toolbar-group">
-        {interactive ? (
-          <button
-            type="button"
-            className="ade-screen-tb-btn ade-screen-tb-btn-active"
-            onClick={onToggleControl}
-          >
-            <MousePointer2 size={12.5} strokeWidth={1.8} />
-            <span>{t('dr.releaseControl')}</span>
-            <kbd className="ade-screen-esc-hint">esc</kbd>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="ade-screen-tb-btn"
-            disabled={!liveConnected}
-            onClick={onToggleControl}
-          >
-            <MousePointer2 size={12.5} strokeWidth={1.75} />
-            <span>{t('dr.takeControl')}</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="ade-screen-tb-btn"
-          data-copied={screenshotCopied ? 'true' : 'false'}
-          disabled={!hasPicture}
-          onClick={onScreenshot}
-        >
-          {screenshotCopied ? <Check size={12.5} strokeWidth={2} /> : <Scissors size={12.5} strokeWidth={1.75} />}
-          <span>{screenshotCopied ? t('copied') : t('screenshot')}</span>
-        </button>
-
-        {agentWorking && operatorName && (
-          <span className="ade-screen-operator-badge" title={`${operatorName} is operating this desktop`}>
-            <Bot size={11.5} strokeWidth={1.9} />
-            <span>{operatorName}</span>
-          </span>
-        )}
-      </div>
+    <div className="ade-screen-toolbar" data-compact={compact ? 'true' : 'false'}>
+      <ToolbarPrimaryControls
+        interactive={interactive}
+        liveConnected={liveConnected}
+        hasPicture={hasPicture}
+        compact={compact}
+        screenshotCopied={screenshotCopied}
+        agentWorking={agentWorking}
+        operatorName={operatorName}
+        onToggleControl={onToggleControl}
+        onScreenshot={onScreenshot}
+      />
 
       <div className="ade-screen-toolbar-group">
         <button
@@ -336,6 +443,8 @@ export function ScreenOverlayNotices({
   streamOff,
   displaySleeping,
   interactive,
+  hasLiveFrame = phase === 'connected',
+  hasRetainedPicture = false,
   agentWorking,
   operatorName,
   statusError,
@@ -350,6 +459,8 @@ export function ScreenOverlayNotices({
   streamOff: boolean;
   displaySleeping: boolean;
   interactive: boolean;
+  hasLiveFrame?: boolean;
+  hasRetainedPicture?: boolean;
   agentWorking: boolean;
   operatorName: string | null;
   statusError: string | null;
@@ -387,13 +498,21 @@ export function ScreenOverlayNotices({
       </button>
     );
   }
-  if (phase === 'connected' && !interactive) {
+  if (phase === 'connected' && hasLiveFrame && !interactive) {
     return (
       <div className="ade-screen-hover-veil">
         <button type="button" className="ade-screen-glass-pill" onClick={onTakeControl}>
           <MousePointer2 size={14} strokeWidth={2} />
           <span>{t('dr.takeControl')}</span>
         </button>
+      </div>
+    );
+  }
+  if (phase === 'connecting' && hasRetainedPicture) {
+    return (
+      <div className="ade-screen-reconnecting-badge" role="status" aria-live="polite">
+        <AdeSpinner size={11} ariaLabel="" />
+        <span>{t('dr.reconnecting')}</span>
       </div>
     );
   }

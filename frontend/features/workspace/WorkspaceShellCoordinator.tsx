@@ -21,10 +21,12 @@ function CoordinatorInner({ ideShell }: { ideShell: React.ReactNode }) {
   const topSegment = segments[0] ?? 'home';
   const routeProjectId = topSegment === 'projects' && segments[1] ? segments[1] : null;
   const routeSessionId = searchParams?.get('session') ?? null;
+  const routeView = topSegment === 'projects' && routeProjectId ? 'computer' : 'home';
 
   if (workspaceView === 'ade' && ADE_OWNED_TOP_SEGMENTS.has(topSegment)) {
     return (
       <AdeWorkspaceShell
+        initialView={routeView}
         initialProjectId={routeProjectId}
         initialSessionId={routeSessionId}
       />

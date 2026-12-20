@@ -62,7 +62,7 @@ afterEach(() => vi.unstubAllGlobals());
 async function create(projects: ProjectInfo[] = []) {
   api.list.mockResolvedValue(projects);
   await mutate(['projects', orgs[0]!.id], projects, { revalidate: false });
-  const view = render(<AdeWorkspaceShell />);
+  const view = render(<AdeWorkspaceShell initialView={projects.length > 0 ? 'computer' : 'home'} />);
   fireEvent.click(within(sidebar()).getByText(/New cloud machine/));
   const modal = within(screen.getByRole('dialog'));
   fireEvent.change(modal.getByRole('textbox'), { target: { value: 'Bondi' } });

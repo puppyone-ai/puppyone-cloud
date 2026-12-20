@@ -61,9 +61,17 @@ function useStartEditing(target: PreviewTarget, contribution: EditorPaneMenuCont
   }, [contribution, key, target.startEditing]);
 }
 
-export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
+export function DrawerPreviewPane({
+  target,
+  onBack,
+  onNavigateDir,
+}: {
+  target: PreviewTarget;
+  onBack?: () => void;
+  onNavigateDir?: (dir: string) => void;
+}) {
   const { t, lang } = useAdeI18n();
-  const { library, activeMachine, getIdentity, machines, userId, dark, poolState } = useAdeRuntime();
+  const { library, getIdentity, machines, userId, dark, poolState } = useAdeRuntime();
   const [contribution, setContribution] = useState<EditorPaneMenuContribution | null>(null);
   useStartEditing(target, contribution);
   const machine = machines.find(item => item.id === target.projectId) ?? null;
@@ -78,7 +86,7 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
   );
   const files = target.inlineHtml ? null : drawerFiles ?? otherFiles;
 
-  const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
+  const rootName = machine ? getIdentity(machine.id).name || machine.name : t('files');
   const crumbs: CrumbItem[] = useMemo(() => {
     const ancestors = target.path.split('/').filter(Boolean).slice(0, -1);
     return [
@@ -118,8 +126,8 @@ export function DrawerPreviewPane({ target }: { target: PreviewTarget }) {
       <PreviewSubbar
         crumbs={crumbs}
         contribution={target.inlineHtml ? null : contribution}
-        onBack={() => library.goBackDir()}
-        onNavigate={dir => library.navigateDir(dir)}
+        onBack={onBack ?? (() => library.goBackDir())}
+        onNavigate={onNavigateDir ?? (dir => library.navigateDir(dir))}
       />
       <div className="ade-preview-body">{body}</div>
     </div>

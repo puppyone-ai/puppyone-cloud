@@ -506,6 +506,76 @@ function paneContext({ session, paneCount, width, height }: {
     canSplitRight: canSplit && width >= MIN_SPLIT_RIGHT_WIDTH, canSplitDown: canSplit && height >= MIN_SPLIT_DOWN_HEIGHT };
 }
 
+function forkCardWithDraft(
+  card: AdeCard,
+  session: AdeSessionRef,
+  library: ReturnType<typeof useAdeRuntime>['library'],
+  pool: ReturnType<typeof useAdeRuntime>['pool'],
+  t: ReturnType<typeof useAdeI18n>['t'],
+) {
+  const created = library.createBlankCard(session.projectId, card.spaceId);
+  const personal = pool.getTranscript(created.focusedSessionId);
+  if (!personal.draft && !personal.attachments.length && !personal.error) {
+    const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
+    pool.setDraft(created.focusedSessionId, session.projectId, label);
+  }
+}
+
+function buildPaneNavigation(
+  cardId: string,
+  projectId: string,
+  library: ReturnType<typeof useAdeRuntime>['library'],
+  openResource: ReturnType<typeof useAdeRuntime>['openChatResource'] | undefined,
+) {
+  return {
+    onOpenFile: (path: string) => {
+      const target = { projectId, path, name: path.split('/').pop() || path };
+      if (openResource) openResource({ kind: 'preview', projectId, cardId, target });
+      else library.openPreview(target);
+    },
+    onOpenUrl: (url: string) => {
+      if (openResource) openResource({ kind: 'browser', projectId, cardId, url });
+      else library.openBrowserUrl(url);
+    },
+    onOpenHtmlArtifact: (html: string, title: string) => {
+      const target = { projectId, path: `${title}.html`, name: title, inlineHtml: html };
+      if (openResource) openResource({ kind: 'preview', projectId, cardId, target });
+      else library.openPreview(target);
+    },
+  };
+}
+
+function PaneFooterComposer({
+  canRun,
+  isTeammateOwned,
+  origin,
+  isTeamSpace,
+  hasRuns,
+  visibility,
+  composerCommon,
+}: {
+  canRun: boolean;
+  isTeammateOwned: boolean;
+  origin: ReturnType<typeof paneContext>['origin'];
+  isTeamSpace: boolean;
+  hasRuns: boolean;
+  visibility: AdeSessionRef['visibility'];
+  composerCommon: ReturnType<typeof buildPaneComposerProps>;
+}) {
+  const { t } = useAdeI18n();
+  if (!canRun || isTeammateOwned) return null;
+  return (
+    <>
+      <AdeComposer
+        {...composerCommon}
+        isEmptyTeamDraft={!origin && isTeamSpace && !hasRuns}
+        visibility={visibility}
+      />
+      {origin && <div className="ade-slack-private">{t('chat.privateSlack')}</div>}
+    </>
+  );
+}
+
 /** Exact port of Rust `features/agent_bench/pane.rs` + `app/agent_bench/view.rs`. */
 export function AdePane({
   card,
@@ -571,23 +641,14 @@ export function AdePane({
     else library.closeSessionPane(card.id, session.id);
   };
 
-  const handleFork = () => {
-    const created = library.createBlankCard(session.projectId, card.spaceId);
-    const personal = pool.getTranscript(created.focusedSessionId);
-    if (!personal.draft && !personal.attachments.length && !personal.error) {
-      const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
-      pool.setDraft(created.focusedSessionId, session.projectId, label);
-    }
-  };
+  const handleFork = () => forkCardWithDraft(card, session, library, pool, t);
 
   const handleRetry = () => void pool.retry(session);
-  const navigation = React.useMemo(() => ({
-    onOpenFile: (path: string) => library.openPreview({ projectId: session.projectId, path, name: path.split('/').pop() || path }),
-    onOpenUrl: (url: string) => library.openBrowserUrl(url),
-    onOpenHtmlArtifact: (html: string, title: string) => library.openPreview({
-      projectId: session.projectId, path: `${title}.html`, name: title, inlineHtml: html,
-    }),
-  }), [library, session.projectId]);
+  const openResource = runtime.openChatResource;
+  const navigation = React.useMemo(
+    () => buildPaneNavigation(card.id, session.projectId, library, openResource),
+    [card.id, library, openResource, session.projectId],
+  );
 
   const composerCommon = buildPaneComposerProps({
     session,
@@ -687,16 +748,15 @@ export function AdePane({
             onDismissError={() => pool.clearError(session.id)}
             onRetry={canRetry && canRun ? handleRetry : undefined}
             footerComposer={
-              canRun && !isTeammateOwned ? (
-                <>
-                  <AdeComposer
-                    {...composerCommon}
-                    isEmptyTeamDraft={!origin && isTeamSpace && transcript.runs.length === 0}
-                    visibility={session.visibility}
-                  />
-                  {origin && <div className="ade-slack-private">{t('chat.privateSlack')}</div>}
-                </>
-              ) : null
+              <PaneFooterComposer
+                canRun={canRun}
+                isTeammateOwned={isTeammateOwned}
+                origin={origin}
+                isTeamSpace={isTeamSpace}
+                hasRuns={transcript.runs.length > 0}
+                visibility={session.visibility}
+                composerCommon={composerCommon}
+              />
             }
           />
         </div>

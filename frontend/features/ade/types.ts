@@ -54,6 +54,9 @@ export interface AdeSessionRef {
   /** Session owner user ID (for team sessions). */
   ownerUserId: string | null;
   ownerName: string | null;
+  /** Latest persisted session state from passive listing (never overrides loaded live transcript). */
+  lastState?: string | null;
+  lastSequence?: number;
   createdAt: number;
   updatedAt: number;
 }
