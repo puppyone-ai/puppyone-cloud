@@ -102,10 +102,11 @@ export interface AdeRuntimeContextValue {
   goHome: () => void;
   enterComputer: (
     projectId: string,
-    opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface },
+    opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface; settingsSubview?: AdeLibraryState['drawer']['settingsSubview'] },
   ) => void;
   openChatCard: (cardId: string, focusedSessionId?: string) => void;
-  openNewChat: (explicitProjectId?: string | null, spaceId?: string | null) => void;
+  openNewChat: (explicitProjectId?: string | null, spaceId?: string | null) => AdeCard | undefined;
+  moveDraft: (cardId: string, sessionId: string, projectId: string) => boolean;
   openChatResource: (resource: HomeDetailSurface) => void;
   retryRouteSession: () => void;
   newChatPickerOpen: boolean;
@@ -343,6 +344,26 @@ function useRecoveryLifecycle(args: {
   }, [activeProjectId, authToken, pool, pushNotice]);
 }
 
+// Bootstrap even cold catalogs. Keep only four list jobs outstanding so a
+// foreground selection does not queue behind dozens of unseen computers.
+function useHomeDiscovery(pool: AdeMachinePool, machines: CloudMachineCatalogItem[], enabled: boolean) {
+  const catalog = enabled ? JSON.stringify(machines.map(m => m.id)) : '';
+  useEffect(() => {
+    if (!catalog) return;
+    const ids: string[] = JSON.parse(catalog);
+    let cancelled = false;
+    let index = 0;
+    const readNext = async () => {
+      while (!cancelled && index < ids.length) {
+        const projectId = ids[index++]!;
+        if (!pool.getSnapshot().sessionsLoaded[projectId]) await pool.syncMachineSessions(projectId);
+      }
+    };
+    for (let worker = 0; worker < Math.min(4, ids.length); worker++) void readNext();
+    return () => { cancelled = true; };
+  }, [catalog, pool]);
+}
+
 function useScopedAdeStores(scopeKey: string, userId: string | null, initialView: AdeWorkspaceView) {
   const storesRef = useRef<{
     key: string;
@@ -462,6 +483,23 @@ function resolveSpaceAccess(
   };
 }
 
+function useAdeNotices() {
+  const [notices, setNotices] = useState<AdeNotice[]>([]);
+  const pushNotice = useCallback((message: string, tone: AdeNotice['tone'] = 'info') => {
+    const id = `notice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setNotices(prev => [...prev.slice(-3), { id, message, tone, createdAt: Date.now() }]);
+    window.setTimeout(() => {
+      setNotices(prev => prev.filter(n => n.id !== id));
+    }, 5_000);
+  }, []);
+
+  const dismissNotice = useCallback((id: string) => {
+    setNotices(prev => prev.filter(n => n.id !== id));
+  }, []);
+
+  return { notices, pushNotice, dismissNotice };
+}
+
 export function AdeRuntimeProvider({
   initialView,
   initialProjectId,
@@ -508,32 +546,12 @@ export function AdeRuntimeProvider({
   const { newMachineOpen, creatingMachine } = useSyncExternalStore(
     creation.subscribe, creation.getSnapshot, creation.getSnapshot,
   );
-  const [notices, setNotices] = useState<AdeNotice[]>([]);
+  const { notices, pushNotice, dismissNotice } = useAdeNotices();
   const [searchRequestTick, setSearchRequestTick] = useState(0);
   const [newChatPickerOpen, setNewChatPickerOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
     'account' | 'appearance' | 'integrations' | 'experimental' | 'about' | null
   >(null);
-
-  const pushNotice = useCallback((message: string, tone: AdeNotice['tone'] = 'info') => {
-    const id = `notice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    setNotices(prev => [...prev.slice(-3), { id, message, tone, createdAt: Date.now() }]);
-    window.setTimeout(() => {
-      setNotices(prev => prev.filter(n => n.id !== id));
-    }, 5_000);
-  }, []);
-
-  const dismissNotice = useCallback((id: string) => {
-    setNotices(prev => prev.filter(n => n.id !== id));
-  }, []);
-
-  const createMachine = useCallback((input: MachineCreateInput) => {
-    creation.start(input, projects, {
-      publishProject,
-      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
-      onForegroundArrived: () => home.enterComputer(),
-    });
-  }, [creation, home, projects, publishProject, pushNotice]);
 
   const requestSidebarSearch = useCallback(() => {
     library.setSidebarCollapsed(false);
@@ -554,12 +572,15 @@ export function AdeRuntimeProvider({
   );
 
   const catalogSettled = projectsComplete && !orgsLoading;
+  useHomeDiscovery(pool, machines, Boolean(userId && homeState.view === 'home'));
 
   const {
     goHome,
+    enterCreatedComputer,
     enterComputer,
     openChatCard,
     openNewChat,
+    moveDraft,
     openChatResource,
     retryRouteSession,
   } = useAdeNavigation({
@@ -580,6 +601,14 @@ export function AdeRuntimeProvider({
     setNewMachineOpen: creation.setOpen,
     setNewChatPickerOpen,
   });
+
+  const createMachine = useCallback((input: MachineCreateInput) => {
+    creation.start(input, projects, {
+      publishProject,
+      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
+      onForegroundArrived: enterCreatedComputer,
+    });
+  }, [creation, enterCreatedComputer, projects, publishProject, pushNotice]);
 
   // Reconcile the single screen runtime whenever pool compute/sandbox state changes.
   useEffect(() => {
@@ -756,6 +785,7 @@ export function AdeRuntimeProvider({
       enterComputer,
       openChatCard,
       openNewChat,
+      moveDraft,
       openChatResource,
       retryRouteSession,
       newChatPickerOpen,
@@ -781,7 +811,7 @@ export function AdeRuntimeProvider({
       dismissNotice, enterComputer, getIdentity, getMachineActivities, getMachineSummary, getPresence,
       getSessionStatus, getSpaceAccess, goHome, home, homeState, isAuthReady, library, libraryState,
       machines, machineRows, newChatPickerOpen, newMachineOpen, notices, openChatCard, openChatResource,
-      openNewChat, orgs, orgsError, orgsLoading, pool, poolState, projectsError, projectsLoading,
+      moveDraft, openNewChat, orgs, orgsError, orgsLoading, pool, poolState, projectsError, projectsLoading,
       pushNotice, refreshMachines, refreshOrgs, requestSidebarSearch, retryRouteSession, screen,
       screenState, creation, createMachine, searchRequestTick, session, settingsTab, signOut, switchOrg,
       userAvatarUrl, userEmail, userId, userName,

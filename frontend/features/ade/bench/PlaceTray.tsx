@@ -230,7 +230,7 @@ function PresenceBareFaces({
 /** Exact port of Rust `app/agent_bench/{view.rs, place.rs}` 48px tucked banner tray. */
 export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const { t } = useAdeI18n();
-  const { machines, activeMachine, getIdentity, getPresence, pool, dark, library, userId } = useAdeRuntime();
+  const { machines, activeMachine, getIdentity, getPresence, pool, dark, enterComputer, userId } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -328,7 +328,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
           awayCount={awayCount}
           onCustomize={() => {
             setPresenceOpen(false);
-            library.openDrawerSurface('settings', 'appearance');
+            enterComputer(effectiveId, { openSurface: 'settings', settingsSubview: 'appearance' });
           }}
         />
       )}

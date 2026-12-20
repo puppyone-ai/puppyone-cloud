@@ -21,7 +21,7 @@ function normalizeBrowserUrl(raw: string): string | null {
 /** Embedded ADE Browser surface (`Surface::Browser` in ContextDrawer). */
 export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null }) {
   const { t } = useAdeI18n();
-  const { library } = useAdeRuntime();
+  const { library, home } = useAdeRuntime();
   const [history, setHistory] = useState<string[]>(() => (initialUrl ? [initialUrl] : []));
   const [historyIdx, setHistoryIdx] = useState<number>(() => (initialUrl ? 0 : -1));
   const [addressDraft, setAddressDraft] = useState<string>(initialUrl ?? '');
@@ -37,7 +37,7 @@ export function DrawerBrowserPane({ initialUrl }: { initialUrl: string | null })
     setHistory(nextHist);
     setHistoryIdx(nextHist.length - 1);
     setAddressDraft(normalized);
-    library.openBrowserUrl(normalized);
+    if (home.getSnapshot().view === 'computer') library.openBrowserUrl(normalized);
   };
 
   return (

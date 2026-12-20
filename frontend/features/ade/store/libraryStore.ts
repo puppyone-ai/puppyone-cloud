@@ -42,7 +42,7 @@ import {
   drawerOpenBrowser,
   drawerOpenPreview,
   drawerOpenSurface,
-  resetDrawerForProject,
+  DrawerLocations,
 } from './libraryDrawerOps';
 
 import {
@@ -69,6 +69,9 @@ export class AdeLibraryStore {
   private identityEditListeners = new Set<(projectId: string, identity: ComputerIdentity) => void>();
   // A submitted launcher is no longer a reusable blank, even before the Host assigns an id.
   private readonly submitting = new Set<string>();
+  // A visit is independent of server update order and of the Home monitor.
+  private readonly locations = new DrawerLocations();
+  private readonly lastCard = new Map<string, string>();
   private readonly drafts = new Set<string>();
   private readonly removedMachines = new Set<string>();
   private readonly removalListeners = new Set<(projectId: string) => void>();
@@ -131,8 +134,15 @@ export class AdeLibraryStore {
   }
 
   private commit(next: AdeLibraryState, persist = true) {
-    this.state = next.active.projectId !== this.state.active.projectId && next.drawer === this.state.drawer
-      ? { ...next, drawer: resetDrawerForProject(next.drawer) } : next;
+    const from = this.state.active.projectId;
+    const to = next.active.projectId;
+    if (from !== to) {
+      if (from && !this.machineRemoved(from)) this.locations.save(from, this.state.drawer);
+      next = { ...next, drawer: this.locations.restore(to, next.drawer) };
+    }
+    this.state = next;
+    const { projectId, cardId } = next.active;
+    if (projectId && cardId && !this.machineRemoved(projectId)) this.lastCard.set(projectId, cardId);
     if (persist) persistLibraryState(this.storageKey, this.state);
     for (const listener of this.listeners) listener();
   }
@@ -171,21 +181,25 @@ export class AdeLibraryStore {
     });
   }
 
-  ensureActiveProject(projectId: string | null, preferredSessionId?: string | null) {
-    if (!projectId) return;
+  entryCard(projectId: string, preferredSessionId?: string | null) {
+    const { cards, active } = this.state;
     if (preferredSessionId) {
-      const existing = this.state.cards.find(
-        c => c.projectId === projectId && c.sessions.some(s => s.remoteSessionId === preferredSessionId),
-      );
-      if (existing) {
-        const match = existing.sessions.find(s => s.remoteSessionId === preferredSessionId);
-        this.selectCard(existing.id, match?.id);
-        return;
-      }
+      return cards.find(c => c.projectId === projectId && c.sessions.some(s => s.remoteSessionId === preferredSessionId));
     }
-    if (this.state.active.projectId === projectId && this.state.active.cardId) return;
-    // Matches Rust `sessions/mod.rs`: empty ADE boot opens a fresh blank composer on the active machine.
-    this.createBlankCard(projectId, null);
+    const id = active.projectId === projectId ? active.cardId : this.lastCard.get(projectId);
+    const recent = cards.find(c => c.projectId === projectId && c.id === id);
+    return recent ?? cards.find(c => c.projectId === projectId && isCardListed(c));
+  }
+
+  ensureActiveProject(projectId: string | null, preferredSessionId?: string | null) {
+    if (!projectId || this.machineRemoved(projectId)) return;
+    const card = this.entryCard(projectId, preferredSessionId);
+    if (card) {
+      const focus = preferredSessionId ? card.sessions.find(s => s.remoteSessionId === preferredSessionId)?.id : undefined;
+      if (card.id !== this.state.active.cardId || focus) this.selectCard(card.id, focus);
+    } else if (!preferredSessionId) {
+      this.createBlankCard(projectId, null);
+    }
   }
 
   setMachineFolded(projectId: string, folded: boolean) {
@@ -235,9 +249,6 @@ export class AdeLibraryStore {
    * - Never lists an unsent draft in the Left Sidebar until the first message is sent.
    */
   createBlankCard(projectId: string, spaceId: string | null = null, fresh = false): AdeCard {
-    const projectChanged = this.state.active.projectId !== projectId;
-    const nextDrawer = projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer;
-
     const saved = fresh ? null : this.recovery.launcher(projectId);
     const restored = saved && !this.state.cards.some(c => c.sessions.some(s => s.id === saved)) ? saved : null;
     const existingUnsent = this.state.cards.find(c => c.projectId === projectId && this.reusableBlank(c, projectId))
@@ -259,7 +270,6 @@ export class AdeLibraryStore {
           cards: this.state.cards.map(c => (c.id === existingUnsent.id ? rehomed : c)),
           foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, projectId),
           active: this.bumpActive({ projectId, cardId: rehomed.id, focusedSessionId: sessionId }),
-          drawer: nextDrawer,
         },
         false,
       );
@@ -298,7 +308,6 @@ export class AdeLibraryStore {
         cards: [card, ...this.state.cards],
         foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, projectId),
         active: this.bumpActive({ projectId, cardId: card.id, focusedSessionId: sessionId }),
-        drawer: nextDrawer,
       },
       false,
     );
@@ -311,7 +320,6 @@ export class AdeLibraryStore {
     if (focusedSessionId && !containsSession(card.layout, focusedSessionId)) return;
     const nextFocused = focusedSessionId ?? card.focusedSessionId ?? card.sessions[0]?.id ?? null;
     const discarded = this.state.cards.filter(c => c.id !== cardId && this.reusableBlank(c));
-    const projectChanged = this.state.active.projectId !== card.projectId;
     // Matches Rust `show_card` + `close_untouched`: leaving a blank draft discards untouched unsent drafts.
     const nextCards = this.state.cards
       .filter(c => c.id === cardId || !this.reusableBlank(c))
@@ -329,7 +337,6 @@ export class AdeLibraryStore {
         cardId: card.id,
         focusedSessionId: nextFocused,
       }),
-      drawer: projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer,
     });
     this.emitRemovedSessions(discarded.map(c => c.focusedSessionId));
   }
@@ -354,13 +361,11 @@ export class AdeLibraryStore {
     const nextCards = (detached?.cards ?? this.state.cards).map(c => c.id !== targetId ? c : {
       ...c, projectId: nextProjectId, spaceId: null, sessions: [{ ...session, projectId: nextProjectId, agentId: null }],
     });
-    const projectChanged = this.state.active.projectId !== nextProjectId;
     this.commit({
       ...this.state,
       cards: nextCards,
       foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, nextProjectId),
       active: this.bumpActive({ projectId: nextProjectId, cardId: targetId, focusedSessionId: sessionId }),
-      drawer: projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer,
     });
   }
 
@@ -489,6 +494,8 @@ export class AdeLibraryStore {
 
   removeMachine(projectId: string) {
     this.removedMachines.add(projectId);
+    this.lastCard.delete(projectId);
+    this.locations.forget(projectId);
     for (const listener of this.removalListeners) listener(projectId);
     const removedSessionIds = this.state.cards
       .filter(c => c.projectId === projectId)
@@ -822,6 +829,10 @@ export class AdeLibraryStore {
   }
 
   // --- Chrome & Right Context Drawer ---
+
+  folderScroll(key: string, position?: number) {
+    return this.locations.scroll(key, position);
+  }
 
   setSidebarWidth(width: number) {
     this.commit({ ...this.state, sidebarWidth: Math.min(520, Math.max(220, Math.round(width))) });

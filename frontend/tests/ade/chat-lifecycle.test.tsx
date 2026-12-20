@@ -48,6 +48,11 @@ beforeEach(() => {
   pool = new AdeMachinePool(library);
   mocks.runtime = {
     library, pool, userId: 'u1', dark: false,
+    moveDraft: (card: string, session: string, project: string) => {
+      library.retargetBlankSession(card, session, project);
+      return true;
+    },
+    openNewChat: (projectId: string, spaceId: string | null) => library.createBlankCard(projectId, spaceId),
     machines: [{ id: 'project-1', name: 'Alpha', canRun: true }, { id: 'project-2', name: 'Bravo', canRun: true }],
     getPresence: () => null,
     getIdentity: () => ({ shape: 'lisa', color: 0x618f78, banner: { kind: 'neutral' } }),

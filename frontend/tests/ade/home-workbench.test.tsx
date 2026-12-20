@@ -532,3 +532,65 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     expect(container.querySelector('[data-ade-view="computer"]')).not.toBeNull();
   });
 });
+
+describe('Desktop navigation across Home and computers', () => {
+  async function menuAction(label: string, name = 'Computer A') {
+    const tab = await screen.findByRole('tab', { name });
+    fireEvent.contextMenu(tab);
+    fireEvent.click(within(screen.getByRole('menu')).getByText(label));
+  }
+
+  it.each(['Open files', 'Open screen', 'Computer settings'])('enters the requested computer from Home via %s', async label => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    await menuAction(label);
+    expect(container.querySelector('[data-ade-view="computer"]')).toBeTruthy();
+    expect(mocks.navigate).toHaveBeenCalledWith('/projects/proj-a/data?session=remote-a1');
+    if (label === 'Open files') expect(screen.getByTestId('mock-files-browser').getAttribute('data-files-project')).toBe('proj-a');
+    if (label === 'Open screen') expect(container.querySelector('.ade-drawer-tab[data-selected=true]')?.textContent).toBe('Screen');
+    if (label === 'Computer settings') expect(container.querySelector('.ade-drawer-more-btn[data-active=true]')).toBeTruthy();
+  });
+
+  it('respects leave protection before changing computer or resource', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    mocks.navigate.mockReturnValueOnce(false);
+    await menuAction('Open files');
+    expect(container.querySelector('[data-home-view="grid"]')).toBeTruthy();
+    expect(screen.queryByTestId('mock-files-browser')).toBeNull();
+  });
+
+  it('new chat from the Home menu stays visible after explicitly changing computer', async () => {
+    const { container } = render(<AdeWorkspaceShell initialView="home" />);
+    await screen.findByText('Chat A1');
+    await menuAction('New chat');
+    const composer = () => container.querySelector<HTMLTextAreaElement>('.ade-composer-textarea');
+    expect(composer()).toBeTruthy();
+    fireEvent.change(composer()!, { target: { value: 'sample unsent' } });
+    fireEvent.click(container.querySelector('.ade-place-trigger')!);
+    fireEvent.click(within(screen.getByRole('menu')).getByText('Computer B'));
+    await waitFor(() => expect(container.querySelector('.ade-place-trigger')?.textContent).toContain('Computer B'));
+    expect(composer()?.value).toBe('sample unsent');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('right-click B opens its files and route, then the A tile restores A1', async () => {
+    render(<AdeWorkspaceShell initialView="computer" initialProjectId="proj-a" initialSessionId="remote-a1" />);
+    await screen.findByText('Chat A1', { selector: '.ade-pane-title' });
+    await menuAction('Open files', 'Computer B');
+    expect(screen.getByTestId('mock-files-browser').getAttribute('data-files-project')).toBe('proj-b');
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/projects/proj-b/data');
+    fireEvent.click(screen.getByRole('tab', { name: 'Computer A' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/projects/proj-a/data?session=remote-a1');
+    expect(screen.getByText('Chat A1', { selector: '.ade-pane-title' })).toBeTruthy();
+  });
+
+  it.each([8, 9, 50])('discovers A1 even at the tail of a cold %i-computer catalog without waking machines', async count => {
+    const rest = Array.from({ length: count - 1 }, (_, i) => ({ ...PROJ_C, name: 'X' + i, id: 'other-' + i }));
+    mocks.projectsByOrg = { 'org-x': [...rest, { ...PROJ_A, updated_at: '2025-01-01' }], 'org-y': [] };
+    render(<AdeWorkspaceShell initialView="home" />);
+    expect(await screen.findByText('Chat A1', {}, { timeout: 3000 })).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.filter(([url]) => url.includes('/host/sessions?')).length).toBe(count);
+    expect(mocks.apiRaw.mock.calls.some(([url]) => url.includes('/screen/session') || url.includes('/open'))).toBe(false);
+  });
+});

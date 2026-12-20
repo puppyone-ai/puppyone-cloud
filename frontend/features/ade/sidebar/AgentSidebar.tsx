@@ -37,6 +37,24 @@ import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { SidebarTopBar, newChatShortcut, useNewChat } from './SidebarChrome';
 
+function HistoryStatus() {
+  const { t } = useAdeI18n();
+  const { homeState, machines, poolState, pool } = useAdeRuntime();
+  if (homeState.view !== 'home') return null;
+  const failed = machines.filter(m => poolState.sessionsError?.[m.id]);
+  if (failed.length) {
+    return (
+      <button type="button" className="ade-menu-item" onClick={() => {
+        for (const machine of failed) void pool.syncMachineSessions(machine.id, true);
+      }}>
+        {t('sb.retryChats', { count: failed.length })}
+      </button>
+    );
+  }
+  if (!machines.some(m => !m.sessionsLoaded)) return null;
+  return <div role="status" className="ade-history-status">{t('sb.loadingChats')}</div>;
+}
+
 function computePinnedMachineHeader(
   el: HTMLDivElement,
 ): { machineId: string; pushY: number } | null {
@@ -602,6 +620,8 @@ export function AgentSidebar() {
         onSearch={openSearch}
         onCollapse={() => library.setSidebarCollapsed(true)}
       />
+
+      <HistoryStatus />
 
       {chosenLayout === 'computer_grid' && (
         <SidebarComputerGridLayout

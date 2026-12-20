@@ -1,6 +1,8 @@
 /** ADE chat area, shell and new-machine strings; Chinese follows the desktop wording. */
 export const BENCH_EN = {
   // Panes
+  'composer.removeReferences': 'Remove file references before switching computers, then select files on the new computer.',
+  'composer.cannotMove': 'Cannot switch computers while sending or without permission to run an Agent.',
   'pane.drag': 'Drag to rearrange or move pane',
   'pane.splitRight': 'Split right',
   'pane.splitDown': 'Split down',
@@ -176,6 +178,8 @@ export const BENCH_EN = {
 export type BenchMessageKey = keyof typeof BENCH_EN;
 
 export const BENCH_ZH: Record<BenchMessageKey, string> = {
+  'composer.removeReferences': '请先移除文件引用，切换电脑后再选择目标电脑上的文件。',
+  'composer.cannotMove': '正在发送或没有运行 Agent 的权限，暂时无法切换电脑。',
   'pane.drag': '拖动以调整位置或移动窗格',
   'pane.splitRight': '左右分屏',
   'pane.splitDown': '上下分屏',

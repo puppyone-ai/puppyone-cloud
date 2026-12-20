@@ -21,7 +21,7 @@ export interface MachineCreateInput {
 interface CreationPorts {
   publishProject: (project: ProjectInfo) => void;
   notifyReady: (name: string) => void;
-  onForegroundArrived?: (projectId: string) => void;
+  onForegroundArrived?: (projectId: string) => boolean;
 }
 
 interface CreationSnapshot {
@@ -139,7 +139,10 @@ export class MachineCreationController {
     this.publish({ creatingMachine: null, newMachineOpen: false });
     this.library.markArrivedMachine(creation.project.id);
     if (foreground) {
-      ports.onForegroundArrived?.(creation.project.id);
+      if (ports.onForegroundArrived?.(creation.project.id) === false) {
+        ports.notifyReady(creation.name);
+        return;
+      }
       this.library.createBlankCard(creation.project.id, null);
     } else {
       ports.notifyReady(creation.name);

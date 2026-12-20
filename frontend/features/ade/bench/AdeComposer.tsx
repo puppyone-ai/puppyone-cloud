@@ -81,7 +81,7 @@ async function processImageFiles(
   return { accepted, rejectedReason: errors.length > 0 ? errors[0] : null };
 }
 
-function extractFileMentions(draft: string): string[] {
+export function extractFileMentions(draft: string): string[] {
   const matches = draft.matchAll(/(?:^|\s)@(?:"([^"\r\n]+)"|([^\s@"]+\.[A-Za-z0-9]{1,12}))(?=\s|$)/g);
   const seen = new Set<string>();
   const out: string[] = [];

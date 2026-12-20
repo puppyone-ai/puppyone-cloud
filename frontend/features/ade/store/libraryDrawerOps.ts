@@ -13,7 +13,9 @@ export function resetDrawerForProject(drawer: AdeDrawerState): AdeDrawerState {
     dirHistoryIndex: 0,
     forwardFile: null,
     preview: null,
-    surface: drawer.surface === 'preview' ? 'files' : drawer.surface,
+    browserUrl: null,
+    settingsSubview: 'overview',
+    surface: 'files',
   };
 }
 
@@ -90,4 +92,37 @@ export function drawerOpenBrowser(drawer: AdeDrawerState, url: string): AdeDrawe
   const trimmed = url.trim();
   if (!trimmed) return null;
   return { ...drawer, open: true, surface: 'browser', browserUrl: trimmed };
+}
+
+/** Only directory navigation survives a change of computer, within this account and tab. */
+export class DrawerLocations {
+  private readonly folders = new Map<string, Pick<AdeDrawerState,
+    'currentDir' | 'dirHistory' | 'dirHistoryIndex' | 'forwardFile'>>();
+  private readonly positions = new Map<string, number>();
+
+  save(projectId: string, drawer: AdeDrawerState) {
+    const { currentDir, dirHistory, dirHistoryIndex, forwardFile } = drawer;
+    this.folders.set(projectId, {
+      currentDir, dirHistory, dirHistoryIndex,
+      forwardFile: forwardFile?.projectId === projectId && !forwardFile.inlineHtml ? forwardFile : null,
+    });
+  }
+
+  restore(projectId: string | null, drawer: AdeDrawerState) {
+    return { ...resetDrawerForProject(drawer), ...(projectId && this.folders.get(projectId)) };
+  }
+
+  forget(projectId: string) {
+    this.folders.delete(projectId);
+    this.positions.clear();
+  }
+
+  scroll(key: string, position?: number) {
+    if (position !== undefined) {
+      this.positions.delete(key);
+      this.positions.set(key, position);
+      if (this.positions.size > 128) this.positions.delete(this.positions.keys().next().value!);
+    }
+    return this.positions.get(key) ?? 0;
+  }
 }

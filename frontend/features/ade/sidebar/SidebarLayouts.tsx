@@ -81,12 +81,12 @@ function SectionMachineBody({
   props: AltSidebarLayoutProps;
 }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, homeState, machines, dark, userId, getSessionStatus, openChatCard } = useAdeRuntime();
+  const { library, libraryState, homeState, dark, userId, getSessionStatus, openChatCard } = useAdeRuntime();
   const inHome = homeState.view === 'home';
   const query = props.normalizedQuery;
   const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
   const cards = libraryState.cards.filter(c => c.projectId === machine.id && isCardListed(c));
-  useMachineChats(machine.id, !inHome || cards.length > 0 || machines.length <= 8);
+  useMachineChats(machine.id, !inHome);
   const matching = query ? cards.filter(c => cardMatchesQuery(c, spaces, query)) : cards;
   const placement: CardRowPlacement = { kind: 'section', alignToMachine: options.alignToMachine };
   const spacePlacement = options.alignToMachine ? 'section-aligned' : 'section';
@@ -549,7 +549,7 @@ function ChosenComputerHeader({
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
   const { t } = useAdeI18n();
-  const { library, dark, getIdentity, getMachineSummary } = useAdeRuntime();
+  const { enterComputer, openNewChat, dark, getIdentity, getMachineSummary } = useAdeRuntime();
   const identity = getIdentity(machine.id);
   const summary = getMachineSummary(machine.id);
   return (
@@ -560,8 +560,7 @@ function ChosenComputerHeader({
           className="ade-chosen-header-name"
           style={{ color: machineNameSoftColor(identity.color, dark) }}
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('files');
+            enterComputer(machine.id, { openSurface: 'files' });
           }}
         >
           {identity.name || machine.name}
@@ -597,7 +596,7 @@ function ChosenComputerHeader({
           className="ade-row-icon-btn ade-chosen-header-new"
           aria-label={t('newChat')}
           title={t('newChat')}
-          onClick={() => library.createBlankCard(machine.id, null)}
+          onClick={() => openNewChat(machine.id, null)}
         >
           <SquarePen size={15} strokeWidth={1.8} />
         </button>
@@ -697,12 +696,6 @@ function HomeOverviewHeader({
   );
 }
 
-/** Passive sync trigger for a single machine inside Home's cross-computer chat list. */
-function HomeMachineChatSync({ projectId, active }: { projectId: string; active: boolean }) {
-  useMachineChats(projectId, active);
-  return null;
-}
-
 /** Cross-computer chat list shown in Grid/Rail layouts while Home is open (Rust `overview_cards`). */
 function HomeCrossComputerList({
   rowStyle,
@@ -714,10 +707,9 @@ function HomeCrossComputerList({
   props: AltSidebarLayoutProps;
 }) {
   const { t } = useAdeI18n();
-  const { machines, libraryState } = useAdeRuntime();
+  const { machines, libraryState, poolState } = useAdeRuntime();
   const [expandedSections, toggleSection] = useSectionToggles();
   const query = props.normalizedQuery;
-  const allowEagerSync = machines.length <= 8;
 
   const visibleMachines = useMemo(
     () =>
@@ -733,8 +725,6 @@ function HomeCrossComputerList({
 
   return (
     <div className="ade-sections-layout">
-      {allowEagerSync &&
-        machines.map(m => <HomeMachineChatSync key={`sync:${m.id}`} projectId={m.id} active />)}
       {visibleMachines.map((machine, idx) => (
         <div key={machine.id} className="ade-section-block" data-first={idx === 0 ? 'true' : 'false'}>
           <SidebarMachineHeading
@@ -760,7 +750,7 @@ function HomeCrossComputerList({
           />
         </div>
       ))}
-      {query && visibleMachines.length === 0 && (
+      {query && visibleMachines.length === 0 && machines.every(m => m.sessionsLoaded && !poolState.sessionsError?.[m.id]) && (
         <div className="ade-sidebar-empty">{t('sb.noMatches')}</div>
       )}
     </div>

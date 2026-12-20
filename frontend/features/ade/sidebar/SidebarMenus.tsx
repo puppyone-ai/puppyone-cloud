@@ -355,7 +355,7 @@ export function SidebarContextMenu({
   onAddToChat: (target: AddToChatTarget) => void;
 }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, machines, setNewMachineOpen, getSessionStatus } = useAdeRuntime();
+  const { library, libraryState, machines, setNewMachineOpen, getSessionStatus, enterComputer, openNewChat } = useAdeRuntime();
 
   if (!menu) return null;
 
@@ -369,8 +369,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('files');
+            enterComputer(machine.id, { openSurface: 'files' });
             onClose();
           }}
         >
@@ -382,8 +381,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('screen');
+            enterComputer(machine.id, { openSurface: 'screen' });
             onClose();
           }}
         >
@@ -395,8 +393,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('settings', 'overview');
+            enterComputer(machine.id, { openSurface: 'settings' });
             onClose();
           }}
         >
@@ -416,7 +413,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.createBlankCard(machine.id, null);
+            openNewChat(machine.id, null);
             onClose();
           }}
         >
@@ -508,7 +505,7 @@ export function SidebarContextMenu({
         role="menuitem"
         className="ade-menu-item"
         onClick={() => {
-          library.createBlankCard(space.projectId, space.id);
+          openNewChat(space.projectId, space.id);
           onClose();
         }}
       >

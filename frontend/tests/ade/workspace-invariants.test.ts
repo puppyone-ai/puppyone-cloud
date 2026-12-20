@@ -173,3 +173,23 @@ it('keeps 1,000 sidebar sessions in order across duplicate pages and reload', ()
     .map(c => c.sessions[0]!.remoteSessionId);
   expect(ids).toEqual(batch.map(s => s.id));
 });
+
+it('isolates URLs and remembers the directory and focused split independently for each computer', () => {
+  const a = state().cards[1]!;
+  library.selectCard(a.id);
+  const pane = library.splitSession(a.id, a.focusedSessionId, 'horizontal')!;
+  library.focusSessionPane(a.id, pane.id);
+  library.navigateDir('src');
+  library.navigateDir('src/lib');
+  library.openBrowserUrl('https://example.org/a');
+  library.ensureActiveProject('b');
+  expect(state().drawer).toMatchObject({ browserUrl: null, surface: 'files', currentDir: '' });
+  library.navigateDir('docs');
+  library.ensureActiveProject('a');
+  expect(state().active).toMatchObject({ cardId: a.id, focusedSessionId: pane.id });
+  expect(state().drawer).toMatchObject({ browserUrl: null, surface: 'files', currentDir: 'src/lib' });
+  library.goBackDir();
+  expect(state().drawer.currentDir).toBe('src');
+  library.ensureActiveProject('b');
+  expect(state().drawer.currentDir).toBe('docs');
+});
