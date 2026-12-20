@@ -7,7 +7,8 @@ import { AdeWorkspaceShell } from '@/features/ade/AdeWorkspaceShell';
 // ?layout=computer_grid|default|... picks the sidebar layout; ?reset=1 starts as a first visit.
 const params = new URLSearchParams(location.search);
 if (params.get('reset') === '1') localStorage.clear();
-const layout = params.get('layout') ?? 'computer_grid';
+// With no override, exercise the actual default and saved preferences.
+const layout = params.get('layout');
 if (layout) {
   const key = 'puppyone_workspace_preferences_v1';
   const prefs = JSON.parse(localStorage.getItem(key) || '{}');

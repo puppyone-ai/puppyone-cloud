@@ -30,16 +30,26 @@ const tree: Record<string, Entry[]> = {
 function dir(path: string, n: number): Entry { return { name: path.split('/').pop()!, path, type: 'folder', size_bytes: 0, children_count: n }; }
 function file(path: string, size: number): Entry {
   const name = path.split('/').pop()!;
-  return { name, path, type: name.endsWith('.json') ? 'json' : name.endsWith('.md') ? 'markdown' : 'file', size_bytes: size, children_count: null };
+  let type = 'file';
+  if (name.endsWith('.json')) type = 'json';
+  if (name.endsWith('.md')) type = 'markdown';
+  return { name, path, type, size_bytes: size, children_count: null };
 }
 
 /* The computer: cold until something asks for it. */
 let wb: { startedAt: number } | null = null;
 const BOOT_MS = Number(params.get('boot') || 9000);
+function bootPhase(t: number) {
+  if (t < BOOT_MS * .3) return 'allocating';
+  if (t < BOOT_MS * .6) return 'initializing';
+  if (t < BOOT_MS * .85) return 'checking_files';
+  return 'connecting';
+}
+
 function workspace() {
   if (!wb) return { workspace: null };
   const t = Date.now() - wb.startedAt;
-  const phase = t < BOOT_MS * .3 ? 'allocating' : t < BOOT_MS * .6 ? 'initializing' : t < BOOT_MS * .85 ? 'checking_files' : 'connecting';
+  const phase = bootPhase(t);
   const running = t >= BOOT_MS;
   return {
     workspace: { id: 'wb-1', generation: '1', project_id: PROJECT, state: running ? 'running' : 'allocating', target_ref: 'main',
@@ -55,6 +65,27 @@ const sleep = (ms: number, signal?: AbortSignal | null) => new Promise<void>((re
 });
 const notFound = () => Object.assign(new Error('Not Found'), { status: 404 });
 
+function contentResponse(operation: string, q: URLSearchParams) {
+  const p = q.get('path') || '';
+  if (operation === 'ls') return { entries: tree[p] ?? [] };
+  if (operation === 'tree') return { entries: Object.values(tree).flat() };
+  if (operation === 'cat') return { path: p, content: '# Start here\n\nThis computer comes with a small playground for your first loop.\n', content_hash: 'x' };
+  return { path: p, type: tree[p] ? 'folder' : 'file' };
+}
+
+async function workbenchResponse(suffix: string | undefined, q: URLSearchParams, method: string, init: RequestInit) {
+  if (suffix === '/files') {
+    const p = q.get('path') || '';
+    const ns = String(Date.now() * 1_000_000);
+    return { entries: (tree[p] ?? []).map(e => ({ name: e.name, kind: e.type === 'folder' ? 'directory' : 'file', size: e.size_bytes, modified_ns: ns })) };
+  }
+  if (suffix) throw notFound();
+  if (method === 'POST') { wb ??= { startedAt: Date.now() }; return workspace(); }
+  const wait = Number(q.get('wait_seconds') || 0);
+  if (wait && wb) await sleep(Math.min(1200, wait * 1000), init.signal);
+  return workspace();
+}
+
 async function route(endpoint: string, init: RequestInit = {}): Promise<any> {
   const [path, query = ''] = endpoint.split('?');
   const q = new URLSearchParams(query);
@@ -65,27 +96,10 @@ async function route(endpoint: string, init: RequestInit = {}): Promise<any> {
   if (path.startsWith('/api/v1/agent-config')) return { code: 0, data: [{ id: 'agent-default', name: 'PuppyOne Agent', is_default: true }] };
 
   const content = path.match(/^\/api\/v1\/content\/[^/]+\/(ls|tree|stat|cat)$/);
-  if (content) {
-    const p = q.get('path') || '';
-    if (content[1] === 'ls') return { entries: tree[p] ?? [] };
-    if (content[1] === 'tree') return { entries: Object.values(tree).flat() };
-    if (content[1] === 'cat') return { path: p, content: '# Start here\n\nThis computer comes with a small playground for your first loop.\n', content_hash: 'x' };
-    return { path: p, type: tree[p] ? 'folder' : 'file' };
-  }
+  if (content) return contentResponse(content[1], q);
 
   const wbm = path.match(/^\/api\/v1\/projects\/[^/]+\/workbench(\/.*)?$/);
-  if (wbm) {
-    if (wbm[1] === '/files') {
-      const p = q.get('path') || '';
-      const ns = String(Date.now() * 1_000_000);
-      return { entries: (tree[p] ?? []).map(e => ({ name: e.name, kind: e.type === 'folder' ? 'directory' : 'file', size: e.size_bytes, modified_ns: ns })) };
-    }
-    if (wbm[1]) throw notFound();
-    if (method === 'POST') { wb ??= { startedAt: Date.now() }; return workspace(); }
-    const wait = Number(q.get('wait_seconds') || 0);
-    if (wait && wb) await sleep(Math.min(1200, wait * 1000), init.signal);
-    return workspace();
-  }
+  if (wbm) return workbenchResponse(wbm[1], q, method, init);
 
   if (/\/host\/sessions(\/[^/]+)?$/.test(path)) {
     if (path.endsWith('/sessions')) return [];
