@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -38,7 +39,6 @@ from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
 from src.platform.authorization.dependencies import get_authorization_service
 from src.platform.authorization.service import AuthorizationService
-from src.platform.chat_apps.dependencies import get_chat_app_service
 from src.platform.hosts.agent_client import HostAgentError
 from src.platform.hosts.chat_history import (
     get_owner_chat_session_events,
@@ -97,6 +97,14 @@ class WebHostQuestionAnswer(BaseModel):
 
 def get_web_host_runner() -> HostAgentRunner:
     return get_host_agent_runner()
+
+
+def get_slack_session_check() -> Callable[[str, str, str], bool]:
+    """The application wires this check without making Agent depend on Chat Apps."""
+    def unavailable(owner: str, project_id: str, session_id: str) -> bool:
+        raise HTTPException(503, detail={"code": "session_check_unavailable"})
+
+    return unavailable
 
 
 async def _authorize(
@@ -302,6 +310,7 @@ async def submit_host_turn(
     user: CurrentUser = Depends(get_current_user),
     authorization: AuthorizationService = Depends(get_authorization_service),
     runner: HostAgentRunner = Depends(get_web_host_runner),
+    is_slack_session: Callable[[str, str, str], bool] = Depends(get_slack_session_check),
 ):
     """Wake the owner's cloud computer, wait for Host, and submit one turn over Channel 1."""
     response.headers["Cache-Control"] = "no-store"
@@ -309,7 +318,7 @@ async def submit_host_turn(
     # The sidebar index can be stale or truncated. Never append an ADE prompt
     # to the context Slack will resume, even from an older Web client.
     if body.session_id and await run_blocking(
-        get_chat_app_service().is_slack_session, owner, project_id, body.session_id
+        is_slack_session, owner, project_id, body.session_id
     ):
         raise HTTPException(409, detail={"code": "slack_private_chat_required"})
     target, remaining = await runner._resolve_target(owner, project_id, wake=True)
