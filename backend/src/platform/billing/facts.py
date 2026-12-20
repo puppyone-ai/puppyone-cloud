@@ -81,7 +81,7 @@ class ComputerUsageRepository:
         while True:
             page = (
                 self._client.table(self.TABLE)
-                .select("run_id,runtime_kind,compute_profile,status,metadata")
+                .select("project_id,run_id,runtime_kind,compute_profile,status,metadata")
                 .eq("org_id", org_id)
                 .like("run_id", self.PREFIX + "%")
                 .in_("status", ["reserved", "running"])
@@ -97,7 +97,7 @@ class ComputerUsageRepository:
         rows = (
             self._client.table(self.TABLE)
             .select(
-                "run_id,runtime_kind,compute_profile,status,actual_units,started_at,"
+                "project_id,run_id,runtime_kind,compute_profile,status,actual_units,started_at,"
                 "updated_at,metadata"
             )
             .eq("org_id", org_id)
@@ -112,9 +112,14 @@ class ComputerUsageRepository:
 
 def merge_computer_usage(charges: list[dict], running: list[dict]) -> list[dict]:
     """Keep billed units from Pay even when live status is unavailable."""
-    result = {
-        charge["computer_id"]: {**charge, "running": False, "state": None} for charge in charges
-    }
+    # One computer may have multiple profiles or meter kinds this period.
+    # Pay is the only authority for units. Cloud contributes current state.
+    result: dict[str, dict] = {}
+    for charge in charges:
+        item = result.setdefault(
+            charge["computer_id"], {**charge, "units": 0, "running": False, "state": None}
+        )
+        item["units"] += charge["units"]
     for row in running:
         key = row["computer_id"]
         units = result.get(key, {}).get("units", 0)
@@ -133,10 +138,13 @@ def summarize_computer_usage(rows: list[dict]) -> list[dict]:
         parts = str(row.get("run_id") or "").split(":")
         if len(parts) < 2 or not parts[1]:
             continue
+        # Use the same stable identity as Pay. Legacy rows only carried
+        # a workbench ID inside the run ID.
+        computer_id = row.get("project_id") or parts[1]
         item = computers.setdefault(
-            parts[1],
+            computer_id,
             {
-                "computer_id": parts[1],
+                "computer_id": computer_id,
                 "kind": row.get("runtime_kind"),
                 "profile": row.get("compute_profile"),
                 "units": 0,
@@ -148,7 +156,10 @@ def summarize_computer_usage(rows: list[dict]) -> list[dict]:
         if row.get("status") in {"reserved", "running"}:
             item["running"] = True
             metadata = row.get("metadata") or {}
-            item["state"] = metadata.get("billing_state") or "ok"
+            state = metadata.get("billing_state") or "ok"
+            severity = {None: -1, "ok": 0, "low": 1, "exhausted": 2}
+            if severity.get(state, 0) > severity.get(item["state"], 0):
+                item["state"] = state
     return sorted(computers.values(), key=lambda item: (-item["units"], item["computer_id"]))
 
 

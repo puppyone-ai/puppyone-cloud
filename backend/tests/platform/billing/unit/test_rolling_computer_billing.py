@@ -9,7 +9,7 @@ import pytest
 
 from src.config import settings
 from src.exceptions import AppException, ErrorCode
-from src.platform.billing.facts import summarize_computer_usage
+from src.platform.billing.facts import merge_computer_usage, summarize_computer_usage
 from src.platform.billing.gateway import BillingGatewayError
 from src.platform.billing.runtime import RuntimeMeteringService
 from src.platform.sandbox import WorkspaceUnavailable
@@ -345,3 +345,30 @@ async def test_internal_meter_refusals_are_not_project_denials(rolling, error, e
         await lifecycle._start_host(_computer(), Mock(org_id="org-1"), Mock())
     assert failure(caught.value) == expected
     service.billing.check_session.assert_not_called()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_replaced_and_parallel_instances_share_one_computer_and_keep_all_settlements(reverse):
+    rows = [
+        {
+            "project_id": "pc-1",
+            "run_id": f"cloud-workbench:{instance}:g:0",
+            "runtime_kind": "computer.project",
+            "compute_profile": "standard",
+            "status": "running",
+            "actual_units": 999,
+            "metadata": {"billing_state": state},
+        }
+        for instance, state in [("old", "low"), ("replacement", "ok")]
+    ]
+    live = summarize_computer_usage(rows[::-1] if reverse else rows)
+    assert len(live) == 1
+    assert live[0]["computer_id"] == "pc-1"
+    assert live[0]["units"] == 1998
+    charges = [
+        {"computer_id": "pc-1", "kind": "computer.personal", "profile": "large", "units": 7},
+        {"computer_id": "pc-1", "kind": "computer.project", "profile": "standard", "units": 16},
+    ]
+    assert merge_computer_usage(charges, live) == [{**live[0], "units": 23}]
+    assert live[0]["state"] == "low"
+    assert merge_computer_usage(charges, [])[0]["units"] == 23
