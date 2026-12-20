@@ -286,8 +286,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
 
     // Blank launcher + Files + Screen header tabs appear immediately
     expect(screen.getByText('What do you want to do today?')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Files' })).toBeTruthy();
-    expect(Array.from(document.querySelectorAll('.ade-drawer-tab'), b => b.textContent)).toEqual(['Screen', 'Files']);
+    const header = document.querySelector<HTMLElement>('.ade-drawer-header')!;
+    const resources = within(header).getByRole('navigation', { name: 'Computer surfaces' });
+    expect(header.lastElementChild).toBe(resources);
+    expect(header.firstElementChild?.nextElementSibling?.querySelector('button')?.getAttribute('aria-label'))
+      .toBe('Computer actions');
+    expect(within(resources).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Screen', 'Files']);
+    expect(within(resources).getByRole('button', { name: 'Files', pressed: true })).toBeTruthy();
 
     // Files fall back transparently from live 500 to Git published content tree & render Rust tactile SVG tiles
     await waitFor(() => {
@@ -295,6 +300,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
       expect(screen.getByText('docs')).toBeTruthy();
     });
     const drawer = screen.getByLabelText('Computer inspector');
+    expect(drawer.querySelector('.ade-files-browser[data-desk], .ade-files-browser[data-power]')).toBeNull();
     const layeredTiles = Array.from(
       drawer.querySelectorAll<HTMLElement>('.ade-file-tile-wrap[data-layered="true"]'),
     );

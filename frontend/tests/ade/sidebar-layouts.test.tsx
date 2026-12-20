@@ -240,6 +240,10 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     expect(chip.getAttribute('aria-label')).toBe('Hide right sidebar');
     expect(within(chip).getByText('Alpha Machine')).toBeTruthy();
     const tabs = within(header).getByRole('navigation');
+    expect(header.lastElementChild).toBe(tabs);
+    expect(chip.nextElementSibling?.contains(within(header).getByRole('button', { name: 'Computer actions' }))).toBe(true);
+    expect(chip.textContent).toBe('Alpha Machine');
+    expect(chip.title).toContain('Asleep');
     expect(within(tabs).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Files']); // This project has no agent.run grant.
 
     fireEvent.click(chip);
