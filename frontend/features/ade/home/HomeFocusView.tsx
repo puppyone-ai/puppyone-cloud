@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ArrowLeft } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
 import { ComputerMark } from '../computer/ComputerMark';
@@ -96,14 +96,14 @@ export function HomeFocusView({
           title={t('home.backToGrid')}
           onClick={onBackToGrid}
         >
-          <ArrowLeft size={14} strokeWidth={1.85} />
+          <ChevronLeft size={15} strokeWidth={1.7} />
         </button>
 
         <div className="ade-home-focus-identity">
           <ComputerMark
             shape={identity.shape}
             color={identity.color}
-            size={16}
+            size={15}
             dark={dark}
             busy={summary.running > 0}
           />
@@ -122,7 +122,7 @@ export function HomeFocusView({
               title={t('home.prevComputer')}
               onClick={() => onStepComputer(-1)}
             >
-              <ChevronLeft size={15} strokeWidth={1.8} />
+              <ChevronLeft size={15} strokeWidth={1.7} />
             </button>
             <button
               type="button"
@@ -132,7 +132,7 @@ export function HomeFocusView({
               title={t('home.nextComputer')}
               onClick={() => onStepComputer(1)}
             >
-              <ChevronRight size={15} strokeWidth={1.8} />
+              <ChevronRight size={15} strokeWidth={1.7} />
             </button>
           </div>
         )}

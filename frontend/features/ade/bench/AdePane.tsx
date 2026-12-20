@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
 import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
+import { extractFileMentions } from './fileMentions';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
 import { AdeComposer } from './AdeComposer';
@@ -509,14 +510,16 @@ function paneContext({ session, paneCount, width, height }: {
 function forkCardWithDraft(
   card: AdeCard,
   session: AdeSessionRef,
-  library: ReturnType<typeof useAdeRuntime>['library'],
+  openNewChat: ReturnType<typeof useAdeRuntime>['openNewChat'],
   pool: ReturnType<typeof useAdeRuntime>['pool'],
   t: ReturnType<typeof useAdeI18n>['t'],
 ) {
-  const created = library.createBlankCard(session.projectId, card.spaceId);
+  const created = openNewChat(session.projectId, card.spaceId);
+  if (!created) return;
   const personal = pool.getTranscript(created.focusedSessionId);
   if (!personal.draft && !personal.attachments.length && !personal.error) {
     const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
+    pool.setDraftVisibility(created.focusedSessionId, 'private');
     pool.setDraft(created.focusedSessionId, session.projectId, label);
   }
 }
@@ -641,7 +644,21 @@ export function AdePane({
     else library.closeSessionPane(card.id, session.id);
   };
 
-  const handleFork = () => forkCardWithDraft(card, session, library, pool, t);
+  const handleFork = () => forkCardWithDraft(card, session, runtime.openNewChat, pool, t);
+  const moveDraft = (nextId: string) => {
+    if (nextId === session.projectId) return;
+    if (extractFileMentions(transcript.draft).length) {
+      setLauncherNotice(t('composer.removeReferences'));
+      return;
+    }
+    if (!runtime.moveDraft(card.id, session.id, nextId)) {
+      setLauncherNotice(t('composer.cannotMove'));
+      return;
+    }
+    setSelectedAgentOverride(null);
+    setLauncherNotice(null);
+    paneRef.current?.querySelector('textarea')?.focus();
+  };
 
   const handleRetry = () => void pool.retry(session);
   const openResource = runtime.openChatResource;
@@ -713,7 +730,7 @@ export function AdePane({
           composerProps={{ ...composerCommon, disabled: !canRun }}
           sessionId={session.id}
           focused={focused}
-          onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
+          onSelectProject={moveDraft}
           onNoticeChange={setLauncherNotice}
         />
       ) : (
@@ -721,7 +738,7 @@ export function AdePane({
           {transcript.pending && session.remoteSessionId === null && (
             <PlaceTray
               projectId={session.projectId}
-              onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
+              onSelectProject={moveDraft}
             />
           )}
           <AdeTranscript

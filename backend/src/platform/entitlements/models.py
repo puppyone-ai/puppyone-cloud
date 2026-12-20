@@ -25,9 +25,12 @@ OBSERVED_ENTITLEMENT_FEATURES = frozenset(
         "chat_app.wecom",
     }
 )
+# Stable PuppyPay key for the number of cloud computers in one organization.
+CLOUD_COMPUTER_LIMIT = "projects.max"
+
 REQUIRED_ENTITLEMENT_LIMITS = frozenset(
     {
-        "projects.max",
+        CLOUD_COMPUTER_LIMIT,
         "repo_scopes.max_per_project",
         "storage.max_bytes",
         "upload.max_single_file_bytes",

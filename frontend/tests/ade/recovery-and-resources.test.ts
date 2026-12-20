@@ -128,7 +128,7 @@ it.each(['delete', 'dispose', 'discard', 'space', 'remove'])('releases every acc
   pool.removeAttachment(id, 'c');
   if (op === 'delete') library.deleteCard(blank.id);
   if (op === 'dispose') pool.dispose();
-  if (op === 'space') library.deleteSpace(library.createSpace(project, 'space', blank.id).id);
+  if (op === 'space') library.deleteSessionGroup(library.createSessionGroup(project, 'space', blank.id).id);
   if (op === 'remove') library.removeMachine(project);
   if (op === 'discard') {
     for (const attachment of pool.getTranscript(id).attachments) pool.removeAttachment(id, attachment.id);

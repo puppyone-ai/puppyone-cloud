@@ -13,7 +13,7 @@ from src.exceptions import AppException, ErrorCode, ForbiddenException
 from src.infra.execution.runner import run_blocking
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
-from src.platform.billing.facts import ComputerUsageRepository
+from src.platform.billing.facts import ComputerUsageRepository, merge_computer_usage
 from src.platform.billing.gateway import (
     BillingGatewayError,
     PuppyPayGateway,
@@ -269,12 +269,11 @@ async def usage(
         method="GET",
         suffix="usage",
     )
-    now = datetime.now(UTC)
-    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    charges = runtime.pop("computers", None)
     storage, raw_limit, computers = await asyncio.gather(
         run_blocking(StorageUsageRepository().get, org_id),
         run_blocking(EntitlementService().limit_value, org_id, "storage.max_bytes"),
-        _computer_usage(org_id, since=month_start),
+        _computer_usage(org_id, charges=charges),
     )
     limit_bytes = int(raw_limit) if raw_limit is not None else None
     percent = _usage_percent(storage.value, limit_bytes)
@@ -291,14 +290,21 @@ async def usage(
     }
 
 
-async def _computer_usage(org_id: str, *, since: datetime) -> list[dict[str, Any]]:
+async def _computer_usage(org_id: str, *, charges: list[dict] | None) -> list[dict[str, Any]]:
     # Per-computer hours are a convenience view; the balance above stays the
     # authority, so a failed read never fails the whole usage answer.
     try:
-        return await run_blocking(ComputerUsageRepository().for_org, org_id, since=since)
+        repository = ComputerUsageRepository()
+        if charges is None:
+            # Backward compatibility while Pay and Cloud deploy independently.
+            now = datetime.now(UTC)
+            since = datetime(now.year, now.month, 1, tzinfo=UTC)
+            return await run_blocking(repository.for_org, org_id, since=since)
+        running = await run_blocking(repository.running, org_id)
     except Exception:
         logger.warning("billing_computer_usage_unavailable", extra={"org_id": org_id})
-        return []
+        running = []
+    return merge_computer_usage(charges or [], running)
 
 
 @router.get("/organizations/{org_id}/operations")

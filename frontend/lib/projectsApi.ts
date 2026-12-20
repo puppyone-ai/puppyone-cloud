@@ -30,6 +30,8 @@ export type ProjectInfo = {
   name: string;
   description?: string;
   org_id?: string;
+  /** Derived from the same authorized row. Omitted by older Cloud APIs. */
+  computer?: { kind: 'cloud'; id: string; organization_id: string };
   visibility?: 'org' | 'private';
   /** Default git branch new clients clone & GitHub bindings use. The
    *  backend defaults to ``'main'``; legacy projects may not have the

@@ -1,5 +1,6 @@
 'use client';
 
+import { useSettingsLabels, type SettingsKey } from './workspaceLabels';
 import React, { useEffect } from 'react';
 import {
   setAdeLanguage,
@@ -14,18 +15,18 @@ import {
   type AdeUiScale,
 } from '@/lib/workspacePreferences';
 
-const SUB_THEMES: readonly { id: AdeSubTheme; label: string; desc: string }[] = [
-  { id: 'neutral', label: 'Neutral', desc: 'Crisp default studio surface' },
-  { id: 'warm', label: 'Warm', desc: 'Soft editorial paper warmth' },
-  { id: 'graphite', label: 'Graphite', desc: 'High-contrast slate chrome' },
-  { id: 'github', label: 'GitHub', desc: 'Cool developer-grade contrast' },
-  { id: 'newspaper', label: 'Newspaper', desc: 'Ink-first minimal print tone' },
+const SUB_THEMES: readonly { id: AdeSubTheme; label: SettingsKey; desc: SettingsKey }[] = [
+  { id: 'neutral', label: 'settings.neutral', desc: 'settings.neutralHint' },
+  { id: 'warm', label: 'settings.warm', desc: 'settings.warmHint' },
+  { id: 'graphite', label: 'settings.graphite', desc: 'settings.graphiteHint' },
+  { id: 'github', label: 'settings.github', desc: 'settings.githubHint' },
+  { id: 'newspaper', label: 'settings.newspaper', desc: 'settings.newspaperHint' },
 ];
 
-const UI_SCALES: readonly { id: AdeUiScale; label: string }[] = [
-  { id: 'small', label: 'Small' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'large', label: 'Large' },
+const UI_SCALES: readonly { id: AdeUiScale; label: SettingsKey }[] = [
+  { id: 'small', label: 'settings.small' },
+  { id: 'medium', label: 'settings.medium' },
+  { id: 'large', label: 'settings.large' },
 ];
 
 const LANGUAGES: readonly { id: AdeLanguage; label: string }[] = [
@@ -34,13 +35,14 @@ const LANGUAGES: readonly { id: AdeLanguage; label: string }[] = [
   { id: 'zh', label: '简体中文' },
 ];
 
-const LOADING_STYLES: readonly { id: AdeLoadingStyle; label: string }[] = [
-  { id: 'rounded', label: 'Rounded' },
-  { id: 'dither', label: 'Dither' },
+const LOADING_STYLES: readonly { id: AdeLoadingStyle; label: SettingsKey }[] = [
+  { id: 'rounded', label: 'settings.rounded' },
+  { id: 'dither', label: 'settings.dither' },
 ];
 
 export function AdeAppearanceSettings() {
   const prefs = useWorkspacePreferences();
+  const t = useSettingsLabels();
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -64,14 +66,14 @@ export function AdeAppearanceSettings() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--po-text)' }}>
-            Surface palette
+            {t('settings.palette')}
           </div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            Select an ADE surface sub-theme for light and dark modes.
+            {t('settings.paletteHint')}
           </div>
         </div>
 
-        <div role="group" aria-label="Surface palette" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <div role="group" aria-label={t('settings.palette')} style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {SUB_THEMES.map(theme => {
             const active = prefs.adeSubTheme === theme.id;
             return (
@@ -79,7 +81,7 @@ export function AdeAppearanceSettings() {
                 key={theme.id}
                 type="button"
                 aria-pressed={active}
-                title={theme.desc}
+                title={t(theme.desc)}
                 onClick={() => setAdeSubTheme(theme.id)}
                 style={{
                   height: 30,
@@ -94,7 +96,7 @@ export function AdeAppearanceSettings() {
                   cursor: 'pointer',
                 }}
               >
-                {theme.label}
+                {t(theme.label)}
               </button>
             );
           })}
@@ -116,15 +118,15 @@ export function AdeAppearanceSettings() {
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>Text size</div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>{t('settings.size')}</div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            Adjust typography density across chat and inspector panels.
+            {t('settings.sizeHint')}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label="Text size"
+          aria-label={t('settings.size')}
           style={{
             padding: 2,
             borderRadius: 7,
@@ -154,7 +156,7 @@ export function AdeAppearanceSettings() {
                   cursor: 'pointer',
                 }}
               >
-                {scale.label}
+                {t(scale.label)}
               </button>
             );
           })}
@@ -176,15 +178,15 @@ export function AdeAppearanceSettings() {
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>Language</div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>{t('settings.language')}</div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            Switch display language for ADE workspace labels.
+            {t('settings.languageHint')}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label="Language"
+          aria-label={t('settings.language')}
           style={{
             padding: 2,
             borderRadius: 7,
@@ -237,16 +239,16 @@ export function AdeAppearanceSettings() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>
-            Loading style
+            {t('settings.loading')}
           </div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            Choose smooth rounded motion or 8×8 Bayer ordered-dither lattice.
+            {t('settings.loadingHint')}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label="Loading style"
+          aria-label={t('settings.loading')}
           style={{
             padding: 2,
             borderRadius: 7,
@@ -276,7 +278,7 @@ export function AdeAppearanceSettings() {
                   cursor: 'pointer',
                 }}
               >
-                {styleOpt.label}
+                {t(styleOpt.label)}
               </button>
             );
           })}

@@ -84,7 +84,7 @@ export function SidebarTopBar({
 }
 
 /** The hidden sidebar: mark (show control on hover), ✎, computer tiles, account. */
-export function CollapsedSidebarRail() {
+export function CollapsedSidebarRail({ onExpand }: { onExpand?: () => void } = {}) {
   const { t } = useAdeI18n();
   const { library, machines } = useAdeRuntime();
   const newChat = useNewChat();
@@ -98,7 +98,7 @@ export function CollapsedSidebarRail() {
           className="ade-collapsed-rail-logo"
           aria-label={t('shell.showSidebar')}
           title={t('sb.showShortcut')}
-          onClick={() => library.setSidebarCollapsed(false)}
+          onClick={onExpand ?? (() => library.setSidebarCollapsed(false))}
         >
           <PuppyOneMark />
           <span className="ade-collapsed-rail-logo-hover" aria-hidden="true">

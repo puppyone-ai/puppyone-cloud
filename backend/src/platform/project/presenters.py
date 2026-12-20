@@ -13,6 +13,9 @@ def project_to_out(
 ) -> ProjectOut:
     """Project metadata only; content remains in the Content API."""
 
+    if project.id != grant.project_id or project.org_id != grant.org_id:
+        # A grant may never be applied to a row from a different organization.
+        raise ValueError("Computer and authorization identities disagree")
     return ProjectOut(
         id=str(project.id),
         name=project.name,

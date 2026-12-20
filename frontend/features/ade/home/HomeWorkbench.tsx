@@ -246,6 +246,7 @@ export function HomeNewChatPickerDialog() {
                   busy={summary.running > 0}
                 />
                 <span className="ade-home-picker-name">{identity.name || machine.name}</span>
+                {machine.spaceLabel && <span className="ade-space-label">{machine.spaceLabel}</span>}
               </button>
             );
           })}

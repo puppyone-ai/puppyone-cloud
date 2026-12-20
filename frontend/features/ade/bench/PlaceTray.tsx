@@ -85,6 +85,7 @@ function PlacePickerMenu({
             />
             <span className="ade-place-menu-name-wrap">
               <span className="ade-place-menu-name">{mId.name || m.name}</span>
+              {m.spaceLabel && <span className="ade-space-label">{m.spaceLabel}</span>}
               {mState.status === 'connecting' && (
                 <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
               )}
@@ -230,7 +231,7 @@ function PresenceBareFaces({
 /** Exact port of Rust `app/agent_bench/{view.rs, place.rs}` 48px tucked banner tray. */
 export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const { t } = useAdeI18n();
-  const { machines, activeMachine, getIdentity, getPresence, pool, dark, library, userId } = useAdeRuntime();
+  const { machines, activeMachine, getIdentity, getPresence, pool, dark, enterComputer, userId } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -243,7 +244,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const machine = machines.find(m => m.id === projectId) ?? activeMachine;
   const effectiveId = machine?.id ?? projectId;
   const identity = getIdentity(effectiveId);
-  const displayName = identity.name || machine?.name || t('place.cloudComputer');
+  const displayName = [identity.name || machine?.name || t('place.cloudComputer'), machine?.spaceLabel].filter(Boolean).join(' · ');
   const compute = pool.getComputeState(effectiveId);
   const presence = getPresence(effectiveId);
   const allMembers = presence?.members ?? [];
@@ -328,7 +329,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
           awayCount={awayCount}
           onCustomize={() => {
             setPresenceOpen(false);
-            library.openDrawerSurface('settings', 'appearance');
+            enterComputer(effectiveId, { openSurface: 'settings', settingsSubview: 'appearance' });
           }}
         />
       )}

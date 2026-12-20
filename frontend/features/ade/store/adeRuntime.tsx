@@ -1,5 +1,7 @@
 'use client';
 
+import type { WorkspaceLocation } from '@/features/workspace/navigation/routes';
+
 import React, {
   createContext,
   useCallback,
@@ -13,7 +15,7 @@ import React, {
 } from 'react';
 import { useTheme } from 'next-themes';
 import { ByoStore, ByoStoreContext } from '../byo/byoStore';
-import { buildMachineCatalog, type MachineRow } from './machineCatalog';
+import { authorizedComputers, buildMachineCatalog, type MachineRow } from './machineCatalog';
 import { MachineCreationController, type MachineCreateInput } from './machineCreation';
 import { AdeHomeStore, type AdeWorkspaceView, type HomeDetailSurface, type HomePresentationState } from './homeStore';
 import {
@@ -33,6 +35,7 @@ import {
   getProjects,
   type ProjectInfo,
 } from '@/lib/projectsApi';
+import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { getMembers, type OrgMember, type OrganizationInfo } from '@/lib/organizationsApi';
 import { AdeLibraryStore, type AdeLibraryState } from './libraryStore';
 import { AdeMachinePool, type MachinePoolSnapshot } from './machinePool';
@@ -48,7 +51,7 @@ import type {
   SidebarStatusPriority,
   WorkbenchMemberPresence,
 } from '../types';
-import { adeT } from '../i18n';
+import { adeT, useAdeI18n } from '../i18n';
 
 export interface SpaceAccessInfo {
   orgId: string | null;
@@ -99,13 +102,14 @@ export interface AdeRuntimeContextValue {
   getSessionStatus: (localSessionId: string) => SidebarStatusPriority | null;
   getPresence: (projectId: string) => MachinePresence;
   getSpaceAccess: (projectId: string) => SpaceAccessInfo;
-  goHome: () => void;
+  goHome: () => boolean;
   enterComputer: (
     projectId: string,
-    opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface },
+    opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface; settingsSubview?: AdeLibraryState['drawer']['settingsSubview'] },
   ) => void;
   openChatCard: (cardId: string, focusedSessionId?: string) => void;
-  openNewChat: (explicitProjectId?: string | null, spaceId?: string | null) => void;
+  openNewChat: (explicitProjectId?: string | null, spaceId?: string | null) => AdeCard | undefined;
+  moveDraft: (cardId: string, sessionId: string, projectId: string) => boolean;
   openChatResource: (resource: HomeDetailSurface) => void;
   retryRouteSession: () => void;
   newChatPickerOpen: boolean;
@@ -198,8 +202,8 @@ function useMultiOrgProjects(args: {
     isLoading: currentLoading,
     error: currentError,
     refresh: refreshCurrentProjects,
-  } = useProjects(hasSession ? currentOrgId : null);
-  const [extraProjects, setExtraProjects] = useState<ProjectInfo[]>([]);
+  } = useProjects(hasSession ? currentOrgId : null, userId);
+  const [extra, setExtra] = useState<{ scope: string; projects: ProjectInfo[] } | null>(null);
   const [extraTick, setExtraTick] = useState(0);
   const publishExtra = useRef<((project: ProjectInfo) => void) | null>(null);
   /** The other-organization set whose projects have arrived (or failed). */
@@ -214,7 +218,7 @@ function useMultiOrgProjects(args: {
 
   useEffect(() => {
     const ids = otherOrgKey ? otherOrgKey.split(',').filter(Boolean) : [];
-    setExtraProjects([]);
+    setExtra(null);
     if (!hasSession || ids.length === 0) {
       setExtraSettledKey(settledToken);
       return;
@@ -226,15 +230,20 @@ function useMultiOrgProjects(args: {
     publishExtra.current = project => {
       if (!project.org_id || !ids.includes(project.org_id)) return;
       additions?.push(project);
-      setExtraProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
+      setExtra(prev => ({
+        scope: settledToken,
+        projects: [project, ...(prev?.scope === settledToken ? prev.projects.filter(p => p.id !== project.id) : [])],
+      }));
     };
     void Promise.allSettled(ids.map(id => getProjects(id))).then(results => {
       if (cancelled) return;
       const merged: ProjectInfo[] = [];
-      for (const r of results) {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) merged.push(...r.value);
-      }
-      setExtraProjects([...merged, ...(additions ?? [])]);
+      results.forEach((r, index) => {
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          merged.push(...r.value.filter(row => row.org_id === ids[index]));
+        }
+      });
+      setExtra({ scope: settledToken, projects: [...merged, ...(additions ?? [])] });
       additions = null;
       setExtraSettledKey(settledToken);
     });
@@ -245,20 +254,19 @@ function useMultiOrgProjects(args: {
   }, [extraTick, hasSession, otherOrgKey, settledToken, userId]);
 
   const allProjects = useMemo(() => {
-    const byId = new Map<string, ProjectInfo>();
-    for (const p of currentOrgProjects) byId.set(p.id, p);
-    for (const p of extraProjects) {
-      if (!byId.has(p.id)) byId.set(p.id, p);
-    }
-    return [...byId.values()];
-  }, [currentOrgProjects, extraProjects]);
+    // Preserve duplicates until the directory has checked owner and grant parity.
+    if (!hasSession || !userId) return [];
+    const current = currentOrgProjects.filter(row => row.org_id === currentOrgId);
+    const others = extra?.scope === settledToken ? extra.projects : [];
+    return authorizedComputers([...current, ...others], orgs);
+  }, [currentOrgProjects, currentOrgId, extra, hasSession, orgs, settledToken, userId]);
 
   // Publish the server response instead of waiting for two list revalidations.
   // Non-current organizations have their own list outside SWR.
   const publishProject = useCallback((project: ProjectInfo) => {
-    void upsertProjectCache(project.org_id, project).catch(() => {});
+    void upsertProjectCache(project.org_id, project, userId).catch(() => {});
     publishExtra.current?.(project);
-  }, []);
+  }, [userId]);
 
   const refreshAll = useCallback(async () => {
     await refreshCurrentProjects();
@@ -341,6 +349,26 @@ function useRecoveryLifecycle(args: {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [activeProjectId, authToken, pool, pushNotice]);
+}
+
+// Bootstrap even cold catalogs. Keep only four list jobs outstanding so a
+// foreground selection does not queue behind dozens of unseen computers.
+function useHomeDiscovery(pool: AdeMachinePool, machines: CloudMachineCatalogItem[], enabled: boolean) {
+  const catalog = enabled ? JSON.stringify(machines.map(m => m.id)) : '';
+  useEffect(() => {
+    if (!catalog) return;
+    const ids: string[] = JSON.parse(catalog);
+    let cancelled = false;
+    let index = 0;
+    const readNext = async () => {
+      while (!cancelled && index < ids.length) {
+        const projectId = ids[index++]!;
+        if (!pool.getSnapshot().sessionsLoaded[projectId]) await pool.syncMachineSessions(projectId);
+      }
+    };
+    for (let worker = 0; worker < Math.min(4, ids.length); worker++) void readNext();
+    return () => { cancelled = true; };
+  }, [catalog, pool]);
 }
 
 function useScopedAdeStores(scopeKey: string, userId: string | null, initialView: AdeWorkspaceView) {
@@ -440,7 +468,7 @@ function resolveVisiblePreviewPath(
   return null;
 }
 
-function resolveSpaceAccess(
+export function resolveSpaceAccess(
   projectId: string,
   machines: readonly CloudMachineCatalogItem[],
   orgs: readonly OrganizationInfo[],
@@ -450,26 +478,74 @@ function resolveSpaceAccess(
   const machine = machines.find(m => m.id === projectId);
   if (!machine) return { orgId: null, spaceName: null, isSpaceOwner: null };
   const org = orgs.find(o => o.id === machine.orgId) ?? null;
-  if (org && !machine.isTeamSpace && machine.canManage) {
-    return { orgId: org.id, spaceName: org.name, isSpaceOwner: true };
-  }
+  // Managing one computer never confers ownership of the subscription.
+  if (!org || !userId) return { orgId: null, spaceName: null, isSpaceOwner: null };
   const members = machine.orgId ? orgMembersCache[machine.orgId] : undefined;
   const me = members && userId ? members.find(m => m.user_id === userId) : undefined;
   return {
     orgId: machine.orgId || null,
     spaceName: org?.name ?? null,
-    isSpaceOwner: me ? me.role === 'owner' : null,
+    isSpaceOwner: org.role ? org.role === 'owner' : me ? me.role === 'owner' : null,
   };
+}
+
+function useVisibleCatalog({
+  projects, orgs, currentOrg, poolState, creation, inHome,
+}: {
+  projects: readonly ProjectInfo[];
+  orgs: readonly OrganizationInfo[];
+  currentOrg: OrganizationInfo | null;
+  poolState: MachinePoolSnapshot;
+  creation: AdeCreatingMachine | null;
+  inHome: boolean;
+}) {
+  const { adeAllSpaces } = useWorkspacePreferences();
+  const personalLabel = useAdeI18n().t('sb.personal');
+  const orgId = currentOrg?.id;
+  const { sessionsLoaded, sessionsLoading } = poolState;
+  const catalog = useMemo(
+    () => buildMachineCatalog({
+      projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation,
+    }),
+    [projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation],
+  );
+  return useMemo(() => {
+    // A named computer URL always resolves against all authorized projects.
+    if (adeAllSpaces || !orgId || !inHome) return catalog;
+    return {
+      machines: catalog.machines.filter(machine => machine.orgId === orgId),
+      machineRows: catalog.machineRows.filter(row => row.kind === 'creation' || row.machine.orgId === orgId),
+    };
+  }, [adeAllSpaces, catalog, inHome, orgId]);
+}
+
+function useAdeNotices() {
+  const [notices, setNotices] = useState<AdeNotice[]>([]);
+  const pushNotice = useCallback((message: string, tone: AdeNotice['tone'] = 'info') => {
+    const id = `notice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setNotices(prev => [...prev.slice(-3), { id, message, tone, createdAt: Date.now() }]);
+    window.setTimeout(() => {
+      setNotices(prev => prev.filter(n => n.id !== id));
+    }, 5_000);
+  }, []);
+
+  const dismissNotice = useCallback((id: string) => {
+    setNotices(prev => prev.filter(n => n.id !== id));
+  }, []);
+
+  return { notices, pushNotice, dismissNotice };
 }
 
 export function AdeRuntimeProvider({
   initialView,
   initialProjectId,
+  initialLocation,
   initialSessionId,
   children,
 }: {
   initialView?: AdeWorkspaceView;
   initialProjectId?: string | null;
+  initialLocation?: WorkspaceLocation | null;
   initialSessionId?: string | null;
   children: ReactNode;
 }) {
@@ -508,62 +584,37 @@ export function AdeRuntimeProvider({
   const { newMachineOpen, creatingMachine } = useSyncExternalStore(
     creation.subscribe, creation.getSnapshot, creation.getSnapshot,
   );
-  const [notices, setNotices] = useState<AdeNotice[]>([]);
+  const { notices, pushNotice, dismissNotice } = useAdeNotices();
   const [searchRequestTick, setSearchRequestTick] = useState(0);
   const [newChatPickerOpen, setNewChatPickerOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
     'account' | 'appearance' | 'integrations' | 'experimental' | 'about' | null
   >(null);
 
-  const pushNotice = useCallback((message: string, tone: AdeNotice['tone'] = 'info') => {
-    const id = `notice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    setNotices(prev => [...prev.slice(-3), { id, message, tone, createdAt: Date.now() }]);
-    window.setTimeout(() => {
-      setNotices(prev => prev.filter(n => n.id !== id));
-    }, 5_000);
-  }, []);
-
-  const dismissNotice = useCallback((id: string) => {
-    setNotices(prev => prev.filter(n => n.id !== id));
-  }, []);
-
-  const createMachine = useCallback((input: MachineCreateInput) => {
-    creation.start(input, projects, {
-      publishProject,
-      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
-      onForegroundArrived: () => home.enterComputer(),
-    });
-  }, [creation, home, projects, publishProject, pushNotice]);
-
   const requestSidebarSearch = useCallback(() => {
     library.setSidebarCollapsed(false);
     setSearchRequestTick(t => t + 1);
   }, [library]);
 
-  const { machines, machineRows } = useMemo(
-    () =>
-      buildMachineCatalog({
-        projects,
-        orgs,
-        fallbackOrgId: currentOrg?.id ?? '',
-        sessionsLoaded: poolState.sessionsLoaded,
-        sessionsLoading: poolState.sessionsLoading,
-        creation: creatingMachine,
-      }),
-    [creatingMachine, currentOrg?.id, orgs, poolState.sessionsLoaded, poolState.sessionsLoading, projects],
-  );
-
+  const { machines, machineRows } = useVisibleCatalog({
+    projects, orgs, currentOrg, poolState, creation: creatingMachine,
+    inHome: homeState.view === 'home' && resolvedInitialView === 'home',
+  });
   const catalogSettled = projectsComplete && !orgsLoading;
+  useHomeDiscovery(pool, machines, Boolean(userId && homeState.view === 'home'));
 
   const {
     goHome,
+    enterCreatedComputer,
     enterComputer,
     openChatCard,
     openNewChat,
+    moveDraft,
     openChatResource,
     retryRouteSession,
   } = useAdeNavigation({
     initialView: resolvedInitialView,
+    initialLocation,
     initialProjectId,
     initialSessionId,
     isAuthReady,
@@ -580,6 +631,14 @@ export function AdeRuntimeProvider({
     setNewMachineOpen: creation.setOpen,
     setNewChatPickerOpen,
   });
+
+  const createMachine = useCallback((input: MachineCreateInput) => {
+    creation.start(input, projects, {
+      publishProject,
+      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
+      onForegroundArrived: enterCreatedComputer,
+    });
+  }, [creation, enterCreatedComputer, projects, publishProject, pushNotice]);
 
   // Reconcile the single screen runtime whenever pool compute/sandbox state changes.
   useEffect(() => {
@@ -648,7 +707,7 @@ export function AdeRuntimeProvider({
 
   const getIdentity = useCallback(
     (projectId: string) => library.resolveIdentity(projectId),
-    [library, libraryState.identities],
+    [library],
   );
   const getSessionStatus = useCallback(
     (localSessionId: string) => {
@@ -709,13 +768,16 @@ export function AdeRuntimeProvider({
 
   const deleteCloudMachine = useCallback(
     async (projectId: string) => {
-      const targetOrgId = machines.find(m => m.id === projectId)?.orgId ?? currentOrg?.id;
+      const targetOrgId = machines.find(m => m.id === projectId)?.orgId;
+      if (!targetOrgId) throw new Error(adeT('sb.loadFailed'));
       await deleteProject(projectId);
+      const leaving = home.getSnapshot().view === 'computer' && library.getSnapshot().active.projectId === projectId;
       library.removeMachine(projectId);
-      await refreshProjects(targetOrgId);
+      if (leaving) goHome();
+      await refreshProjects(targetOrgId, userId);
       await refreshProjectList();
     },
-    [currentOrg?.id, library, machines, refreshProjectList],
+    [goHome, home, library, machines, refreshProjectList, userId],
   );
 
   const value = useMemo<AdeRuntimeContextValue>(
@@ -756,6 +818,7 @@ export function AdeRuntimeProvider({
       enterComputer,
       openChatCard,
       openNewChat,
+      moveDraft,
       openChatResource,
       retryRouteSession,
       newChatPickerOpen,
@@ -781,7 +844,7 @@ export function AdeRuntimeProvider({
       dismissNotice, enterComputer, getIdentity, getMachineActivities, getMachineSummary, getPresence,
       getSessionStatus, getSpaceAccess, goHome, home, homeState, isAuthReady, library, libraryState,
       machines, machineRows, newChatPickerOpen, newMachineOpen, notices, openChatCard, openChatResource,
-      openNewChat, orgs, orgsError, orgsLoading, pool, poolState, projectsError, projectsLoading,
+      moveDraft, openNewChat, orgs, orgsError, orgsLoading, pool, poolState, projectsError, projectsLoading,
       pushNotice, refreshMachines, refreshOrgs, requestSidebarSearch, retryRouteSession, screen,
       screenState, creation, createMachine, searchRequestTick, session, settingsTab, signOut, switchOrg,
       userAvatarUrl, userEmail, userId, userName,

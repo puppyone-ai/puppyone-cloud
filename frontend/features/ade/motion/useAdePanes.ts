@@ -88,11 +88,14 @@ export function useAdePanes(
   library: AdeLibraryStore,
   state: AdeLibraryState,
   hasComputer: boolean,
-): Readonly<{ sidebar: AdePane; drawer: AdePane }> {
+): Readonly<{ sidebar: AdePane; drawer: AdePane; railOnly: boolean }> {
   const viewportWidth = useViewportWidth();
+  const drawerOpen = state.drawer.open && hasComputer;
+  const railOnly = hasComputer && viewportWidth < state.sidebarWidth + BENCH_MIN_WIDTH +
+    (drawerOpen ? DRAWER_MIN_WIDTH : 0);
   const sidebar = useCollapsiblePaneResize({
     bodyClassName: PANE_RESIZE_BODY_CLASS,
-    collapsed: state.sidebarCollapsed,
+    collapsed: railOnly || state.sidebarCollapsed,
     collapseThreshold: SIDEBAR_MIN_WIDTH / 2,
     collapsible: true,
     direction: 'ltr',
@@ -107,7 +110,6 @@ export function useAdePanes(
         open => library.setSidebarCollapsed(!open),
       ),
   });
-  const drawerOpen = state.drawer.open && hasComputer;
   const drawer = useCollapsiblePaneResize({
     bodyClassName: PANE_RESIZE_BODY_CLASS,
     collapsed: !drawerOpen,
@@ -127,6 +129,7 @@ export function useAdePanes(
       ),
   });
   return {
+    railOnly,
     sidebar: toPane(sidebar, state.sidebarWidth),
     drawer: toPane(drawer, state.drawer.width),
   };

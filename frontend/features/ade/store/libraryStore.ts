@@ -11,7 +11,7 @@ import type {
   ActiveContext,
   AdeCard,
   AdeSessionRef,
-  AdeSpace,
+  SessionGroup,
   ComputerIdentity,
   PreviewTarget,
   RightDrawerSurface,
@@ -42,13 +42,14 @@ import {
   drawerOpenBrowser,
   drawerOpenPreview,
   drawerOpenSurface,
-  resetDrawerForProject,
+  DrawerLocations,
 } from './libraryDrawerOps';
 
 import {
   LIBRARY_STORAGE_KEY,
   deduplicateCardThreads,
   hydrateLibraryState,
+  findEntryCard,
   isCardListed,
   makeLibraryId as makeId,
   persistLibraryState,
@@ -69,6 +70,11 @@ export class AdeLibraryStore {
   private identityEditListeners = new Set<(projectId: string, identity: ComputerIdentity) => void>();
   // A submitted launcher is no longer a reusable blank, even before the Host assigns an id.
   private readonly submitting = new Set<string>();
+  // A visit is independent of server update order and of the Home monitor.
+  private readonly locations = new DrawerLocations();
+  private readonly lastCard = new Map<string, string>();
+  // A cold entry may yield to the first history result until the user acts on it.
+  private pendingEntry: string | null = null;
   private readonly drafts = new Set<string>();
   private readonly removedMachines = new Set<string>();
   private readonly removalListeners = new Set<(projectId: string) => void>();
@@ -90,7 +96,7 @@ export class AdeLibraryStore {
   constructor(scopeKey = 'default') {
     this.storageKey = `${LIBRARY_STORAGE_KEY}:${scopeKey}`;
     this.recovery = new TabRecovery(this.storageKey);
-    this.state = hydrateLibraryState(this.storageKey);
+    this.state = hydrateLibraryState(this.storageKey, this.lastCard);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -116,11 +122,13 @@ export class AdeLibraryStore {
   getSnapshot = (): AdeLibraryState => this.state;
 
   setSubmitting(sessionId: string, busy: boolean) {
+    if (busy && this.state.active.focusedSessionId === sessionId) this.pendingEntry = null;
     if (busy) this.submitting.add(sessionId);
     else this.submitting.delete(sessionId);
   }
 
   setDraftPresent(sessionId: string, present: boolean) {
+    if (present && this.state.active.focusedSessionId === sessionId) this.pendingEntry = null;
     if (present) this.drafts.add(sessionId);
     else this.drafts.delete(sessionId);
   }
@@ -131,9 +139,14 @@ export class AdeLibraryStore {
   }
 
   private commit(next: AdeLibraryState, persist = true) {
-    this.state = next.active.projectId !== this.state.active.projectId && next.drawer === this.state.drawer
-      ? { ...next, drawer: resetDrawerForProject(next.drawer) } : next;
-    if (persist) persistLibraryState(this.storageKey, this.state);
+    const from = this.state.active.projectId;
+    const to = next.active.projectId;
+    if (this.pendingEntry && (this.pendingEntry !== next.active.cardId || from !== to)) this.pendingEntry = null;
+    if (from !== to) next = this.locations.switchProject(this.state, next, Boolean(from && this.machineRemoved(from)));
+    this.state = next;
+    const { projectId, cardId } = next.active;
+    if (projectId && cardId && !this.machineRemoved(projectId)) this.lastCard.set(projectId, cardId);
+    if (persist) persistLibraryState(this.storageKey, this.state, this.lastCard);
     for (const listener of this.listeners) listener();
   }
 
@@ -171,28 +184,26 @@ export class AdeLibraryStore {
     });
   }
 
+  entryCard(projectId: string, preferredSessionId?: string | null) {
+    return findEntryCard(this.state, this.lastCard, projectId, preferredSessionId);
+  }
+
   ensureActiveProject(projectId: string | null, preferredSessionId?: string | null) {
-    if (!projectId) return;
-    if (preferredSessionId) {
-      const existing = this.state.cards.find(
-        c => c.projectId === projectId && c.sessions.some(s => s.remoteSessionId === preferredSessionId),
-      );
-      if (existing) {
-        const match = existing.sessions.find(s => s.remoteSessionId === preferredSessionId);
-        this.selectCard(existing.id, match?.id);
-        return;
-      }
+    if (!projectId || this.machineRemoved(projectId)) return;
+    const card = this.entryCard(projectId, preferredSessionId);
+    if (card) {
+      const focus = preferredSessionId ? card.sessions.find(s => s.remoteSessionId === preferredSessionId)?.id : undefined;
+      if (card.id !== this.state.active.cardId || focus) this.selectCard(card.id, focus);
+    } else if (!preferredSessionId) {
+      const recovering = this.recovery.launcher(projectId);
+      const blank = this.createBlankCard(projectId, null);
+      if (!recovering) this.pendingEntry = blank.id;
     }
-    if (this.state.active.projectId === projectId && this.state.active.cardId) return;
-    // Matches Rust `sessions/mod.rs`: empty ADE boot opens a fresh blank composer on the active machine.
-    this.createBlankCard(projectId, null);
   }
 
   setMachineFolded(projectId: string, folded: boolean) {
-    this.commit({
-      ...this.state,
-      foldedMachines: { ...this.state.foldedMachines, [projectId]: folded },
-    });
+    const foldedMachines = { ...this.state.foldedMachines, [projectId]: folded };
+    this.commit({ ...this.state, foldedMachines });
   }
 
   isMachineFolded(projectId: string): boolean {
@@ -221,11 +232,17 @@ export class AdeLibraryStore {
       activeCardId: this.state.active.cardId,
       currentUserId,
     });
+    const awaiting = this.pendingEntry && this.state.active.projectId === projectId;
+    if (awaiting) this.pendingEntry = null;
     if (!nextCards) return;
     const retained = new Set(nextCards.map(c => c.id));
     const removed = this.state.cards.filter(c => !retained.has(c.id));
     this.commit({ ...this.state, cards: nextCards });
     this.emitRemovedSessions(removed.flatMap(c => c.sessions.map(s => s.id)));
+    if (awaiting) {
+      const first = nextCards.find(card => card.projectId === projectId && isCardListed(card));
+      if (first) this.selectCard(first.id);
+    }
   }
 
   /**
@@ -235,9 +252,7 @@ export class AdeLibraryStore {
    * - Never lists an unsent draft in the Left Sidebar until the first message is sent.
    */
   createBlankCard(projectId: string, spaceId: string | null = null, fresh = false): AdeCard {
-    const projectChanged = this.state.active.projectId !== projectId;
-    const nextDrawer = projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer;
-
+    this.pendingEntry = null;
     const saved = fresh ? null : this.recovery.launcher(projectId);
     const restored = saved && !this.state.cards.some(c => c.sessions.some(s => s.id === saved)) ? saved : null;
     const existingUnsent = this.state.cards.find(c => c.projectId === projectId && this.reusableBlank(c, projectId))
@@ -259,7 +274,6 @@ export class AdeLibraryStore {
           cards: this.state.cards.map(c => (c.id === existingUnsent.id ? rehomed : c)),
           foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, projectId),
           active: this.bumpActive({ projectId, cardId: rehomed.id, focusedSessionId: sessionId }),
-          drawer: nextDrawer,
         },
         false,
       );
@@ -298,7 +312,6 @@ export class AdeLibraryStore {
         cards: [card, ...this.state.cards],
         foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, projectId),
         active: this.bumpActive({ projectId, cardId: card.id, focusedSessionId: sessionId }),
-        drawer: nextDrawer,
       },
       false,
     );
@@ -309,9 +322,9 @@ export class AdeLibraryStore {
     const card = this.state.cards.find(c => c.id === cardId);
     if (!card) return;
     if (focusedSessionId && !containsSession(card.layout, focusedSessionId)) return;
+    this.pendingEntry = null;
     const nextFocused = focusedSessionId ?? card.focusedSessionId ?? card.sessions[0]?.id ?? null;
     const discarded = this.state.cards.filter(c => c.id !== cardId && this.reusableBlank(c));
-    const projectChanged = this.state.active.projectId !== card.projectId;
     // Matches Rust `show_card` + `close_untouched`: leaving a blank draft discards untouched unsent drafts.
     const nextCards = this.state.cards
       .filter(c => c.id === cardId || !this.reusableBlank(c))
@@ -329,7 +342,6 @@ export class AdeLibraryStore {
         cardId: card.id,
         focusedSessionId: nextFocused,
       }),
-      drawer: projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer,
     });
     this.emitRemovedSessions(discarded.map(c => c.focusedSessionId));
   }
@@ -354,13 +366,11 @@ export class AdeLibraryStore {
     const nextCards = (detached?.cards ?? this.state.cards).map(c => c.id !== targetId ? c : {
       ...c, projectId: nextProjectId, spaceId: null, sessions: [{ ...session, projectId: nextProjectId, agentId: null }],
     });
-    const projectChanged = this.state.active.projectId !== nextProjectId;
     this.commit({
       ...this.state,
       cards: nextCards,
       foldedMachines: clearExplicitFoldIfTrue(this.state.foldedMachines, nextProjectId),
       active: this.bumpActive({ projectId: nextProjectId, cardId: targetId, focusedSessionId: sessionId }),
-      drawer: projectChanged ? resetDrawerForProject(this.state.drawer) : this.state.drawer,
     });
   }
 
@@ -487,8 +497,15 @@ export class AdeLibraryStore {
     }
   }
 
+  discardUnavailableResources(projectId: string) {
+    this.locations.forget(projectId);
+    this.commit({ ...this.state, drawer: this.locations.restore(null, this.state.drawer) }, false);
+  }
+
   removeMachine(projectId: string) {
     this.removedMachines.add(projectId);
+    this.lastCard.delete(projectId);
+    this.locations.forget(projectId);
     for (const listener of this.removalListeners) listener(projectId);
     const removedSessionIds = this.state.cards
       .filter(c => c.projectId === projectId)
@@ -518,10 +535,10 @@ export class AdeLibraryStore {
     this.emitRemovedSessions(removedSessionIds);
   }
 
-  // --- Spaces (groups within a Machine) ---
+  // Session groups belong to a single computer. Keep legacy storage keys.
 
-  createSpace(projectId: string, name = 'New space', withCardId?: string): AdeSpace {
-    const space: AdeSpace = { id: makeId('space'), projectId, name, folded: false };
+  createSessionGroup(projectId: string, name = 'New group', withCardId?: string): SessionGroup {
+    const space: SessionGroup = { id: makeId('space'), projectId, name, folded: false };
     const nextCards = withCardId
       ? this.state.cards.map(c =>
           c.id === withCardId && c.projectId === projectId ? { ...c, spaceId: space.id } : c,
@@ -536,7 +553,7 @@ export class AdeLibraryStore {
     return space;
   }
 
-  renameSpace(spaceId: string, name: string) {
+  renameSessionGroup(spaceId: string, name: string) {
     const cleaned = name.trim();
     if (!cleaned) return;
     this.commit({
@@ -545,7 +562,7 @@ export class AdeLibraryStore {
     });
   }
 
-  toggleSpaceFold(spaceId: string) {
+  toggleSessionGroupFold(spaceId: string) {
     this.commit({
       ...this.state,
       spaces: this.state.spaces.map(s => (s.id === spaceId ? { ...s, folded: !s.folded } : s)),
@@ -553,7 +570,7 @@ export class AdeLibraryStore {
   }
 
   /** Matches Rust `remove_space`: deletes the space AND all cards inside it, recording tombstones. */
-  deleteSpace(spaceId: string) {
+  deleteSessionGroup(spaceId: string) {
     const space = this.state.spaces.find(s => s.id === spaceId);
     if (!space) return;
     const removedCards = this.state.cards.filter(c => c.spaceId === spaceId);
@@ -823,6 +840,8 @@ export class AdeLibraryStore {
 
   // --- Chrome & Right Context Drawer ---
 
+  folderScroll = this.locations.scroll.bind(this.locations);
+
   setSidebarWidth(width: number) {
     this.commit({ ...this.state, sidebarWidth: Math.min(520, Math.max(220, Math.round(width))) });
   }
@@ -836,17 +855,13 @@ export class AdeLibraryStore {
   }
 
   setDrawerWidth(width: number) {
-    this.commit({
-      ...this.state,
-      drawer: { ...this.state.drawer, width: Math.max(320, Math.round(width)) },
-    });
+    const drawer = { ...this.state.drawer, width: Math.max(320, Math.round(width)) };
+    this.commit({ ...this.state, drawer });
   }
 
   openDrawerSurface(surface: RightDrawerSurface, settingsSubview: SettingsSubview = 'overview') {
-    this.commit({
-      ...this.state,
-      drawer: drawerOpenSurface(this.state.drawer, surface, settingsSubview),
-    });
+    const drawer = drawerOpenSurface(this.state.drawer, surface, settingsSubview);
+    this.commit({ ...this.state, drawer });
   }
 
   setSettingsSubview(subview: SettingsSubview) {

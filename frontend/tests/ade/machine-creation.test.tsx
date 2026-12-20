@@ -33,7 +33,7 @@ let orgs = [org];
 let userId = 'owner';
 const existing = { id: 'alpha', org_id: org.id, name: 'Alpha' };
 const bondi = { id: 'new', org_id: org.id, name: 'Bondi', updated_at: '2026-12-15T00:00:00Z' };
-const catalogKey = ['projects', org.id];
+const catalogKey = ['projects', org.id, 'owner'];
 const sidebar = () => screen.getByLabelText('Agent sidebar');
 const active = () => sidebar().querySelector('[data-active-machine]')?.getAttribute('data-active-machine');
 const progress = () => sidebar().querySelector('.ade-machine-creating-row, .ade-computer-tile-creating')!;
@@ -61,7 +61,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function create(projects: ProjectInfo[] = []) {
   api.list.mockResolvedValue(projects);
-  await mutate(['projects', orgs[0]!.id], projects, { revalidate: false });
+  await mutate(['projects', orgs[0]!.id, userId], projects, { revalidate: false });
   const view = render(<AdeWorkspaceShell initialView={projects.length > 0 ? 'computer' : 'home'} />);
   fireEvent.click(within(sidebar()).getByText(/New cloud machine/));
   const modal = within(screen.getByRole('dialog'));
@@ -79,7 +79,7 @@ it('shows one non-enterable first machine whether the list or POST arrives first
   await create();
   const firstRow = progress();
   expect(firstRow).toBeTruthy();
-  expect(screen.queryByText('No Cloud Computers in this space yet.')).toBeNull();
+  expect(screen.queryByText('No cloud computers here yet.')).toBeNull();
   await act(async () => { await mutate(catalogKey, [bondi], { revalidate: false }); });
   expect(within(sidebar()).getAllByText('Bondi')).toHaveLength(1);
   expect(active()).toBe('');
@@ -181,6 +181,7 @@ it('replays the same idempotency key only when project creation itself is uncert
 });
 
 it('does not lose a background creation to a stale secondary-org read after switching orgs', async () => {
+  updateWorkspacePreferences({ adeAllSpaces: true });
   const boot = deferred<string>();
   const lateList = deferred<ProjectInfo[]>();
   const wake = vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench').mockReturnValue(boot.promise);
@@ -225,4 +226,28 @@ it('ignores a late create response from a previous signed-in account', async () 
   expect(progress()).toBeNull();
   expect(within(sidebar()).queryByText('Bondi')).toBeNull();
   expect(wake).not.toHaveBeenCalled();
+});
+
+
+it('stops before configuring or waking a computer created in a different organization', async () => {
+  api.create.mockResolvedValue({ ...bondi, org_id: team.id });
+  const wake = vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench');
+  await create();
+  await within(sidebar()).findByText('Failed');
+  expect(wake).not.toHaveBeenCalled();
+  expect(api.update).not.toHaveBeenCalled();
+  expect(active()).toBe('');
+});
+
+it('does not reuse the previous account’s catalog for the same organization', async () => {
+  const pending = deferred<ProjectInfo[]>();
+  api.list.mockReturnValue(pending.promise);
+  await mutate(catalogKey, [existing], { revalidate: false });
+  const view = render(<AdeWorkspaceShell initialView="computer" />);
+  await within(sidebar()).findByText('Alpha');
+  userId = 'second-account';
+  view.rerender(<AdeWorkspaceShell initialView="computer" />);
+  expect(within(sidebar()).queryByText('Alpha')).toBeNull();
+  await act(async () => pending.resolve([]));
+  expect(within(sidebar()).queryByText('Alpha')).toBeNull();
 });

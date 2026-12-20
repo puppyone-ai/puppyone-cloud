@@ -7,7 +7,7 @@ Defines frontend API request/response models, matching the frontend ProjectInfo 
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _APPEARANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -79,6 +79,15 @@ class ProjectAppearance(BaseModel):
         return normalized.upper()
 
 
+class CloudComputerIdentity(BaseModel):
+    """Stable catalog identity. Runtime generations never enter this contract."""
+
+    model_config = ConfigDict(frozen=True)
+    kind: Literal["cloud"] = "cloud"
+    id: str = Field(min_length=1)
+    organization_id: str = Field(min_length=1)
+
+
 class ProjectOut(BaseModel):
     """Project metadata response.
 
@@ -99,6 +108,13 @@ class ProjectOut(BaseModel):
     effective_role: Literal["admin", "editor", "viewer"]
     grant_source: Literal["org_owner", "project_member", "org_visibility"]
     capabilities: list[str]
+
+    @computed_field
+    @property
+    def computer(self) -> CloudComputerIdentity:
+        # Project and computer are two representations of the same row. Keep
+        # one authority, including for idempotent responses and older clients.
+        return CloudComputerIdentity(id=self.id, organization_id=self.org_id)
 
 
 class ProjectAuthorizationOut(BaseModel):

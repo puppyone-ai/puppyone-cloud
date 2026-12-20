@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutGrid, Maximize2, Plus, Rows3 } from 'lucide-react';
+import { LayoutGrid, List, Maximize2, Plus } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
 import { ComputerMark } from '../computer/ComputerMark';
@@ -154,6 +154,7 @@ function MachineHomeCard({
   const narrowCard = inEndPane && width < 220;
   const { activities, latestActivityAt } = getMachineActivities(machine.id, { narrow: narrowCard });
   const title = identity.name || machine.name;
+  const qualifiedTitle = [title, machine.spaceLabel].filter(Boolean).join(' · ');
   const chatOpen = Boolean(homeState.chat);
   const isChatOwner = chatOpen && homeState.chat?.projectId === machine.id;
   const isCursor = !chatOpen && homeState.cursorProjectId === machine.id;
@@ -179,7 +180,7 @@ function MachineHomeCard({
         style={{ height: Math.round(width / HOME_SCREEN_ASPECT) }}
         data-home-screen={machine.id}
         data-selected={isChatOwner || isCursor ? 'true' : 'false'}
-        aria-label={`${title} — ${t('home.showScreen')}`}
+        aria-label={`${qualifiedTitle} — ${t('home.showScreen')}`}
         onClick={() => onFocusScreen(machine.id)}
       >
         <HomeGlass projectId={machine.id} />
@@ -193,6 +194,8 @@ function MachineHomeCard({
           type="button"
           className="ade-home-card-title-btn"
           data-home-name={machine.id}
+          title={qualifiedTitle}
+          aria-label={qualifiedTitle}
           onClick={() => onFocusScreen(machine.id)}
         >
           <ComputerMark
@@ -321,6 +324,53 @@ function HomeGridEmptyOrRows({
   );
 }
 
+function HomeGridHeader({ showAddLabel }: { showAddLabel: boolean }) {
+  const { t } = useAdeI18n();
+  const { home, homeState, machines, setNewMachineOpen } = useAdeRuntime();
+  const stack = homeState.layoutMode === 'stack';
+  return (
+    <header className="ade-home-header">
+      <h1 className="ade-home-header-title">{t('home.title')}</h1>
+      <div className="ade-home-header-actions">
+        <button
+          type="button"
+          className="ade-home-add-btn"
+          aria-label={t('home.addComputer')}
+          title={showAddLabel ? undefined : t('home.addComputer')}
+          onClick={() => setNewMachineOpen(true)}
+        >
+          <Plus size={15} strokeWidth={1.7} />
+          {showAddLabel && <span>{t('home.addComputer')}</span>}
+        </button>
+        {machines.length > 1 && (
+          <div className="ade-home-layout-toggle" role="group" aria-label={t('home.title')}>
+            <button
+              type="button"
+              className="ade-home-icon-btn"
+              aria-label={t('home.layoutGrid')}
+              title={t('home.layoutGrid')}
+              aria-pressed={!stack}
+              onClick={() => home.setLayoutMode('auto')}
+            >
+              <LayoutGrid size={13} strokeWidth={1.7} />
+            </button>
+            <button
+              type="button"
+              className="ade-home-icon-btn"
+              aria-label={t('home.layoutStack')}
+              title={t('home.layoutStack')}
+              aria-pressed={stack}
+              onClick={() => home.setLayoutMode('stack')}
+            >
+              <List size={13} strokeWidth={1.7} />
+            </button>
+          </div>
+        )}
+      </div>
+    </header>
+  );
+}
+
 export function HomeGridView({
   inEndPane,
   onFocusScreen,
@@ -408,7 +458,8 @@ export function HomeGridView({
     return out;
   }, [machineRows, metrics.cols]);
 
-  const showAddLabel = !inEndPane || panelWidth >= 430;
+  // On narrow browser windows leave enough room for the centered title.
+  const showAddLabel = panelWidth >= (inEndPane ? 430 : 520);
   const rowWidth =
     metrics.cols > 0 ? (metrics.cardWidth + metrics.gap) * metrics.cols - metrics.gap : 0;
 
@@ -420,46 +471,7 @@ export function HomeGridView({
       data-in-end={inEndPane ? 'true' : 'false'}
       aria-label={t('home.title')}
     >
-      <header className="ade-home-header">
-        <h1 className="ade-home-header-title">{t('home.title')}</h1>
-        <div className="ade-home-header-spacer" />
-        <div className="ade-home-header-actions">
-          <div className="ade-home-layout-toggle" role="group" aria-label={t('home.title')}>
-            <button
-              type="button"
-              className="ade-home-icon-btn"
-              aria-label={t('home.layoutGrid')}
-              title={t('home.layoutGrid')}
-              aria-pressed={!stack}
-              data-active={!stack ? 'true' : 'false'}
-              onClick={() => home.setLayoutMode('auto')}
-            >
-              <LayoutGrid size={14} strokeWidth={1.75} />
-            </button>
-            <button
-              type="button"
-              className="ade-home-icon-btn"
-              aria-label={t('home.layoutStack')}
-              title={t('home.layoutStack')}
-              aria-pressed={stack}
-              data-active={stack ? 'true' : 'false'}
-              onClick={() => home.setLayoutMode('stack')}
-            >
-              <Rows3 size={14} strokeWidth={1.75} />
-            </button>
-          </div>
-          <button
-            type="button"
-            className="ade-home-add-btn"
-            aria-label={t('newCloudMachine')}
-            title={t('newCloudMachine')}
-            onClick={() => setNewMachineOpen(true)}
-          >
-            <Plus size={14} strokeWidth={1.9} />
-            {showAddLabel && <span>{t('newCloudMachine')}</span>}
-          </button>
-        </div>
-      </header>
+      <HomeGridHeader showAddLabel={showAddLabel} />
 
       <div
         ref={scrollRef}

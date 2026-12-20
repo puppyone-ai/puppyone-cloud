@@ -276,3 +276,33 @@ async def test_close_waits_for_pending_audits(workspace):
     assert workspace.service.audits
     await workspace.service.close()
     assert [status for status, *_ in workspace.repository.audits] == ["intent", "completed"]
+
+
+async def test_large_upload_rechecks_the_plan_before_each_chunk(workspace, monkeypatch):
+    from src.platform.workspace import service as service_module
+
+    service = workspace.service
+    grant = SimpleNamespace(org_id="org-1")
+    monkeypatch.setattr(service, "context", lambda *_: ({}, grant))
+    limit = 1_000_000_000
+
+    def read_limit(org_id, key):
+        assert (org_id, key) == ("org-1", "upload.max_single_file_bytes")
+        return limit
+
+    monkeypatch.setattr(
+        service_module,
+        "get_entitlement_service",
+        lambda: SimpleNamespace(enforced_limit_value=read_limit),
+    )
+    chunk = dict(
+        WRITE, action="upload_chunk", total_bytes=1_000_000_000, upload_id="upload-1", offset=0
+    )
+    await service.file_operation(USER, PROJECT, GENERATION, chunk)
+    await service.settle_audits()
+    assert service.filesystem.audits_seen == ["intent"]
+    limit = 100_000_000
+    with pytest.raises(WorkspaceError) as caught:
+        await service.file_operation(USER, PROJECT, GENERATION, {**chunk, "offset": 4_194_304})
+    assert caught.value.status_code == 413
+    assert workspace.journal.count("operation") == 1

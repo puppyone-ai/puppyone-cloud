@@ -1,10 +1,12 @@
 'use client';
 
+import { setLeftSidebarLayout, updateWorkspacePreferences, useWorkspacePreferences } from '@/lib/workspacePreferences';
+import { ADE_DRAWER_WIDTH, GRID_SIDEBAR_WIDTH } from '../store/libraryPersistence';
+
 import React, { useRef } from 'react';
 import {
   ArrowLeft,
   Check,
-  ChevronsUpDown,
   FolderInput,
   FolderOpen,
   Layers,
@@ -21,6 +23,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
+import { spaceDisplayName } from '../store/machineCatalog';
 import { useAdeI18n } from '../i18n';
 import { AdeSubmenu } from '../menu/AdeSubmenu';
 import { AdeFloatingMenu, AdeMenu, useAdeMenuDismiss } from '../menu/AdeMenu';
@@ -43,6 +46,7 @@ function AccountAvatar() {
   return (
     <span
       className="ade-account-avatar"
+      aria-hidden="true"
       style={{
         backgroundColor: userAvatarUrl ? 'transparent' : memberAvatarColor(userId ?? userEmail ?? 'user'),
       }}
@@ -54,6 +58,32 @@ function AccountAvatar() {
       )}
     </span>
   );
+}
+
+function useAccountSpaces(onClose: () => void) {
+  const { t } = useAdeI18n();
+  const { orgs, currentOrg, switchOrg, goHome, homeState, activeMachine } = useAdeRuntime();
+  const { adeAllSpaces } = useWorkspacePreferences();
+  const personal = t('sb.personal');
+  const inComputer = homeState.view === 'computer';
+  const homeSpace = orgs.length > 1 && adeAllSpaces ? null : currentOrg?.id;
+  const selectedId = inComputer ? activeMachine?.orgId ?? currentOrg?.id : homeSpace;
+  const spaces: { id: string | null; label: string }[] = orgs.map(org => ({
+    id: org.id,
+    label: spaceDisplayName(org, personal),
+  }));
+  if (orgs.length > 1) spaces.push({ id: null, label: t('sb.allSpaces') });
+
+  function selectSpace(id: string | null) {
+    onClose();
+    if (id === selectedId && !inComputer) return;
+    // A file with unsaved changes can block navigation. Keep its space selected.
+    if (!goHome()) return;
+    if (id !== null && id !== currentOrg?.id) switchOrg(id);
+    updateWorkspacePreferences({ adeAllSpaces: id === null });
+  }
+
+  return { spaces, selectedId, selectSpace };
 }
 
 export function SidebarAccountFooter({
@@ -70,17 +100,16 @@ export function SidebarAccountFooter({
 }) {
   const { t } = useAdeI18n();
   const {
+    library,
     userEmail,
     userName,
     signOut,
-    orgs,
-    currentOrg,
-    switchOrg,
     openSettings,
   } = useAdeRuntime();
   const footerRef = useRef<HTMLDivElement>(null);
   useAdeMenuDismiss({ rootRef: footerRef, open: accountMenuOpen, onDismiss: onCloseMenu });
-  const accountLabel = userEmail ?? userName ?? t('sb.account');
+  const { spaces, selectedId, selectSpace } = useAccountSpaces(onCloseMenu);
+  const accountLabel = spaces.find(space => space.id === selectedId)?.label ?? t('sb.account');
 
   return (
     <div ref={footerRef} className="ade-sidebar-footer" data-compact={compact ? 'true' : undefined}>
@@ -94,15 +123,22 @@ export function SidebarAccountFooter({
         onClick={onToggleMenu}
       >
         <AccountAvatar />
-        {!compact && (
-          <>
-            <span className="ade-account-meta">
-              <span className="ade-account-email">{accountLabel}</span>
-            </span>
-            <ChevronsUpDown size={13} strokeWidth={1.7} style={{ color: 'var(--po-text-subtle)', flexShrink: 0 }} />
-          </>
-        )}
+        {!compact && <span className="ade-account-label">{accountLabel}</span>}
       </button>
+      {!compact && (
+        <button
+          type="button"
+          className="ade-chrome-toggle-btn"
+          aria-label={t('sb.accountSettings')}
+          title={t('sb.accountSettings')}
+          onClick={() => {
+            onCloseMenu();
+            openSettings('account');
+          }}
+        >
+          <Settings size={15} strokeWidth={1.7} />
+        </button>
+      )}
 
       {accountMenuOpen && (
         <AdeMenu className="ade-account-popover" label={t('sb.account')}>
@@ -115,23 +151,21 @@ export function SidebarAccountFooter({
               <div className="ade-menu-divider" />
             </>
           )}
-          {orgs.length > 0 && (
+          {spaces.length > 0 && (
             <>
               <div className="ade-menu-section-title">{t('sb.spaces')}</div>
-              {orgs.map(org => (
+              {spaces.map(({ id, label }) => (
                 <button
-                  key={org.id}
+                  key={id ?? 'all-spaces'}
                   type="button"
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={selectedId === id}
                   className="ade-menu-item"
-                  onClick={() => {
-                    switchOrg(org.id);
-                    onCloseMenu();
-                  }}
+                  onClick={() => selectSpace(id)}
                 >
-                  <Users size={14} strokeWidth={1.7} />
-                  <span className="ade-menu-item-label">{org.name}</span>
-                  {currentOrg?.id === org.id && <Check size={13} strokeWidth={2} />}
+                  {id === null ? <Layers size={14} strokeWidth={1.7} /> : <Users size={14} strokeWidth={1.7} />}
+                  <span className="ade-menu-item-label">{label}</span>
+                  {selectedId === id && <Check size={13} strokeWidth={2} />}
                 </button>
               ))}
               <div className="ade-menu-divider" />
@@ -148,6 +182,21 @@ export function SidebarAccountFooter({
           >
             <SlidersHorizontal size={14} strokeWidth={1.7} />
             <span className="ade-menu-item-label">{t('sb.experimental')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="ade-menu-item"
+            onClick={() => {
+              onCloseMenu();
+              setLeftSidebarLayout('computer_grid');
+              library.setSidebarWidth(GRID_SIDEBAR_WIDTH);
+              library.setDrawerWidth(ADE_DRAWER_WIDTH);
+              library.setSidebarCollapsed(false);
+            }}
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.7} />
+            <span className="ade-menu-item-label">{t('sb.desktopLayout')}</span>
           </button>
           <button
             type="button"
@@ -271,7 +320,7 @@ function SidebarCardContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            const sp = library.createSpace(card.projectId, t('sb.newSpace'), card.id);
+            const sp = library.createSessionGroup(card.projectId, t('sb.newSpace'), card.id);
             onStartRename(sp.id, sp.name);
             onClose();
           }}
@@ -355,7 +404,7 @@ export function SidebarContextMenu({
   onAddToChat: (target: AddToChatTarget) => void;
 }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, machines, setNewMachineOpen, getSessionStatus } = useAdeRuntime();
+  const { library, libraryState, machines, setNewMachineOpen, getSessionStatus, enterComputer, openNewChat } = useAdeRuntime();
 
   if (!menu) return null;
 
@@ -369,8 +418,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('files');
+            enterComputer(machine.id, { openSurface: 'files' });
             onClose();
           }}
         >
@@ -381,9 +429,9 @@ export function SidebarContextMenu({
           type="button"
           role="menuitem"
           className="ade-menu-item"
+          disabled={!machine.canRun}
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('screen');
+            enterComputer(machine.id, { openSurface: 'screen' });
             onClose();
           }}
         >
@@ -395,8 +443,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('settings', 'overview');
+            enterComputer(machine.id, { openSurface: 'settings' });
             onClose();
           }}
         >
@@ -416,7 +463,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            library.createBlankCard(machine.id, null);
+            openNewChat(machine.id, null);
             onClose();
           }}
         >
@@ -428,7 +475,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            const space = library.createSpace(machine.id, t('sb.newSpace'));
+            const space = library.createSessionGroup(machine.id, t('sb.newSpace'));
             onStartRename(space.id, space.name);
             onClose();
           }}
@@ -508,7 +555,7 @@ export function SidebarContextMenu({
         role="menuitem"
         className="ade-menu-item"
         onClick={() => {
-          library.createBlankCard(space.projectId, space.id);
+          openNewChat(space.projectId, space.id);
           onClose();
         }}
       >
@@ -534,7 +581,7 @@ export function SidebarContextMenu({
         disabled={spaceBusy}
         onClick={() => {
           if (spaceBusy) return;
-          library.deleteSpace(space.id);
+          library.deleteSessionGroup(space.id);
           onClose();
         }}
       >
@@ -603,7 +650,7 @@ export function SidebarDeleteMachineModal({
         <h3 className="ade-confirm-title">{t('sb.deleteTitle')}</h3>
         <p className="ade-confirm-desc">
           {t('sb.deleteDesc', {
-            name: getIdentity(target.id).name || target.name,
+            name: [getIdentity(target.id).name || target.name, target.spaceLabel].filter(Boolean).join(' · '),
           })}
         </p>
         <div className="ade-confirm-actions">

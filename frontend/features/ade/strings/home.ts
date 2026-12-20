@@ -1,6 +1,7 @@
 /** ADE Home (All computers) bilingual strings, aligned with Desktop `zh-Hans.json` / `en.json`. */
 export const HOME_EN = {
   'home.title': 'All computers',
+  'home.addComputer': 'Add computer…',
   'home.count': 'Computers · {count}',
   'home.closeChat': 'Hide chat',
   'home.openChat': 'Open chat',
@@ -35,7 +36,7 @@ export const HOME_EN = {
   'home.sessionUnavailable': 'Could not open this chat.',
   'home.sessionUnavailableDetail': 'This chat could not be verified on this Cloud Computer. Retry loading or return to All computers.',
   'home.returnHome': 'Back to All computers',
-  'home.enterComputer': 'Open workspace',
+  'home.enterComputer': 'Open computer',
   'home.statusWaiting': 'Waiting',
 } as const;
 
@@ -43,6 +44,7 @@ export type HomeMessageKey = keyof typeof HOME_EN;
 
 export const HOME_ZH: Record<HomeMessageKey, string> = {
   'home.title': '全部电脑',
+  'home.addComputer': '添加电脑…',
   'home.count': '{count} 台电脑',
   'home.closeChat': '收起对话',
   'home.openChat': '查看对话',

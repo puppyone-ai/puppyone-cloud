@@ -156,6 +156,34 @@ export function createCloudWorkspaceFiles(workspace: CloudWorkspaceSession, asse
     return { path, version: version(result.revision) };
   }
 
+  /** Create-only upload. The worker publishes the name only on the final chunk. */
+  async function uploadFile(path: string, file: File) {
+    if (file.size > 1_000_000_000) throw failure('File exceeds the 1 GB upload limit.', 413);
+    const uploadId = crypto.randomUUID();
+    const url = `/file?${await query(path)}`;
+    const chunkSize = 4 * 1024 * 1024;
+    try {
+      for (let offset = 0; offset < file.size; offset += chunkSize) {
+        const end = Math.min(offset + chunkSize, file.size);
+        const bytes = await file.slice(offset, end).arrayBuffer();
+        assertCurrent();
+        const receipt = await workspace.request<{ size: number; revision?: string }>(url, {
+          method: 'PUT',
+          body: JSON.stringify({
+            path, upload_id: uploadId, total_bytes: file.size, offset,
+            content_base64: encodeWorkspaceBytes(new Uint8Array(bytes)),
+          }),
+        });
+        assertCurrent();
+        if (receipt.size !== end || (end === file.size && !/^[0-9a-f]{64}$/.test(receipt.revision ?? ''))) {
+          throw failure('Cloud upload receipt could not be verified.');
+        }
+      }
+    } finally {
+      invalidatePaths([path]);
+    }
+  }
+
   const write = (path: string, content: string, baseline: string | null) =>
     writeBytes(path, new TextEncoder().encode(content), baseline);
 
@@ -173,6 +201,7 @@ export function createCloudWorkspaceFiles(workspace: CloudWorkspaceSession, asse
     read,
     write,
     writeBytes,
+    uploadFile,
     change,
     invalidate,
     invalidatePaths,
