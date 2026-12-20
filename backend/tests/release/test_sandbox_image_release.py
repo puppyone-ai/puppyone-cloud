@@ -257,3 +257,69 @@ def test_desktop_images_pin_their_own_variable():
     railway = release.Railway("t", "p", "e", opener=opener, variable="CLOUD_AGENT_FLY_DESKTOP_IMAGE")
     railway.pin("service", "ref")
     assert opener_calls[0]["variables"]["i"]["variables"] == {"CLOUD_AGENT_FLY_DESKTOP_IMAGE": "ref"}
+
+
+def test_only_existing_sprites_pins_in_the_same_repository_follow_the_base():
+    ref = f"registry.fly.io/app@{DIGEST}"
+    old = "registry.fly.io/app@sha256:" + "0" * 64
+    services = {
+        "api": old,
+        "worker": ref,
+        "unset": None,
+        "unresolved": "${{shared.SPRITES_IMAGE}}",
+        "another": old.replace("app@", "app-other@"),
+        "malformed": "registry.fly.io/app@latest",
+    }
+    railway = FakeRailway(services)
+    result = release.pin_all(railway, list(services), ref, same_repository=True)
+    assert set(result["services"]) == {"api", "worker"}
+    assert railway.pins == [("api", ref)]
+    release.pin_all(railway, list(services), ref, same_repository=True)
+    assert railway.pins == [("api", ref)]
+    with pytest.raises(release.ReleaseError, match="did not store"):
+        release.pin_all(FakeRailway(services, store=False), ["api"], ref, same_repository=True)
+
+
+@pytest.mark.parametrize(
+    "branch,enabled,profile,sync",
+    [
+        ("qubits", "true", "base", True),
+        ("qubits", "false", "base", False),
+        ("main", "true", "base", False),
+        ("qubits", "true", "desktop", False),
+    ],
+)
+def test_only_opted_in_qubits_base_release_advances_sprites(
+    monkeypatch, tmp_path, branch, enabled, profile, sync
+):
+    fly = FakeRailway({"worker": "old"})
+    sprites = FakeRailway({"worker": "registry.fly.io/app@sha256:" + "0" * 64})
+    ref = f"registry.fly.io/app@{DIGEST}"
+    monkeypatch.setattr(release, "read_manifest", lambda image: {**MANIFEST, "profile": profile})
+    monkeypatch.setattr(release, "check_manifest", lambda *_: BUILD_ID)
+    monkeypatch.setattr(release, "publish", lambda *_: (ref, False))
+    monkeypatch.setattr(
+        release,
+        "Railway",
+        lambda *args, variable: sprites if variable == "CLOUD_AGENT_SPRITES_IMAGE" else fly,
+    )
+    monkeypatch.setenv("RAILWAY_TOKEN", "test")
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "project")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "environment")
+    monkeypatch.setenv("RAILWAY_SANDBOX_IMAGE_SERVICES", "worker")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
+    monkeypatch.setenv("SYNC_SHARED_SPRITES_IMAGE", enabled)
+    release.main(
+        [
+            "--image",
+            "local:image",
+            "--app",
+            "app",
+            "--profile",
+            profile,
+            "--summary",
+            str(tmp_path / "summary"),
+        ]
+    )
+    assert fly.pins == [("worker", ref)]
+    assert sprites.pins == ([("worker", ref)] if sync else [])
