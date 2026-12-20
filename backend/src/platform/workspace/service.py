@@ -26,7 +26,7 @@ from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
 from .desktop_access import check_desktop_entitled
 from .errors import WorkspaceError
-from .lifecycle import WorkbenchLifecycle, meter_id
+from .lifecycle import WorkbenchBillingConflict, WorkbenchLifecycle, check_meter, meter_id
 from .opening import WorkspaceOpening, same_runtime
 from .repository import WorkbenchRepository
 from .sync import WorkspaceGit
@@ -408,7 +408,7 @@ class WorkbenchService(WorkbenchAdmission):
             or current.get("resource") != row.get("resource")
         ):
             raise WorkerDisconnected("Workspace ownership changed")
-        await self.billing.check_session(meter_id(row))
+        await check_meter(self.billing, row)
 
     async def connection(self, row, *, capabilities=(), states=("running",)):
         # Used by already-admitted tasks, including revoked-task cleanup. The
@@ -477,7 +477,7 @@ class WorkbenchService(WorkbenchAdmission):
                             **_user_override(row, user),
                         ),
                     ),
-                    self.billing.check_session(meter_id(row)),
+                    check_meter(self.billing, row),
                 ]
                 if before_use:
                     checks.append(before_use())
@@ -493,18 +493,21 @@ class WorkbenchService(WorkbenchAdmission):
                         raise activity
                     # Revision changed: load fresh facts, never use the old grant.
                 else:
-                    if isinstance(billing, BaseException):
-                        # The snapshot may predate a new compute epoch; only the
-                        # current reservation decides.
-                        if meter_id(activity) == meter_id(row):
-                            raise billing
-                        await self.billing.check_session(meter_id(activity))
+                    # A valid old reservation cannot admit a new compute epoch.
+                    if isinstance(billing, BaseException) and not isinstance(
+                        billing, WorkbenchBillingConflict
+                    ):
+                        raise billing
+                    if meter_id(activity) != meter_id(row):
+                        await check_meter(self.billing, activity)
+                    elif isinstance(billing, WorkbenchBillingConflict):
+                        raise billing
                     async with _borrowed(self.channels, activity) as host:
                         yield host
                     return
         with workspace_stage("files.admission"):
             row, context = await self.bound(user, project, generation, write=write)
-        checks = [self.billing.check_session(meter_id(row))]
+        checks = [check_meter(self.billing, row)]
         if not watch:
             checks.append(
                 _staged(
@@ -522,6 +525,8 @@ class WorkbenchService(WorkbenchAdmission):
             checks.append(before_use())
         results = await _all(*checks)
         if not watch:
+            if meter_id(results[1]) != meter_id(row):
+                await check_meter(self.billing, results[1])
             row = results[1]
         async with _borrowed(self.channels, row) as host:
             yield host

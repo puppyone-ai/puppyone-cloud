@@ -44,6 +44,14 @@ class RuntimeBillingRun(BaseModel):
     updated_at: datetime | None = None
 
 
+class RuntimeReservationInactive(ValueError):
+    """An admission check found no live reservation for this run."""
+
+    def __init__(self, run: RuntimeBillingRun | None):
+        super().__init__("Runtime reservation expired or was exhausted")
+        self.run = run
+
+
 class RuntimeRunRepository:
     TABLE = "runtime_billing_runs"
 
@@ -481,7 +489,7 @@ class RuntimeMeteringService:
                     },
                 )
                 return
-            raise ValueError("Runtime reservation expired or was exhausted")
+            raise RuntimeReservationInactive(run)
 
     async def exhausted_past_grace(self, run_id: str) -> bool:
         """Whether a computer has run on empty hours for longer than the grace.
