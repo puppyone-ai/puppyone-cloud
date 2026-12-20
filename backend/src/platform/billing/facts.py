@@ -75,6 +75,24 @@ class ComputerUsageRepository:
     def __init__(self, supabase_client: SupabaseClient | None = None) -> None:
         self._client = (supabase_client or SupabaseClient()).get_client()
 
+    def running(self, org_id: str) -> list[dict]:
+        # An open session can span a renewal. Cloud supplies liveness only.
+        rows = []
+        while True:
+            page = (
+                self._client.table(self.TABLE)
+                .select("run_id,runtime_kind,compute_profile,status,metadata")
+                .eq("org_id", org_id)
+                .like("run_id", self.PREFIX + "%")
+                .in_("status", ["reserved", "running"])
+                .order("run_id")
+                .range(len(rows), len(rows) + 499)
+                .execute()
+            ).data or []
+            rows.extend(page)
+            if len(page) < 500:
+                return summarize_computer_usage(rows)
+
     def for_org(self, org_id: str, *, since: datetime) -> list[dict]:
         rows = (
             self._client.table(self.TABLE)
@@ -92,11 +110,23 @@ class ComputerUsageRepository:
         return summarize_computer_usage(rows)
 
 
+def merge_computer_usage(charges: list[dict], running: list[dict]) -> list[dict]:
+    """Keep billed units from Pay even when live status is unavailable."""
+    result = {
+        charge["computer_id"]: {**charge, "running": False, "state": None} for charge in charges
+    }
+    for row in running:
+        key = row["computer_id"]
+        units = result.get(key, {}).get("units", 0)
+        result[key] = {**row, "units": units}
+    return sorted(result.values(), key=lambda item: (-item["units"], item["computer_id"]))
+
+
 def summarize_computer_usage(rows: list[dict]) -> list[dict]:
     """Group meter rows by computer: units charged so far and whether it is on.
 
-    A run that started in an earlier month is counted whole; the month split
-    lives in PuppyPay's usage events.
+    Only legacy servers rely on Cloud totals. V4 merges live state with
+    settlements charged to the current allowance.
     """
     computers: dict[str, dict] = {}
     for row in rows:

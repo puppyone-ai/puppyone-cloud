@@ -744,3 +744,44 @@ async def test_keep_current_plan_with_nothing_scheduled_changes_nothing(
     assert caught.value.details["code"] == "billing_quote_noop"
     assert operations.operation is None
     assert all(not path.endswith("/plan/change") for _, path, _ in gateway.calls)
+
+
+@pytest.mark.asyncio
+async def test_v4_computer_charges_follow_pay_even_across_renewal(monkeypatch):
+    charges = [
+        {"computer_id": "old", "kind": "computer.project", "units": 3},
+        {"computer_id": "on", "kind": "computer.personal", "units": 8},
+    ]
+
+    class Computers:
+        def running(self, org_id):
+            if org_id == "offline":
+                raise RuntimeError("unavailable")
+            return [
+                {
+                    "computer_id": "on",
+                    "running": True,
+                    "state": "low",
+                    "units": 500,
+                    "kind": "computer.personal",
+                },
+                {
+                    "computer_id": "new",
+                    "running": True,
+                    "state": "ok",
+                    "units": 10,
+                    "kind": "computer.project",
+                },
+            ]
+
+    monkeypatch.setattr(billing_router, "ComputerUsageRepository", Computers)
+    result = await billing_router._computer_usage("org", charges=charges)
+    assert [(r["computer_id"], r["units"], r["state"]) for r in result] == [
+        ("on", 8, "low"),
+        ("old", 3, None),
+        ("new", 0, "ok"),
+    ]
+    empty = await billing_router._computer_usage("org", charges=[])
+    assert all(row["units"] == 0 for row in empty)
+    offline = await billing_router._computer_usage("offline", charges=charges)
+    assert [row["units"] for row in offline] == [8, 3]
