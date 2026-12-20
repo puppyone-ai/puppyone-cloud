@@ -180,12 +180,20 @@ class Railway:
         )
 
 
-def pin_all(railway: Railway | None, services: list[str], reference: str) -> dict:
+def pin_all(
+    railway: Railway | None, services: list[str], reference: str, *, same_repository: bool = False
+) -> dict:
     if railway is None:
         return {"state": "not_configured", "services": {}}
     result = {}
     for service in services:
         previous = railway.pinned(service)
+        if same_repository:
+            # Never enroll a service or change its registry or credentials.
+            # Only replace a literal digest in the existing base repository.
+            repo, _, digest = (previous or "").partition("@")
+            if repo != reference.partition("@")[0] or not DIGEST.fullmatch(digest):
+                continue
         if previous == reference:
             result[service] = {"changed": False}
             continue
@@ -229,6 +237,23 @@ def main(argv=None) -> int:
         "pushed": pushed,
         "pin": pins,
     }
+    if (
+        args.profile == "base"
+        and railway is not None
+        and os.environ.get("GITHUB_REF") == "refs/heads/qubits"
+        and os.environ.get("SYNC_SHARED_SPRITES_IMAGE") == "true"
+    ):
+        sprites = Railway(
+            token,
+            os.environ["RAILWAY_PROJECT_ID"],
+            os.environ["RAILWAY_ENVIRONMENT_ID"],
+            variable="CLOUD_AGENT_SPRITES_IMAGE",
+        )
+        shared = pin_all(sprites, services, reference, same_repository=True)
+        report["shared_sprites_services"] = len(shared["services"])
+        report["shared_sprites_changed"] = sum(
+            entry["changed"] for entry in shared["services"].values()
+        )
     print(json.dumps(report, indent=2))
     if args.summary:
         lines = [
