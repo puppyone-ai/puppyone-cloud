@@ -33,6 +33,7 @@
       "poll_events",
       "control",
       "fork_session",
+      "rename_session",
       "archive_session",
       "delete_session",
       "compact_session",
@@ -278,6 +279,14 @@
         "message_id": "msg-3"
       }
     },
+    "rename_session": {
+      "id": 1,
+      "request": {
+        "op": "rename_session",
+        "session_id": "sess-1",
+        "title": "Release notes"
+      }
+    },
     "archive_session": {
       "id": 1,
       "request": {
@@ -439,6 +448,7 @@
             "poll_events",
             "control",
             "fork_session",
+            "rename_session",
             "archive_session",
             "delete_session",
             "compact_session",
