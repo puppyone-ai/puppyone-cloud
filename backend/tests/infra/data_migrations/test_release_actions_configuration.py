@@ -293,6 +293,16 @@ def test_invalid_gateway_service_binding_fails_before_materializing_credentials(
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
 
 
+@pytest.mark.parametrize("environment,branch", [("staging", "qubits"), ("production", "main")])
+def test_chunked_upload_probe_runs_only_on_staging_by_default(source, environment, branch):
+    cfg = json.loads(source["RELEASE_CONFIG_JSON"])
+    cfg["environment"] = environment
+    source.update(TARGET_ENVIRONMENT=environment, GITHUB_REF=f"refs/heads/{branch}",
+                  RELEASE_CONFIG_JSON=json.dumps(cfg))
+    prepared = json.loads(module.prepare(source).read_text())
+    assert prepared["acceptance"].get("chunked_upload", False) is (environment == "staging")
+
+
 def test_required_billing_reads_use_the_protected_acceptance_account(source):
     source["RELEASE_BILLING_READS_REQUIRED"] = "true"
     prepared = json.loads(module.prepare(source).read_text())
