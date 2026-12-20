@@ -6,7 +6,7 @@ import type {
   ActiveContext,
   AdeCard,
   AdeDrawerState,
-  AdeSpace,
+  SessionGroup,
   ComputerIdentity,
   PaneNode,
 } from '../types';
@@ -16,7 +16,7 @@ export const LIBRARY_STORAGE_KEY = 'puppyone_ade_library_v1';
 export const MAX_DISMISSED_CLOUD = 500;
 
 export interface PersistedLibrary {
-  spaces: AdeSpace[];
+  spaces: SessionGroup[];
   cards: AdeCard[];
   identities: Record<string, ComputerIdentity>;
   foldedMachines: Record<string, boolean>;
@@ -31,7 +31,7 @@ export interface PersistedLibrary {
 }
 
 export interface AdeLibraryState {
-  spaces: AdeSpace[];
+  spaces: SessionGroup[];
   cards: AdeCard[];
   identities: Record<string, ComputerIdentity>;
   foldedMachines: Record<string, boolean>;

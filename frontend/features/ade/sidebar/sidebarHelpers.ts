@@ -1,5 +1,5 @@
 import { numberToHex } from '../computer/computerShapes';
-import type { AdeCard, AdeSpace, SidebarStatusPriority } from '../types';
+import type { AdeCard, SessionGroup, SidebarStatusPriority } from '../types';
 import type { AdeMessageKey, AdeParams } from '../i18n';
 
 export type ContextMenuState =
@@ -120,7 +120,7 @@ export function cardDisplayTitle(card: AdeCard): string {
 
 export function cardMatchesQuery(
   card: AdeCard,
-  spaces: readonly AdeSpace[],
+  spaces: readonly SessionGroup[],
   normalizedQuery: string,
 ): boolean {
   if (!normalizedQuery) return true;

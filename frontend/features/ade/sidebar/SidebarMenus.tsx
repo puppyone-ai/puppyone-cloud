@@ -320,7 +320,7 @@ function SidebarCardContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            const sp = library.createSpace(card.projectId, t('sb.newSpace'), card.id);
+            const sp = library.createSessionGroup(card.projectId, t('sb.newSpace'), card.id);
             onStartRename(sp.id, sp.name);
             onClose();
           }}
@@ -475,7 +475,7 @@ export function SidebarContextMenu({
           role="menuitem"
           className="ade-menu-item"
           onClick={() => {
-            const space = library.createSpace(machine.id, t('sb.newSpace'));
+            const space = library.createSessionGroup(machine.id, t('sb.newSpace'));
             onStartRename(space.id, space.name);
             onClose();
           }}
@@ -581,7 +581,7 @@ export function SidebarContextMenu({
         disabled={spaceBusy}
         onClick={() => {
           if (spaceBusy) return;
-          library.deleteSpace(space.id);
+          library.deleteSessionGroup(space.id);
           onClose();
         }}
       >

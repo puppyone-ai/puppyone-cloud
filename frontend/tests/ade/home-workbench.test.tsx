@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   publishedListDir: vi.fn(),
   publishedReadFile: vi.fn(),
   orgs: [
-    { id: 'org-x', name: "u1's Workspace", is_default: true, member_count: 1 },
+    { id: 'org-x', name: "u1's Workspace", type: 'personal' as const, is_default: true, member_count: 1 },
     { id: 'org-y', name: 'Space Y', is_default: false, type: 'team' as const, member_count: 2 },
   ],
   projectsByOrg: {} as Record<string, Array<Record<string, unknown>>>,
@@ -291,7 +291,7 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     const footer = within(container.querySelector<HTMLElement>('.ade-sidebar-footer')!);
     fireEvent.click(footer.getByRole('button', { name: 'Personal' }));
     expect(footer.getByRole('menuitemradio', { name: 'Personal', checked: true })).toBeTruthy();
-    fireEvent.click(footer.getByRole('menuitemradio', { name: 'All spaces' }));
+    fireEvent.click(footer.getByRole('menuitemradio', { name: 'All organizations' }));
     await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')).toBeTruthy());
     for (const [id, space] of [['proj-a', 'Personal'], ['proj-b', 'Space Y']]) {
       const name = container.querySelector(`[data-home-name="${id}"]`)!;
@@ -299,8 +299,8 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
       expect(name.getAttribute('title')).toContain(space);
       expect(name.getAttribute('aria-label')).toContain(space);
     }
-    fireEvent.click(footer.getByRole('button', { name: 'All spaces' }));
-    expect(footer.getByRole('menuitemradio', { name: 'All spaces', checked: true })).toBeTruthy();
+    fireEvent.click(footer.getByRole('button', { name: 'All organizations' }));
+    expect(footer.getByRole('menuitemradio', { name: 'All organizations', checked: true })).toBeTruthy();
     fireEvent.click(footer.getByRole('menuitemradio', { name: 'Personal' }));
     expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
     expect(footer.queryByRole('menu')).toBeNull();
@@ -315,7 +315,7 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     const add = header.getByRole('button', { name: 'Add computer…' });
     expect(header.getAllByRole('button')).toEqual([add]);
     fireEvent.click(container.querySelector('.ade-account-footer-btn')!);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'All spaces' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'All organizations' }));
     const grid = await header.findByRole('button', { name: 'Grid view' });
     const list = header.getByRole('button', { name: 'Single column' });
     expect(header.getAllByRole('button')).toEqual([add, grid, list]);

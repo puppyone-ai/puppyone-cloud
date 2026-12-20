@@ -15,7 +15,7 @@ import React, {
 } from 'react';
 import { useTheme } from 'next-themes';
 import { ByoStore, ByoStoreContext } from '../byo/byoStore';
-import { buildMachineCatalog, type MachineRow } from './machineCatalog';
+import { authorizedComputers, buildMachineCatalog, type MachineRow } from './machineCatalog';
 import { MachineCreationController, type MachineCreateInput } from './machineCreation';
 import { AdeHomeStore, type AdeWorkspaceView, type HomeDetailSurface, type HomePresentationState } from './homeStore';
 import {
@@ -202,8 +202,8 @@ function useMultiOrgProjects(args: {
     isLoading: currentLoading,
     error: currentError,
     refresh: refreshCurrentProjects,
-  } = useProjects(hasSession ? currentOrgId : null);
-  const [extraProjects, setExtraProjects] = useState<ProjectInfo[]>([]);
+  } = useProjects(hasSession ? currentOrgId : null, userId);
+  const [extra, setExtra] = useState<{ scope: string; projects: ProjectInfo[] } | null>(null);
   const [extraTick, setExtraTick] = useState(0);
   const publishExtra = useRef<((project: ProjectInfo) => void) | null>(null);
   /** The other-organization set whose projects have arrived (or failed). */
@@ -218,7 +218,7 @@ function useMultiOrgProjects(args: {
 
   useEffect(() => {
     const ids = otherOrgKey ? otherOrgKey.split(',').filter(Boolean) : [];
-    setExtraProjects([]);
+    setExtra(null);
     if (!hasSession || ids.length === 0) {
       setExtraSettledKey(settledToken);
       return;
@@ -230,15 +230,20 @@ function useMultiOrgProjects(args: {
     publishExtra.current = project => {
       if (!project.org_id || !ids.includes(project.org_id)) return;
       additions?.push(project);
-      setExtraProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
+      setExtra(prev => ({
+        scope: settledToken,
+        projects: [project, ...(prev?.scope === settledToken ? prev.projects.filter(p => p.id !== project.id) : [])],
+      }));
     };
     void Promise.allSettled(ids.map(id => getProjects(id))).then(results => {
       if (cancelled) return;
       const merged: ProjectInfo[] = [];
-      for (const r of results) {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) merged.push(...r.value);
-      }
-      setExtraProjects([...merged, ...(additions ?? [])]);
+      results.forEach((r, index) => {
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          merged.push(...r.value.filter(row => row.org_id === ids[index]));
+        }
+      });
+      setExtra({ scope: settledToken, projects: [...merged, ...(additions ?? [])] });
       additions = null;
       setExtraSettledKey(settledToken);
     });
@@ -249,20 +254,19 @@ function useMultiOrgProjects(args: {
   }, [extraTick, hasSession, otherOrgKey, settledToken, userId]);
 
   const allProjects = useMemo(() => {
-    const byId = new Map<string, ProjectInfo>();
-    for (const p of currentOrgProjects) byId.set(p.id, p);
-    for (const p of extraProjects) {
-      if (!byId.has(p.id)) byId.set(p.id, p);
-    }
-    return [...byId.values()];
-  }, [currentOrgProjects, extraProjects]);
+    // Preserve duplicates until the directory has checked owner and grant parity.
+    if (!hasSession || !userId) return [];
+    const current = currentOrgProjects.filter(row => row.org_id === currentOrgId);
+    const others = extra?.scope === settledToken ? extra.projects : [];
+    return authorizedComputers([...current, ...others], orgs);
+  }, [currentOrgProjects, currentOrgId, extra, hasSession, orgs, settledToken, userId]);
 
   // Publish the server response instead of waiting for two list revalidations.
   // Non-current organizations have their own list outside SWR.
   const publishProject = useCallback((project: ProjectInfo) => {
-    void upsertProjectCache(project.org_id, project).catch(() => {});
+    void upsertProjectCache(project.org_id, project, userId).catch(() => {});
     publishExtra.current?.(project);
-  }, []);
+  }, [userId]);
 
   const refreshAll = useCallback(async () => {
     await refreshCurrentProjects();
@@ -464,7 +468,7 @@ function resolveVisiblePreviewPath(
   return null;
 }
 
-function resolveSpaceAccess(
+export function resolveSpaceAccess(
   projectId: string,
   machines: readonly CloudMachineCatalogItem[],
   orgs: readonly OrganizationInfo[],
@@ -474,15 +478,14 @@ function resolveSpaceAccess(
   const machine = machines.find(m => m.id === projectId);
   if (!machine) return { orgId: null, spaceName: null, isSpaceOwner: null };
   const org = orgs.find(o => o.id === machine.orgId) ?? null;
-  if (org && !machine.isTeamSpace && machine.canManage) {
-    return { orgId: org.id, spaceName: org.name, isSpaceOwner: true };
-  }
+  // Managing one computer never confers ownership of the subscription.
+  if (!org || !userId) return { orgId: null, spaceName: null, isSpaceOwner: null };
   const members = machine.orgId ? orgMembersCache[machine.orgId] : undefined;
   const me = members && userId ? members.find(m => m.user_id === userId) : undefined;
   return {
     orgId: machine.orgId || null,
     spaceName: org?.name ?? null,
-    isSpaceOwner: me ? me.role === 'owner' : null,
+    isSpaceOwner: org.role ? org.role === 'owner' : me ? me.role === 'owner' : null,
   };
 }
 
@@ -502,9 +505,9 @@ function useVisibleCatalog({
   const { sessionsLoaded, sessionsLoading } = poolState;
   const catalog = useMemo(
     () => buildMachineCatalog({
-      projects, orgs, personalLabel, fallbackOrgId: orgId ?? '', sessionsLoaded, sessionsLoading, creation,
+      projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation,
     }),
-    [projects, orgs, personalLabel, orgId, sessionsLoaded, sessionsLoading, creation],
+    [projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation],
   );
   return useMemo(() => {
     // A named computer URL always resolves against all authorized projects.
@@ -765,15 +768,16 @@ export function AdeRuntimeProvider({
 
   const deleteCloudMachine = useCallback(
     async (projectId: string) => {
-      const targetOrgId = machines.find(m => m.id === projectId)?.orgId ?? currentOrg?.id;
+      const targetOrgId = machines.find(m => m.id === projectId)?.orgId;
+      if (!targetOrgId) throw new Error(adeT('sb.loadFailed'));
       await deleteProject(projectId);
       const leaving = home.getSnapshot().view === 'computer' && library.getSnapshot().active.projectId === projectId;
       library.removeMachine(projectId);
       if (leaving) goHome();
-      await refreshProjects(targetOrgId);
+      await refreshProjects(targetOrgId, userId);
       await refreshProjectList();
     },
-    [currentOrg?.id, goHome, home, library, machines, refreshProjectList],
+    [goHome, home, library, machines, refreshProjectList, userId],
   );
 
   const value = useMemo<AdeRuntimeContextValue>(

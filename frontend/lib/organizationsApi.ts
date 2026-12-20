@@ -4,6 +4,9 @@ export type OrganizationInfo = {
   /** Unified Space; historical server fields do not select another membership model. */
   kind?: "space";
   is_default?: boolean;
+  role?: string | null;
+  can_create_projects?: boolean;
+  can_manage_space?: boolean;
   id: string;
   name: string;
   slug: string;

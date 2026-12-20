@@ -23,7 +23,7 @@ import {
   type GuideCap,
   type SpaceStatusCounts,
 } from './sidebarHelpers';
-import type { AdeCard, AdeCreatingMachine, AdeSpace, CloudMachineCatalogItem } from '../types';
+import type { AdeCard, AdeCreatingMachine, SessionGroup, CloudMachineCatalogItem } from '../types';
 import { useAdeI18n } from '../i18n';
 import { menuTriggerProps } from '../menu/AdeMenu';
 import { isComposingKey } from '../keys';
@@ -315,7 +315,7 @@ function resolveGuideCap(isFirst: boolean, isLast: boolean): GuideCap {
 }
 
 interface MachineSpaceSection {
-  space: AdeSpace;
+  space: SessionGroup;
   cards: AdeCard[];
   isExpanded: boolean;
 }
@@ -327,7 +327,7 @@ function buildMachineTreeSections({
   normalizedQuery,
   draggingCard,
 }: {
-  machineSpaces: readonly AdeSpace[];
+  machineSpaces: readonly SessionGroup[];
   matchingCards: readonly AdeCard[];
   looseCards: readonly AdeCard[];
   normalizedQuery: string;
@@ -368,7 +368,7 @@ export function SidebarSpaceHeaderRow({
   onOpenMenu,
 }: {
   machine: CloudMachineCatalogItem;
-  space: AdeSpace;
+  space: SessionGroup;
   spaceCards: readonly AdeCard[];
   isExpanded: boolean;
   machineCap: GuideCap;
@@ -417,7 +417,7 @@ export function SidebarSpaceHeaderRow({
         <button
           type="button"
           className="ade-space-header-btn"
-          onClick={() => library.toggleSpaceFold(space.id)}
+          onClick={() => library.toggleSessionGroupFold(space.id)}
         >
           {renamingId === space.id ? (
             <input
@@ -428,13 +428,13 @@ export function SidebarSpaceHeaderRow({
               onClick={e => e.stopPropagation()}
               onChange={e => onSetRenameDraft(e.target.value)}
               onBlur={() => {
-                library.renameSpace(space.id, renameDraft);
+                library.renameSessionGroup(space.id, renameDraft);
                 onSetRenamingId(null);
               }}
               onKeyDown={e => {
                 if (isComposingKey(e)) return;
                 if (e.key === 'Enter') {
-                  library.renameSpace(space.id, renameDraft);
+                  library.renameSessionGroup(space.id, renameDraft);
                   onSetRenamingId(null);
                 } else if (e.key === 'Escape') {
                   onSetRenamingId(null);

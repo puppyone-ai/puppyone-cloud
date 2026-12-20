@@ -73,7 +73,7 @@ export interface AdeCard {
   updatedAt: number;
 }
 
-export interface AdeSpace {
+export interface SessionGroup {
   id: string;
   projectId: string;
   name: string;

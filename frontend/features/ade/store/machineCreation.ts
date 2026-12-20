@@ -5,7 +5,7 @@ import { adeT } from '../i18n';
 import { resolveSpaceLivery } from '../livery/liveryEngine';
 import type { AdeCreatingMachine, ComputerShape } from '../types';
 import type { AdeLibraryStore } from './libraryStore';
-import { isTeamOrg } from './machineCatalog';
+import { isTeamOrg, matchesComputer } from './machineCatalog';
 import type { AdeMachinePool } from './machinePool';
 
 export interface MachineCreateInput {
@@ -105,6 +105,7 @@ export class MachineCreationController {
           appearance: { version: 1, shape, color: formatHexColor(color) },
         });
         if (this.disposed) return;
+        if (!matchesComputer(project, orgId)) throw new Error(adeT('nm.failed'));
         this.unconfirmed = null;
         creation = { ...creation, phase: 'configuring', project };
         this.publish({ creatingMachine: creation });
@@ -155,6 +156,9 @@ export class MachineCreationController {
     this.library.storeIdentity(project.id, { name, shape, color, banner: { kind: 'livery', family, seed } });
     const makePrivate = ownerChoice === 'personal' ? isTeamOrg(targetOrg) : selectedMemberIds.length > 0;
     const configured = makePrivate ? await updateProject(project.id, { visibility: 'private' }) : project;
+    if (!matchesComputer(configured, targetOrg.id) || configured.id !== project.id) {
+      throw new Error(adeT('nm.failed'));
+    }
     if (ownerChoice === 'team' && !this.disposed) {
       await Promise.allSettled(selectedMemberIds.map(uid => addProjectMember(project.id, uid, 'editor')));
       if (!this.disposed) await Promise.allSettled(invites.map(email => inviteMember(targetOrg.id, email, 'member')));

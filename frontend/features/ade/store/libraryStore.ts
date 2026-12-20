@@ -11,7 +11,7 @@ import type {
   ActiveContext,
   AdeCard,
   AdeSessionRef,
-  AdeSpace,
+  SessionGroup,
   ComputerIdentity,
   PreviewTarget,
   RightDrawerSurface,
@@ -535,10 +535,10 @@ export class AdeLibraryStore {
     this.emitRemovedSessions(removedSessionIds);
   }
 
-  // --- Spaces (groups within a Machine) ---
+  // Session groups belong to a single computer. Keep legacy storage keys.
 
-  createSpace(projectId: string, name = 'New space', withCardId?: string): AdeSpace {
-    const space: AdeSpace = { id: makeId('space'), projectId, name, folded: false };
+  createSessionGroup(projectId: string, name = 'New group', withCardId?: string): SessionGroup {
+    const space: SessionGroup = { id: makeId('space'), projectId, name, folded: false };
     const nextCards = withCardId
       ? this.state.cards.map(c =>
           c.id === withCardId && c.projectId === projectId ? { ...c, spaceId: space.id } : c,
@@ -553,7 +553,7 @@ export class AdeLibraryStore {
     return space;
   }
 
-  renameSpace(spaceId: string, name: string) {
+  renameSessionGroup(spaceId: string, name: string) {
     const cleaned = name.trim();
     if (!cleaned) return;
     this.commit({
@@ -562,7 +562,7 @@ export class AdeLibraryStore {
     });
   }
 
-  toggleSpaceFold(spaceId: string) {
+  toggleSessionGroupFold(spaceId: string) {
     this.commit({
       ...this.state,
       spaces: this.state.spaces.map(s => (s.id === spaceId ? { ...s, folded: !s.folded } : s)),
@@ -570,7 +570,7 @@ export class AdeLibraryStore {
   }
 
   /** Matches Rust `remove_space`: deletes the space AND all cards inside it, recording tombstones. */
-  deleteSpace(spaceId: string) {
+  deleteSessionGroup(spaceId: string) {
     const space = this.state.spaces.find(s => s.id === spaceId);
     if (!space) return;
     const removedCards = this.state.cards.filter(c => c.spaceId === spaceId);
