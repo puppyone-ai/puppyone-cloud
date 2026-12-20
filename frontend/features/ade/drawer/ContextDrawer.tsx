@@ -24,7 +24,7 @@ import { useAdeI18n } from '../i18n';
 
 const ProjectSettingsDialog = lazy(() => import('@/components/project/ProjectSettingsDialog'));
 
-/** Exact port of Rust `right_sidebar/context_drawer/mod.rs` (360px default, canvas ground, 1px left divider). */
+/** Shares the agent sidebar surface, as in Rust right_sidebar/context_drawer/mod.rs. */
 export function ContextDrawer() {
   const { t } = useAdeI18n();
   const { library, libraryState, activeMachine, screen } = useAdeRuntime();

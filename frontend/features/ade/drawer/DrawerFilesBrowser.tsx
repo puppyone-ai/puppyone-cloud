@@ -10,7 +10,6 @@ import { resolveDataTransferSnapshot, snapshotDataTransfer } from '@/lib/dropFil
 import type { PreviewTarget } from '../types';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { useAdeRuntime } from '../store/adeRuntime';
-import { computerPower } from '../computer/power';
 import { useAdeFilesStatus } from './AdeFilesProvider';
 import {
   DeleteFileConfirmModal,
@@ -321,9 +320,6 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
     !node.path.slice(targetPath ? targetPath.length + 1 : 0).split('/').some(part => part.startsWith('.')),
   );
   const freshPaths = useFreshPaths(entries, loading);
-  // The computer's top folder is its desktop: its wallpaper, lit by whether it's awake.
-  const desk = filesView === 'icons' && !currentDir;
-  const power = computerPower(pool.getComputeState(projectId));
   const canBack = filesView !== 'outline' && dirHistoryIndex > 0;
   const canForward = filesView !== 'outline' && (dirHistoryIndex < dirHistory.length - 1 || forwardFile !== null);
 
@@ -373,8 +369,6 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
     <div
       className="ade-files-browser"
       data-drop-active={dragHover ? 'true' : 'false'}
-      data-desk={desk ? 'true' : undefined}
-      data-power={desk ? power : undefined}
       onDragOver={e => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
