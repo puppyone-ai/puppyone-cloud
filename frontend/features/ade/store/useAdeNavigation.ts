@@ -222,8 +222,8 @@ export function useAdeNavigation(args: NavArgs) {
 
   const goHome = useCallback(() => {
     const snap = home.getSnapshot();
-    if (snap.view === 'home' && !snap.routeError) return;
-    if (navigation?.navigate('/home') === false) return;
+    if (snap.view === 'home' && !snap.routeError) return true;
+    if (navigation?.navigate('/home') === false) return false;
     const screenSnap = screen.getSnapshot();
     const focused = snap.focusedProjectId;
     if (!focused || screenSnap.targetProjectId !== focused) screen.onReturnToGrid();
@@ -231,6 +231,7 @@ export function useAdeNavigation(args: NavArgs) {
     home.reconcile(machines, library.getSnapshot().cards, catalogSettled, pool.getSnapshot().sessionsLoaded);
     restoreHomeChat(home, library);
     home.enterHome(library.getSnapshot().active.projectId);
+    return true;
   }, [catalogSettled, home, library, machines, navigation, pool, screen]);
 
   // Creation has already confirmed the new project, even if the list hasn't caught up.
