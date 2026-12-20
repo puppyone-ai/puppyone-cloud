@@ -146,6 +146,10 @@ def test_sandbox_image_job_uses_only_image_credentials_after_ci():
     # Every step after detection is disabled for environments without a Fly sandbox.
     assert steps[0]["id"] == "config"
     assert all(step.get("if") == "steps.config.outputs.enabled == 'true'" for step in steps[1:])
+    base = next(s for s in steps if s.get("name") == "Publish, verify the runtime contract and pin")
+    assert base["env"]["SYNC_SHARED_SPRITES_IMAGE"] == (
+        "${{ inputs.environment == 'staging' && vars.CLOUD_AGENT_SPRITES_IMAGE_REPO == '' }}"
+    )
     publish = steps[-1]
     assert set(publish["env"]) == {
         "FLY_API_TOKEN", "FLY_APP", "RAILWAY_TOKEN", "RAILWAY_PROJECT_ID",
