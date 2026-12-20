@@ -531,6 +531,13 @@ it.each([['conflict', 'Conflict'], ['outcome_unknown', 'Outcome unknown — chec
   },
 );
 
+it('a read-only teammate cannot create a personal task or approve the shared one', async () => {
+  mocks.runtime.machines = [{ id: 'project-1', name: 'Alpha', canRun: false }];
+  await watch({ ...waiting, session_owner_user_id: 'someone-else' });
+  expect(screen.queryByRole('button', { name: 'Start my own task' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
+});
+
 it('a teammate cannot authorize a tool or send into the owner’s chat', async () => {
   await watch({ ...waiting, session_owner_user_id: 'someone-else' });
   expect(screen.queryByRole('textbox')).toBeNull();

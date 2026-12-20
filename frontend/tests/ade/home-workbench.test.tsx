@@ -289,6 +289,41 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     expect(container.querySelector('[data-home-name="proj-a"]')?.textContent).toContain('Space X');
   });
 
+  it('opens the named file, follows Back to a folder and Forward to the preview without a second navigation', async () => {
+    const location = (path: string[], typeHint: string) => ({
+      projectId: 'proj-a', path, typeHint, view: 'files' as const, href: '/projects/proj-a/data/' + path.join('/'),
+    });
+    const file = location(['docs', '记录 1.md'], 'markdown');
+    const renderAt = (target: typeof file) => <AdeWorkspaceShell initialProjectId="proj-a" initialLocation={target} />;
+    const { rerender } = render(renderAt(file));
+    expect((await screen.findByTestId('mock-preview-pane')).dataset.previewPath).toBe('docs/记录 1.md');
+    rerender(renderAt(location(['docs'], 'folder')));
+    expect((await screen.findByTestId('mock-files-browser')).dataset.filesProject).toBe('proj-a');
+    rerender(renderAt(file));
+    expect((await screen.findByTestId('mock-preview-pane')).dataset.previewProject).toBe('proj-a');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('temporarily opens the collapsed sidebar over a narrow computer view without changing saved widths', async () => {
+    window.innerWidth = 680;
+    const { container } = render(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show sidebar' }));
+    expect(container.querySelector('[data-sidebar-overlay="true"]')).toBeTruthy();
+    window.innerWidth = 1440;
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(container.querySelector('[data-sidebar-overlay="true"]')).toBeNull());
+    expect(container.querySelector('[data-pane-side="left"]')?.getAttribute('data-pane-open')).toBe('true');
+  });
+
+  it('shows an unavailable state if access to the active computer disappears', async () => {
+    const { rerender } = render(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    await screen.findByTestId('mock-files-browser');
+    mocks.projectsByOrg['org-x'] = [PROJ_C];
+    rerender(<AdeWorkspaceShell initialProjectId="proj-a" />);
+    expect(await screen.findByText('This Cloud Computer is unavailable.')).toBeTruthy();
+    expect(screen.queryByTestId('mock-files-browser')).toBeNull();
+  });
+
   it('A01: runs the full cross-computer journey (Chat A1 + Screen B + A file preview + C inspect + round-trip + send to A only)', async () => {
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
 

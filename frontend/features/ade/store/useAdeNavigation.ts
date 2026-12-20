@@ -1,6 +1,9 @@
 'use client';
 
+import type { WorkspaceLocation } from '@/features/workspace/navigation/routes';
+
 import { useCallback, useEffect, useRef } from 'react';
+import { isFolderType } from '@/lib/nodeTypeConfig';
 import { useOptionalWorkspaceNavigation } from '@/features/workspace/navigation';
 import type { AdeCard, CloudMachineCatalogItem, RightDrawerSurface } from '../types';
 import type { AdeHomeStore, AdeWorkspaceView, HomeDetailSurface, HomePresentationState } from './homeStore';
@@ -20,6 +23,7 @@ interface RouteIntent {
 interface NavArgs {
   initialView: AdeWorkspaceView;
   initialProjectId?: string | null;
+  initialLocation?: WorkspaceLocation | null;
   initialSessionId?: string | null;
   isAuthReady: boolean;
   hasSession: boolean;
@@ -93,6 +97,38 @@ function canHandoffScreen(home: HomePresentationState, screen: ReturnType<AdeScr
     screen.phase === 'connected' && screen.hasLiveFrame;
 }
 
+function hasReadyScreen(pool: AdeMachinePool, id: string) {
+  const { compute, sandbox } = pool.getSnapshot();
+  const info = sandbox[id];
+  const stream = info?.features.find(feature => feature.id === 'screen_stream');
+  return compute[id]?.status === 'live' && info?.desktop_entitled === true && stream?.enabled && stream.installed;
+}
+
+function openEntryDrawer(library: AdeLibraryStore, pool: AdeMachinePool, machine: CloudMachineCatalogItem, handoff: boolean) {
+  const ready = machine.canRun && (handoff || hasReadyScreen(pool, machine.id));
+  library.openDrawerSurface(ready ? 'screen' : 'files');
+}
+
+function applyFileLocation(args: NavArgs, previous: WorkspaceLocation | null) {
+  const { library, initialLocation: location, home } = args;
+  if (!location || location.view !== 'files' || home.getSnapshot().routeError) return;
+  if (library.getSnapshot().active.projectId !== location.projectId) return;
+  if (!location.path.length) {
+    const { surface } = library.getSnapshot().drawer;
+    if (previous?.projectId === location.projectId && previous.path.length && (surface === 'files' || surface === 'preview')) {
+      library.navigateDir('');
+    }
+    return;
+  }
+  const { path, typeHint, projectId } = location;
+  const fullPath = path.join('/');
+  if (isFolderType(typeHint)) {
+    library.navigateDir(fullPath);
+  } else {
+    library.openPreview({ projectId, path: fullPath, name: path[path.length - 1]!, resolveType: !typeHint });
+  }
+}
+
 function useRouteSyncEffects(
   args: NavArgs,
   intentRef: React.MutableRefObject<RouteIntent>,
@@ -101,6 +137,7 @@ function useRouteSyncEffects(
 ) {
   const { isAuthReady, hasSession, catalogSettled, machines, library, libraryState, pool, poolState, home } = args;
 
+  const lastLocation = useRef<WorkspaceLocation | null>(null);
   useEffect(() => {
     if (!isAuthReady || !hasSession) return;
     const intent = intentRef.current;
@@ -109,11 +146,13 @@ function useRouteSyncEffects(
       if (catalogSettled && id && args.homeState.view === 'computer' && !args.homeState.routeError &&
           !machines.some(machine => machine.id === id)) {
         args.screen.releaseControl();
+        library.discardUnavailableResources(id);
         home.setRouteError({ kind: 'project_unavailable', projectId: id, sessionId: null });
       }
       return;
     }
     if (intent.view === 'home') {
+      lastLocation.current = null;
       if (home.getSnapshot().view !== 'home') args.screen.releaseControl();
       restoreHomeChat(home, library);
       home.enterHome(library.getSnapshot().active.projectId);
@@ -124,6 +163,8 @@ function useRouteSyncEffects(
       return;
     }
     if (applyComputerRouteIntent(intent, args)) {
+      applyFileLocation(args, lastLocation.current);
+      lastLocation.current = args.initialLocation ?? null;
       intent.consumed = true;
     }
   }, [
@@ -155,7 +196,7 @@ export function useAdeNavigation(args: NavArgs) {
   } = args;
 
   const navigation = useOptionalWorkspaceNavigation();
-  const propsKey = `${initialView}|${initialProjectId ?? ''}|${initialSessionId ?? ''}`;
+  const propsKey = JSON.stringify([initialView, initialProjectId, initialSessionId, args.initialLocation?.href]);
   const lastPropsKeyRef = useRef(propsKey);
   const previousHome = useRef(home);
   const intentRef = useRef<RouteIntent>({
@@ -203,7 +244,8 @@ export function useAdeNavigation(args: NavArgs) {
 
   const enterComputer = useCallback(
     (projectId: string, opts?: { sessionId?: string | null; openSurface?: RightDrawerSurface; settingsSubview?: AdeLibraryState['drawer']['settingsSubview'] }) => {
-      if (!machines.some(m => m.id === projectId)) return;
+      const machine = machines.find(m => m.id === projectId);
+      if (!machine) return;
       const card = library.entryCard(projectId, opts?.sessionId);
       const remoteId = opts?.sessionId ?? card?.sessions.find(s => s.id === card.focusedSessionId)?.remoteSessionId;
       if (navigation?.navigate(buildComputerRoute(projectId, remoteId)) === false) return;
@@ -218,10 +260,9 @@ export function useAdeNavigation(args: NavArgs) {
       library.setMachineFolded(projectId, false);
       library.ensureActiveProject(projectId, opts?.sessionId ?? undefined);
       if (opts?.openSurface) library.openDrawerSurface(opts.openSurface, opts.settingsSubview);
-      else if (handoffLive) library.openDrawerSurface('screen');
-      else if (homeSnap.view === 'home') library.openDrawerSurface('files');
+      else if (homeSnap.view === 'home') openEntryDrawer(library, pool, machine, handoffLive);
     },
-    [home, library, machines, navigation, screen],
+    [home, library, machines, navigation, pool, screen],
   );
 
   const openChatCard = useCallback(

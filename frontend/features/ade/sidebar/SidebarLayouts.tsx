@@ -401,7 +401,8 @@ export function ComputerTile({
       role="tab"
       aria-selected={selected}
       aria-label={name}
-      title={name}
+      title={[name, machine.spaceLabel].filter(Boolean).join(' · ')}
+      aria-description={machine.spaceLabel}
       className="ade-computer-tile"
       data-kind={kind}
       data-selected={selected ? 'true' : 'false'}
@@ -708,6 +709,7 @@ function HomeCrossComputerList({
 }) {
   const { t } = useAdeI18n();
   const { machines, libraryState, poolState } = useAdeRuntime();
+  const [recent, setRecent] = useState(false);
   const [expandedSections, toggleSection] = useSectionToggles();
   const query = props.normalizedQuery;
 
@@ -723,9 +725,23 @@ function HomeCrossComputerList({
     [libraryState.cards, libraryState.spaces, machines, query],
   );
 
+  const ordered = useMemo(() => {
+    if (!recent) return visibleMachines;
+    const latest = new Map<string, number>();
+    for (const card of libraryState.cards) {
+      if (isCardListed(card)) latest.set(card.projectId, Math.max(card.updatedAt, latest.get(card.projectId) ?? 0));
+    }
+    return [...visibleMachines].sort((a, b) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0));
+  }, [libraryState.cards, recent, visibleMachines]);
+
   return (
     <div className="ade-sections-layout">
-      {visibleMachines.map((machine, idx) => (
+      {visibleMachines.length > 1 && (
+        <button className="ade-history-order" type="button" aria-pressed={recent} onClick={() => setRecent(v => !v)}>
+          {t('sb.recentFirst')}
+        </button>
+      )}
+      {ordered.map((machine, idx) => (
         <div key={machine.id} className="ade-section-block" data-first={idx === 0 ? 'true' : 'false'}>
           <SidebarMachineHeading
             machine={machine}

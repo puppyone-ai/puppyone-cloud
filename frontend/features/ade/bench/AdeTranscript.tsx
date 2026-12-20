@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { useCopyFeedback } from './useCopyFeedback';
 import { slackMessage, type SlackOrigin } from '../chatApps/api';
 import { useTranscriptScroll } from './useTranscriptScroll';
+import { StreamingProse } from './StreamingProse';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
@@ -49,6 +50,7 @@ import {
   WorkspaceMarkdownImage,
   WorkspaceMarkdownLink,
   extractReasoningFromRun,
+  extractTouchedFiles,
 } from './AdeTranscriptExtras';
 import type { TranscriptSessionState } from '../types';
 import { useAdeI18n, adeT } from '../i18n';
@@ -66,29 +68,13 @@ export interface AdeTranscriptProps {
   footerComposer?: React.ReactNode;
   onLoadEarlier: () => void;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
-  onFork: () => void;
+  onFork?: () => void;
   onOpenFile: (path: string) => void;
   onOpenUrl?: (url: string) => void;
   onOpenHtmlArtifact: (html: string, title: string) => void;
   onResolveQuestion?: (run: string, request: string, body: QuestionResolution) => void;
   onRetry?: () => void;
   onDismissError: () => void;
-}
-
-function extractTouchedFiles(tools: readonly AgentTool[] | undefined): string[] {
-  if (!tools?.length) return [];
-  const paths = new Set<string>();
-  for (const tool of tools) {
-    const raw =
-      (typeof tool.input?.path === 'string' && tool.input.path) ||
-      (typeof tool.input?.file_path === 'string' && tool.input.file_path) ||
-      (typeof tool.input?.target === 'string' && tool.input.target) ||
-      null;
-    if (raw && !raw.startsWith('.git/')) {
-      paths.add(raw.replace(/^\/workspace\/repo\/?/, '').replace(/^\/+/, ''));
-    }
-  }
-  return [...paths];
 }
 
 type TaskBarStatusKind = 'waking' | 'waiting' | 'working' | 'failed' | 'stopped' | 'done';
@@ -141,7 +127,7 @@ function AssistantRunBlock({
       {parts.map((part, index) => 'tools' in part ? (
         <SemanticToolList key={`tools:${part.tools[0]?.call_id}`} tools={part.tools} active={active} onOpenFile={onOpenFile} />
       ) : (
-        <div className="ade-assistant-prose" key={`prose:${index}`}>
+        <StreamingProse key={`prose:${index}`} streaming={replyStreaming(run) && index === parts.length - 1}>
           <ReactMarkdown
             remarkPlugins={[remarkGfm, remarkBreaks]}
             components={{
@@ -215,7 +201,7 @@ function AssistantRunBlock({
           >
             {part.text}
           </ReactMarkdown>
-        </div>
+        </StreamingProse>
       ))}
       {run.state === 'failed' && (
         <div role="alert" className="ade-status-card" data-tone="danger">{run.snapshot.error_message || adeT('tr.failed')}</div>
@@ -392,7 +378,7 @@ function TranscriptReadOnlyDock({
 }: {
   ownerId: string | null;
   ownerName: string;
-  onFork: () => void;
+  onFork?: () => void;
 }) {
   const { t } = useAdeI18n();
 
@@ -406,14 +392,14 @@ function TranscriptReadOnlyDock({
           {memberAvatarInitial(ownerName, null)}
         </span>
         <span>
-          {t('tr.readOnlyTask', { owner: ownerName })}
+          {t(onFork ? 'tr.readOnlyTask' : 'tr.viewOnlyTask', { owner: ownerName })}
         </span>
       </div>
-      <div className="ade-readonly-actions">
+      {onFork && <div className="ade-readonly-actions">
         <button type="button" className="ade-btn ade-btn-secondary" onClick={onFork}>
           {t('tr.startOwn')}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -678,6 +664,7 @@ const TranscriptHistory = React.memo(function TranscriptHistory({ runs, slack, .
 });
 
 function TranscriptBottomDock({
+  canRun,
   meta,
   resolving,
   footerComposer,
@@ -685,12 +672,13 @@ function TranscriptBottomDock({
   onResolveQuestion,
   onFork,
 }: {
+  canRun: boolean;
   onResolveQuestion?: AdeTranscriptProps['onResolveQuestion'];
   meta: ReturnType<typeof deriveTranscriptMeta>;
   resolving: string | null;
   footerComposer?: React.ReactNode;
   onApprove: (runId: string, callId: string, allow: boolean) => void;
-  onFork: () => void;
+  onFork?: () => void;
 }) {
   const { t } = useAdeI18n();
   const showApprovals = meta.isOwner && Boolean(meta.lastRun && meta.waitingTools.length > 0);
@@ -721,7 +709,7 @@ function TranscriptBottomDock({
           <TranscriptReadOnlyDock
             ownerId={meta.effectiveOwnerId}
             ownerName={meta.effectiveOwnerName}
-            onFork={onFork}
+            onFork={canRun ? onFork : undefined}
           />
         ) : (
           footerComposer
@@ -841,6 +829,7 @@ export function AdeTranscript({
         footerComposer={footerComposer}
         onApprove={onApprove}
         onResolveQuestion={canRun ? onResolveQuestion : undefined}
+        canRun={canRun}
         onFork={onFork}
       />
     </div>

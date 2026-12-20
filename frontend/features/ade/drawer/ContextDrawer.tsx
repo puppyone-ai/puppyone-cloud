@@ -1,6 +1,9 @@
 'use client';
 
 import React, { lazy, Suspense, useEffect, useState } from 'react';
+import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
+import { isFolderType } from '@/lib/nodeTypeConfig';
+import type { PreviewTarget } from '../types';
 import { FileText } from 'lucide-react';
 import { ExplorerSessionProvider } from '@/features/files/explorerSession';
 import { ProjectSessionProvider } from '@/features/workspace/session';
@@ -21,7 +24,7 @@ import { useAdeI18n } from '../i18n';
 
 const ProjectSettingsDialog = lazy(() => import('@/components/project/ProjectSettingsDialog'));
 
-/** Exact port of Rust `right_sidebar/context_drawer/mod.rs` (560px default, canvas ground, 1px left divider). */
+/** Exact port of Rust `right_sidebar/context_drawer/mod.rs` (360px default, canvas ground, 1px left divider). */
 export function ContextDrawer() {
   const { t } = useAdeI18n();
   const { library, libraryState, activeMachine, screen } = useAdeRuntime();
@@ -58,7 +61,7 @@ export function ContextDrawer() {
                 )}
                 {surface === 'preview' && preview && (
                   <div key={`surface-preview-${preview.path}`} className="ade-drawer-surface-stage">
-                    <DrawerPreviewPane target={preview} />
+                    <ProjectFilePreview target={preview} />
                   </div>
                 )}
                 {surface === 'preview' && !preview && (
@@ -128,4 +131,28 @@ export function ContextDrawer() {
       )}
     </aside>
   );
+}
+
+/** Resolve a link without a type hint through the same project file service as the editor. */
+function ProjectFilePreview({ target }: { target: PreviewTarget }) {
+  const { library } = useAdeRuntime();
+  const { files, identity } = useWorkspaceFiles();
+  const [pending, setPending] = useState(Boolean(target.resolveType));
+  useEffect(() => {
+    if (!target.resolveType) {
+      setPending(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    void files.stat(target.projectId, target.path, ctrl.signal).then(info => {
+      if (ctrl.signal.aborted) return;
+      if (info?.type && isFolderType(info.type)) library.navigateDir(target.path);
+      else setPending(false);
+    }).catch(() => {
+      // The editor displays the actual missing-file or access error and its retry action.
+      if (!ctrl.signal.aborted) setPending(false);
+    });
+    return () => ctrl.abort();
+  }, [files, identity, library, target]);
+  return pending ? <AdeLoadingArea size="md" /> : <DrawerPreviewPane target={target} />;
 }

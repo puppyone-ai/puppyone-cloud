@@ -193,3 +193,26 @@ it('isolates URLs and remembers the directory and focused split independently fo
   library.ensureActiveProject('b');
   expect(state().drawer.currentDir).toBe('docs');
 });
+
+it('restores recent listed cards after refresh without persisting the temporary browser or blank session', () => {
+  const second = state().cards.filter(c => c.projectId === 'a')[1]!;
+  library.selectCard(second.id);
+  library.openBrowserUrl('https://example.org/?private=value');
+  library.ensureActiveProject('b');
+  library = new AdeLibraryStore('state-machine');
+  library.ensureActiveProject('a');
+  expect(state().active.cardId).toBe(second.id);
+  expect(state().drawer.browserUrl).toBeNull();
+  expect(localStorage.getItem('puppyone_ade_library_v1:state-machine')).not.toContain('private=value');
+});
+
+it.each(['untouched', 'typing', 'new chat'])('only restores late history over an untouched automatic launcher (%s)', intent => {
+  library.ensureActiveProject('cold');
+  const blank = state().active;
+  if (intent === 'typing') library.setDraftPresent(blank.focusedSessionId!, true);
+  if (intent === 'new chat') library.createBlankCard('cold');
+  library.mergeRemoteSessions('cold', [remote('first')]);
+  const active = state().cards.find(card => card.id === state().active.cardId)!;
+  if (intent === 'untouched') expect(active.sessions[0]!.remoteSessionId).toBe('first');
+  else expect(active.id).toBe(blank.cardId);
+});

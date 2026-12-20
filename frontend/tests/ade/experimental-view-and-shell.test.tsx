@@ -1,9 +1,12 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { AdeAppearanceSettings } from '@/components/settings/AdeAppearanceSettings';
 import { ExperimentalViewSettings } from '@/components/settings/ExperimentalViewSettings';
 import {
   getWorkspacePreferences,
+  setAdeLanguage,
+  WorkspaceViewGuard,
   resetWorkspacePreferencesForTests,
   setWorkspaceViewMode,
 } from '@/lib/workspacePreferences';
@@ -15,20 +18,23 @@ const nav = vi.hoisted(() => ({
 }));
 
 vi.mock('next/navigation', () => ({
-  useSelectedLayoutSegments: () => nav.segments,
+  usePathname: () => '/' + nav.segments.join('/'),
   useSearchParams: () => nav.search,
 }));
 
 vi.mock('@/features/ade/AdeWorkspaceShell', () => ({
   AdeWorkspaceShell: ({
+    initialLocation,
     initialProjectId,
     initialSessionId,
   }: {
+    initialLocation?: { path: string[] };
     initialProjectId?: string | null;
     initialSessionId?: string | null;
   }) => (
     <div
       data-testid="ade-workspace-shell"
+      data-path={initialLocation?.path.join('/')}
       data-project={initialProjectId ?? ''}
       data-session={initialSessionId ?? ''}
     >
@@ -42,6 +48,19 @@ describe('Experimental View Settings & Dual-Core Shell Coordinator', () => {
     resetWorkspacePreferencesForTests();
     nav.segments = ['home'];
     nav.search = new URLSearchParams();
+  });
+
+  it('uses Chinese labels and respects editor leave guards when changing modes', () => {
+    setAdeLanguage('zh');
+    const guard = vi.fn(() => false);
+    render(<WorkspaceViewGuard.Provider value={guard}>
+      <ExperimentalViewSettings /><AdeAppearanceSettings />
+    </WorkspaceViewGuard.Provider>);
+    expect(screen.getByRole('button', { name: '电脑网格' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('group', { name: '文字大小' })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('workspace-view-ide'));
+    expect(guard).toHaveBeenCalledOnce();
+    expect(getWorkspacePreferences().workspaceView).toBe('ade');
   });
 
   it('defaults workspaceView to ADE View like the desktop and toggles cleanly between ADE and IDE', () => {
@@ -93,6 +112,18 @@ describe('Experimental View Settings & Dual-Core Shell Coordinator', () => {
     );
     expect(screen.getByTestId('ade-workspace-shell')).toBeTruthy();
     expect(screen.queryByTestId('ide-shell')).toBeNull();
+  });
+
+  it('decodes file paths once and leaves project management and standalone preview links in their native shell', () => {
+    nav.segments = ['projects', 'a', 'data', 'docs/%E6%96%87%20%23.md'];
+    const view = <WorkspaceShellCoordinator ideShell={<div>Project tools</div>} />;
+    const { rerender } = render(view);
+    expect(screen.getByTestId('ade-workspace-shell').dataset.path).toBe('docs/文 #.md');
+    for (const segments of [['projects', 'a', 'settings'], ['space-id', 'preview', 'doc']]) {
+      nav.segments = segments;
+      rerender(React.cloneElement(view));
+      expect(screen.getByText('Project tools')).toBeTruthy();
+    }
   });
 
   it('keeps management routes like /settings/experimental in the standard chrome even in ADE mode', () => {

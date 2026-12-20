@@ -1,6 +1,6 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 
 export type WorkspaceViewMode = 'ade' | 'ide';
 export type AdeSidebarCardMark = 'minimap' | 'badge';
@@ -245,6 +245,18 @@ export function updateWorkspacePreferences(
   }
   for (const listener of listeners) listener();
   return next;
+}
+
+/** Changing the shell can unmount the editor without changing its route. */
+export const WorkspaceViewGuard = createContext<((target: string) => boolean) | null>(null);
+
+export function useSelectWorkspaceView() {
+  const confirmLeave = useContext(WorkspaceViewGuard);
+  return useCallback((view: WorkspaceViewMode) => {
+    if (getWorkspacePreferences().workspaceView === view) return;
+    if (confirmLeave && !confirmLeave(window.location.pathname + window.location.search)) return;
+    setWorkspaceViewMode(view);
+  }, [confirmLeave]);
 }
 
 export function setWorkspaceViewMode(mode: WorkspaceViewMode): void {

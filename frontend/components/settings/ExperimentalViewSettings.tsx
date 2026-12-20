@@ -1,12 +1,13 @@
 'use client';
 
+import { useSettingsLabels, type SettingsKey } from './workspaceLabels';
 import React from 'react';
 import { Bot, Folder } from 'lucide-react';
 import {
   setLeftSidebarCardMark,
   setLeftSidebarLayout,
   setSidebarLayoutOption,
-  setWorkspaceViewMode,
+  useSelectWorkspaceView,
   useWorkspacePreferences,
   type AdeSidebarCardMark,
   type AdeSidebarLayoutMode,
@@ -209,18 +210,20 @@ function ViewChoiceCard({
 
 export function ExperimentalViewSettings() {
   const prefs = useWorkspacePreferences();
+  const t = useSettingsLabels();
+  const selectView = useSelectWorkspaceView();
 
-  const cardMarkOptions: { id: AdeSidebarCardMark; label: string }[] = [
-    { id: 'minimap', label: 'Minimap' },
-    { id: 'badge', label: 'Badge' },
+  const cardMarkOptions: { id: AdeSidebarCardMark; label: SettingsKey }[] = [
+    { id: 'minimap', label: 'settings.minimap' },
+    { id: 'badge', label: 'settings.badge' },
   ];
 
-  const layoutOptions: { id: AdeSidebarLayoutMode; label: string; hint: string }[] = [
-    { id: 'default', label: 'Tree', hint: 'Machines with nested spaces & chats' },
-    { id: 'computer_rail', label: 'Computer rail', hint: 'Computer logos in a column, the chosen one’s chats beside it' },
-    { id: 'computer_grid', label: 'Computer grid', hint: 'Computer logos on top, the chosen one’s chats below' },
-    { id: 'machine_sections', label: 'Sections', hint: 'One section per computer, three chats each' },
-    { id: 'two_line', label: 'Two-line', hint: 'Sections with time, Agent and status under each title' },
+  const layoutOptions: { id: AdeSidebarLayoutMode; label: SettingsKey; hint: SettingsKey }[] = [
+    { id: 'default', label: 'settings.tree', hint: 'settings.treeHint' },
+    { id: 'computer_rail', label: 'settings.rail', hint: 'settings.railHint' },
+    { id: 'computer_grid', label: 'settings.grid', hint: 'settings.gridHint' },
+    { id: 'machine_sections', label: 'settings.sections', hint: 'settings.sectionsHint' },
+    { id: 'two_line', label: 'settings.two', hint: 'settings.twoHint' },
   ];
 
   return (
@@ -246,11 +249,10 @@ export function ExperimentalViewSettings() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--po-text)', lineHeight: 1.3 }}>
-            View
+            {t('settings.view')}
           </div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)', lineHeight: 1.55 }}>
-            Choose your primary workspace layout. ADE View puts chats first with files and tools in
-            the right inspector; IDE View opens the classic file-first workspace.
+            {t('settings.viewHint')}
           </div>
         </div>
 
@@ -264,20 +266,20 @@ export function ExperimentalViewSettings() {
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)', paddingTop: 4 }}>
-            Workspace
+            {t('settings.workspace')}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <ViewChoiceCard
               view="ide"
-              label="IDE View"
+              label={t('settings.ide')}
               active={prefs.workspaceView === 'ide'}
-              onSelect={() => setWorkspaceViewMode('ide')}
+              onSelect={() => selectView('ide')}
             />
             <ViewChoiceCard
               view="ade"
-              label="ADE View"
+              label={t('settings.ade')}
               active={prefs.workspaceView === 'ade'}
-              onSelect={() => setWorkspaceViewMode('ade')}
+              onSelect={() => selectView('ade')}
             />
           </div>
         </div>
@@ -299,16 +301,16 @@ export function ExperimentalViewSettings() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>
-            Split card indicator
+            {t('settings.splitMark')}
           </div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            How multi-pane cards appear in the ADE left sidebar.
+            {t('settings.splitHint')}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label="Split card indicator"
+          aria-label={t('settings.splitMark')}
           style={{
             padding: 2,
             borderRadius: 7,
@@ -339,7 +341,7 @@ export function ExperimentalViewSettings() {
                   cursor: 'default',
                 }}
               >
-                {option.label}
+                {t(option.label)}
               </button>
             );
           })}
@@ -360,16 +362,16 @@ export function ExperimentalViewSettings() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--po-text)' }}>
-            Left sidebar layout
+            {t('settings.sidebar')}
           </div>
           <div style={{ fontSize: 12, color: 'var(--po-text-muted)' }}>
-            Choose how Cloud Computers and chats are organized in the ADE sidebar.
+            {t('settings.sidebarHint')}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label="Left sidebar layout"
+          aria-label={t('settings.sidebar')}
           style={{
             display: 'flex',
             flexWrap: 'wrap',
@@ -383,7 +385,7 @@ export function ExperimentalViewSettings() {
                 key={option.id}
                 type="button"
                 aria-pressed={active}
-                title={option.hint}
+                title={t(option.hint)}
                 onClick={() => setLeftSidebarLayout(option.id)}
                 style={{
                   height: 28,
@@ -398,7 +400,7 @@ export function ExperimentalViewSettings() {
                   cursor: 'default',
                 }}
               >
-                {option.label}
+                {t(option.label)}
               </button>
             );
           })}
@@ -407,7 +409,7 @@ export function ExperimentalViewSettings() {
         {layoutSubOptions(prefs.leftSidebarLayout).map(row => (
           <SubOptionRow
             key={row.option}
-            title={row.title}
+            title={t(row.title)}
             choices={row.choices}
             value={prefs[row.option]}
             onChange={value => setSidebarLayoutOption(row.option, value)}
@@ -420,13 +422,13 @@ export function ExperimentalViewSettings() {
 
 interface SubOption {
   option: SidebarLayoutOption;
-  title: string;
-  choices: readonly [{ value: boolean; label: string }, { value: boolean; label: string }];
+  title: SettingsKey;
+  choices: readonly [{ value: boolean; label: SettingsKey }, { value: boolean; label: SettingsKey }];
 }
 
 const ROW_STYLE_CHOICES = [
-  { value: false, label: 'Single-line' },
-  { value: true, label: 'Two-line' },
+  { value: false, label: 'settings.one' },
+  { value: true, label: 'settings.two' },
 ] as const;
 
 /** The desktop's per-layout rows (`ade_sidebar` in workspace_view_settings_view.rs). */
@@ -437,25 +439,25 @@ function layoutSubOptions(layout: AdeSidebarLayoutMode): SubOption[] {
       return [
         {
           option: 'leftSidebarHideComputerLogo',
-          title: 'Computer logo',
+          title: 'settings.computerLogo',
           choices: [
-            { value: false, label: 'Show' },
-            { value: true, label: 'Hide' },
+            { value: false, label: 'settings.show' },
+            { value: true, label: 'settings.hide' },
           ],
         },
         {
           option: 'leftSidebarSectionPreviewCap',
-          title: 'Chats per computer',
+          title: 'settings.chats',
           choices: [
-            { value: true, label: 'Top 3' },
-            { value: false, label: 'All' },
+            { value: true, label: 'settings.topThree' },
+            { value: false, label: 'settings.all' },
           ],
         },
       ];
     case 'computer_rail':
-      return [{ option: 'leftSidebarRailTwoLine', title: 'Single-computer rows', choices: ROW_STYLE_CHOICES }];
+      return [{ option: 'leftSidebarRailTwoLine', title: 'settings.rowStyle', choices: ROW_STYLE_CHOICES }];
     case 'computer_grid':
-      return [{ option: 'leftSidebarGridTwoLine', title: 'Single-computer rows', choices: ROW_STYLE_CHOICES }];
+      return [{ option: 'leftSidebarGridTwoLine', title: 'settings.rowStyle', choices: ROW_STYLE_CHOICES }];
     default:
       return [];
   }
@@ -472,6 +474,7 @@ function SubOptionRow({
   value: boolean;
   onChange: (value: boolean) => void;
 }) {
+  const t = useSettingsLabels();
   return (
     <div
       style={{
@@ -511,7 +514,7 @@ function SubOptionRow({
                 cursor: 'default',
               }}
             >
-              {choice.label}
+              {t(choice.label)}
             </button>
           );
         })}

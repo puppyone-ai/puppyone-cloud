@@ -1,5 +1,7 @@
 'use client';
 
+import type { WorkspaceLocation } from '@/features/workspace/navigation/routes';
+
 import React, {
   createContext,
   useCallback,
@@ -515,11 +517,13 @@ function useAdeNotices() {
 export function AdeRuntimeProvider({
   initialView,
   initialProjectId,
+  initialLocation,
   initialSessionId,
   children,
 }: {
   initialView?: AdeWorkspaceView;
   initialProjectId?: string | null;
+  initialLocation?: WorkspaceLocation | null;
   initialSessionId?: string | null;
   children: ReactNode;
 }) {
@@ -600,6 +604,7 @@ export function AdeRuntimeProvider({
     retryRouteSession,
   } = useAdeNavigation({
     initialView: resolvedInitialView,
+    initialLocation,
     initialProjectId,
     initialSessionId,
     isAuthReady,
@@ -755,11 +760,13 @@ export function AdeRuntimeProvider({
     async (projectId: string) => {
       const targetOrgId = machines.find(m => m.id === projectId)?.orgId ?? currentOrg?.id;
       await deleteProject(projectId);
+      const leaving = home.getSnapshot().view === 'computer' && library.getSnapshot().active.projectId === projectId;
       library.removeMachine(projectId);
+      if (leaving) goHome();
       await refreshProjects(targetOrgId);
       await refreshProjectList();
     },
-    [currentOrg?.id, library, machines, refreshProjectList],
+    [currentOrg?.id, goHome, home, library, machines, refreshProjectList],
   );
 
   const value = useMemo<AdeRuntimeContextValue>(

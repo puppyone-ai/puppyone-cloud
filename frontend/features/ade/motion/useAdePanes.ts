@@ -88,7 +88,7 @@ export function useAdePanes(
   library: AdeLibraryStore,
   state: AdeLibraryState,
   hasComputer: boolean,
-): Readonly<{ sidebar: AdePane; drawer: AdePane }> {
+): Readonly<{ sidebar: AdePane; drawer: AdePane; railOnly: boolean }> {
   const viewportWidth = useViewportWidth();
   const drawerOpen = state.drawer.open && hasComputer;
   const railOnly = hasComputer && viewportWidth < state.sidebarWidth + BENCH_MIN_WIDTH +
@@ -129,6 +129,7 @@ export function useAdePanes(
       ),
   });
   return {
+    railOnly,
     sidebar: toPane(sidebar, state.sidebarWidth),
     drawer: toPane(drawer, state.drawer.width),
   };

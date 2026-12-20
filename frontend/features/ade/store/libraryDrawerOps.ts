@@ -1,3 +1,4 @@
+import type { AdeLibraryState } from './libraryPersistence';
 import type {
   AdeDrawerState,
   PreviewTarget,
@@ -100,7 +101,13 @@ export class DrawerLocations {
     'currentDir' | 'dirHistory' | 'dirHistoryIndex' | 'forwardFile'>>();
   private readonly positions = new Map<string, number>();
 
-  save(projectId: string, drawer: AdeDrawerState) {
+  switchProject(previous: AdeLibraryState, next: AdeLibraryState, removed: boolean) {
+    const from = previous.active.projectId;
+    if (from && !removed) this.save(from, previous.drawer);
+    return { ...next, drawer: this.restore(next.active.projectId, next.drawer) };
+  }
+
+  private save(projectId: string, drawer: AdeDrawerState) {
     const { currentDir, dirHistory, dirHistoryIndex, forwardFile } = drawer;
     this.folders.set(projectId, {
       currentDir, dirHistory, dirHistoryIndex,

@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
 import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
-import { extractFileMentions } from './AdeComposer';
+import { extractFileMentions } from './fileMentions';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
 import { AdeComposer } from './AdeComposer';
@@ -519,6 +519,7 @@ function forkCardWithDraft(
   const personal = pool.getTranscript(created.focusedSessionId);
   if (!personal.draft && !personal.attachments.length && !personal.error) {
     const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
+    pool.setDraftVisibility(created.focusedSessionId, 'private');
     pool.setDraft(created.focusedSessionId, session.projectId, label);
   }
 }

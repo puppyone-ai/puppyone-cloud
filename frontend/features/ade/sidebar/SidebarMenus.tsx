@@ -399,6 +399,7 @@ export function SidebarContextMenu({
           type="button"
           role="menuitem"
           className="ade-menu-item"
+          disabled={!machine.canRun}
           onClick={() => {
             enterComputer(machine.id, { openSurface: 'screen' });
             onClose();

@@ -7,6 +7,7 @@ import { AdeLoadingMark } from '../loading/AdeLoadingMark';
 import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import { resolveDataTransferSnapshot, snapshotDataTransfer } from '@/lib/dropFiles';
+import type { PreviewTarget } from '../types';
 import type { NodeInfo } from '@/lib/contentTreeApi';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { computerPower } from '../computer/power';
@@ -212,6 +213,21 @@ function useFreshPaths(entries: readonly NodeInfo[], loading: boolean): Readonly
   return fresh;
 }
 
+function useFolderScroll(cacheKey: string, filesView: string, loading: boolean, searchOpen: boolean) {
+  const { library } = useAdeRuntime();
+  const scroll = useRef<HTMLDivElement>(null);
+  const scrollKey = JSON.stringify([cacheKey, filesView]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!node || loading || searchOpen) return;
+    node.scrollTop = library.folderScroll(scrollKey);
+    const remember = () => library.folderScroll(scrollKey, node.scrollTop);
+    node.addEventListener('scroll', remember);
+    return () => node.removeEventListener('scroll', remember);
+  }, [library, loading, scrollKey, searchOpen]);
+  return scroll;
+}
+
 export function DrawerFilesBrowser({ projectId }: { projectId: string }) {
   const { userId, activeMachine, libraryState } = useAdeRuntime();
   const canEdit = activeMachine?.id === projectId && activeMachine.canWrite;
@@ -295,18 +311,8 @@ function ScopedFilesBrowser({ projectId, canEdit }: { projectId: string; canEdit
 
   const rootName = activeMachine ? getIdentity(activeMachine.id).name || activeMachine.name : t('files');
   const segments = useMemo(() => (currentDir ? currentDir.split('/').filter(Boolean) : []), [currentDir]);
-  const scroll = useRef<HTMLDivElement>(null);
-  const scrollKey = JSON.stringify([cacheKey, filesView]);
-  useLayoutEffect(() => {
-    const node = scroll.current;
-    if (!node || loading || searchOpen) return;
-    node.scrollTop = library.folderScroll(scrollKey);
-    const remember = () => library.folderScroll(scrollKey, node.scrollTop);
-    node.addEventListener('scroll', remember);
-    return () => node.removeEventListener('scroll', remember);
-  }, [library, loading, scrollKey, searchOpen]);
-
-  const openPreview = (target: import('../types').PreviewTarget) => {
+  const scroll = useFolderScroll(cacheKey, filesView, loading, searchOpen);
+  const openPreview = (target: PreviewTarget) => {
     openChatResource({ kind: 'preview', projectId, cardId: libraryState.active.cardId, target, fromFiles: true });
   };
   const { adeShowHiddenFiles } = useWorkspacePreferences();

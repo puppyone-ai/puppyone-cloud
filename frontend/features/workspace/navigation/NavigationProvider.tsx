@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { WorkspaceViewGuard } from '@/lib/workspacePreferences';
 import { parseWorkspaceLocation } from './routes';
 
 type Guard = (target: string) => boolean | string;
@@ -37,21 +38,22 @@ export function WorkspaceNavigationProvider({ children }: { children: ReactNode 
     guards.current.add(guard);
     return () => { guards.current.delete(guard); };
   }, []);
+  const confirmLeave = useCallback((target: string) => {
+    const warnings = new Set<string>();
+    for (const guard of guards.current) {
+      const result = guard(target);
+      if (result === false) return false;
+      if (typeof result === 'string') warnings.add(result);
+    }
+    return !warnings.size || window.confirm([...warnings].join('\n\n'));
+  }, []);
   const navigate = useCallback((href: string, options: Options = {}) => {
     // Application routes are local absolute paths. Never pass arbitrary URL
     // schemes to router.push, including values from compatibility queries.
     if (!mounted.current) return false;
     if (options.from && options.from !== currentRef.current) return false;
     if (!href.startsWith('/') || href.startsWith('//')) throw new Error('Expected an application route');
-    if (href !== currentRef.current) {
-      const warnings = new Set<string>();
-      for (const guard of guards.current) {
-        const result = guard(href);
-        if (result === false) return false;
-        if (typeof result === 'string') warnings.add(result);
-      }
-      if (warnings.size && !window.confirm([...warnings].join('\n\n'))) return false;
-    }
+    if (href !== currentRef.current && !confirmLeave(href)) return false;
     // Re-issue even the current URL: it may be the user's reversal of an
     // unfinished transition. Do not leave an earlier target stuck pending.
     setTarget(href);
@@ -60,10 +62,16 @@ export function WorkspaceNavigationProvider({ children }: { children: ReactNode 
       else router.push(href, { scroll: options.scroll ?? false });
     });
     return true;
-  }, [router]);
+  }, [confirmLeave, router]);
   const prefetch = useCallback((href: string) => router.prefetch(href), [router]);
   const value = useMemo(() => ({ navigate, prefetch, register }), [navigate, prefetch, register]);
-  return <NavigationContext.Provider value={value}><PendingContext.Provider value={isPending ? target : null}>{children}</PendingContext.Provider></NavigationContext.Provider>;
+  return (
+    <NavigationContext.Provider value={value}>
+      <WorkspaceViewGuard.Provider value={confirmLeave}>
+        <PendingContext.Provider value={isPending ? target : null}>{children}</PendingContext.Provider>
+      </WorkspaceViewGuard.Provider>
+    </NavigationContext.Provider>
+  );
 }
 
 export function useOptionalWorkspaceNavigation() { return useContext(NavigationContext); }
