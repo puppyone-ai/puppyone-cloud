@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   publishedReadFile: vi.fn(),
   orgs: [
     { id: 'org-x', name: "u1's Workspace", type: 'personal' as const, is_default: true, member_count: 1 },
-    { id: 'org-y', name: 'Space Y', is_default: false, type: 'team' as const, member_count: 2 },
+    { id: 'org-y', name: 'Space Y', billing_plan_id: 'team_v2', is_default: false, type: 'team' as const, member_count: 2 },
   ],
   projectsByOrg: {} as Record<string, Array<Record<string, unknown>>>,
   orgsLoading: false,
@@ -64,14 +64,17 @@ vi.mock('@/contexts/SupabaseAuthProvider', () => ({
   }),
 }));
 vi.mock('@/contexts/OrganizationContext', () => ({
-  useOrganization: () => ({
-    orgs: mocks.orgs,
-    currentOrg: mocks.orgs[0] ?? null,
-    switchOrg: mocks.switchOrg,
-    refreshOrgs: vi.fn(),
-    isLoading: mocks.orgsLoading,
-    error: null,
-  }),
+  useOrganization: () => {
+    const [id, setId] = React.useState('org-x');
+    return {
+      orgs: mocks.orgs,
+      currentOrg: mocks.orgs.find(org => org.id === id) ?? null,
+      switchOrg: (next: string) => { mocks.switchOrg(next); setId(next); },
+      refreshOrgs: vi.fn(),
+      isLoading: mocks.orgsLoading,
+      error: null,
+    };
+  },
 }));
 vi.mock('@/lib/hooks/useData', () => ({
   useProjects: (orgId: string | null) => ({
@@ -252,11 +255,11 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   resetWorkspacePreferencesForTests();
-  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid', adeAllSpaces: true });
+  updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
   mocks.userId = 'u1';
   mocks.orgsLoading = false;
   mocks.projectsLoading = false;
-  mocks.projectsByOrg = { 'org-x': [PROJ_A, PROJ_C], 'org-y': [PROJ_B] };
+  mocks.projectsByOrg = { 'org-x': [PROJ_A, { ...PROJ_B, org_id: 'org-x' }, PROJ_C], 'org-y': [] };
   mocks.screenClients.length = 0;
   mocks.activeSessionSyncs = 0;
   mocks.peakSessionSyncs = 0;
@@ -281,6 +284,7 @@ afterEach(() => {
 describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)', () => {
   it('switches Home spaces only from the footer and keeps duplicate machine names distinguishable on hover', async () => {
     resetWorkspacePreferencesForTests();
+    mocks.projectsByOrg['org-x'] = [PROJ_A];
     mocks.projectsByOrg['org-y'] = [{ ...PROJ_B, name: PROJ_A.name }];
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
     await screen.findByText('Chat A1');
@@ -291,31 +295,32 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     const footer = within(container.querySelector<HTMLElement>('.ade-sidebar-footer')!);
     fireEvent.click(footer.getByRole('button', { name: 'Personal' }));
     expect(footer.getByRole('menuitemradio', { name: 'Personal', checked: true })).toBeTruthy();
-    fireEvent.click(footer.getByRole('menuitemradio', { name: 'All organizations' }));
+    expect(footer.queryByText('All organizations')).toBeNull();
+    expect(footer.getByText('Pro')).toBeTruthy();
+    expect(footer.getByText('Create organization')).toBeTruthy();
+    fireEvent.click(footer.getByRole('menuitemradio', { name: 'Space Y' }));
     await waitFor(() => expect(container.querySelector('[data-home-name="proj-b"]')).toBeTruthy());
-    for (const [id, space] of [['proj-a', 'Personal'], ['proj-b', 'Space Y']]) {
-      const name = container.querySelector(`[data-home-name="${id}"]`)!;
-      expect(name.textContent).toBe(PROJ_A.name);
-      expect(name.getAttribute('title')).toContain(space);
-      expect(name.getAttribute('aria-label')).toContain(space);
-    }
-    fireEvent.click(footer.getByRole('button', { name: 'All organizations' }));
-    expect(footer.getByRole('menuitemradio', { name: 'All organizations', checked: true })).toBeTruthy();
+    expect(container.querySelector('[data-home-name="proj-a"]')).toBeNull();
+    expect(screen.queryByText('Chat A1')).toBeNull();
+    expect(container.querySelector('[data-home-name="proj-b"]')!.textContent).toBe(PROJ_A.name);
+    fireEvent.click(footer.getByRole('button', { name: 'Space Y' }));
+    expect(footer.getByRole('menuitemradio', { name: 'Space Y', checked: true })).toBeTruthy();
     fireEvent.click(footer.getByRole('menuitemradio', { name: 'Personal' }));
     expect(container.querySelector('[data-home-name="proj-b"]')).toBeNull();
     expect(footer.queryByRole('menu')).toBeNull();
+    await screen.findByText('Chat A1');
   });
 
   it('orders Home actions like the desktop and only offers layout controls for multiple computers', async () => {
     mocks.projectsByOrg['org-x'] = [PROJ_A];
-    updateWorkspacePreferences({ adeAllSpaces: false });
+    mocks.projectsByOrg['org-y'] = [PROJ_B, { ...PROJ_C, org_id: 'org-y' }];
     const { container } = render(<AdeWorkspaceShell initialView="home" />);
     await screen.findByText('Chat A1');
     const header = within(container.querySelector<HTMLElement>('[data-in-end="false"] > .ade-home-header')!);
     const add = header.getByRole('button', { name: 'Add computer…' });
     expect(header.getAllByRole('button')).toEqual([add]);
     fireEvent.click(container.querySelector('.ade-account-footer-btn')!);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'All organizations' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Space Y' }));
     const grid = await header.findByRole('button', { name: 'Grid view' });
     const list = header.getByRole('button', { name: 'Single column' });
     expect(header.getAllByRole('button')).toEqual([add, grid, list]);
@@ -323,7 +328,9 @@ describe('ADE Home End-to-End Workbench Acceptance (A01 / N / L / C / R / K / P)
     expect(list.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(grid);
     expect(grid.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByText('Chat A1'));
+    fireEvent.click(container.querySelector('.ade-account-footer-btn')!);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Personal' }));
+    fireEvent.click(await screen.findByText('Chat A1'));
     expect(container.querySelector('[data-in-end="true"] > .ade-home-header h1')?.textContent).toBe('All computers');
   });
 
