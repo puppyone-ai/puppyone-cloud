@@ -100,7 +100,7 @@ def test_cli_registry_matches_database_ci_without_inheriting_credentials():
     assert env == {"PATH": "/fixture", "SUPABASE_INTERNAL_IMAGE_REGISTRY": "docker.io"}
 
 
-def test_inventory_replays_expansion_after_current_sql_checks(monkeypatch):
+def test_inventory_replays_last_compatible_schema_after_current_sql_checks(monkeypatch):
     from subprocess import CompletedProcess
     from types import SimpleNamespace
 
@@ -109,7 +109,7 @@ def test_inventory_replays_expansion_after_current_sql_checks(monkeypatch):
         container="supabase_db_puppy-baseline-abc12345",
         directory=ROOT,
         cli=lambda *args, **kwargs: events.append(args),
-        sql=lambda query: "20261008040000",
+        sql=lambda query: "20261114010000",
     )
     monkeypatch.setattr(runner, "prepare_supabase_sql_fixture", lambda *_: None)
 
@@ -123,11 +123,11 @@ def test_inventory_replays_expansion_after_current_sql_checks(monkeypatch):
         stack, [], {}, {}, result, pytest_runner=lambda: events.append("inventory") or 0
     )
     assert events == [
-        "current", ("db", "reset", "--local", "--no-seed", "--version", "20261008040000"),
+        "current", ("db", "reset", "--local", "--no-seed", "--version", "20261114010000"),
         "inventory",
     ]
     assert result["supabase_sql_complete"] and result["sql_exit"] == result["pytest_exit"] == 0
-    assert result["inventory_source_version"] == "20261008040000"
+    assert result["inventory_source_version"] == "20261114010000"
 
 
 def test_inventory_refuses_external_or_incorrect_schema():

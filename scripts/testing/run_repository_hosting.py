@@ -319,14 +319,15 @@ def prepare_inventory_upgrade(stack, result):
     if not re.fullmatch(r"supabase_db_puppy-baseline-[a-z0-9]{8}", stack.container):
         raise ValueError("Inventory rehearsal requires an owned Supabase container")
     plan = json.loads((ROOT / "supabase/releases/upgrade-plan.json").read_text())
-    phases = plan["phases"]
-    index, = [i for i, phase in enumerate(phases) if phase["id"] == "native-inventory"]
-    source = phases[index - 1]
-    version = source["value"]
-    if (not index or source["id"] != "native-expand" or source["kind"] != "schema"
-            or not re.fullmatch(r"[0-9]{14}", version)
-            or version >= phases[index]["until_schema"]):
+    # The post-migration application also needs the later publication, proof
+    # and paged object APIs. Use the last schema before the inventory source
+    # is retired, not the first schema that permits a data-only upgrade.
+    inventory, = [p for p in plan["phases"] if p["id"] == "native-inventory"]
+    cutoff = inventory["until_schema"]
+    versions = sorted(p.name.split("_", 1)[0] for p in (ROOT / "supabase/migrations").glob("*.sql"))
+    if cutoff not in versions or versions[0] == cutoff:
         raise ValueError("Unexpected native inventory upgrade boundary")
+    version = versions[versions.index(cutoff) - 1]
     # Supabase CLI is scoped to the TemporaryDirectory created in main().
     # The latest schema has already retired the source tables this phase migrates.
     stack.cli("db", "reset", "--local", "--no-seed", "--version", version, capture=True)
