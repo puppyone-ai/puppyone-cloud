@@ -512,7 +512,7 @@ async def test_external_cleaner_destroys_sandbox_handles():
     job = _job(phase="purge")
     job["sandbox_resources"] = [
         {"kind": "scope", "provider": "e2b", "resource_id": "sandbox-1"},
-        {"kind": "execution", "provider": "fly", "resource_id": "machine-1"},
+        {"kind": "execution", "provider": "sprites_v2", "resource_id": "machine-1"},
     ]
     assert not await cleaner.absent(job)
 
@@ -522,7 +522,7 @@ async def test_external_cleaner_destroys_sandbox_handles():
     # execution resources belong to the Cloud Agent runtime account.
     assert resources.destroyed == {
         ("e2b", "sandbox-1", "legacy_scope"),
-        ("fly", "machine-1", "runtime"),
+        ("sprites_v2", "machine-1", "runtime"),
     }
     assert await cleaner.absent(job)
 

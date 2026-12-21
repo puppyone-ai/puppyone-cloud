@@ -18,7 +18,7 @@ from src.platform.workspace.execution.control_channel import ControlChannel
 
 def _fake_provider():
     return SimpleNamespace(
-        name="fly",
+        name="sprites_v2",
         artifact=Mock(return_value="img"),
         initialize=Mock(),
         open_channel=AsyncMock(),

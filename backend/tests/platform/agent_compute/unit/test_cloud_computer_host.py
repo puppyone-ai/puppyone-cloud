@@ -24,7 +24,7 @@ def _row(**extra):
         "internet_access": True,
         "state": "running",
         "target_ref": "refs/heads/workspace",
-        "binding": {"provider": "fly", "profile": "personal_agent"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent"},
         "resource": None,
         **extra,
     }

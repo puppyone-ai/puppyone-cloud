@@ -125,8 +125,8 @@ test('a layered Sprites v1 single computer keeps its Host', async () => {
   assert.equal(starts, 1);
 });
 
-test('Fly, Sprites and Docker boot through the same role-aware supervisor', async () => {
-  for (const entry of ['fly-init', 'sprites-init', 'workbench-machine']) {
+test('Sprites and Docker boot through the same role-aware supervisor', async () => {
+  for (const entry of ['sprites-init', 'workbench-machine']) {
     const source = await readFile(new URL('./' + entry + '.mjs', import.meta.url), 'utf8');
     assert.match(source, /from '\.\/host-supervisor\.mjs'/);
     assert.ok(source.indexOf('superviseComputerHost(') > source.indexOf('await superviseFiles()'));

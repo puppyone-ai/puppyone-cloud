@@ -189,7 +189,7 @@ async def test_session_refuses_unprovisioned_or_host_vm():
     host_vm = workspace(
         is_default=True,
         workbench_kind="project_host",
-        binding={"provider": "fly", "profile": "base", "artifact": "img"},
+        binding={"provider": "sprites_v2", "profile": "base", "artifact": "img"},
     )
     svc_host = service_for(host_vm)
     screen_host = WorkspaceScreen(svc_host, ScreenTickets("secret"))
@@ -201,7 +201,7 @@ async def test_session_refuses_unprovisioned_or_host_vm():
 
 @pytest.mark.asyncio
 async def test_session_never_replaces_legacy_workspace_missing_screen_capability():
-    row = workspace(binding={"provider": "fly", "profile": "personal_agent", "artifact": "old"})
+    row = workspace(binding={"provider": "sprites_v2", "profile": "personal_agent", "artifact": "old"})
     svc = service_for(row)
     svc.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
     svc.connection = AsyncMock(
@@ -301,7 +301,7 @@ def test_regional_ice_servers_and_ephemeral_turn_credentials(monkeypatch):
     from src.config import settings
     from src.platform.workspace.screen import (
         build_ice_servers,
-        choose_fly_region,
+        choose_screen_region,
         mint_turn_credentials,
         resolve_region,
     )
@@ -317,8 +317,8 @@ def test_regional_ice_servers_and_ephemeral_turn_credentials(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_SECRET", "turn-secret-key")
     monkeypatch.setattr(settings, "CLOUD_SCREEN_TURN_TTL_SECONDS", 1800)
 
-    assert choose_fly_region(country_code="CN") == "hkg"
-    assert choose_fly_region(country_code="JP") == "nrt"
+    assert choose_screen_region(country_code="CN") == "hkg"
+    assert choose_screen_region(country_code="JP") == "nrt"
     assert resolve_region(workspace(binding={**DESKTOP, "region": "nrt"}), client_country="CN") == "nrt"
     assert resolve_region(workspace(), client_country="CN") == "hkg"
 
@@ -454,8 +454,8 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
 async def test_screen_session_never_replaces_running_compute_synchronously(streaming_provider):
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     stale_row = workspace(
-        binding={**DESKTOP, "provider": "fly", "artifact": "registry.fly.io/app@sha256:old"},
-        resource={"provider": "fly", "resource_id": "m-old"},
+        binding={**DESKTOP, "provider": "sprites_v2", "artifact": "registry.fly.io/app@sha256:old"},
+        resource={"provider": "sprites_v2", "resource_id": "m-old"},
     )
     service = service_for(stale_row)
     service.lifecycle = SimpleNamespace(apply_profile=AsyncMock())
@@ -478,20 +478,20 @@ async def test_resume_never_replaces_existing_machine_on_image_rollout(monkeypat
         state="resuming",
         version=10,
         operation_id="op-1",
-        binding={"provider": "fly", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:old"},
-        resource={"provider": "fly", "resource_id": "m-old", "volume_id": "vol-1"},
+        binding={"provider": "sprites_v2", "profile": "desktop", "artifact": "registry.fly.io/app@sha256:old"},
+        resource={"provider": "sprites_v2", "resource_id": "m-old", "volume_id": "vol-1"},
     )
     monkeypatch.setattr(
         lifecycle_mod,
         "new_binding",
         lambda _prov, _row=None: {
-            "provider": "fly",
+            "provider": "sprites_v2",
             "profile": "desktop",
             "artifact": "registry.fly.io/app@sha256:new",
         },
     )
     existing_runtime = SimpleNamespace(
-        name="fly",
+        name="sprites_v2",
         replace_compute=AsyncMock(),
         resume=AsyncMock(),
     )
@@ -617,7 +617,7 @@ async def test_open_workspace_wakes_existing_paused_personal_agent_without_creat
         "target_ref": "refs/heads/workspace",
         "is_default": True,
         "workbench_kind": "project_host",
-        "binding": {"provider": "fly", "profile": "base", "artifact": "img"},
+        "binding": {"provider": "sprites_v2", "profile": "base", "artifact": "img"},
         "sandbox_settings": {},
     }
     paused_personal = workspace(state="paused", open_requested=False)

@@ -687,7 +687,7 @@ class WorkbenchLifecycle:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def ensure_host_running(self, agent_row):
-        """Ensure the Project default Host Workspace is running before mounting over Fly 6pn."""
+        """Ensure the Project default Host Workspace is running before mounting over the internal service."""
         host_id = agent_row.get("host_workbench_id")
         host_row = await run_blocking(self.repository.get, host_id) if host_id else None
         if not host_row or host_row.get("owner_deleted_at"):
@@ -703,7 +703,7 @@ class WorkbenchLifecycle:
         """Start the Host VM exporter, grant this Agent's key (+ Sprites ServiceGrant), and mount /workspace/repo."""
         host_row = host_row or await self.ensure_host_running(agent_row)
         require_link_affinity(host_row, agent_row)
-        protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
+        protocol = settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
         project_host = self.channel_factory(host_row)
         owned_agent = agent_host is None
         agent_channel = agent_host or self.channel_factory(agent_row)
@@ -730,13 +730,11 @@ class WorkbenchLifecycle:
                 "agent_id": agent_row["id"],
                 "public_key": client_key["public_key"],
                 "protocol": export_info["protocol"],
-                "agent_ip": None if link.managed else client_key.get("agent_ip"),
+                "transport": link.transport,
             }
-            if link.managed:
-                grant_payload["transport"] = link.transport
             await project_host.control("host-export-grant", grant_payload)
 
-            target_host, target_port = link.address(export_info)
+            target_host, target_port = link.address()
             mount_payload = {
                 "protocol": export_info["protocol"],
                 "host_ip": target_host,
@@ -745,8 +743,7 @@ class WorkbenchLifecycle:
                 "export_path": export_info["export_path"],
                 "target_ref": "refs/heads/workspace",
             }
-            if link.managed:
-                mount_payload["transport"] = link.transport
+            mount_payload["transport"] = link.transport
             mount_info = await agent_channel.control("host-export-mount", mount_payload)
             receipt = {
                 "host_workbench_id": host_row["id"],
@@ -754,7 +751,9 @@ class WorkbenchLifecycle:
                 "host_compute_epoch": host_row.get("compute_epoch"),
                 "protocol": export_info["protocol"],
                 "host_ip": target_host,
-                "agent_ip": client_key.get("agent_ip"),
+                "transport": link.transport,
+                "port": target_port,
+                "grant_id": grant_id,
                 "fstype": mount_info.get("fstype"),
                 "reused": bool(mount_info.get("reused")),
             }
@@ -763,11 +762,6 @@ class WorkbenchLifecycle:
                 and mount_info.get("host_bootstrap") == 1
             ):
                 receipt["host_bootstrap"] = 1
-            if link.managed:
-                receipt["transport"] = link.transport
-                receipt["port"] = target_port
-                if grant_id:
-                    receipt["grant_id"] = grant_id
             return receipt
         except (Exception, asyncio.CancelledError):
             # A failed mount has no durable receipt for the normal revoke path.
@@ -827,7 +821,6 @@ class WorkbenchLifecycle:
                     "host-export-revoke",
                     {
                         "agent_id": agent_row["id"],
-                        "agent_ip": host_export.get("agent_ip"),
                         "protocol": host_export.get("protocol"),
                     },
                 )
@@ -1242,8 +1235,7 @@ class WorkbenchLifecycle:
             await host.runtime.aclose()
 
         if updated.get("state") == "running":
-            # A freshly replaced Fly Machine reaches "started" before sshd and
-            # fly-init.mjs finish booting. Retry transient transport errors on
+            # The runtime may start before workspace services finish booting. Retry transient transport errors on
             # the idempotent host-export remount and file-service readiness check
             # so callers do not receive spurious 503s or leave /workspace/repo
             # unmounted after an in-place image upgrade.

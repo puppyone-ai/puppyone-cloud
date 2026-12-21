@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { egressRules } from './fly-egress.mjs';
+import { egressRules } from './sprites-egress.mjs';
 
 const SEALED = 'meta skuid 1000 counter reject with icmpx type admin-prohibited';
 
@@ -25,8 +25,11 @@ test('open keeps every private range closed and leaves the rest to the accept po
 });
 
 test('a firewall that cannot be installed stops the boot', () => {
-  const init = new URL('./fly-init.mjs', import.meta.url).pathname;
-  const boot = spawnSync(process.execPath, [init], { env: { PATH: '' }, encoding: 'utf8' });
+  const init = new URL('./sprites-init.mjs', import.meta.url).href;
+  const boot = spawnSync(process.execPath, [
+    '--input-type=module', '-e',
+    'import { installTaskFirewall } from ' + JSON.stringify(init) + '; installTaskFirewall({});',
+  ], { env: { PATH: '' }, encoding: 'utf8' });
   assert.notEqual(boot.status, 0);
   assert.match(boot.stderr, /nft/);
 });

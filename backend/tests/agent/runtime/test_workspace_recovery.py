@@ -1,20 +1,15 @@
 """Compute is replaceable, the disk is the workspace, and deletion means deletion.
 
-Provider behaviour runs against a mocked Fly Machines API; lifecycle decisions run
-against fakes. The SQL fences are covered by the PostgreSQL contract tests.
+Lifecycle decisions use fakes. SQL fences have separate PostgreSQL contract tests.
 """
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
-import httpx
 import pytest
 
-from src.config import settings
 from src.platform.sandbox import WorkerLost, WorkspaceDiskLost, WorkspaceUnavailable
-from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 IMAGE = "registry.fly.io/app@sha256:" + "a" * 64
@@ -22,7 +17,7 @@ IMAGE = "registry.fly.io/app@sha256:" + "a" * 64
 
 def resource(**overrides):
     value = dict(
-        provider="fly",
+        provider="sprites_v2",
         app="app",
         resource_id="machine-lost",
         project_id="project",
@@ -34,174 +29,6 @@ def resource(**overrides):
     )
     value.update(overrides)
     return value
-
-
-def machine(binding, machine_id, state="stopped", volume="disk-one"):
-    return dict(
-        id=machine_id,
-        state=state,
-        config=dict(
-            image=IMAGE,
-            mounts=[dict(volume=volume, path="/data")],
-            metadata={
-                k: binding[k] for k in ("workbench_id", "workbench_generation", "project_id")
-            },
-        ),
-    )
-
-
-async def fly(monkeypatch, handle):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "backend-only")
-    client = httpx.AsyncClient(
-        base_url="https://api.machines.dev", transport=httpx.MockTransport(handle)
-    )
-    return client, FlyRuntimeProvider(client=client)
-
-
-def host_for(binding):
-    return SimpleNamespace(resource=binding, artifact=IMAGE, restore_point=None, attached=False)
-
-
-async def test_a_destroyed_machine_is_lost_not_startable(monkeypatch):
-    binding = resource()
-
-    def handle(request):
-        return httpx.Response(200, json=machine(binding, "machine-lost", state="destroyed"))
-
-    client, provider = await fly(monkeypatch, handle)
-    async with client:
-        with pytest.raises(WorkerLost):
-            await provider.resume(host_for(binding))
-
-
-async def test_recreate_starts_new_compute_on_the_same_disk(monkeypatch):
-    binding, calls = resource(allocation_pending=True), []
-
-    def handle(request):
-        body = json.loads(request.content) if request.content else None
-        calls.append((request.method, request.url.path, body))
-        if request.method == "GET" and request.url.path.endswith("/machines"):
-            return httpx.Response(200, json=[])  # The lost Machine is gone.
-        if request.url.path.endswith("/volumes/disk-one"):
-            return httpx.Response(200, json={"id": "disk-one", "region": "sin", "state": "created"})
-        if request.method == "POST" and request.url.path.endswith("/machines"):
-            return httpx.Response(200, json={"id": "machine-new"})
-        return httpx.Response(200, json={"state": "started"})
-
-    client, provider = await fly(monkeypatch, handle)
-    host = host_for(binding)
-    async with client:
-        await provider.recreate(host)
-    created = next(body for method, path, body in calls if method == "POST")
-    assert created["config"]["mounts"] == [{"volume": "disk-one", "path": "/data"}]
-    assert created["config"]["metadata"]["workbench_generation"] == binding["workbench_generation"]
-    assert host.resource["resource_id"] == "machine-new"
-    assert host.resource["volume_id"] == "disk-one"
-    assert host.resource["allocation_pending"] is False
-    assert not any(method == "DELETE" for method, _, _ in calls)
-
-
-async def test_recreate_adopts_compute_created_before_a_lost_reply(monkeypatch):
-    binding, calls = resource(allocation_pending=True), []
-
-    def handle(request):
-        calls.append((request.method, request.url.path))
-        if request.method == "GET" and request.url.path.endswith("/machines"):
-            return httpx.Response(200, json=[machine(binding, "machine-new")])
-        if request.method == "GET" and request.url.path.endswith("/machines/machine-new"):
-            return httpx.Response(200, json=machine(binding, "machine-new"))
-        return httpx.Response(200, json={"state": "started"})
-
-    client, provider = await fly(monkeypatch, handle)
-    host = host_for(binding)
-    async with client:
-        await provider.recreate(host)
-    assert host.resource["resource_id"] == "machine-new"
-    assert ("POST", "/v1/apps/app/machines") not in calls  # Never a second Machine.
-
-
-async def test_recreate_reports_a_lost_disk_without_creating(monkeypatch):
-    binding, calls = resource(allocation_pending=True), []
-
-    def handle(request):
-        calls.append(request.method)
-        if request.url.path.endswith("/volumes/disk-one"):
-            return httpx.Response(404, json={"error": "not found"})
-        return httpx.Response(200, json=[])
-
-    client, provider = await fly(monkeypatch, handle)
-    async with client:
-        with pytest.raises(WorkspaceDiskLost):
-            await provider.recreate(host_for(binding))
-    assert calls == ["GET", "GET"]
-
-
-async def test_recreate_requires_a_persisted_intent(monkeypatch):
-    client, provider = await fly(monkeypatch, lambda request: pytest.fail("no request"))
-    async with client:
-        with pytest.raises(ValueError, match="intent"):
-            await provider.recreate(host_for(resource()))
-
-
-async def test_destroy_removes_every_machine_and_the_disk_of_one_generation(monkeypatch):
-    binding, deleted = resource(), []
-    orphan = FlyRuntimeProvider._volume_name(binding["workbench_generation"])
-
-    def handle(request):
-        if request.method == "DELETE":
-            deleted.append(request.url.path.rsplit("/", 1)[-1])
-            return httpx.Response(404 if "machine-lost" in request.url.path else 200, json={})
-        if request.url.path.endswith("/machines"):
-            return httpx.Response(200, json=[machine(binding, "machine-retry")])
-        return httpx.Response(
-            200,
-            json=[
-                {"id": "disk-one", "name": "pw_x", "state": "created"},
-                {"id": "disk-orphan", "name": orphan, "state": "created"},
-                {"id": "disk-other", "name": "pw_other", "state": "created"},
-            ],
-        )
-
-    client, provider = await fly(monkeypatch, handle)
-    async with client:
-        await provider.destroy_workspace(binding)
-    assert sorted(deleted) == ["disk-one", "disk-orphan", "machine-lost", "machine-retry"]
-
-
-async def test_pausing_lost_compute_with_a_surviving_disk_counts_as_paused(monkeypatch):
-    binding, calls = resource(), []
-
-    def handle(request):
-        calls.append((request.method, request.url.path))
-        if request.url.path.endswith("/volumes/disk-one"):
-            return httpx.Response(200, json={"id": "disk-one", "state": "created"})
-        return httpx.Response(404, json={})
-
-    client, provider = await fly(monkeypatch, handle)
-    async with client:
-        result = await provider.pause_resource(host_for(binding))
-    assert result.files_retained
-    assert not any(path.endswith("/stop") for _, path in calls)
-
-
-async def test_an_organization_machine_limit_is_an_actionable_error(monkeypatch):
-    binding = resource(allocation_pending=True)
-
-    def handle(request):
-        if request.method == "POST" and request.url.path.endswith("/machines"):
-            return httpx.Response(
-                422, json={"error": "Your organization has reached its machine limit."}
-            )
-        if request.url.path.endswith("/volumes/disk-one"):
-            return httpx.Response(200, json={"id": "disk-one", "region": "sin"})
-        return httpx.Response(200, json=[])
-
-    client, provider = await fly(monkeypatch, handle)
-    async with client:
-        with pytest.raises(WorkspaceUnavailable) as error:
-            await provider.recreate(host_for(binding))
-    assert error.value.code == "workbench_provider_capacity"
-    assert error.value.retryable
 
 
 def owner(rows=(), **repository):
@@ -226,7 +53,7 @@ def owner(rows=(), **repository):
         check=AsyncMock(),
     )
     lifecycle = WorkbenchLifecycle(service)
-    lifecycle.preflight = AsyncMock(return_value=SimpleNamespace(name="fly"))
+    lifecycle.preflight = AsyncMock(return_value=SimpleNamespace(name="sprites_v2"))
     return lifecycle, repo, runtime
 
 
@@ -280,7 +107,7 @@ def resuming(lifecycle):
         state="resuming",
         is_default=True,
         resource=resource(),
-        binding={"provider": "fly", "artifact": IMAGE},
+        binding={"provider": "sprites_v2", "artifact": IMAGE},
     )
     runtime = SimpleNamespace(
         resume=AsyncMock(side_effect=WorkerLost("gone")), recreate=AsyncMock()

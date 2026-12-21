@@ -1,8 +1,8 @@
-"""Regional ICE/TURN ephemeral credential minting and Fly edge region routing.
+"""Regional ICE/TURN ephemeral credential minting and TURN edge region routing.
 
 Step 3 edge-routing plumbing:
 - Resolves the optimal region for a Cloud Computer screen session (preferring the
-  running sandbox's region, else mapping client geo/country to the closest Fly edge).
+  running sandbox's region, else mapping client geo/country to the closest TURN edge).
 - Mints RFC 5389 / coturn REST ephemeral HMAC-SHA1 TURN credentials so static TURN
   secrets never leave the backend.
 """
@@ -28,8 +28,8 @@ _CF_TURN_API_BASE = "https://rtc.live.cloudflare.com/v1/turn/keys"
 _CF_TURN_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 _CF_TURN_CACHE: dict[tuple[str, int], tuple[float, list[dict]]] = {}
 
-# Sensible Asia/US/EU fallback map used when CLOUD_SCREEN_FLY_REGION_MAP is unset.
-_DEFAULT_COUNTRY_TO_FLY_REGION: dict[str, str] = {
+# Sensible Asia/US/EU fallback map used when CLOUD_SCREEN_REGION_MAP is unset.
+_DEFAULT_COUNTRY_TO_SCREEN_REGION: dict[str, str] = {
     "CN": "hkg",
     "HK": "hkg",
     "MO": "hkg",
@@ -67,23 +67,23 @@ def _parse_json_map(raw: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def choose_fly_region(
+def choose_screen_region(
     *,
     country_code: str | None = None,
     preferred_region: str | None = None,
 ) -> str:
-    """Pick the nearest Fly region for a new sandbox or regional TURN relay."""
+    """Pick the nearest relay region for a new sandbox or regional TURN relay."""
     if preferred_region and preferred_region.strip():
         return preferred_region.strip().lower()
     if country_code and country_code.strip():
         code = country_code.strip().upper()
-        custom = _parse_json_map(settings.CLOUD_SCREEN_FLY_REGION_MAP)
+        custom = _parse_json_map(settings.CLOUD_SCREEN_REGION_MAP)
         mapped = custom.get(code) or custom.get(code.lower())
         if isinstance(mapped, str) and mapped.strip():
             return mapped.strip().lower()
-        if code in _DEFAULT_COUNTRY_TO_FLY_REGION:
-            return _DEFAULT_COUNTRY_TO_FLY_REGION[code]
-    return (settings.CLOUD_AGENT_FLY_REGION or "sin").strip().lower()
+        if code in _DEFAULT_COUNTRY_TO_SCREEN_REGION:
+            return _DEFAULT_COUNTRY_TO_SCREEN_REGION[code]
+    return (settings.CLOUD_SCREEN_DEFAULT_REGION or "sin").strip().lower()
 
 
 def resolve_region(
@@ -98,7 +98,7 @@ def resolve_region(
     for candidate in (binding.get("region"), resource.get("region")):
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip().lower()
-    return choose_fly_region(country_code=client_country, preferred_region=client_region)
+    return choose_screen_region(country_code=client_country, preferred_region=client_region)
 
 
 def mint_turn_credentials(

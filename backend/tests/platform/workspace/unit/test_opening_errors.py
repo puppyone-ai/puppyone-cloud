@@ -238,7 +238,7 @@ def handoff_service():
         generation="one",
         compute_epoch=1,
         state="resuming",
-        binding={"provider": "fly"},
+        binding={"provider": "sprites_v2"},
         resource={"id": "machine"},
         open_requested=True,
         operation_phase="checking_files",

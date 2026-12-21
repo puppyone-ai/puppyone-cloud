@@ -2,7 +2,6 @@
 
 import asyncio
 
-import httpx
 import pytest
 
 from src.config import settings
@@ -10,7 +9,6 @@ from src.platform.sandbox import destroy_resource, resource_absent
 from src.platform.sandbox import resources as sandbox_resources
 from src.platform.sandbox.providers.docker import DockerRuntimeProvider
 from src.platform.sandbox.providers.e2b import E2BRuntimeProvider
-from src.platform.sandbox.providers.fly import FlyRuntimeProvider
 
 # ── package entry ──────────────────────────────────────────────────────────
 
@@ -33,9 +31,9 @@ async def test_entry_dispatches_to_the_named_provider_and_closes_it(monkeypatch)
     monkeypatch.setattr(sandbox_resources, "runtime_provider", lambda name: names.append(name) or Provider())
 
     await destroy_resource("e2b", "sbx-1", pool="legacy_scope")
-    assert await resource_absent("fly", "m-1") is True
+    assert await resource_absent("sprites_v2", "m-1", target_id="sprites-v2") is True
 
-    assert names == ["e2b", "fly"]
+    assert names == ["e2b", "sprites_v2"]
     assert calls == [
         ("destroy", "sbx-1", "legacy_scope"), ("aclose",),
         ("absent", "m-1", "runtime"), ("aclose",),
@@ -133,70 +131,3 @@ async def test_e2b_absence_requires_a_definite_not_found(monkeypatch):
     outcome["raise"] = RuntimeError("api unavailable")
     with pytest.raises(RuntimeError):
         await provider.resource_absent("sbx-1")
-
-
-# ── fly ────────────────────────────────────────────────────────────────────
-
-
-def _fly(monkeypatch, handler):
-    requests = []
-
-    def record(request):
-        requests.append(
-            (request.method, request.url.path, request.url.query.decode(),
-             request.headers.get("authorization"))
-        )
-        return handler(request)
-
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_APP", "agent-app")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "agent-token")
-    monkeypatch.setattr(settings, "SCOPE_SANDBOX_FLY_APP", "scope-app")
-    monkeypatch.setattr(settings, "SCOPE_SANDBOX_FLY_TOKEN", "scope-token")
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(record), base_url="https://api.machines.dev"
-    )
-    return FlyRuntimeProvider(client=client), requests
-
-
-@pytest.mark.parametrize(
-    ("pool", "app", "token"),
-    [("runtime", "agent-app", "agent-token"), ("legacy_scope", "scope-app", "scope-token")],
-)
-async def test_fly_destroy_uses_the_pool_account(monkeypatch, pool, app, token):
-    provider, requests = _fly(monkeypatch, lambda _request: httpx.Response(200, json={}))
-    await provider.destroy_resource("m-1", pool=pool)
-    assert requests == [
-        ("DELETE", f"/v1/apps/{app}/machines/m-1", "force=true", f"Bearer {token}")
-    ]
-
-
-async def test_fly_destroy_tolerates_a_missing_machine(monkeypatch):
-    provider, _ = _fly(monkeypatch, lambda _request: httpx.Response(404, json={}))
-    await provider.destroy_resource("m-1")
-
-
-@pytest.mark.parametrize(
-    ("response", "absent"),
-    [
-        (httpx.Response(404, json={}), True),
-        (httpx.Response(200, json={"state": "destroyed"}), True),
-        (httpx.Response(200, json={"state": "started"}), False),
-        (httpx.Response(200, json={"state": "stopped"}), False),
-    ],
-)
-async def test_fly_absence(monkeypatch, response, absent):
-    provider, requests = _fly(monkeypatch, lambda _request: response)
-    assert await provider.resource_absent("m-1", pool="legacy_scope") is absent
-    assert requests[0][:2] == ("GET", "/v1/apps/scope-app/machines/m-1")
-
-
-async def test_fly_legacy_pool_without_credentials_fails_closed(monkeypatch):
-    provider, requests = _fly(monkeypatch, lambda _request: httpx.Response(200, json={}))
-    monkeypatch.setattr(settings, "SCOPE_SANDBOX_FLY_TOKEN", "")
-    with pytest.raises(ValueError):
-        await provider.destroy_resource("m-1", pool="legacy_scope")
-    monkeypatch.setattr(settings, "SCOPE_SANDBOX_FLY_TOKEN", "scope-token")
-    monkeypatch.setattr(settings, "SCOPE_SANDBOX_FLY_APP", "")
-    with pytest.raises(ValueError):
-        await provider.resource_absent("m-1", pool="legacy_scope")
-    assert requests == []

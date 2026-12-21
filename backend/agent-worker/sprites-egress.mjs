@@ -3,7 +3,7 @@ const PRIVATE_V4 = [
   '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12',
   '192.168.0.0/16', '224.0.0.0/4', '240.0.0.0/4',
 ];
-// fc00::/7 holds Fly's private network, its resolver and its Machines API.
+// fc00::/7 holds the private IPv6 range, including internal management services.
 const PRIVATE_V6 = ['fc00::/7', 'fe80::/10', 'ff00::/8'];
 // Root-only loopback services (NFS-Ganesha 2049, host-export sshd/tunnels 2222-2223).
 const SEALED_LOOPBACK_TCP_PORTS = [2049, 2222, 2223];

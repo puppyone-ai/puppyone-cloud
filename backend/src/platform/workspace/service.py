@@ -120,7 +120,7 @@ class WorkbenchAdmission:
         or onto the Project Host Sprite when this Project runs on Sprites 1.0
         single-host mode.
 
-        On Fly and Sprites 2, the Project Host VM (``is_default=True``) is pure
+        On Sprites 2, the Project Host VM (``is_default=True``) is pure
         thin storage / Live Files / NFSv4.1 export / Git backup and MUST NEVER
         run any Agent harness. Legacy callers passing ``identity=None`` or the
         Project Host VM ID are transparently routed to the caller's own Personal

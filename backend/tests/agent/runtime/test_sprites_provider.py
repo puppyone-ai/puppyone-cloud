@@ -125,7 +125,7 @@ def test_registry_selection_and_streams_capability(configured, monkeypatch):
     assert provider.name == "sprites_v2"
     assert provider.capabilities.streams == frozenset({"screen", "screen_signal"})
     assert provider.artifact("unused") == TEST_IMAGE
-    assert runtime_provider("fly").name == "fly"
+    assert runtime_provider("sprites_v2").name == "sprites_v2"
     assert runtime_provider("e2b").name == "e2b"
 
 

@@ -12,13 +12,14 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize(
-    "migration",
+    ("migration", "provider"),
     [
-        "20261023010000_workspace_readiness_operations.sql",
-        "20261023040000_consolidate_workspace_open_admission.sql",
+        # The first baseline predates support for Sprites.
+        ("20261023010000_workspace_readiness_operations.sql", "docker"),
+        ("20261023040000_consolidate_workspace_open_admission.sql", "sprites_v2"),
     ],
 )
-def test_populated_upgrade_preserves_running_and_pausing_resources(migration):
+def test_populated_upgrade_preserves_running_and_pausing_resources(migration, provider):
     module_spec = importlib.util.spec_from_file_location(
         "readiness_pg", ROOT / "scripts/testing/native_postgres.py"
     )
@@ -56,10 +57,10 @@ def test_populated_upgrade_preserves_running_and_pausing_resources(migration):
                 workbench=row["id"],
                 user=user,
                 project=project,
-                binding={"provider": "fly", "artifact": "existing-image"},
+                binding={"provider": provider, "artifact": "existing-image"},
             )["workbench"]
             resource = {
-                "provider": "fly",
+                "provider": provider,
                 "resource_id": str(uuid4()),
                 "volume_id": str(uuid4()),
                 "workbench_id": row["id"],
