@@ -35,7 +35,7 @@ CONTRACT_PATH = Path(__file__).resolve().parents[5] / "contracts/host-agent-sess
 CONTRACT_BYTES = CONTRACT_PATH.read_bytes()
 CONTRACT = json.loads(CONTRACT_BYTES)
 # Same pin as the desktop's agent_session/contract.rs.
-PINNED_SHA256 = "7dea1be9e748799960b9b83a245c146c32cfd1bc91415c98156d05a65b642808"
+PINNED_SHA256 = "9d6e3bba63bddfe376ba213c96bfc575bca35bcf9b6112aaf6fad1739f81b479"
 
 REQUESTS = CONTRACT["requests"]
 REPLIES = CONTRACT["responses"]
