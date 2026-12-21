@@ -100,6 +100,49 @@ def test_cli_registry_matches_database_ci_without_inheriting_credentials():
     assert env == {"PATH": "/fixture", "SUPABASE_INTERNAL_IMAGE_REGISTRY": "docker.io"}
 
 
+def test_inventory_replays_expansion_after_current_sql_checks(monkeypatch):
+    from subprocess import CompletedProcess
+    from types import SimpleNamespace
+
+    events = []
+    stack = SimpleNamespace(
+        container="supabase_db_puppy-baseline-abc12345",
+        directory=ROOT,
+        cli=lambda *args, **kwargs: events.append(args),
+        sql=lambda query: "20261008040000",
+    )
+    monkeypatch.setattr(runner, "prepare_supabase_sql_fixture", lambda *_: None)
+
+    def current_sql(command, **kwargs):
+        events.append("current")
+        return CompletedProcess(command, 0, "Files=12, Tests=278, 7 wallclock secs\nResult: PASS\n", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", current_sql)
+    result = {"migration": True}
+    runner.run_supabase_suites(
+        stack, [], {}, {}, result, pytest_runner=lambda: events.append("inventory") or 0
+    )
+    assert events == [
+        "current", ("db", "reset", "--local", "--no-seed", "--version", "20261008040000"),
+        "inventory",
+    ]
+    assert result["supabase_sql_complete"] and result["sql_exit"] == result["pytest_exit"] == 0
+    assert result["inventory_source_version"] == "20261008040000"
+
+
+def test_inventory_refuses_external_or_incorrect_schema():
+    from types import SimpleNamespace
+
+    stack = SimpleNamespace(container="external")
+    with pytest.raises(ValueError, match="owned Supabase"):
+        runner.prepare_inventory_upgrade(stack, {})
+    stack.container = "supabase_db_puppy-baseline-abc12345"
+    stack.cli = lambda *args, **kwargs: None
+    stack.sql = lambda query: "20261114020000"
+    with pytest.raises(ValueError, match="Expected native inventory schema"):
+        runner.prepare_inventory_upgrade(stack, {})
+
+
 @pytest.mark.parametrize("sql_exit", [0, 1])
 def test_live_sql_precedes_tenant_fixtures_and_cannot_be_masked(monkeypatch, tmp_path, sql_exit):
     # Use the real stack object's filesystem contract, without starting Docker.
