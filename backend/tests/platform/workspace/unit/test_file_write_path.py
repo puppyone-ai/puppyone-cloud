@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.platform.billing.runtime import RuntimeReservationInactive
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.filesystem.port import FilesystemError
 from src.platform.workspace.lifecycle import meter_id
@@ -68,7 +69,7 @@ class Billing:
         self.checked.append(run_id)
         self.journal.append("billing:end")
         if run_id in self.expired:
-            raise ValueError("Runtime reservation expired or was exhausted")
+            raise RuntimeReservationInactive(None)
 
 
 class Authorization:
@@ -262,10 +263,19 @@ async def test_billing_rechecks_the_current_compute_after_a_stale_snapshot(works
     assert workspace.billing.checked == [meter_id(ROW), meter_id({**ROW, "compute_epoch": 2})]
 
 
-async def test_an_expired_reservation_fails_closed(workspace):
-    workspace.billing.expired.add(meter_id(ROW))
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("epoch", [1, 2])
+async def test_an_expired_reservation_fails_closed(workspace, cached, epoch):
+    if not cached:
+        workspace.service.snapshots.discard(USER, PROJECT)
+    workspace.repository.compute_epoch = epoch
+    current = meter_id({**ROW, "compute_epoch": epoch})
+    workspace.billing.expired.add(current)
+    with pytest.raises(WorkspaceError) as rejected:
         await workspace.service.file_operation(USER, PROJECT, GENERATION, dict(WRITE))
+    assert rejected.value.status_code == 409
+    assert rejected.value.detail == {"code": "workbench_billing_conflict", "retryable": False}
+    assert workspace.billing.checked == ([meter_id(ROW), current] if epoch == 2 else [current])
     await workspace.service.settle_audits()
     assert "operation" not in workspace.journal
     assert [status for status, *_ in workspace.repository.audits] == ["intent", "rejected"]
@@ -276,3 +286,33 @@ async def test_close_waits_for_pending_audits(workspace):
     assert workspace.service.audits
     await workspace.service.close()
     assert [status for status, *_ in workspace.repository.audits] == ["intent", "completed"]
+
+
+async def test_large_upload_rechecks_the_plan_before_each_chunk(workspace, monkeypatch):
+    from src.platform.workspace import service as service_module
+
+    service = workspace.service
+    grant = SimpleNamespace(org_id="org-1")
+    monkeypatch.setattr(service, "context", lambda *_: ({}, grant))
+    limit = 1_000_000_000
+
+    def read_limit(org_id, key):
+        assert (org_id, key) == ("org-1", "upload.max_single_file_bytes")
+        return limit
+
+    monkeypatch.setattr(
+        service_module,
+        "get_entitlement_service",
+        lambda: SimpleNamespace(enforced_limit_value=read_limit),
+    )
+    chunk = dict(
+        WRITE, action="upload_chunk", total_bytes=1_000_000_000, upload_id="upload-1", offset=0
+    )
+    await service.file_operation(USER, PROJECT, GENERATION, chunk)
+    await service.settle_audits()
+    assert service.filesystem.audits_seen == ["intent"]
+    limit = 100_000_000
+    with pytest.raises(WorkspaceError) as caught:
+        await service.file_operation(USER, PROJECT, GENERATION, {**chunk, "offset": 4_194_304})
+    assert caught.value.status_code == 413
+    assert workspace.journal.count("operation") == 1

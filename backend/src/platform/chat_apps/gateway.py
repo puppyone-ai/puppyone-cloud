@@ -86,6 +86,7 @@ APPROVAL_NAMESPACE = uuid.UUID("0b8f3a52-6f0e-4b8a-9d55-2f1f7c6a9e41")
 THREAD_HISTORY_SCOPES = frozenset({"channels:history", "groups:history"})
 
 LEASE_SECONDS = 30
+MAX_HOST_READ_FAILURES = 8
 STATS_INTERVAL_SECONDS = 60
 SCRUB_INTERVAL_SECONDS = 3600
 IDLE_SECONDS = 1.0
@@ -218,6 +219,27 @@ class Gateway:
         url = f"{self.web_origin}/open/projects/{project}"
         return url + (f"?session={session}" if session else "")
 
+    async def _while_leased(self, kind, row, work):
+        """Keep the fence during cold starts and reconnects, not just during sends.
+
+        A failed renewal must stop this worker. The same deterministic request
+        id is reused if the next worker has to recover a Host receipt.
+        """
+        task = asyncio.create_task(work)
+        try:
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=LEASE_SECONDS / 3)
+                if not done:
+                    await self._db(
+                        "renew_lease", kind=kind, id=row["id"], fence=row["fence"],
+                        lease_seconds=LEASE_SECONDS,
+                    )
+            return await task
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     # --- inbox ----------------------------------------------------------
     async def inbox_once(self) -> bool:
         row = await self._db("claim_inbox", lease_seconds=LEASE_SECONDS)
@@ -225,7 +247,7 @@ class Gateway:
             return False
         self.stats["claimed"] += 1
         try:
-            await self._handle(row)
+            await self._while_leased("inbox", row, self._handle(row))
         except StaleFence:
             self.stats["stale"] += 1
         except Exception:
@@ -703,13 +725,7 @@ class Gateway:
                 thread_id=thread["id"],
             )
             return
-        if not thread.get("agent_session_id"):
-            await self._db(
-                "thread",
-                conversation_id=conversation["id"],
-                external_thread_key=values["thread_key"],
-                agent_session_id=run["session_id"],
-            )
+        # Commit the new session binding and both receipt rows under one fence.
         reply_spec: dict = {"run_id": run["id"]}
         if run.get("host_run"):
             reply_spec["payload"] = {"host_run": run["host_run"]}
@@ -720,6 +736,7 @@ class Gateway:
             conversation_id=conversation["id"],
             thread_id=thread["id"],
             request_id=values["request_id"],
+            agent_session_id=None if existing_session else run["session_id"],
             run_id=run["id"],
             reply=reply_spec,
         )
@@ -734,13 +751,14 @@ class Gateway:
         return count
 
     async def reply_once(self) -> bool:
-        await self.sync_once()
+        if self.platforms.keys() - {"slack"}:
+            await self.sync_once()
         claimed = await self._db("claim_reply", lease_seconds=LEASE_SECONDS)
         if not claimed:
             return False
         reply = claimed["reply"]
         try:
-            await self._relay(claimed)
+            await self._while_leased("reply", reply, self._relay(claimed))
         except StaleFence:
             self.stats["stale"] += 1
         except Exception:
@@ -771,6 +789,24 @@ class Gateway:
         if platform is None:
             await self._save(reply, state="abandoned", release=True)
             return
+        if conversation["platform"] == "slack" and reply.get("run_id"):
+            # Fail closed even for old jobs queued before the migration. A session
+            # link alone is never authority to post an ADE turn to a channel.
+            if not (
+                inbox and not is_ade_origin(reply)
+                and inbox.get("id") == reply.get("inbox_id")
+                and inbox.get("platform") == "slack" and inbox.get("kind") == "question"
+                and inbox.get("run_id") == reply["run_id"]
+                and inbox.get("conversation_id") == conversation["id"]
+                and thread and not thread.get("archived")
+                and inbox.get("thread_id") == reply.get("thread_id") == thread.get("id")
+                and inbox.get("external_chat_id") == conversation["external_chat_id"]
+                and inbox.get("connection_id") == conversation.get("connection_id")
+                and conversation.get("state") == "active" and conversation.get("enabled")
+                and not conversation.get("stopped_reason")
+            ):
+                await self._save(reply, state="abandoned", release=True)
+                return
         target = await self._target(conversation, inbox, thread)
         locale = target.locale
         names = {
@@ -791,8 +827,26 @@ class Gateway:
             run = await self._call_agent(
                 "snapshot", conversation["owner_user_id"], reply["run_id"], context=host_ctx
             )
-        except HTTPException:
-            # The owner can no longer read the Run: nothing more to show here.
+        except HTTPException as exc:
+            # Only retry the read, never resubmit a turn. Revoked access and
+            # missing runs are terminal; an offline device may reconnect.
+            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            transient = exc.status_code in (408, 429) or exc.status_code >= 500 or (
+                exc.status_code == 404 and code == "device_unavailable"
+            )
+            failures = int(payload.get("host_read_failures", 0)) + 1
+            if transient and failures <= MAX_HOST_READ_FAILURES:
+                await self._save(
+                    reply, release=True, payload={"host_read_failures": failures},
+                    next_attempt_at=(self.clock() + timedelta(seconds=min(60, 2**failures))).isoformat(),
+                )
+                return
+            await self._save(reply, state="abandoned", release=True)
+            return
+        if conversation["platform"] == "slack" and (
+            run.get("id") != reply["run_id"]
+            or not thread or run.get("session_id") != thread.get("agent_session_id")
+        ):
             await self._save(reply, state="abandoned", release=True)
             return
         now = self.clock()
@@ -829,6 +883,8 @@ class Gateway:
             if ("host_run" in run or (rendered.finished and "host_run" in payload))
             else {}
         )
+        if payload.get("host_read_failures"):
+            host_run_patch["host_read_failures"] = 0
         sent_json = payload.get("sent")
         last_edit = _parse(payload.get("edited_at"))
         fingerprint = digest(rendered.message)
@@ -840,17 +896,27 @@ class Gateway:
         )
         if fingerprint == reply.get("rendered_digest") and not rendered.finished and not stale:
             save_kwargs: dict = {"release": True, "next_attempt_at": later}
-            if host_run_patch and host_run_patch.get("host_run") != payload.get("host_run"):
+            if any(payload.get(k) != v for k, v in host_run_patch.items()):
                 save_kwargs["payload"] = {**payload, **host_run_patch}
             await self._save(reply, **save_kwargs)
             return
         if not due(last_edit, pacing, now, rendered.finished):
             save_kwargs = {"release": True, "next_attempt_at": later}
-            if host_run_patch and host_run_patch.get("host_run") != payload.get("host_run"):
+            if any(payload.get(k) != v for k, v in host_run_patch.items()):
                 save_kwargs["payload"] = {**payload, **host_run_patch}
             await self._save(reply, **save_kwargs)
             return
+
+        async def verify_delivery() -> None:
+            if conversation["platform"] == "slack":
+                await self._db(
+                    "renew_lease", kind="reply", id=reply["id"], fence=reply["fence"],
+                    lease_seconds=LEASE_SECONDS, slack_run_id=run["id"],
+                    owner_user_id=conversation["owner_user_id"], session_id=run["session_id"],
+                )
+
         try:
+            await verify_delivery()
             sent = (
                 None
                 if sent_json is None
@@ -863,6 +929,7 @@ class Gateway:
                     else platform.send(target, rendered.message)
                 )
             except MessageGone:
+                await verify_delivery()
                 sent = await platform.send(target, rendered.message)
         except NotHere:
             await self._save(reply, release=True, next_attempt_at=later)
@@ -913,6 +980,7 @@ class Gateway:
                 shot = extract_last_screenshot(run)
                 if shot is not None:
                     try:
+                        await verify_delivery()
                         await platform.upload_image(
                             target,
                             filename=shot.name,
@@ -926,6 +994,7 @@ class Gateway:
                             extra={"chat_app": {"reply": reply["id"], "error": str(exc)[:300]}},
                         )
             if rendered.done_notice and not reply.get("done_notice_sent") and target.via != "guest":
+                await verify_delivery()
                 with suppress(PlatformError):
                     asker = (inbox or {}).get("asker_label") or ""
                     await platform.send(

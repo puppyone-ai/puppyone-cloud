@@ -164,13 +164,16 @@ def test_fly_docker_e2b_capability_declarations():
 
 
 def test_provider_hook_protocols():
-    sprites_cls = provider_class("sprites")
+    sprites_cls = provider_class("sprites_v1")
+    modern = provider_class("sprites_v2")
     fly_cls = provider_class("fly")
     docker_cls = provider_class("docker")
     e2b_cls = provider_class("e2b")
 
     assert isinstance(sprites_cls(), ProvisioningHooks)
-    assert isinstance(sprites_cls(), HostExportHooks)
+    assert not isinstance(sprites_cls(), HostExportHooks)
+    assert isinstance(modern(), HostExportHooks)
+    assert not isinstance(modern(), ProvisioningHooks)
     assert not isinstance(sprites_cls(), InPlaceUpgradeHooks)
 
     assert not isinstance(fly_cls(), ProvisioningHooks)
@@ -208,7 +211,7 @@ def test_provider_binding_extras_and_mount_env(monkeypatch):
         provider_binding_extras(
             "sprites", host_row={"binding": {"provider": "sprites", "api_version": "v2"}}
         )
-        == {}
+        == {"api_version": "v2"}
     )
 
     assert (
@@ -285,12 +288,13 @@ async def test_capability_dispatch_helpers_support_providers_and_lightweight_fak
     assert await ensure_npm_installed_for(fake_v1, object()) is True
 
     # Sprites v2 binding on a real SpritesRuntimeProvider disables v1 on-demand hooks.
-    sprites = provider_class("sprites")()
+    sprites = provider_class("sprites_v2")()
+    legacy = provider_class("sprites_v1")()
     v2_binding = {"provider": "sprites", "api_version": "v2"}
     v1_binding = {"provider": "sprites", "api_version": "v1"}
-    assert supports_provisioning_layers(sprites, binding=v1_binding) is True
+    assert supports_provisioning_layers(legacy, binding=v1_binding) is True
     assert supports_provisioning_layers(sprites, binding=v2_binding) is False
-    assert supports_on_demand_desktop(sprites, binding=v1_binding) is True
+    assert supports_on_demand_desktop(legacy, binding=v1_binding) is True
     assert supports_on_demand_desktop(sprites, binding=v2_binding) is False
     assert await is_desktop_installed_for(sprites, object(), binding=v2_binding) is None
     assert await ensure_desktop_installed_for(sprites, object(), binding=v2_binding) is False

@@ -4,15 +4,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CircleAlert, Columns2, GripVertical, Rows2, X } from 'lucide-react';
 import { runActive, runStopping } from '@/features/agent/runtime/types';
 import { MAX_CARD_PANES, type DropEdge } from '../store/paneTree';
+import { extractFileMentions } from './fileMentions';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { PlaceTray } from './PlaceTray';
 import { AdeComposer } from './AdeComposer';
 import { AdeTranscript } from './AdeTranscript';
+import { slackMessage } from '../chatApps/api';
 import type { AdeCard, AdeSessionRef } from '../types';
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { parseCliAgentId, type CliAgentId } from '../byo/api';
-import { useByoProject } from '../byo/byoStore';
+import { useByoStore, useByoProject } from '../byo/byoStore';
 import { cliReadiness } from '../byo/readiness';
 import { AgentMonoMark } from '../agentMarks';
 import { providerOf, type CardProvider } from '../sidebar/sidebarHelpers';
@@ -46,6 +48,7 @@ function PaneHeaderBar({
   cardId,
   sessionId,
   paneTitle,
+  slackChannel,
   isBlank,
   paneCount,
   canSplitRight,
@@ -57,6 +60,7 @@ function PaneHeaderBar({
   cardId: string;
   sessionId: string;
   paneTitle: string;
+  slackChannel?: string;
   isBlank: boolean;
   paneCount: number;
   canSplitRight: boolean;
@@ -93,7 +97,8 @@ function PaneHeaderBar({
             </span>
             <GripVertical size={14} strokeWidth={1.8} className="ade-pane-mark-hover" />
           </div>
-          <span className="ade-pane-title">{paneTitle}</span>
+          <span className="ade-pane-title">{slackChannel ? slackMessage(paneTitle) : paneTitle}</span>
+          {slackChannel && <span className="ade-slack-channel" title={`Slack · ${slackChannel}`}>{slackChannel}</span>}
         </div>
       )}
 
@@ -163,6 +168,19 @@ function usePaneDimensions(paneRef: React.RefObject<HTMLElement>) {
   return size;
 }
 
+/** What this pane talks to: the asker's own computer, named, before the first message. */
+function LauncherHeading({ projectId }: { projectId: string }) {
+  const { t } = useAdeI18n();
+  const { getIdentity, machines } = useAdeRuntime();
+  const name = getIdentity(projectId).name || machines.find(m => m.id === projectId)?.name || '';
+  return (
+    <div className="ade-launcher-intro">
+      <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
+      {name && <p className="ade-launcher-sub">{t('pc.intro', { computer: name })}</p>}
+    </div>
+  );
+}
+
 function PaneLauncherStage({
   projectId,
   isTeamSpace,
@@ -195,7 +213,7 @@ function PaneLauncherStage({
     <div className="ade-launcher-stage">
       <div className="ade-launcher-spacer" />
       <div className="ade-launcher-column">
-        <h1 className="ade-launcher-heading">{t('whatDoYouWant')}</h1>
+        <LauncherHeading projectId={projectId} />
         <PlaceTray projectId={projectId} onSelectProject={onSelectProject} />
         <AdeComposer
           {...composerProps}
@@ -237,15 +255,17 @@ function derivePaneSessionFlags(
   transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
   userId: string | null,
 ) {
-  const isBlank = session.remoteSessionId === null && transcript.runs.length === 0;
+  // A message on its way already belongs to a conversation, even before its receipt.
+  const isBlank = session.remoteSessionId === null && transcript.runs.length === 0 && !transcript.pending;
   const lastRun = transcript.runs.at(-1);
   const isRunning = runActive(lastRun);
   const isBusy = transcript.submitting || transcript.waking || transcript.loading || Boolean(transcript.resolving);
   const isStopping = runStopping(lastRun, transcript.resolving);
   const effectiveOwnerId = lastRun?.session_owner_user_id ?? session.ownerUserId;
   const isTeammateOwned = !isBlank && Boolean(effectiveOwnerId) && effectiveOwnerId !== userId;
-  const canRetry = !isBusy && !isTeammateOwned;
-  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry };
+  const canRetry = !isBusy && !isTeammateOwned && transcript.retryable !== false;
+  const verified = transcript.binding === 'verified' && !transcript.reconnecting;
+  return { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry, verified };
 }
 
 function computePaneDropState(
@@ -338,6 +358,7 @@ function PaneCloseConfirmBar({
 function useLoadRemoteSessionOnce(
   pool: ReturnType<typeof useAdeRuntime>['pool'],
   session: AdeSessionRef,
+  fromSlack: boolean,
 ) {
   // Binding a newly submitted launcher already populated the transcript. Do not replace
   // its live stream with an eventually consistent (often empty) history response.
@@ -350,12 +371,16 @@ function useLoadRemoteSessionOnce(
       void pool.restoreSubmission(session);
       return;
     }
-    const key = `${session.id}:${session.remoteSessionId}`;
+    // Incoming Slack turns change the read-only catalog while a pane stays open.
+    const key = JSON.stringify([session.id, session.remoteSessionId, session.providerId, session.agentId, session.updatedAt, fromSlack]);
     if (loadedRemoteKeyRef.current === key) return;
     loadedRemoteKeyRef.current = key;
-    if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) return;
+    if (launcher.current === session.id && pool.getTranscript(session.id).sessionId === session.remoteSessionId) {
+      launcher.current = null;
+      return;
+    }
     void pool.loadSession(session.id, session.projectId, session.remoteSessionId).then(() => pool.restoreSubmission(session));
-  }, [pool, session]);
+  }, [pool, session, fromSlack]);
 }
 
 function buildPaneComposerProps(opts: {
@@ -390,14 +415,17 @@ function buildPaneComposerProps(opts: {
     onSelectAgentOverride,
     onSubmit,
   } = opts;
+  // The sent text is shown as a message; the composer does not repeat it while it is on its way.
+  const sending = transcript.pending && transcript.draft === transcript.pending.draft;
   return {
     projectId: session.projectId,
-    draft: transcript.draft,
+    draft: sending ? '' : transcript.draft,
     attachments: transcript.attachments,
     dark,
     isRunning,
     isStopping,
     isBusy,
+    sendBlocked: !!session.remoteSessionId && transcript.binding !== 'verified',
     selectedAgentId: effectiveAgentId,
     providerKind: transcript.providerKind ?? ('hosted' as const),
     selectedPersonalAgentId: parseCliAgentId(transcript.personalAgentId),
@@ -407,10 +435,12 @@ function buildPaneComposerProps(opts: {
     byoQueued,
     onDismissByoQueued,
     onSelectHostedAgent: (agentId: string | null) => {
+      if (session.remoteSessionId) return pool.explainBinding(session.id);
       onSelectAgentOverride(agentId);
       pool.setSessionProvider(session.id, 'hosted', null);
     },
     onSelectByoAgent: (cli: CliAgentId) => {
+      if (session.remoteSessionId) return pool.explainBinding(session.id);
       pool.setSessionProvider(session.id, 'byo', cli);
     },
     onSelectModel: (model: string | null) => pool.setSessionModel(session.id, model),
@@ -441,14 +471,15 @@ function useByoSendQueue(
   canRun: boolean,
 ) {
   const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
+  const byoStore = useByoStore();
   const project = useByoProject(cli ? projectId : null, Boolean(cli));
   const ready = !cli || cliReadiness(project, cli).kind === 'ready';
   // Only the exact inputs confirmed by Enter may auto-send. In particular,
   // editing a queued prompt must not silently authorize the replacement.
   const { draft, attachments, draftVisibility, model, reasoningEffort, sessionId } = transcript;
   const target = JSON.stringify([projectId, sessionId, cli, model, reasoningEffort, draftVisibility]);
-  const [queued, setQueued] = useState<{ target: string; draft: string; attachments: typeof attachments } | null>(null);
-  const confirmed = canRun && queued?.target === target && queued.draft === draft && queued.attachments === attachments;
+  const [queued, setQueued] = useState<{ target: string; draft: string; attachments: typeof attachments; store: typeof byoStore } | null>(null);
+  const confirmed = canRun && queued?.store === byoStore && queued.target === target && queued.draft === draft && queued.attachments === attachments;
   useEffect(() => {
     if (!queued || (confirmed && !ready)) return;
     setQueued(null);
@@ -457,8 +488,95 @@ function useByoSendQueue(
   return {
     byoQueued: confirmed,
     dismissByoQueued: () => setQueued(null),
-    submit: () => (ready ? send() : setQueued({ target, draft, attachments })),
+    submit: () => {
+      if (!canRun || confirmed || (sessionId && transcript.binding !== 'verified')) return;
+      if (ready) return send();
+      setQueued({ target, draft, attachments, store: byoStore });
+      void byoStore.refresh(projectId, { force: true, wake: true });
+    },
   };
+}
+
+function paneContext({ session, paneCount, width, height }: {
+  session: AdeSessionRef; paneCount: number; width: number; height: number;
+}, { poolState, machines }: ReturnType<typeof useAdeRuntime>) {
+  const origin = session.remoteSessionId ? poolState?.slackOrigins?.[session.projectId]?.get(session.remoteSessionId) : undefined;
+  const machine = machines.find(m => m.id === session.projectId);
+  const canSplit = paneCount < MAX_CARD_PANES;
+  return { origin, machine, canRun: Boolean(machine?.canRun), isTeamSpace: Boolean(machine?.isTeamSpace),
+    canSplitRight: canSplit && width >= MIN_SPLIT_RIGHT_WIDTH, canSplitDown: canSplit && height >= MIN_SPLIT_DOWN_HEIGHT };
+}
+
+function forkCardWithDraft(
+  card: AdeCard,
+  session: AdeSessionRef,
+  openNewChat: ReturnType<typeof useAdeRuntime>['openNewChat'],
+  pool: ReturnType<typeof useAdeRuntime>['pool'],
+  t: ReturnType<typeof useAdeI18n>['t'],
+) {
+  const created = openNewChat(session.projectId, card.spaceId);
+  if (!created) return;
+  const personal = pool.getTranscript(created.focusedSessionId);
+  if (!personal.draft && !personal.attachments.length && !personal.error) {
+    const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
+    pool.setDraftVisibility(created.focusedSessionId, 'private');
+    pool.setDraft(created.focusedSessionId, session.projectId, label);
+  }
+}
+
+function buildPaneNavigation(
+  cardId: string,
+  projectId: string,
+  library: ReturnType<typeof useAdeRuntime>['library'],
+  openResource: ReturnType<typeof useAdeRuntime>['openChatResource'] | undefined,
+) {
+  return {
+    onOpenFile: (path: string) => {
+      const target = { projectId, path, name: path.split('/').pop() || path };
+      if (openResource) openResource({ kind: 'preview', projectId, cardId, target });
+      else library.openPreview(target);
+    },
+    onOpenUrl: (url: string) => {
+      if (openResource) openResource({ kind: 'browser', projectId, cardId, url });
+      else library.openBrowserUrl(url);
+    },
+    onOpenHtmlArtifact: (html: string, title: string) => {
+      const target = { projectId, path: `${title}.html`, name: title, inlineHtml: html };
+      if (openResource) openResource({ kind: 'preview', projectId, cardId, target });
+      else library.openPreview(target);
+    },
+  };
+}
+
+function PaneFooterComposer({
+  canRun,
+  isTeammateOwned,
+  origin,
+  isTeamSpace,
+  hasRuns,
+  visibility,
+  composerCommon,
+}: {
+  canRun: boolean;
+  isTeammateOwned: boolean;
+  origin: ReturnType<typeof paneContext>['origin'];
+  isTeamSpace: boolean;
+  hasRuns: boolean;
+  visibility: AdeSessionRef['visibility'];
+  composerCommon: ReturnType<typeof buildPaneComposerProps>;
+}) {
+  const { t } = useAdeI18n();
+  if (!canRun || isTeammateOwned) return null;
+  return (
+    <>
+      <AdeComposer
+        {...composerCommon}
+        isEmptyTeamDraft={!origin && isTeamSpace && !hasRuns}
+        visibility={visibility}
+      />
+      {origin && <div className="ade-slack-private">{t('chat.privateSlack')}</div>}
+    </>
+  );
 }
 
 /** Exact port of Rust `features/agent_bench/pane.rs` + `app/agent_bench/view.rs`. */
@@ -470,25 +588,22 @@ export function AdePane({
   trailingChrome,
 }: AdePaneProps) {
   const { t } = useAdeI18n();
-  const { library, pool, dark, machines, userId } = useAdeRuntime();
+  const runtime = useAdeRuntime();
+  const { library, pool, dark, userId } = runtime;
   const paneRef = useRef<HTMLElement>(null);
   const paneSize = usePaneDimensions(paneRef);
   const [dropState, setDropState] = useState<{ edge: DropEdge; refused: boolean } | null>(null);
   const [launcherNotice, setLauncherNotice] = useState<string | null>(null);
   const [selectedAgentOverride, setSelectedAgentOverride] = useState<string | null>(null);
   const transcript = pool.getTranscript(session.id);
-  const machine = machines.find(m => m.id === session.projectId);
-  const canRun = Boolean(machine?.canRun);
-  const isTeamSpace = Boolean(machine?.isTeamSpace);
-  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry } =
+  const { origin, machine, canRun, isTeamSpace, canSplitRight, canSplitDown } =
+    paneContext({ session, paneCount, width: paneSize.w, height: paneSize.h }, runtime);
+  const { isBlank, lastRun, isRunning, isBusy, isStopping, isTeammateOwned, canRetry, verified } =
     derivePaneSessionFlags(session, transcript, userId);
 
-  useLoadRemoteSessionOnce(pool, session);
+  useLoadRemoteSessionOnce(pool, session, Boolean(origin));
   const { confirmCloseOpen, setClosingRun } = useCloseConfirmation(isRunning, lastRun, focused);
 
-  const canSplitCount = paneCount < MAX_CARD_PANES;
-  const canSplitRight = canSplitCount && paneSize.w >= MIN_SPLIT_RIGHT_WIDTH;
-  const canSplitDown = canSplitCount && paneSize.h >= MIN_SPLIT_DOWN_HEIGHT;
   const effectiveAgentId = selectedAgentOverride ?? session.agentId;
   const paneBrand = paneBrandOf(session, transcript);
 
@@ -529,23 +644,28 @@ export function AdePane({
     else library.closeSessionPane(card.id, session.id);
   };
 
-  const handleFork = () => {
-    const created = library.createBlankCard(session.projectId, card.spaceId);
-    const personal = pool.getTranscript(created.focusedSessionId);
-    if (!personal.draft && !personal.attachments.length && !personal.error) {
-      const label = t('pane.continuing', { owner: session.ownerName || t('pane.teammate'), title: session.title || t('pane.thisChat') });
-      pool.setDraft(created.focusedSessionId, session.projectId, label);
+  const handleFork = () => forkCardWithDraft(card, session, runtime.openNewChat, pool, t);
+  const moveDraft = (nextId: string) => {
+    if (nextId === session.projectId) return;
+    if (extractFileMentions(transcript.draft).length) {
+      setLauncherNotice(t('composer.removeReferences'));
+      return;
     }
+    if (!runtime.moveDraft(card.id, session.id, nextId)) {
+      setLauncherNotice(t('composer.cannotMove'));
+      return;
+    }
+    setSelectedAgentOverride(null);
+    setLauncherNotice(null);
+    paneRef.current?.querySelector('textarea')?.focus();
   };
 
   const handleRetry = () => void pool.retry(session);
-  const navigation = React.useMemo(() => ({
-    onOpenFile: (path: string) => library.openPreview({ projectId: session.projectId, path, name: path.split('/').pop() || path }),
-    onOpenUrl: (url: string) => library.openBrowserUrl(url),
-    onOpenHtmlArtifact: (html: string, title: string) => library.openPreview({
-      projectId: session.projectId, path: `${title}.html`, name: title, inlineHtml: html,
-    }),
-  }), [library, session.projectId]);
+  const openResource = runtime.openChatResource;
+  const navigation = React.useMemo(
+    () => buildPaneNavigation(card.id, session.projectId, library, openResource),
+    [card.id, library, openResource, session.projectId],
+  );
 
   const composerCommon = buildPaneComposerProps({
     session,
@@ -580,6 +700,7 @@ export function AdePane({
         cardId={card.id}
         sessionId={session.id}
         paneTitle={session.title || t('newChat')}
+        slackChannel={origin?.channel}
         isBlank={isBlank}
         paneCount={paneCount}
         canSplitRight={canSplitRight}
@@ -609,16 +730,23 @@ export function AdePane({
           composerProps={{ ...composerCommon, disabled: !canRun }}
           sessionId={session.id}
           focused={focused}
-          onSelectProject={nextId => library.retargetBlankSession(card.id, session.id, nextId)}
+          onSelectProject={moveDraft}
           onNoticeChange={setLauncherNotice}
         />
       ) : (
         <div className="ade-conversation-stage">
+          {transcript.pending && session.remoteSessionId === null && (
+            <PlaceTray
+              projectId={session.projectId}
+              onSelectProject={moveDraft}
+            />
+          )}
           <AdeTranscript
             projectId={session.projectId}
             transcript={transcript}
+            slack={origin}
             currentUserId={userId}
-            canRun={canRun}
+            canRun={canRun && verified}
             isTeamSpace={isTeamSpace}
             ownerUserId={session.ownerUserId}
             ownerName={session.ownerName}
@@ -631,18 +759,21 @@ export function AdePane({
             onApprove={(runId, callId, allow) =>
               void pool.approveTool(session.id, session.projectId, runId, callId, allow)
             }
+            onResolveQuestion={(run, request, body) => void pool.answerQuestion(session.id, session.projectId, run, request, body)}
             onFork={handleFork}
             {...navigation}
             onDismissError={() => pool.clearError(session.id)}
             onRetry={canRetry && canRun ? handleRetry : undefined}
             footerComposer={
-              canRun && !isTeammateOwned ? (
-                <AdeComposer
-                  {...composerCommon}
-                  isEmptyTeamDraft={isTeamSpace && transcript.runs.length === 0}
-                  visibility={session.visibility}
-                />
-              ) : null
+              <PaneFooterComposer
+                canRun={canRun}
+                isTeammateOwned={isTeammateOwned}
+                origin={origin}
+                isTeamSpace={isTeamSpace}
+                hasRuns={transcript.runs.length > 0}
+                visibility={session.visibility}
+                composerCommon={composerCommon}
+              />
             }
           />
         </div>

@@ -36,6 +36,7 @@ export function AddToChatDialog({
   flowFactory?: (target: AddToChatTarget) => ChatAddFlow;
 }) {
   const { t } = useAdeI18n();
+  const title = target.platform === 'slack' ? t('chat.slackConnect') : t('chat.addToChat');
   const flow = useMemo(
     () => flowFactory?.(target) ?? new ChatAddFlow(target.projectId, target.platform),
     // A new machine or app is a new flow.
@@ -50,10 +51,14 @@ export function AddToChatDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isComposingKey(e)) onClose();
+      if (e.key === 'Escape' && !isComposingKey(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   return (
@@ -61,13 +66,13 @@ export function AddToChatDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={t('chat.addToChat')}
+        aria-label={title}
         className="ade-chat-dialog"
         onClick={e => e.stopPropagation()}
       >
         <header className="ade-chat-dialog-head">
           <div className="ade-chat-dialog-titles">
-            <h3 className="ade-chat-dialog-title">{t('chat.addToChat')}</h3>
+            <h3 className="ade-chat-dialog-title">{title}</h3>
             <span className="ade-chat-dialog-sub">{machineName}</span>
           </div>
           <button type="button" className="ade-chat-close" aria-label={t('close')} onClick={onClose}>

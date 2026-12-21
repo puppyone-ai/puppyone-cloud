@@ -1,5 +1,5 @@
 {
-  "_contract": "Exact source reference review inventory, not a runtime network budget or security proof. New files/aliases/references/counts require review; remove stale entries. See openspec/changes/refactor-operation-lifetimes/entrypoint-audit.md.",
+  "_contract": "Exact source reference review inventory, not a runtime network budget or security proof. New files/aliases/references/counts require review; remove stale entries. Historical audit: puppyone-cloud@751449c6b:backend/openspec/changes/refactor-operation-lifetimes/entrypoint-audit.md.",
   "known_gaps": [
     {
       "path": "platform/dashboard/sections.py",
@@ -181,7 +181,7 @@
       "platform/repository_target/scope_router.py": {
         "auto_suggest_scopes::ops.list_dir": 1
       },
-      "platform/sandbox/providers/sprites/api/v1.py": {
+      "platform/sandbox/providers/sprites_v1/api.py": {
         "load_legacy_bundle::path.stat": 1
       },
       "platform/synchronize/engine.py": {

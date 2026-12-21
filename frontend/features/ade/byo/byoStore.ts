@@ -5,8 +5,8 @@
  * Sign-in for cloud CLIs happens in the PuppyOne Desktop App's terminal;
  * web ADE reflects Host capability status and refreshes on demand.
  */
-import { useEffect, useSyncExternalStore } from 'react';
-import { discoverClis, type CliAgentId, type DiscoveredCli } from './api';
+import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
+import { cloudCliCatalog, discoverAgents, type CliAgentId, type DiscoveredCli } from './api';
 import { EMPTY_BYO_PROJECT, type ByoProjectState } from './readiness';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -14,7 +14,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export class ByoStore {
   private projects = new Map<string, ByoProjectState>();
   private listeners = new Set<() => void>();
-  private refreshing = new Map<string, Promise<void>>();
+  private refreshing = new Map<string, { wake: boolean; task: Promise<void> }>();
+
+  constructor(private readonly prepare?: (projectId: string) => Promise<unknown>) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -32,26 +34,30 @@ export class ByoStore {
     for (const listener of this.listeners) listener();
   }
 
-  /** Wakes the cloud computer via the Host proxy and reads CLI capabilities. */
-  refresh(projectId: string, opts: { force?: boolean } = {}): Promise<void> {
+  /** Menus and saved chats are passive. Only a confirmed send may request wake. */
+  refresh(projectId: string, opts: { force?: boolean; wake?: boolean } = {}): Promise<void> {
     const running = this.refreshing.get(projectId);
-    if (running) return running;
-    if (!opts.force && this.get(projectId).discovered) return Promise.resolve();
+    if (running) return opts.wake && !running.wake ? running.task.then(() => this.refresh(projectId, opts)) : running.task;
+    if (!opts.force && !opts.wake && this.get(projectId).discovered) return Promise.resolve();
     const task = (async () => {
       this.patch(projectId, { loading: true, lastError: null });
       try {
-        const found = await discoverClis(projectId);
+        if (opts.wake) await this.prepare?.(projectId);
+        const [{ found, hostedModels, listed }, allowed] = await Promise.all([
+          discoverAgents(projectId, opts.wake, opts.force), cloudCliCatalog(projectId),
+        ]);
+        const catalog = listed ? allowed.filter(id => found.some(cli => cli.id === id)) : allowed;
         const clis: Partial<Record<CliAgentId, DiscoveredCli>> = {};
-        for (const cli of found) clis[cli.id] = cli;
-        this.patch(projectId, { vmRunning: true, clis, discovered: true });
+        for (const cli of found) if (catalog.includes(cli.id)) clis[cli.id] = cli;
+        this.patch(projectId, { catalog, clis, hostedModels, discovered: true });
       } catch (error) {
-        this.patch(projectId, { lastError: message(error), discovered: true });
+        this.patch(projectId, { lastError: message(error), clis: {}, catalog: [], hostedModels: undefined, discovered: false });
       } finally {
         this.patch(projectId, { loading: false });
         this.refreshing.delete(projectId);
       }
     })();
-    this.refreshing.set(projectId, task);
+    this.refreshing.set(projectId, { wake: !!opts.wake, task });
     return task;
   }
 
@@ -70,10 +76,14 @@ export class ByoStore {
   }
 }
 
+/** Standalone component fallback. ADE provides a separate instance per signed-in account. */
 export const byoStore = new ByoStore();
+export const ByoStoreContext = createContext(byoStore);
+export const useByoStore = () => useContext(ByoStoreContext);
 
 /** One cloud computer's CLI readiness state; discovers on first use. */
 export function useByoProject(projectId: string | null | undefined, discover = false): ByoProjectState {
+  const byoStore = useByoStore();
   const state = useSyncExternalStore(
     byoStore.subscribe,
     () => (projectId ? byoStore.get(projectId) : EMPTY_BYO_PROJECT),
@@ -81,6 +91,6 @@ export function useByoProject(projectId: string | null | undefined, discover = f
   );
   useEffect(() => {
     if (projectId && discover) void byoStore.refresh(projectId);
-  }, [discover, projectId]);
+  }, [byoStore, discover, projectId]);
   return state;
 }

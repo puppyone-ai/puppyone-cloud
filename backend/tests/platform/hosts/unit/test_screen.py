@@ -1,0 +1,159 @@
+"""A screen is granted to one device connection, never to a folder or a VM."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+
+from src.platform.hosts import screen
+from src.platform.hosts.gateway import DeviceConnection
+from src.platform.workspace.screen import ice
+
+
+@pytest.fixture
+def pair(monkeypatch):
+    owner, caller, target = str(uuid4()), uuid4(), uuid4()
+    user = SimpleNamespace(user_id=owner, role="authenticated", session_id=str(uuid4()))
+    person = Mock(return_value=user)
+    conn = DeviceConnection(target, uuid4(), AsyncMock(), owner)
+    auth = Mock()
+    auth.verify_caller.return_value = caller
+    gateway = SimpleNamespace(connections={target: conn}, authentication=auth)
+    viewer = AsyncMock()
+    viewer.headers = {"authorization": "Bearer viewer"}
+    outbound, inbound, requests = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+    viewer.send_json.side_effect = outbound.put
+    viewer.receive_text.side_effect = inbound.get
+    conn.websocket.send_json.side_effect = requests.put
+    paid = Mock(return_value=True)
+    monkeypatch.setattr(screen, "personal_screen_entitled", paid)
+    monkeypatch.setattr(screen, "_personal", lambda *args: True)
+    monkeypatch.setattr(ice, "resolve_ice_servers", AsyncMock(return_value=[]))
+    return SimpleNamespace(**locals())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("down", [True, False])
+async def test_paid_seat_checked_before_probe(pair, down):
+    pair.paid.return_value = False
+    if down:
+        pair.paid.side_effect = screen.WorkspaceError(503, "unavailable")
+    await screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person)
+    pair.paid.assert_called_once_with(pair.owner)
+    code = "desktop_entitlement_unavailable" if down else "desktop_plan_required"
+    pair.viewer.send_json.assert_awaited_once_with({"type": "error", "code": code})
+    assert pair.requests.empty() and not pair.conn.screens
+    ice.resolve_ice_servers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_seat_lost_during_selection(pair):
+    pair.paid.side_effect = [True, False]
+    task, _ = await negotiate(pair)
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+    ice.resolve_ice_servers.assert_not_awaited()
+
+
+async def get(queue):
+    return await asyncio.wait_for(queue.get(), 2)
+
+
+async def negotiate(p, **choice):
+    task = asyncio.create_task(screen.serve_screen(p.gateway, p.viewer, p.target, p.person))
+    probe = await get(p.requests)
+    assert probe["data"] == {"type": "probe", "version": 1}
+
+    def host(data):
+        assert screen.receive_screen(p.conn, {**probe, "data": data})
+
+    host({"type": "displays", "displays": [{"id": "1"}], "control": False})
+    caps = await get(p.outbound)
+    p.inbound.put_nowait(
+        json.dumps(
+            {"type": "select", "ticket": caps["ticket"], "display": "1", "control": False, **choice}
+        )
+    )
+    return task, host
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["other_owner", "anonymous", "vm", "self", "revoked", "offline"])
+async def test_admission(pair, monkeypatch, change):
+    p = pair
+    if change == "other_owner":
+        p.conn.owner = str(uuid4())
+    if change == "anonymous":
+        p.user.is_anonymous = True
+    if change == "vm":
+        monkeypatch.setattr(screen, "_personal", lambda *args: False)
+    if change == "self":
+        p.auth.verify_caller.return_value = p.target
+    if change == "revoked":
+        p.auth.verify_caller.side_effect = ValueError()
+    if change == "offline":
+        p.conn.closed = True
+    await screen.serve_screen(p.gateway, p.viewer, p.target, p.person)
+    p.viewer.close.assert_awaited_once()
+    assert not p.conn.screens and p.requests.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid", [{"control": True}, {"control": "yes"}, {"display": "2"}, {"ticket": "stale"}]
+)
+async def test_selection_must_match_offer(pair, invalid):
+    task, _ = await negotiate(pair, **invalid)
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+    assert not pair.conn.screens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["revoke", "epoch", "token", "key", "input", "replay", "overflow", "unpaid", "down"]
+)
+async def test_signaling_lease_ends_without_affecting_tunnels(pair, monkeypatch, reason):
+    p = pair
+    monkeypatch.setattr(screen, "LEASE", 0.1)
+    task, host = await negotiate(p)
+    assert (await get(p.requests))["data"] == {
+        "type": "open",
+        "display": "1",
+        "control": False,
+        "ice_servers": [],
+    }
+    p.conn.tunnels["keep"] = object()
+    host({"type": "opened"})
+    assert (await get(p.outbound))["type"] == "session"
+    p.inbound.put_nowait('{"type":"offer","sdp":"v=0"}')
+    assert (await get(p.requests))["data"]["type"] == "offer"
+    host({"type": "answer", "sdp": "answer"})
+    assert (await get(p.outbound))["sdp"] == "answer"
+    assert (await get(p.requests))["data"]["type"] == "renew"
+    assert p.auth.verify_caller.call_args.kwargs["scope"] == "screen"
+    assert p.auth.verify_caller.call_args.kwargs["target"] == str(p.target)
+    if reason == "unpaid":
+        p.paid.return_value = False
+    if reason == "down":
+        p.paid.side_effect = screen.WorkspaceError(503, "unavailable")
+    if reason == "revoke":
+        screen.end_screens(p.conn, p.caller)
+    if reason == "epoch":
+        p.gateway.connections.clear()
+    if reason == "token":
+        p.person.return_value = None
+    if reason == "key":
+        p.auth.repository.command.side_effect = ValueError()
+    if reason == "input":
+        p.inbound.put_nowait('{"type":"control"}')
+    if reason == "replay":
+        p.inbound.put_nowait('{"type":"select"}')
+    if reason == "overflow":
+        host({"type": "ice", "candidate": "x" * 65536})
+    await asyncio.wait_for(task, 2)
+    assert (await get(p.requests))["data"]["type"] == "close"
+    assert not p.conn.screens and "keep" in p.conn.tunnels

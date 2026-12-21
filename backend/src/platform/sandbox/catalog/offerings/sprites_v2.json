@@ -1,0 +1,25 @@
+[
+  {
+    "os_version": "debian-12",
+    "arch": "x86_64",
+    "api_version": "v2",
+    "image": {
+      "kind": "oci",
+      "ref": "setting:CLOUD_AGENT_SPRITES_IMAGE",
+      "profile_refs": {
+        "desktop": "setting:CLOUD_AGENT_SPRITES_IMAGE"
+      }
+    },
+    "regions": [
+      "us"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]

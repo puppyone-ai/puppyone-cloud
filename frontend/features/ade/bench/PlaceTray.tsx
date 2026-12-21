@@ -29,17 +29,38 @@ function PlacePickerMenu({
 }) {
   const { t } = useAdeI18n();
   const {
-    machines,
+    machineRows,
     getIdentity,
     pool,
     dark,
     setNewMachineOpen,
-    creatingMachine,
-    resumeCreatingMachine,
   } = useAdeRuntime();
   return (
     <div className="ade-place-menu" role="menu" aria-label={t('place.where')} onKeyDown={walkAdeMenu}>
-      {machines.map(m => {
+      {machineRows.map(row => {
+        if (row.kind === 'creation') {
+          const { shape, color, name, error } = row.creation;
+          return (
+            <button
+              key={row.key}
+              type="button"
+              role="menuitem"
+              className="ade-place-menu-row ade-place-menu-creating"
+              onClick={() => {
+                onClose();
+                setNewMachineOpen(true);
+              }}
+            >
+              <ComputerMark shape={shape} color={color} size={16} dark={dark} busy={!error} />
+              <span className="ade-place-menu-name-wrap">
+                <span className="ade-place-menu-name">{name}</span>
+                {!error && <AdeSpinner size={11} ariaLabel={t('place.creating')} />}
+              </span>
+              <span className="ade-place-menu-creating-tag">{error ? t('sb.failed') : t('place.creatingMore')}</span>
+            </button>
+          );
+        }
+        const m = row.machine;
         const mId = getIdentity(m.id);
         const mState = pool.getComputeState(m.id);
         const selected = m.id === effectiveId;
@@ -64,6 +85,7 @@ function PlacePickerMenu({
             />
             <span className="ade-place-menu-name-wrap">
               <span className="ade-place-menu-name">{mId.name || m.name}</span>
+              {m.spaceLabel && <span className="ade-space-label">{m.spaceLabel}</span>}
               {mState.status === 'connecting' && (
                 <AdeSpinner size={11} ariaLabel={t('place.connecting')} />
               )}
@@ -80,24 +102,6 @@ function PlacePickerMenu({
           </button>
         );
       })}
-      {creatingMachine && (
-        <button
-          type="button"
-          role="menuitem"
-          className="ade-place-menu-row ade-place-menu-creating"
-          onClick={() => {
-            onClose();
-            resumeCreatingMachine();
-          }}
-        >
-          <ComputerMark shape={creatingMachine.shape} color={creatingMachine.color} size={16} dark={dark} busy />
-          <span className="ade-place-menu-name-wrap">
-            <span className="ade-place-menu-name">{creatingMachine.name}</span>
-            <AdeSpinner size={11} ariaLabel={t('place.creating')} />
-          </span>
-          <span className="ade-place-menu-creating-tag">{t('place.creatingMore')}</span>
-        </button>
-      )}
       <button
         type="button"
         role="menuitem"
@@ -227,7 +231,7 @@ function PresenceBareFaces({
 /** Exact port of Rust `app/agent_bench/{view.rs, place.rs}` 48px tucked banner tray. */
 export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   const { t } = useAdeI18n();
-  const { machines, getIdentity, getPresence, pool, dark, library, userId } = useAdeRuntime();
+  const { machines, activeMachine, getIdentity, getPresence, pool, dark, enterComputer, userId } = useAdeRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -237,10 +241,10 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
   useAdeMenuDismiss({ rootRef: wrapRef, open: menuOpen, onDismiss: closeMenu });
   useAdeMenuDismiss({ rootRef: wrapRef, open: presenceOpen, onDismiss: closePresence, autoFocus: false });
 
-  const machine = machines.find(m => m.id === projectId) ?? machines[0] ?? null;
+  const machine = machines.find(m => m.id === projectId) ?? activeMachine;
   const effectiveId = machine?.id ?? projectId;
   const identity = getIdentity(effectiveId);
-  const displayName = identity.name || machine?.name || t('place.cloudComputer');
+  const displayName = [identity.name || machine?.name || t('place.cloudComputer'), machine?.spaceLabel].filter(Boolean).join(' · ');
   const compute = pool.getComputeState(effectiveId);
   const presence = getPresence(effectiveId);
   const allMembers = presence?.members ?? [];
@@ -325,7 +329,7 @@ export function PlaceTray({ projectId, onSelectProject }: PlaceTrayProps) {
           awayCount={awayCount}
           onCustomize={() => {
             setPresenceOpen(false);
-            library.openDrawerSurface('settings', 'appearance');
+            enterComputer(effectiveId, { openSurface: 'settings', settingsSubview: 'appearance' });
           }}
         />
       )}

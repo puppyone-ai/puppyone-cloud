@@ -193,7 +193,7 @@ describe('Web ADE Parity Regressions', () => {
     const c1 = snap.cards.find(c => c.sessions[0]?.remoteSessionId === 's-a1')!;
     const c2 = snap.cards.find(c => c.sessions[0]?.remoteSessionId === 's-a2')!;
     const cOther = snap.cards.find(c => c.sessions[0]?.remoteSessionId === 's-b1')!;
-    const spaceB = store.createSpace('proj-b', 'Space B');
+    const spaceB = store.createSessionGroup('proj-b', 'Space B');
 
     // Cross-project move must be rejected.
     store.moveCardToSpace(c1.id, spaceB.id);

@@ -491,3 +491,19 @@ export function TurnTimelineRibbon({
     </div>
   );
 }
+
+export function extractTouchedFiles(tools: readonly AgentTool[] | undefined): string[] {
+  if (!tools?.length) return [];
+  const paths = new Set<string>();
+  for (const tool of tools) {
+    const raw =
+      (typeof tool.input?.path === 'string' && tool.input.path) ||
+      (typeof tool.input?.file_path === 'string' && tool.input.file_path) ||
+      (typeof tool.input?.target === 'string' && tool.input.target) ||
+      null;
+    if (raw && !raw.startsWith('.git/')) {
+      paths.add(raw.replace(/^\/workspace\/repo\/?/, '').replace(/^\/+/, ''));
+    }
+  }
+  return [...paths];
+}

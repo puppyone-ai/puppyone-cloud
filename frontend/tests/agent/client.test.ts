@@ -17,7 +17,7 @@ describe('Web Agent Host proxy protocol', () => {
     api.request.mockResolvedValue(makeRun());
     await client.submit({ request_id: 'request-1', prompt: 'Read the project', agent_id: 'agent-1' });
     expect(api.request).toHaveBeenCalledExactlyOnceWith('/api/v1/projects/project-1/host/turns', {
-      method: 'POST',
+      method: 'POST', timeoutMs: 150_000,
       body: JSON.stringify({
         request_id: 'request-1',
         prompt: 'Read the project',

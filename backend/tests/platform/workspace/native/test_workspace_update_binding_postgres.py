@@ -281,3 +281,36 @@ def test_full_resume_upgrade_and_finish_open_as_service_role(pg: NativeDatabase)
     assert finished["binding"]["artifact"] == "registry.fly.io/app@sha256:sota"
     assert finished["resource"]["resource_id"] == "vm-upgraded-sota"
     assert finished["resource"]["volume_id"] == "vol_persistent_42"
+
+
+@pytest.mark.parametrize("provider", ["sprites", "sprites_v1", "sprites_v2"])
+def test_sprites_binding_round_trip_keeps_provider_key(pg, provider, monkeypatch, tmp_path):
+    """The existing RPC accepts split provider keys and keeps legacy rows byte-for-byte equivalent."""
+    from src.config import settings
+    from src.platform.sandbox import binding_for_write, bound_provider, runtime_provider
+    from src.platform.workspace.lifecycle import new_binding
+
+    ids = seed_project(pg)
+    owner, project = ids["owner"], ids["project"]
+    context = pg.wb_rpc("context", user=owner, project=project)
+    row = pg.wb_rpc("default", user=owner, project=project, revision=context["revision"])
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", provider)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "registry.invalid/worker@sha256:" + "a" * 64)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_BUNDLE", str(tmp_path / "bundle"))
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_SHA256", "b" * 64)
+    binding = binding_for_write(new_binding(runtime_provider(), row))
+    assert binding["provider"] == provider
+    claimed = pg.wb_rpc("acquire", workbench=row["id"], user=owner, project=project, binding=binding)["workbench"]
+    resource = {
+        "provider": provider, "target_id": binding["target_id"], "image_id": binding["artifact"],
+        "resource_id": "pw-" + uuid4().hex, "workbench_id": row["id"],
+        "workbench_generation": claimed["generation"], "project_id": project,
+        "allocation_pending": False, "api_version": binding["api_version"],
+    }
+    running = pg.wb_rpc("transition", workbench=claimed["id"], generation=claimed["generation"],
+                        version=claimed["version"], operation=claimed["operation_id"], state="running", resource=resource)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2")
+    assert bound_provider(running["binding"], running["resource"]) == ("sprites_v1" if provider == "sprites" else provider)
+    assert running["binding"] == binding
+    assert running["resource"] == resource

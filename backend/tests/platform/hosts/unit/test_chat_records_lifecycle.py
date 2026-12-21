@@ -1,9 +1,4 @@
-"""ADR-025 decision D, guarded without a database: whatever migration last
-defines the device revoke command, removing a computer deletes its chat records
-in the same command. (The native test
-``test_only_the_owner_has_a_computers_records_and_removing_it_deletes_them``
-proves the behaviour on PostgreSQL; this keeps a later redefinition honest
-where the native tests do not run.)"""
+"""Revoking access blocks credentials and connections independently of data retention."""
 
 import re
 from pathlib import Path
@@ -24,13 +19,12 @@ def latest_revoke_body() -> tuple[str, str]:
     return latest
 
 
-def test_removing_a_computer_deletes_its_chat_records():
+def test_revoking_a_computer_does_not_purge_chats_or_session_bindings():
     name, body = latest_revoke_body()
-    statements = re.sub(r"\s+", " ", body)
-    assert "DELETE FROM public.host_chat_record_sessions WHERE device_id=p_device" in statements, name
-    # The deletion happens only once the device was really revoked.
-    assert statements.index("IF NOT FOUND THEN RETURN false") < statements.index(
-        "host_chat_record_sessions"), name
+    statements = re.sub(r"\s+", " ", body.lower())
+    assert "state='revoked'" in statements, name
+    assert "delete from public.host_connections" in statements, name
+    assert "host_chat_record" not in statements and "host_device_sessions" not in statements, name
 
 
 def test_events_follow_their_session():

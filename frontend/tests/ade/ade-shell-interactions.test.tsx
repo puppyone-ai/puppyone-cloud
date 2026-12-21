@@ -6,6 +6,7 @@ import {
   getWorkspacePreferences,
   resetWorkspacePreferencesForTests,
   setWorkspaceViewMode,
+  setLeftSidebarLayout,
 } from '@/lib/workspacePreferences';
 
 const mocks = vi.hoisted(() => ({
@@ -85,6 +86,7 @@ vi.mock('@/components/UserMenuPanel', () => ({
 describe('Web ADE Shell End-to-End Interactions', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    resetWorkspacePreferencesForTests();
     mocks.apiRaw.mockReset();
     mocks.apiStream.mockReset();
     mocks.deleteProject.mockReset();
@@ -124,6 +126,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
   );
 
   async function requestMachineDeletion() {
+    setLeftSidebarLayout('default');
     mocks.apiRaw.mockResolvedValue([]);
     mocks.publishedListDir.mockResolvedValue({ nodes: [] });
     render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
@@ -181,7 +184,59 @@ describe('Web ADE Shell End-to-End Interactions', () => {
     expect(getWorkspacePreferences().workspaceView).toBe('ade');
   });
 
+  it('rechecks denied screen access without activating the machine or buying credits', async () => {
+    let entitled = false;
+    mocks.publishedListDir.mockResolvedValue({ nodes: [], total: 0 });
+    mocks.apiRaw.mockImplementation(async (path: string) => {
+      if (path.endsWith('/workbench')) {
+        return { workspace: {
+          id: 'wb-1', generation: 'gen1', project_id: 'proj-alpha', state: 'running',
+          sandbox: {
+            desktop_entitled: entitled,
+            features: [{ id: 'screen_stream', enabled: false, installed: false, reason: 'not_installed' }],
+          },
+        } };
+      }
+      return [];
+    });
+    render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Screen' }));
+    expect(await screen.findByText('Upgrade to unlock Cloud Screen')).toBeTruthy();
+    entitled = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('Activate Cloud Screen')).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.some(([url]) => /workbench\/(sandbox|screen\/session)$/.test(url))).toBe(false);
+  });
+
+  it.each([
+    [{ code: 'desktop_plan_required' }, 'Upgrade to unlock Cloud Screen'],
+    [{ code: 402, data: { code: 'desktop_plan_required' } }, 'Upgrade to unlock Cloud Screen'],
+    [{ code: 503, data: { code: 'desktop_entitlement_unavailable' } }, 'Could not verify Cloud Screen access. Please try again.'],
+  ])('handles the HTTP error detail for %s without retrying a rejected screen ticket', async (detail, message) => {
+    mocks.publishedListDir.mockResolvedValue({ nodes: [], total: 0 });
+    mocks.apiRaw.mockImplementation(async (path: string) => {
+      if (path.endsWith('/workbench')) {
+        return { workspace: {
+          id: 'wb-1', generation: 'gen1', project_id: 'proj-alpha', state: 'running',
+          sandbox: { features: [{ id: 'screen_stream', enabled: true, installed: true }] },
+        } };
+      }
+      if (path.endsWith('/agent-compute')) {
+        return { personal_agent: { id: 'personal', state: 'running', project_id: 'proj-alpha' } };
+      }
+      if (path.endsWith('/screen/session')) {
+        throw Object.assign(new Error('Ticket refused'), { detail });
+      }
+      return [];
+    });
+    render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Screen' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(mocks.apiRaw.mock.calls.filter(([url]) => url.endsWith('/screen/session'))).toHaveLength(1);
+  });
+
   it('loads files cleanly via published fallback on live 500 without retrying agent-config in a loop', async () => {
+    setLeftSidebarLayout('default');
     mocks.apiRaw.mockImplementation(async (endpoint: string) => {
       if (endpoint.includes('/api/v1/agent-config/')) {
         return { code: 0, data: [{ id: 'agent-default', is_default: true }] };
@@ -231,8 +286,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
 
     // Blank launcher + Files + Screen header tabs appear immediately
     expect(screen.getByText('What do you want to do today?')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Files' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Screen' })).toBeTruthy();
+    const header = document.querySelector<HTMLElement>('.ade-drawer-header')!;
+    const resources = within(header).getByRole('navigation', { name: 'Computer surfaces' });
+    expect(header.lastElementChild).toBe(resources);
+    expect(header.firstElementChild?.nextElementSibling?.querySelector('button')?.getAttribute('aria-label'))
+      .toBe('Computer actions');
+    expect(within(resources).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Screen', 'Files']);
+    expect(within(resources).getByRole('button', { name: 'Files', pressed: true })).toBeTruthy();
 
     // Files fall back transparently from live 500 to Git published content tree & render Rust tactile SVG tiles
     await waitFor(() => {
@@ -240,6 +300,7 @@ describe('Web ADE Shell End-to-End Interactions', () => {
       expect(screen.getByText('docs')).toBeTruthy();
     });
     const drawer = screen.getByLabelText('Computer inspector');
+    expect(drawer.querySelector('.ade-files-browser[data-desk], .ade-files-browser[data-power]')).toBeNull();
     const layeredTiles = Array.from(
       drawer.querySelectorAll<HTMLElement>('.ade-file-tile-wrap[data-layered="true"]'),
     );
@@ -283,6 +344,13 @@ describe('Web ADE Shell End-to-End Interactions', () => {
 
     // Overflow ··· menu in ContextDrawer exposes Rust exact labels & view modes
     fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    expect(within(drawer).queryByText('Icons')).toBeNull();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Files' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Computer actions' }));
+    const hidden = within(drawer).getByRole('menuitemcheckbox', { name: 'Show hidden files' });
+    fireEvent.click(hidden);
+    expect(getWorkspacePreferences().adeShowHiddenFiles).toBe(true);
     expect(within(drawer).getByText('Icons')).toBeTruthy();
     expect(within(drawer).getByText('List')).toBeTruthy();
     expect(within(drawer).getByText('Outline')).toBeTruthy();

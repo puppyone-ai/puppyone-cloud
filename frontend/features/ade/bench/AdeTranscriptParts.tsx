@@ -145,13 +145,11 @@ const TOOL_GLYPH_RULES: ReadonlyArray<{
   { keywords: ['plan', 'todo'], Icon: ListTodo },
 ];
 
-function SemanticToolGlyph({ toolName, isRunning }: { toolName: string; isRunning: boolean }) {
-  const { t } = useAdeI18n();
-  if (isRunning) return <AdeSpinner size={13} ariaLabel={t('tr.runningTool', { tool: toolName })} />;
+function SemanticToolGlyph({ toolName }: { toolName: string }) {
   const lower = toolName.toLowerCase();
   const matched = TOOL_GLYPH_RULES.find(rule => rule.keywords.some(k => lower.includes(k)));
   const Icon = matched?.Icon ?? Wrench;
-  return <Icon size={14} strokeWidth={1.65} />;
+  return <Icon size={14} strokeWidth={1.65} aria-hidden="true" />;
 }
 
 function extractToolDetailMeta(tool: AgentTool, output: string) {
@@ -276,6 +274,7 @@ export function ToolStepRow({
   active?: boolean;
   onOpenFile?: (path: string) => void;
 }) {
+  const { t } = useAdeI18n();
   const [expanded, setExpanded] = useState(false);
   const output = (tool.result?.content ?? [])
     .filter(p => p.type === 'text')
@@ -285,17 +284,20 @@ export function ToolStepRow({
   const subject = summarizeToolSubject(tool);
 
   return (
-    <div className="ade-tool-step" data-nested={nested ? 'true' : 'false'}>
+    <div className="ade-tool-step" data-nested={nested ? 'true' : 'false'} data-running={isRunning ? 'true' : 'false'}>
       <button
         type="button"
         className="ade-tool-step-row"
         data-expanded={expanded ? 'true' : 'false'}
         onClick={() => setExpanded(e => !e)}
       >
-        <span className="ade-tool-glyph">
-          <SemanticToolGlyph toolName={tool.name} isRunning={isRunning} />
+        <span
+          className="ade-tool-glyph"
+          aria-label={isRunning ? t('tr.runningTool', { tool: tool.name }) : undefined}
+        >
+          <SemanticToolGlyph toolName={tool.name} />
         </span>
-        <span className="ade-tool-action">{tool.name}</span>
+        <span className="ade-tool-action" data-running={isRunning ? 'true' : 'false'}>{tool.name}</span>
         {subject && <span className="ade-tool-subject">{subject}</span>}
         <span className="ade-tool-chevron" data-expanded={expanded ? 'true' : 'false'}>
           <ChevronRight size={13} strokeWidth={1.8} />

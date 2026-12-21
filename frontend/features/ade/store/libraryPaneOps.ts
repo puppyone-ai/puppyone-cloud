@@ -1,4 +1,4 @@
-import type { AdeCard, AdeSpace, SplitAxis } from '../types';
+import type { AdeCard, SessionGroup, SplitAxis } from '../types';
 import {
   MAX_CARD_PANES,
   attachTreeAtEdge,
@@ -103,7 +103,7 @@ export function buildCombinePaneIntoCardResult(params: {
 
 export function buildExtractPaneResult(params: {
   cards: readonly AdeCard[];
-  spaces: readonly AdeSpace[];
+  spaces: readonly SessionGroup[];
   sourceCardId: string;
   sessionId: string;
   spaceId: string | null;

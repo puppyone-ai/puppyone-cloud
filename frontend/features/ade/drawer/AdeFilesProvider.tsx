@@ -99,6 +99,7 @@ export function createDrawerFileClient(
       read(() => live.downloadNode(project, path), () => publishedFiles.downloadNode(project, path)),
     writeFile: live.writeFile,
     writeBinaryFile: live.writeBinaryFile,
+    uploadFile: live.uploadFile,
     mkdir: live.mkdir,
     moveFile: live.moveFile,
     removeFile: live.removeFile,

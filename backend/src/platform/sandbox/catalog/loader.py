@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 from src.config import settings
 
+from ..identity import configured_provider
 from ..platforms import GUEST_PLATFORMS
 from ..port import REGISTERED_PROVIDERS
 
@@ -184,6 +185,8 @@ class ComputerCatalog:
         enabled_only: bool = True,
     ) -> Offering | None:
         """Select a matching offering for ``provider`` (optionally scoped by version/arch/api)."""
+        if provider == "sprites":
+            provider = f"sprites_{api_version}" if api_version else configured_provider(provider)
         candidates = self.offerings_by_provider.get(provider, ())
         matches = [
             item
@@ -714,11 +717,6 @@ def _sprites_v1_bundle_configured() -> bool:
     return DEFAULT_BAKED_V1_BUNDLE_PATH.is_file() and DEFAULT_BAKED_V1_SHA256_PATH.is_file()
 
 
-def _active_sprites_api_mode() -> str:
-    raw = (getattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2") or "v2").strip().lower()
-    return "v1" if raw == "v1" else "v2"
-
-
 def _resolve_image_ref(ref: str, *, fallback_sha256_setting: str | None = None) -> str:
     if ref == "bundle:sprites_v1":
         digest = _resolved_v1_bundle_sha256()
@@ -783,10 +781,7 @@ def resolve_profile_artifact(
 ) -> str:
     """Resolve the pinned artifact for ``(profile_id, provider_name)`` purely from the catalog."""
     cat = catalog if catalog is not None else get_catalog()
-    effective_api = api_version
-    if effective_api is None and provider_name == "sprites":
-        effective_api = _active_sprites_api_mode()
-    offering = cat.offering_for(provider_name, api_version=effective_api)
+    offering = cat.offering_for(provider_name, api_version=api_version)
     if offering is None:
         if profile_id not in {BASE_PROFILE, PERSONAL_AGENT_PROFILE}:
             raise ValueError(f"Sandbox profile {profile_id} has no {provider_name} image")

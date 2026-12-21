@@ -1,6 +1,7 @@
 """Fixtures for the native hosts tests: real PostgreSQL 17, real PostgREST and the hosts API on them."""
 
 import importlib.util
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import httpx
@@ -84,17 +85,31 @@ def deployed(database, repository, monkeypatch):
     monkeypatch.setattr(settings, "HOST_GATEWAY_PUBLIC_URL", "")
     monkeypatch.setattr(gateway_service, "_gateway", HostGateway(repository))
 
+    client_session = str(uuid4())
+
     class Auth:
         def get_current_user(self, token):
             if token != "owner-token":
                 raise ValueError("bad token")
-            return CurrentUser(user_id=owner, role="authenticated")
+            return CurrentUser(user_id=owner, role="authenticated", session_id=client_session)
 
     monkeypatch.setattr(auth_dependencies, "get_auth_service", lambda: Auth())
-    api = FastAPI()
+    # Every deployed fixture owns a fresh port and event loop. Reusing
+    # a previous worker's HTTP pool would send revocations to a dead loop.
+    monkeypatch.setattr(hosts_router, "_forwarding", None)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        try:
+            yield
+        finally:
+            if hosts_router._forwarding is not None:
+                await hosts_router._forwarding.client.aclose()
+
+    api = FastAPI(lifespan=lifespan)
     api.include_router(router)
     api.dependency_overrides[require_host_devices_enabled] = lambda: None
-    api.dependency_overrides[get_current_user] = lambda: CurrentUser(user_id=owner, role="authenticated")
+    api.dependency_overrides[get_current_user] = lambda: Auth().get_current_user("owner-token")
     api.dependency_overrides[get_host_service] = lambda: HostService(repository)
     api.dependency_overrides[get_connection_auth] = lambda: HostConnectionAuth(repository)
     # The API must not hold device sockets itself.

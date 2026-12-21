@@ -31,6 +31,11 @@ class OrganizationRepository:
             return Organization(**resp.data[0])
         return None
 
+    def membership_ids(self, user_id: str) -> list[str]:
+        """Only candidate Spaces; membership alone does not imply a paid seat."""
+        rows = self._client.table("org_members").select("org_id").eq("user_id", user_id).execute()
+        return [row["org_id"] for row in rows.data]
+
     def list_by_user(self, user_id: str) -> list[Organization]:
         resp = (
             self._client.table("org_members")
@@ -220,19 +225,20 @@ class OrganizationRepository:
         )
         return resp.count or 0
 
+    def verified_billable_count(self, org_id: str) -> int:
+        """Commercial decisions must include project editors even with seat rollout off."""
+        data = self._client.rpc(
+            "count_billable_organization_members", {"p_org_id": org_id}
+        ).execute().data
+        if isinstance(data, list) and len(data) == 1:
+            data = data[0]
+        if type(data) is not int or data < 0:
+            raise ValueError("Invalid billable member count")
+        return data
+
     def count_billable_members(self, org_id: str) -> int:
         try:
-            data = (
-                self._client.rpc(
-                    "count_billable_organization_members",
-                    {"p_org_id": org_id},
-                )
-                .execute()
-                .data
-            )
-            if isinstance(data, list):
-                data = data[0] if data else 0
-            return int(data or 0)
+            return self.verified_billable_count(org_id)
         except Exception:
             # Additive rollout compatibility is allowed only while seat billing
             # is disabled. Hosted shadow/required deployments must use the

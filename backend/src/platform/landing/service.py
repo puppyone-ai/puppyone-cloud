@@ -24,6 +24,7 @@ from src.platform.access.adapters.mcp_endpoint.service import McpEndpointService
 from src.platform.access.credential_repository import AccessCredentialRepository
 from src.shared_types.grants import ProjectAction
 from src.platform.authorization.service import AuthorizationService
+from src.platform.entitlements.models import CLOUD_COMPUTER_LIMIT
 from src.platform.entitlements.service import EntitlementService
 from src.platform.landing import tickets
 from src.platform.landing.registry import ToolSpec, get_tool_spec
@@ -375,7 +376,7 @@ class LandingService:
         project_limit = await run_blocking(
             self._entitlements.enforced_limit_value,
             org_id,
-            "projects.max",
+            CLOUD_COMPUTER_LIMIT,
         )
         stem = PurePosixPath(src_name).stem or "Document"
 

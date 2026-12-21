@@ -1,5 +1,6 @@
 import type { LiveWorkspace } from '@/lib/workspaceFiles';
-import type { AgentRun, CloudImageAttachment, SessionVisibility } from '@/features/agent/runtime/types';
+import { getErrorCode, getErrorStatus } from '@/features/agent/runtime/errors';
+import { runActive, type AgentRun, type CloudImageAttachment, type SessionVisibility } from '@/features/agent/runtime/types';
 import type {
   ComputeState,
   MachinePresence,
@@ -48,9 +49,10 @@ export function turnPayload(params: SubmissionAttempt, prompt: string, wbId: str
     kind: 'image', name: a.name, mime_type: a.mimeType, data_base64: a.dataBase64,
   }));
   const cli = state.providerKind === 'byo' ? state.personalAgentId : null;
-  const agent = cli ?? params.agentId;
+  const provider = cli === 'copilot' ? 'github-copilot' : cli;
+  const agent = provider ?? params.agentId;
   return {
-    request_id: params.requestId, prompt, provider_id: cli ?? 'puppyone-agent',
+    request_id: params.requestId, prompt, provider_id: provider ?? 'puppyone-agent',
     ...(params.remoteSessionId ? { session_id: params.remoteSessionId } : {}),
     ...(agent ? { agent_id: agent } : {}),
     ...(wbId ? { workbench_id: wbId } : {}),
@@ -75,7 +77,6 @@ export function remainingDraft(latest: TranscriptSessionState, sent: SentDraft) 
 }
 
 export const TRANSCRIPT_LRU_MAX = 64;
-export const TYPING_WAKE_DEBOUNCE_MS = 400;
 
 const SWR_STORAGE_KEY = 'puppyone_ade_transcript_swr_v1';
 const DRAFT_STORAGE_KEY = 'puppyone_ade_composer_drafts_v1';
@@ -245,36 +246,63 @@ export function createEmptyTranscript(visibility: SessionVisibility = 'private')
 }
 
 export interface MachinePoolSnapshot {
+  slackOrigins?: Record<string, Map<string, import('../chatApps/api').SlackOrigin>>;
   compute: Record<string, ComputeState>;
-  workspaces: Record<string, LiveWorkspace | null>;
+  agentCompute?: Record<string, ComputeState>;
+  workspaces: Record<string, WorkbenchStatusPayload['workspace']>;
   sandbox: Record<string, WorkbenchSandboxInfo | null>;
   defaultAgentIds: Record<string, string | null>;
   presence: Record<string, MachinePresence>;
   transcripts: Record<string, TranscriptSessionState>;
   sessionsLoading: Record<string, boolean>;
   sessionsLoaded: Record<string, boolean>;
+  sessionsError?: Record<string, boolean>;
   revision: number;
+}
+
+/** Deduplicated FIFO concurrency limiter for passive multi-machine session listing (P01). */
+export class BoundedProjectQueue<T> {
+  private active = 0;
+  private readonly inFlight = new Map<string, Promise<T>>();
+  private readonly pending: Array<() => void> = [];
+
+  constructor(private readonly maxConcurrent = 4) {}
+
+  run(key: string, task: () => Promise<T>): Promise<T> {
+    const existing = this.inFlight.get(key);
+    if (existing) return existing;
+    const promise = (async () => {
+      if (this.active >= this.maxConcurrent) {
+        await new Promise<void>(resolve => this.pending.push(resolve));
+      }
+      this.active += 1;
+      try {
+        return await task();
+      } finally {
+        this.active -= 1;
+        this.inFlight.delete(key);
+        this.pending.shift()?.();
+      }
+    })();
+    this.inFlight.set(key, promise);
+    return promise;
+  }
+
+  clear() {
+    this.inFlight.clear();
+    while (this.pending.length > 0) this.pending.shift()?.();
+  }
 }
 
 export interface WorkbenchStatusPayload {
   workspace?: (LiveWorkspace & {
-    operation?: { pending?: boolean; phase?: string } | null;
+    operation?: import('../byo/api').PersonalAgentOperation | null;
     sandbox?: WorkbenchSandboxInfo | null;
   }) | null;
   sandbox?: WorkbenchSandboxInfo | null;
 }
 
-export function getErrorStatus(error: unknown): number | undefined {
-  return (error as { status?: number } | null)?.status;
-}
-
-export function getErrorCode(error: unknown): string | undefined {
-  const err = error as { code?: unknown; data?: { code?: unknown; detail?: { code?: unknown } } } | null;
-  if (typeof err?.code === 'string') return err.code;
-  if (typeof err?.data?.code === 'string') return err.data.code;
-  if (typeof err?.data?.detail?.code === 'string') return err.data.detail.code;
-  return undefined;
-}
+export { getErrorCode, getErrorStatus };
 
 export function isWorkbenchStaleError(error: unknown): boolean {
   const status = getErrorStatus(error);
@@ -309,6 +337,6 @@ export function sortRuns(runs: AgentRun[]): AgentRun[] {
 
 export function mergeRun(runs: AgentRun[], next: AgentRun): AgentRun[] {
   const existing = runs.find(r => r.id === next.id);
-  if (existing && existing.sequence > next.sequence) return runs;
+  if (existing && (existing.sequence > next.sequence || (!runActive(existing) && runActive(next)))) return runs;
   return sortRuns([...runs.filter(r => r.id !== next.id), next]);
 }

@@ -20,13 +20,13 @@ from src.platform.sandbox import (
     uses_sprites_v1_single_host,
 )
 from src.platform.sandbox.errors import WorkerDisconnected
-from src.platform.sandbox.providers.sprites.api.client import SpritesApiClient
-from src.platform.sandbox.providers.sprites.api.exec import SpritesExecClient
-from src.platform.sandbox.providers.sprites.api.v1 import SpritesV1Api
-from src.platform.sandbox.providers.sprites.api.v2 import SpritesV2Api
-from src.platform.sandbox.providers.sprites.capacity import CreateRateLimiter
-from src.platform.sandbox.providers.sprites.naming import sprite_labels
-from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
+from src.platform.sandbox.integrations.sprites.capacity import CreateRateLimiter
+from src.platform.sandbox.integrations.sprites.client import SpritesApiClient
+from src.platform.sandbox.integrations.sprites.exec import SpritesExecClient
+from src.platform.sandbox.integrations.sprites.naming import sprite_labels
+from src.platform.sandbox.providers.sprites_v1 import SpritesV1Provider
+from src.platform.sandbox.providers.sprites_v1.api import SpritesV1Api
+from src.platform.sandbox.providers.sprites_v2.api import SpritesV2Api
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.lifecycle import new_binding
 from src.platform.workspace.screen import ScreenTickets, WorkspaceScreen
@@ -115,12 +115,9 @@ def _make_routed_provider(v1_handler, v2_handler=None, *, v1_exec_mock=None, v2_
     if v2_exec_mock is not None:
         v2_exec.execute = v2_exec_mock
 
-    provider = SpritesRuntimeProvider(
-        api_client=v2_client,
-        v2=v2_api,
+    provider = SpritesV1Provider(
         v1=v1_api,
-        exec_client=v2_exec,
-        v1_exec_client=v1_exec,
+        exec_client=v1_exec,
         rate_limiter=CreateRateLimiter(per_minute=600),
     )
     return provider, v1_http, v2_http, v1_exec, v2_exec
@@ -172,7 +169,7 @@ async def test_sprites_v1_allocate_start_renew_pause_and_cleanup_omit_beta_heade
     def v1_handler(request: httpx.Request):
         nonlocal created, paused
         assert request.headers["Authorization"] == "Bearer fixture-v1-token"
-        assert "Sprites-Api-Beta" not in request.headers
+        assert "Sprites-Api-Version" not in request.headers
         events.append((request.method, request.url.path))
         if request.method == "GET" and request.url.path == "/v1/sprites":
             return httpx.Response(200, json={"sprites": []})
@@ -343,13 +340,19 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
         providers=providers,
     )
     assert v1_host_binding == {
-        "provider": "sprites",
+        "provider": "sprites_v1",
+        "binding_version": 2,
+        "target_id": "sprites-v1",
+        "topology": "single_host",
+        "workspace_link": "none",
+        "transport": "provider_exec",
+        "artifact_kind": "bundle",
         "profile": "desktop",
         "artifact": v1_artifact,
         "platform": "linux",
         "os_version": "ubuntu-26.04",
         "arch": "x86_64",
-        "offering": "sprites/ubuntu-26.04/x86_64",
+        "offering": "sprites_v1/ubuntu-26.04/x86_64",
         "catalog_version": get_catalog().catalog_version,
         "api_version": "v1",
     }
@@ -510,14 +513,10 @@ async def test_workspace_service_exec_and_screen_route_sprites_v1_onto_single_ho
 async def test_sprites_v1_ensure_npm_installed_runs_on_v1_and_skips_v2(v1_bundle):
     _, _, v1_artifact = v1_bundle
     v1_exec = SimpleNamespace(execute=AsyncMock(return_value=""), open_text=AsyncMock(), finish=AsyncMock())
-    v2_exec = SimpleNamespace(execute=AsyncMock(return_value=""), open_text=AsyncMock(), finish=AsyncMock())
     v1_api = SimpleNamespace(client=SimpleNamespace(), close=AsyncMock())
-    v2_api = SimpleNamespace(client=SimpleNamespace(), close=AsyncMock())
-    provider = SpritesRuntimeProvider(
+    provider = SpritesV1Provider(
         v1=v1_api,
-        v2=v2_api,
-        v1_exec_client=v1_exec,
-        exec_client=v2_exec,
+        exec_client=v1_exec,
     )
 
     v1_sprite = "pw-" + "a" * 32
@@ -531,8 +530,9 @@ async def test_sprites_v1_ensure_npm_installed_runs_on_v1_and_skips_v2(v1_bundle
         resource={"provider": "sprites", "api_version": "v2", "resource_id": v2_sprite},
     )
 
-    assert await provider.ensure_npm_installed(v2_host) is False
-    v2_exec.execute.assert_not_awaited()
+    with pytest.raises(ValueError, match="conflicting"):
+        await provider.ensure_npm_installed(v2_host)
+    v1_exec.execute.assert_not_awaited()
 
     assert await provider.ensure_npm_installed(v1_host) is True
     v1_exec.execute.assert_awaited_once()

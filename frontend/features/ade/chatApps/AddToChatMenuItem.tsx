@@ -22,7 +22,9 @@ export function AddToChatMenuItem({
 }) {
   const { t } = useAdeI18n();
   const name = usePlatformName();
-  const platforms = useChatPlatforms(projectId);
+  const offered = useChatPlatforms(projectId);
+  const platforms = offered?.filter(p => p !== 'slack');
+  if (offered?.length && !platforms?.length) return null;
   if (!platforms || platforms.length === 0) {
     return (
       <button type="button" role="menuitem" className="ade-menu-item" onClick={() => onPick(null)}>

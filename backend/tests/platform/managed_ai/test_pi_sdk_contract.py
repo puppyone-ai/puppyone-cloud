@@ -1,9 +1,8 @@
-"""Opt-in cross-repository check against the actual Desktop SDK serialization."""
+"""Opt-in cross-repository check against the Rust Desktop serializer and SSE parser."""
 
 import json
 import os
 import subprocess
-from pathlib import Path
 
 import httpx
 import pytest
@@ -21,16 +20,10 @@ from tests.platform.managed_ai.test_service import Ledger, event
 
 
 @pytest.mark.asyncio
-async def test_pinned_desktop_sdk_roundtrips_through_real_gateway(monkeypatch):
+async def test_rust_desktop_roundtrips_through_real_gateway(monkeypatch):
     desktop = os.environ.get("PUPPYONE_DESKTOP_REPO")
     if not desktop:
-        pytest.skip("Set PUPPYONE_DESKTOP_REPO to run the pinned Desktop SDK contract")
-    capture = Path(__file__).with_name("capture_pi_requests.mjs")
-    process = subprocess.run(
-        ["node", str(capture), desktop], check=True, capture_output=True, text=True, timeout=30
-    )
-    cases = json.loads(process.stdout)
-    assert len(cases) == 16
+        pytest.skip("Set PUPPYONE_DESKTOP_REPO to run the Rust Desktop contract")
     monkeypatch.setattr(settings, "MANAGED_AI_ENABLED", True)
     monkeypatch.setattr(settings, "SKIP_AUTH", False)
     app = FastAPI()
@@ -65,6 +58,41 @@ async def test_pinned_desktop_sdk_roundtrips_through_real_gateway(monkeypatch):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
+        invalid = await client.post(
+            "/api/v1/ai/chat/completions",
+            json={"model": "test/model", "messages": [{"role": "assistant", "reasoning": {}}]},
+            headers={"Idempotency-Key": "sdk-contract-invalid-request"},
+        )
+        assert invalid.status_code == 422 and not forwarded
+        process = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--offline",
+                "-p",
+                "po-providers",
+                "--lib",
+                "managed_cloud_wire_contract",
+                "--",
+                "--nocapture",
+            ],
+            cwd=desktop,
+            env={**os.environ, "PUPPYONE_TEST_AI_REFUSAL": invalid.text},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        assert process.returncode == 0, process.stderr[-3000:] + process.stdout[-1500:]
+        captured = [
+            line.split("PUPPYONE_WIRE=", 1)[1]
+            for line in process.stdout.splitlines()
+            if "PUPPYONE_WIRE=" in line
+        ]
+        assert len(captured) == 1
+        cases = json.loads(captured[0])
+        assert len(cases) == 16
         for index, case in enumerate(cases):
             ledger.started = False
             result = await client.post(
@@ -85,19 +113,4 @@ async def test_pinned_desktop_sdk_roundtrips_through_real_gateway(monkeypatch):
             ]
             assert forwarded[-1]["messages"] == expected
             assert ledger.calls[-1][0].endswith("/settle")
-        invalid = await client.post(
-            "/api/v1/ai/chat/completions",
-            json={"model": "test/model", "messages": [{"role": "assistant", "reasoning": {}}]},
-            headers={"Idempotency-Key": "sdk-contract-invalid-request"},
-        )
-        assert invalid.status_code == 422
-        consumed = subprocess.run(
-            ["node", str(capture), desktop, "--error"],
-            input=invalid.text,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert json.loads(consumed.stdout) == {"readable": True, "requests": 1}
     assert len(forwarded) == 16

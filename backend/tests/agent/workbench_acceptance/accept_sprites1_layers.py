@@ -14,8 +14,8 @@ Covers handoff §7 on a real computer, using the provider and reconciler directl
 5. A free org's plan refuses the desktop with exit 77.
 
 Run explicitly with a bundle built from this tree:
-  CLOUD_AGENT_TEST_SPRITES=1 CLOUD_AGENT_SPRITES_API_MODE=v1 \\
-  CLOUD_AGENT_SPRITES_TOKEN=... CLOUD_AGENT_SPRITES_BUNDLE=/path/worker.tar.gz \\
+  CLOUD_AGENT_TEST_SPRITES=1 CLOUD_AGENT_SANDBOX_PROVIDER=sprites_v1 \\
+  CLOUD_AGENT_SPRITES_V1_TOKEN=... CLOUD_AGENT_SPRITES_BUNDLE=/path/worker.tar.gz \\
   CLOUD_AGENT_SPRITES_SHA256=... \\
   uv run pytest -q -s tests/agent/workbench_acceptance/accept_sprites1_layers.py
 """
@@ -35,7 +35,7 @@ import pytest
 
 from src.config import settings
 from src.platform.sandbox import PROFILES, provisioning
-from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
+from src.platform.sandbox.providers.sprites_v1 import SpritesV1Provider
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CLOUD_AGENT_TEST_SPRITES") != "1",
@@ -58,7 +58,6 @@ async def root(provider, host, script: str, *, timeout: float = 120.0) -> tuple[
         "sh",
         "-c",
         f"{{ {script}\n}} 2>&1; echo __RC=$?",
-        version="v1",
         timeout=timeout,
     )
     body, _, rc = out.rpartition("__RC=")
@@ -83,9 +82,9 @@ async def wait_for(predicate, *, timeout: float, interval: float = 5.0):
 
 
 @pytest.mark.asyncio
-async def test_sprites1_layered_provisioning_end_to_end(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
-    provider = SpritesRuntimeProvider()
+async def test_sprites1_layered_provisioning_end_to_end():
+    assert settings.CLOUD_AGENT_SPRITES_V1_TOKEN.strip(), "Configure CLOUD_AGENT_SPRITES_V1_TOKEN"
+    provider = SpritesV1Provider()
     artifact = provider.artifact("unused")
     provider.validate(artifact)
     receipt: dict = {
@@ -110,7 +109,7 @@ async def test_sprites1_layered_provisioning_end_to_end(monkeypatch):
         connection=None,
         attached=False,
         resource={
-            "provider": "sprites",
+            "provider": "sprites_v1",
             "project_id": project_id,
             "workbench_id": workbench_id,
             "workbench_generation": generation,
@@ -156,7 +155,7 @@ async def test_sprites1_layered_provisioning_end_to_end(monkeypatch):
             )
             receipt["create_diagnostics"] = logs[-1500:]
             try:
-                service_logs = await provider.v1.service_logs(
+                service_logs = await provider.api.service_logs(
                     host.resource["resource_id"], "puppyone-files"
                 )
                 receipt["files_service_logs"] = str(service_logs)[-3000:]
@@ -246,14 +245,14 @@ async def test_sprites1_layered_provisioning_end_to_end(monkeypatch):
         # 4. Process reset like a cold wake: the init service restarts with empty /run
         # dirs and no desktop; the first call brings the desktop back by itself.
         name = host.resource["resource_id"]
-        await provider.v1.stop_service(name, "puppyone-files")
+        await provider.api.stop_service(name, "puppyone-files")
         await root(
             provider,
             host,
             "pkill -f '[s]creen/supervisor.mjs'; pkill -x Xvnc; pkill -f '[c]ua-driver serve';"
             " rm -rf /run/puppyone-desktop /run/puppyone-layers /run/puppyone-sprites-ready; true",
         )
-        await provider.v1.start_service(name, "puppyone-files")
+        await provider.api.start_service(name, "puppyone-files")
         receipt["process_reset"] = "files service restart with /run cleared"
         await provider.resume(host)
         rc, out = await root(

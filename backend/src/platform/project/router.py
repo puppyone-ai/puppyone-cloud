@@ -20,6 +20,7 @@ from src.platform.authorization.dependencies import (
 from src.shared_types.grants import ProjectAction
 from src.platform.authorization.service import AuthorizationService
 from src.platform.entitlements.dependencies import get_entitlement_service
+from src.platform.entitlements.models import CLOUD_COMPUTER_LIMIT
 from src.platform.entitlements.service import EntitlementService
 from src.platform.idempotency import mark_idempotency_replay, require_idempotency_key
 from src.platform.organization.dependencies import resolve_org_ids
@@ -243,7 +244,7 @@ async def create_project(
     project_limit = await run_blocking(
         entitlement_service.enforced_limit_value,
         resolved_org_id,
-        "projects.max",
+        CLOUD_COMPUTER_LIMIT,
     )
     result = await create_project_with_tree(
         control_plane=control_plane,

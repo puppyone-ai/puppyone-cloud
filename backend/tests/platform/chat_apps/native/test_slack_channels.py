@@ -242,7 +242,7 @@ def test_picking_a_channel_puts_the_agent_in_at_once(world):
     target, hello = w["slack"].sent[-1]
     assert target.locale == "zh" and hello.final
     assert hello.text.startswith("大家好，我是 PuppyOne，在「My project」这台云电脑上干活")
-    assert "同一个 thread 里接着说，不用再 @" in hello.text
+    assert "直接回复我就能继续，不用再 @" in hello.text
     assert "项目成员都能叫我；有风险的改动由 Alex 批准" in hello.text
     assert hello.button == (
         "在 PuppyOne 打开",
@@ -357,7 +357,7 @@ def test_a_thread_continues_without_a_mention_only_where_it_works(world, db):
     w["move"](first["id"], "succeeded", text="Here is the plan.")
     w["drain"](g)
     final = w["slack"].edits[-1][1]
-    assert final.text.endswith("Reply in this thread to continue.")
+    assert final.text.endswith("Reply to continue.")
 
     assert w["say"]("1700000003.000300", "add day 3", thread="1700000003.000100", unaddressed=True) == 1
     w["drain"](g)
@@ -406,14 +406,15 @@ def test_the_owner_approves_in_slack_and_nobody_else_can(world, db):
     assert db.sql(f"SELECT state FROM agent_run_tools WHERE call_id='{call}'") == "approved"
 
 
-def test_language_and_who_can_ask_change_later_and_removal_stops_it(world, db):
+def test_legacy_client_cannot_enable_public_asking_and_removal_stops_it(world, db):
     w = world
-    chat = w["bind"](who_can_ask="owner")
+    chat = w["bind"]()
     service = w["service"]
-    changed = service.change(
-        w["owner"], w["project_id"], chat["id"], ChangeChat(locale="zh", who_can_ask="anyone")
-    )
-    assert changed["locale"] == "zh" and changed["who_can_ask"] == "anyone"
+    with pytest.raises(HTTPException) as denied:
+        service.change(w["owner"], w["project_id"], chat["id"], ChangeChat(who_can_ask="anyone"))
+    assert denied.value.status_code == 422
+    changed = service.change(w["owner"], w["project_id"], chat["id"], ChangeChat(locale="zh"))
+    assert changed["locale"] == "zh" and changed["who_can_ask"] == "members"
     with pytest.raises(HTTPException) as bad:
         w["repository"].human(
             "update", w["owner"], project_id=w["project_id"], conversation_id=chat["id"], locale="fr"
@@ -466,10 +467,10 @@ def test_removed_from_the_channel_then_picked_again_answers_again(world, db):
     bound = {c["name"]: c["bound"] for c in listed["channels"]}["kyoto-trip"]
     assert bound["here"] is True and bound["removed"] is True  # Desktop offers it again
 
-    again = w["bind"](locale="zh", who_can_ask="owner")
+    again = w["bind"](locale="zh")
     assert again["id"] == chat["id"] and again["state"] == "active"
     assert again["stopped_reason"] is None
-    assert again["locale"] == "zh" and again["who_can_ask"] == "owner"
+    assert again["locale"] == "zh" and again["who_can_ask"] == "members"
     assert w["slack"].joined == [w["channel"], w["channel"]]  # it joined the channel again
     w["drain"](g)
     hello = w["slack"].sent[-1][1]
@@ -486,7 +487,7 @@ def test_removed_from_the_channel_then_picked_again_answers_again(world, db):
 
     # Picked once more while it is fine: still nothing changes, nothing said.
     sent = len(w["slack"].sent)
-    assert w["bind"](locale="zh", who_can_ask="owner")["id"] == chat["id"]
+    assert w["bind"](locale="zh")["id"] == chat["id"]
     w["drain"](g)
     assert len(w["slack"].sent) == sent
 

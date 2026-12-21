@@ -58,10 +58,11 @@ def test_clears_only_projects_an_earlier_run_left_in_its_space():
 
     def call(method, path, **kwargs):
         calls.append((method, path, kwargs.get("params")))
-        return listed if method == "GET" else {}
+        return listed if path == "/projects/" else {"personal_agent": None}
 
     assert acceptance.clear_leftovers(call, "org") == 1
     assert calls == [
         ("GET", "/projects/", {"org_id": "org", "include_access_counts": "false"}),
+        ("GET", "/projects/p1/agent-compute", None),
         ("DELETE", "/projects/p1", None),
     ]

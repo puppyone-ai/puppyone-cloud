@@ -1,0 +1,14 @@
+{
+  "added_paths": {
+    "/api/v1/hosts/devices/{device_id}/access/{action}": "5b792a2ca625ee961a196a4569bd8c4f5c78687fae3d5c3788dbc4e6e474d8b8"
+  },
+  "added_schemas": {
+    "DeviceIdentityProof": "bb780038ce9f6759412fab6b90f58b022c6fb8251fd4dd9c814269cbe3d3d740"
+  },
+  "changed_schemas": {
+    "DeviceRegistration": {
+      "before": "956728d99d6c153ec670400d28581b527ea9969fcef5751b2c938fa1f19d5ce4",
+      "after": "36a189f108a682486f76e6fb81f9b0f411f170b75ed28edfc0628458c79757db"
+    }
+  }
+}

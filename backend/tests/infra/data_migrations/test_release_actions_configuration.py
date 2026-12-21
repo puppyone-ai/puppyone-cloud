@@ -146,6 +146,10 @@ def test_sandbox_image_job_uses_only_image_credentials_after_ci():
     # Every step after detection is disabled for environments without a Fly sandbox.
     assert steps[0]["id"] == "config"
     assert all(step.get("if") == "steps.config.outputs.enabled == 'true'" for step in steps[1:])
+    base = next(s for s in steps if s.get("name") == "Publish, verify the runtime contract and pin")
+    assert base["env"]["SYNC_SHARED_SPRITES_IMAGE"] == (
+        "${{ inputs.environment == 'staging' && vars.CLOUD_AGENT_SPRITES_IMAGE_REPO == '' }}"
+    )
     publish = steps[-1]
     assert set(publish["env"]) == {
         "FLY_API_TOKEN", "FLY_APP", "RAILWAY_TOKEN", "RAILWAY_PROJECT_ID",
@@ -293,6 +297,16 @@ def test_invalid_gateway_service_binding_fails_before_materializing_credentials(
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
 
 
+@pytest.mark.parametrize("environment,branch", [("staging", "qubits"), ("production", "main")])
+def test_chunked_upload_probe_runs_only_on_staging_by_default(source, environment, branch):
+    cfg = json.loads(source["RELEASE_CONFIG_JSON"])
+    cfg["environment"] = environment
+    source.update(TARGET_ENVIRONMENT=environment, GITHUB_REF=f"refs/heads/{branch}",
+                  RELEASE_CONFIG_JSON=json.dumps(cfg))
+    prepared = json.loads(module.prepare(source).read_text())
+    assert prepared["acceptance"].get("chunked_upload", False) is (environment == "staging")
+
+
 def test_required_billing_reads_use_the_protected_acceptance_account(source):
     source["RELEASE_BILLING_READS_REQUIRED"] = "true"
     prepared = json.loads(module.prepare(source).read_text())
@@ -357,3 +371,59 @@ def test_invalid_chat_gateway_binding_fails_before_materializing_credentials(sou
     with pytest.raises(ValueError, match="Chat gateway service binding must be a UUID"):
         module.prepare(source)
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
+
+
+def test_web_context_is_pinned_only_for_qubits(tmp_path):
+    """No network or GitHub credentials. Change HEAD after pinning to catch a floating ref."""
+    script = ROOT / "scripts/resolve-web-source.sh"
+    pin = tmp_path / "backend/deploy/qubits-web.sha"
+    pin.parent.mkdir(parents=True)
+    upstream = tmp_path / "upstream"
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(upstream), *args], text=True).strip()
+
+    for directory in (tmp_path / "frontend", upstream / "web"):
+        directory.mkdir(parents=True)
+        for name in ("Dockerfile", "package.json", "package-lock.json"):
+            (directory / name).write_text("original")
+
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "user.name", "Fixture")
+    git("add", "web")
+    git("commit", "-qm", "pinned")
+    revision = git("rev-parse", "HEAD")
+    (upstream / "web/Dockerfile").write_text("newer")
+    git("commit", "-qam", "later")
+
+    def resolve(target, valid=True):
+        output = tmp_path / "outputs"
+        output.write_text("")
+        env = {
+            **os.environ, "GITHUB_SHA": "a" * 40, "RELEASE_ENVIRONMENT": target,
+            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "RUNNER_TEMP": str(tmp_path), "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/puppyone-ai/puppyone.git",
+        }
+        result = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env)
+        assert (result.returncode == 0) is valid
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    assert resolve("production") == {
+        "context": "frontend", "revision": "a" * 40, "repository": "puppyone-ai/puppyone-cloud",
+    }
+    pin.write_text("qubits\n")
+    assert not resolve("staging", valid=False)
+    assert not resolve("unknown", valid=False)
+    pin.write_text(revision + "\n")
+    resolved = resolve("staging")
+    assert resolved["revision"] == revision
+    assert resolved["repository"] == "puppyone-ai/puppyone"
+    assert (Path(resolved["context"]) / "Dockerfile").read_text() == "original"
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/_environment-release.yml").read_text())["jobs"]
+    build = next(s for s in jobs["images"]["steps"] if s.get("name") == "Build the frontend image")
+    assert build["env"]["WEB_CONTEXT"] == "${{ steps.web.outputs.context }}"
+    assert '"$WEB_CONTEXT"' in build["run"] and 'SOURCE_SHA="$WEB_SOURCE"' in build["run"]

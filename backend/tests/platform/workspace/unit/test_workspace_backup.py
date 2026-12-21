@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.config import settings
+from src.platform.billing.runtime import RuntimeReservationInactive
 from src.platform.repository_policy import reset_policy_cache
-from src.platform.workspace.lifecycle import WorkbenchLifecycle
+from src.platform.workspace.lifecycle import WorkbenchLifecycle, check_meter, meter_id
 from src.platform.workspace.sync import BACKUP_MESSAGE, SAVE_MESSAGE, WorkspaceGit
 from src.version_engine.read.ref_metadata import GitBranchBase, RefState
 
@@ -552,3 +553,43 @@ async def test_reaper_leaves_a_covered_computer_running(rolling_billing):
     await lifecycle._reap_provider("docker")
     service.repository.lifecycle_claim.assert_not_called()
     service.billing.resume_session.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["settled", "lost_claim", "missing", "expired", "actor", "project", "epoch"]
+)
+async def test_only_the_matching_settled_run_can_trigger_a_fenced_pause(rolling_billing, case):
+    row = _default_row()
+    lifecycle, service = _make_lifecycle()
+    service.repository.due = Mock(return_value=[row])
+    owned = {**row, "state": "pausing"}
+    service.repository.lifecycle_claim = Mock(
+        return_value={"acquired": case != "lost_claim", "workbench": owned}
+    )
+    service.billing.exhausted_past_grace = AsyncMock(return_value=False)
+    run = SimpleNamespace(
+        status="running" if case == "expired" else "settled",
+        run_id="other" if case == "epoch" else meter_id(row),
+        project_id="other" if case == "project" else row["project_id"],
+        metadata={"actor_id": "other" if case == "actor" else row["user_id"]},
+    )
+    service.billing.check_session.side_effect = RuntimeReservationInactive(
+        None if case == "missing" else run
+    )
+
+    async def check(current):
+        await check_meter(service.billing, current)
+
+    service.check.side_effect = check
+    lifecycle.pause = AsyncMock()
+    await lifecycle._reap_provider("docker")
+    service.billing.resume_session.assert_not_awaited()
+    if case in {"settled", "lost_claim"}:
+        service.repository.lifecycle_claim.assert_called_once_with(row, suspend=True)
+    else:
+        service.repository.lifecycle_claim.assert_not_called()
+    if case == "settled":
+        lifecycle.pause.assert_awaited_once_with(owned)
+    else:
+        lifecycle.pause.assert_not_awaited()

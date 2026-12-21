@@ -568,11 +568,11 @@ def test_linked_seat_operation_cannot_regress_from_a_terminal_state(
 
 
 @pytest.mark.asyncio
-async def test_add_on_change_is_an_owner_only_idempotent_put(enabled) -> None:
+async def test_retired_pack_only_allows_owner_to_stop_renewal(enabled) -> None:
     from src.platform.billing.models import AddOnChangeRequest
     from src.platform.billing.router import add_on
 
-    gateway = _Gateway({"outcome": "checkout", "checkout_url": "https://checkout.example/1"})
+    gateway = _Gateway({"outcome": "pending_provider_confirmation", "target_quantity": 0})
     arguments = {
         "org_id": "org-1",
         "add_on_id": "agent_hours_100",
@@ -587,15 +587,70 @@ async def test_add_on_change_is_an_owner_only_idempotent_put(enabled) -> None:
         await add_on(**arguments, org_service=_Organizations("owner"), idempotency_key=None)
     assert gateway.calls == []
 
+    with pytest.raises(AppException) as retired:
+        await add_on(**arguments, org_service=_Organizations("owner"), idempotency_key="k-1")
+    assert retired.value.status_code == 410 and gateway.calls == []
+    arguments["payload"] = AddOnChangeRequest(quantity=0)
     result = await add_on(**arguments, org_service=_Organizations("owner"), idempotency_key="k-1")
     method, path, kwargs = gateway.calls[0]
     assert (method, path) == (
         "PUT",
         "/api/v1/billing/organizations/org-1/add-ons/agent_hours_100",
     )
-    assert kwargs["body"] == {"quantity": 2}
+    assert kwargs["body"] == {"quantity": 0}
     assert kwargs["idempotency_key"] == "k-1"
-    assert result["checkout_url"] == "https://checkout.example/1"
+    assert result["target_quantity"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,computer", [("required", "legacy"), ("shadow", "rolling"), ("disabled", "rolling")]
+)
+async def test_v4_sales_require_real_computer_meter_but_cancellation_stays_open(
+    enabled, monkeypatch, mode, computer
+):
+    monkeypatch.setattr(billing_router.settings, "APP_ENV", "staging")
+    monkeypatch.setattr(billing_router.settings, "RUNTIME_METERING_MODE", mode)
+    monkeypatch.setattr(billing_router.settings, "RUNTIME_COMPUTER_BILLING", computer)
+    gateway = _Gateway({"schema_version": "1.2", "plans": [{"purchasable": True}]})
+    assert not (await catalog(gateway=gateway))["plans"][0]["purchasable"]
+    with pytest.raises(AppException) as error:
+        billing_router._require_writes("org-1")
+    assert error.value.status_code == 503
+    billing_router._require_writes("org-1", cancellation=True)
+
+
+@pytest.mark.asyncio
+async def test_v4_hides_stale_catalog_and_rejects_runtime_charges(enabled):
+    gateway = _Gateway(
+        {
+            "plans": [{"purchasable": True}],
+            "add_ons": [{"id": "legacy"}],
+            "runtime": {"top_up_packs": [{}], "overage_enabled": True},
+        }
+    )
+    result = await catalog(gateway=gateway)
+    assert not result["plans"][0]["purchasable"] and result["add_ons"] == []
+    assert not result["runtime"]["overage_enabled"] and not result["runtime"]["top_up_packs"]
+    for route, payload in (
+        (billing_router.runtime_top_up, TopUpRequest(pack_id="legacy")),
+        (
+            billing_router.runtime_overage,
+            RuntimeOverageRequest(enabled=True, monthly_limit_cents=100),
+        ),
+    ):
+        with pytest.raises(AppException) as error:
+            await route(
+                "org-1",
+                payload,
+                authorization="Bearer test",
+                idempotency_key="v4",
+                current_user=SimpleNamespace(user_id="user-1", email="owner@example.com"),
+                org_service=_Organizations("owner"),
+                gateway=gateway,
+            )
+        assert error.value.status_code == 410
+    assert len(gateway.calls) == 1
 
 
 class _ScheduledChangeGateway(_Gateway):
@@ -689,3 +744,44 @@ async def test_keep_current_plan_with_nothing_scheduled_changes_nothing(
     assert caught.value.details["code"] == "billing_quote_noop"
     assert operations.operation is None
     assert all(not path.endswith("/plan/change") for _, path, _ in gateway.calls)
+
+
+@pytest.mark.asyncio
+async def test_v4_computer_charges_follow_pay_even_across_renewal(monkeypatch):
+    charges = [
+        {"computer_id": "old", "kind": "computer.project", "units": 3},
+        {"computer_id": "on", "kind": "computer.personal", "units": 8},
+    ]
+
+    class Computers:
+        def running(self, org_id):
+            if org_id == "offline":
+                raise RuntimeError("unavailable")
+            return [
+                {
+                    "computer_id": "on",
+                    "running": True,
+                    "state": "low",
+                    "units": 500,
+                    "kind": "computer.personal",
+                },
+                {
+                    "computer_id": "new",
+                    "running": True,
+                    "state": "ok",
+                    "units": 10,
+                    "kind": "computer.project",
+                },
+            ]
+
+    monkeypatch.setattr(billing_router, "ComputerUsageRepository", Computers)
+    result = await billing_router._computer_usage("org", charges=charges)
+    assert [(r["computer_id"], r["units"], r["state"]) for r in result] == [
+        ("on", 8, "low"),
+        ("old", 3, None),
+        ("new", 0, "ok"),
+    ]
+    empty = await billing_router._computer_usage("org", charges=[])
+    assert all(row["units"] == 0 for row in empty)
+    offline = await billing_router._computer_usage("offline", charges=charges)
+    assert [row["units"] for row in offline] == [8, 3]

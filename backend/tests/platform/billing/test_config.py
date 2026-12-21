@@ -165,6 +165,7 @@ def test_railway_env_template_passes_production_startup_validation(monkeypatch) 
         "PUPPYPAY_INTERNAL_API_SECRET",
         "BILLING_UI_ENABLED",
         "BILLING_WRITES_ENABLED",
+        "BILLING_PURCHASE_ORG_IDS",
         "MANAGED_AI_ENABLED",
         "ENTITLEMENTS_MODE",
         "BILLING_ENFORCEMENT",
@@ -193,4 +194,11 @@ def test_railway_env_template_passes_production_startup_validation(monkeypatch) 
 
     enabled = Settings(_env_file=template, BILLING_WRITES_ENABLED=True, MANAGED_AI_ENABLED=True)
     assert enabled.BILLING_WRITES_ENABLED is True
+    assert not enabled.billing_purchase_allowed("org-1")
+    assert (
+        Settings.model_fields["BILLING_PURCHASE_ORG_IDS"].get_default(
+            call_default_factory=True, validated_data={"APP_ENV": "production"}
+        )
+        == ""
+    )
     assert enabled.MANAGED_AI_ENABLED is True

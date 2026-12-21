@@ -1,55 +1,90 @@
-/**
- * Cloud computer wake helper for web ADE (step 17c).
- *
- * Turns themselves are submitted through `WebAgentClient` against the
- * owner-only Host HTTP/SSE proxy (`/api/v1/projects/{project_id}/host/turns`).
- */
-import {
-  getAgentComputeStatus,
-  openAgentCompute,
-  vmIsRunning,
-  vmIsWaking,
-  vmOperationError,
-  type PersonalAgentWorkbench,
-} from './api';
-import { sleep } from './turnTypes';
+import { AgentProtocolError } from '@/features/agent/runtime/types';
+import { adeT } from '../i18n';
+import { delay, formatError, getErrorCode, getErrorStatus } from '../store/machinePoolHelpers';
+import { getAgentComputeStatus, openAgentCompute, vmIsRunning, vmIsWaking, type PersonalAgentWorkbench } from './api';
 
-export const WAKE_POLL_INTERVAL_MS = 2_000;
 export const WAKE_TIMEOUT_MS = 180_000;
+const guidance = {
+  outcome_unknown: 'tr.outcomeUnknown', runtime_credit_unavailable: 'run.hours', workbench_hours_exhausted: 'run.hours',
+  workbench_plan_required: 'run.plan', workbench_billing_pending: 'run.billingPending',
+  workbench_billing_conflict: 'run.billingConflict', workbench_billing_unavailable: 'run.billingUnavailable',
+  workbench_access_denied: 'run.denied', personal_agent_ownership_mismatch: 'run.denied',
+  workbench_busy: 'run.busy', workbench_requires_recovery: 'run.needsRecovery',
+  workbench_start_timeout: 'run.wakeTimeout', cloud_computer_host_timeout: 'run.hostTimeout',
+  workbench_start_failed: 'run.wakeFailed',
+} as const;
 
-const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
-const isTransient = (error: unknown) => [502, 503, 504].includes(statusOf(error) ?? 0);
+export class StartFailure extends Error {
+  constructor(readonly code: string, readonly retryable?: boolean, fallback?: string) {
+    const key = Object.hasOwn(guidance, code) ? guidance[code as keyof typeof guidance] : null;
+    super(key ? adeT(key) : fallback || adeT('run.wakeFailed'));
+  }
+}
 
-/** Opens the member's cloud computer and waits until it runs. */
-export async function wakeAgentCompute(
-  projectId: string,
-  signal?: AbortSignal,
-  deps: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
-): Promise<PersonalAgentWorkbench> {
-  const wait = deps.sleep ?? sleep;
-  const now = deps.now ?? Date.now;
-  let vm: PersonalAgentWorkbench | null = null;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      vm = await openAgentCompute(projectId);
-      break;
-    } catch (error) {
-      if (!isTransient(error) || attempt >= 3) throw error;
-      await wait(WAKE_POLL_INTERVAL_MS);
-    }
+export function startFailure(error: unknown) {
+  if (error instanceof StartFailure) return error;
+  const detail = (error as { detail?: { retryable?: boolean; data?: { retryable?: boolean } } })?.detail;
+  const code = getErrorCode(error) ?? (getErrorStatus(error) === 403 ? 'workbench_access_denied' : '');
+  const permanent = ['personal_agent_ownership_mismatch', 'runtime_credit_unavailable', 'workbench_access_denied', 'workbench_plan_required',
+    'workbench_hours_exhausted', 'workbench_requires_recovery', 'workbench_billing_conflict'].includes(code);
+  return new StartFailure(code, detail?.data?.retryable ?? detail?.retryable ?? (permanent ? false : undefined), formatError(error));
+}
+
+function checkOperation(project: string, vm: PersonalAgentWorkbench | null | undefined, initial: boolean) {
+  if (vm?.project_id && vm.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
+  if (vm?.state === 'retained' || vm?.state === 'cleanup_pending') throw new StartFailure('workbench_requires_recovery', false);
+  const op = vm?.operation;
+  const failed = op?.error || (op?.phase === 'failed' ? 'workbench_start_failed' : null);
+  if (!failed) return;
+  // A new, explicit attempt can replace a previous retryable operation, never a failed poll.
+  if (initial && op?.retryable === true && !op.pending) return 'retry';
+  throw new StartFailure(failed, op?.retryable);
+}
+
+/** Shared admission loop. Only the caller selects the resource; there is no topology inference. */
+export async function waitForCompute<T extends PersonalAgentWorkbench>(
+  project: string, signal: AbortSignal, read: (step: 'check' | 'open' | 'poll') => Promise<T | null | undefined>,
+  interval: number,
+): Promise<T> {
+  let end = Date.now() + WAKE_TIMEOUT_MS;
+  let step: 'check' | 'open' | 'poll' = 'check';
+  for (;;) {
+    signal.throwIfAborted();
+    const vm = await read(step);
+    signal.throwIfAborted();
+    const retry = checkOperation(project, vm, step === 'check');
+    if (Date.now() >= end) throw new StartFailure('workbench_start_timeout', true);
+    if (vm && !retry && vmIsRunning(vm)) return vm;
+    if (step === 'check' && (retry || !vmIsWaking(vm))) { step = 'open'; continue; }
+    const deadline = Date.parse(vm?.operation?.deadline ?? '');
+    if (Number.isFinite(deadline)) end = Math.min(end, deadline);
+    const remaining = end - Date.now();
+    if (remaining <= 0) throw new StartFailure('workbench_start_timeout', true);
+    if (step === 'poll') await delay(Math.min(remaining, interval), signal);
+    if (Date.now() >= end) throw new StartFailure('workbench_start_timeout', true);
+    step = 'poll';
   }
-  const deadline = now() + WAKE_TIMEOUT_MS;
-  while (vm && !vmIsRunning(vm)) {
-    const failed = vmOperationError(vm);
-    if (failed) throw new Error(failed);
-    if (!vmIsWaking(vm) || now() >= deadline || signal?.aborted) break;
-    await wait(WAKE_POLL_INTERVAL_MS);
-    try {
-      vm = (await getAgentComputeStatus(projectId)) ?? vm;
-    } catch (error) {
-      if (!isTransient(error)) throw error;
-    }
+}
+
+/** One in-flight start per member/project. A workspace row is never an Agent receipt. */
+export class AgentComputeGate {
+  private starts = new Map<string, { controller: AbortController; result: Promise<PersonalAgentWorkbench> }>();
+
+  open(project: string) {
+    const active = this.starts.get(project);
+    if (active) return active.result;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const result = waitForCompute(project, signal, step => step === 'open'
+      ? openAgentCompute(project, signal) : getAgentComputeStatus(project, signal), 2000)
+      .finally(() => { if (this.starts.get(project)?.controller === controller) this.starts.delete(project); });
+    this.starts.set(project, { controller, result });
+    return result;
   }
-  if (!vm || !vmIsRunning(vm)) throw new Error('start_timed_out');
-  return vm;
+
+  cancel(project: string) {
+    this.starts.get(project)?.controller.abort();
+    this.starts.delete(project);
+  }
+  dispose() { for (const project of this.starts.keys()) this.cancel(project); }
 }

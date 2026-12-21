@@ -9,6 +9,7 @@ import { useAdeI18n, adeT } from '../i18n';
 import type { CliAgentId } from '../byo/api';
 import { listProjectAgentConfigs, type ProjectAgentConfig } from './hostedAgents';
 import { ByoStatusStrip, ComposerSessionMenu } from './AdeAgentPicker';
+import { deleteMention, extractFileMentions, insertMention, removeMention } from './fileMentions';
 import { isComposingKey } from '../keys';
 import { useAdeMenuDismiss } from '../menu/AdeMenu';
 
@@ -79,29 +80,6 @@ async function processImageFiles(
     remaining -= 1;
   }
   return { accepted, rejectedReason: errors.length > 0 ? errors[0] : null };
-}
-
-function extractFileMentions(draft: string): string[] {
-  const matches = draft.matchAll(/(?:^|\s)@(?:"([^"\r\n]+)"|([^\s@"]+\.[A-Za-z0-9]{1,12}))(?=\s|$)/g);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const match of matches) {
-    const rel = match[1] ?? match[2];
-    if (rel && !seen.has(rel)) {
-      seen.add(rel);
-      out.push(rel);
-    }
-  }
-  return out;
-}
-
-function mentionToken(path: string) {
-  return /\s/.test(path) ? `@"${path}"` : `@${path}`;
-}
-
-function removeFileMention(draft: string, relPath: string): string {
-  const escaped = mentionToken(relPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return draft.replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'g'), '$1');
 }
 
 function ComposerPrimaryButton({
@@ -253,6 +231,7 @@ export interface AdeComposerProps {
   isStopping: boolean;
   isBusy: boolean;
   disabled?: boolean;
+  sendBlocked?: boolean;
   tucked?: boolean;
   hideInlineNotice?: boolean;
   placeholder?: string;
@@ -522,21 +501,6 @@ export function AdeComposer(props: AdeComposerProps) {
     [attachments.length, disabled, onAddAttachments, onNoticeChange, t],
   );
 
-  const insertWorkspaceMention = useCallback(
-    (relPath: string) => {
-      const clean = relPath.replace(/^\/+/, '');
-      if (!clean) return;
-      if (mentions.includes(clean)) {
-        textareaRef.current?.focus();
-        return;
-      }
-      const prefix = draft.length > 0 && !/\s$/.test(draft) ? `${draft} ` : draft;
-      onDraftChange(`${prefix}${mentionToken(clean)} `);
-      textareaRef.current?.focus();
-    },
-    [draft, mentions, onDraftChange],
-  );
-
   const handleDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
@@ -544,12 +508,19 @@ export function AdeComposer(props: AdeComposerProps) {
       if (disabled) return;
       const workspacePath = event.dataTransfer.getData('application/x-puppyone-ade-file');
       if (workspacePath) {
-        insertWorkspaceMention(workspacePath);
+        const source = event.dataTransfer.getData('application/x-puppyone-ade-project');
+        if (source && source !== projectId) {
+          const warning = t('composer.wrongComputer');
+          setNotice(warning);
+          onNoticeChange?.(warning);
+        } else if (textareaRef.current) {
+          insertMention(textareaRef.current, workspacePath, onDraftChange);
+        }
         return;
       }
       if (event.dataTransfer.files?.length) void ingestImageFiles(event.dataTransfer.files);
     },
-    [disabled, ingestImageFiles, insertWorkspaceMention],
+    [disabled, ingestImageFiles, onDraftChange, onNoticeChange, projectId, t],
   );
 
   const handlePaste = useCallback(
@@ -562,7 +533,7 @@ export function AdeComposer(props: AdeComposerProps) {
     [ingestImageFiles],
   );
 
-  const canSend = !disabled && !isBusy && !isRunning && (draft.trim().length > 0 || attachments.length > 0);
+  const canSend = !disabled && !props.sendBlocked && !isBusy && !isRunning && (draft.trim().length > 0 || attachments.length > 0);
   const hasShelfItems = attachments.length > 0 || mentions.length > 0;
 
   return (
@@ -592,7 +563,7 @@ export function AdeComposer(props: AdeComposerProps) {
           attachments={attachments}
           mentions={mentions}
           onRemoveAttachment={id => { if (!disabled) onRemoveAttachment(id); }}
-          onRemoveMention={relPath => { if (!disabled) onDraftChange(removeFileMention(draft, relPath)); }}
+          onRemoveMention={relPath => { if (!disabled && textareaRef.current) removeMention(textareaRef.current, relPath, onDraftChange); }}
         />
 
         <textarea
@@ -606,6 +577,7 @@ export function AdeComposer(props: AdeComposerProps) {
           onChange={e => onDraftChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={e => {
+            if (!disabled) deleteMention(e, onDraftChange);
             if (!shouldSubmitTextarea(e)) return;
             e.preventDefault();
             if (canSend) onSubmit();

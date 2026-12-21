@@ -106,7 +106,7 @@ class FakeChatHistoryRepository:
             if limit is None:
                 return rows[offset:]
             return rows[offset : offset + int(limit)]
-        if name == "host_chat_record_session_get":
+        if name == "host_chat_record_events_after":
             self._require_active_owner(params["p_owner"], params["p_device"])
             row = self.sessions.get(params["p_session_id"])
             if row is None or row.get("deleted_at") is not None:
@@ -114,10 +114,8 @@ class FakeChatHistoryRepository:
             root = params.get("p_workspace_root") or ""
             if root and row.get("workspace_root") != root:
                 return None
-            if not params.get("p_with_events"):
-                return dict(row)
             evs = sorted(self.events.get(params["p_session_id"], []), key=lambda e: int(e["sequence"]))
-            return {"session": dict(row), "events": [dict(e) for e in evs]}
+            return {"session": dict(row), "events": [dict(e) for e in evs if e["sequence"] > params["p_after"]]}
         raise AssertionError(f"unexpected host repo command: {name} {params}")
 
 
@@ -248,6 +246,10 @@ def test_owner_lists_sessions_and_reads_incremental_events_without_waking():
     body_inc = ev_inc.json()
     assert [e["sequence"] for e in body_inc["events"]] == [3, 4]
     assert body_inc["last_sequence"] == 4
+    assert repo.calls[-1] == ("host_chat_record_events_after", {
+        "p_owner": OWNER, "p_device": DEVICE, "p_session_id": "s1",
+        "p_workspace_root": None, "p_after": 2,
+    })
 
     # 4. Catch-up poll at head returns empty events + last_sequence=4
     ev_head = client.get(
@@ -257,6 +259,12 @@ def test_owner_lists_sessions_and_reads_incremental_events_without_waking():
     assert ev_head.status_code == 200
     assert ev_head.json()["events"] == []
     assert ev_head.json()["last_sequence"] == 4
+
+    beyond_head = client.get(
+        f"/api/v1/hosts/devices/{DEVICE}/chat-history/sessions/s1/events", params={"after": 2**64}
+    )
+    assert beyond_head.json() == ev_head.json()
+    assert repo.calls[-1][1]["p_after"] == 2**63 - 1
 
     # 5. Session with no events returns last_sequence = 0
     ev_empty = client.get(

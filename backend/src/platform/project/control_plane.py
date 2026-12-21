@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from src.exceptions import AppException, ErrorCode, NotFoundException, PermissionException
 from src.infra.supabase.client import SupabaseClient
+from src.platform.entitlements.models import CLOUD_COMPUTER_LIMIT
 from src.platform.idempotency import canonical_payload_hash, raise_idempotency_outcome
 from src.platform.project.models import Project
 from src.platform.project.supabase_schemas import ProjectResponse
@@ -318,7 +319,7 @@ class ProjectControlPlaneService:
                 details={
                     "code": "entitlement_required",
                     "reason": "limit_exceeded",
-                    "limit": "projects.max",
+                    "limit": CLOUD_COMPUTER_LIMIT,
                     "org_id": org_id,
                     "current": outcome.get("current"),
                     "maximum": outcome.get("maximum"),

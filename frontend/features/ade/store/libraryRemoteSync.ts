@@ -36,30 +36,49 @@ export function clearExplicitFoldIfTrue(
   return next;
 }
 
+function hasSessionRemoteChanged(
+  session: AdeSessionRef,
+  remote: AgentSession,
+  next: { title: string | null; visibility: SessionVisibility; lastState: string | null; lastSequence?: number; updatedAt: number },
+): boolean {
+  return (
+    Boolean(remote.agent_id && remote.agent_id !== session.agentId) ||
+    Boolean(remote.provider_id && remote.provider_id !== session.providerId) ||
+    next.title !== session.title ||
+    next.visibility !== session.visibility ||
+    remote.owner_user_id !== session.ownerUserId ||
+    remote.owner_name !== session.ownerName ||
+    next.lastState !== (session.lastState ?? null) ||
+    next.lastSequence !== session.lastSequence ||
+    next.updatedAt !== session.updatedAt
+  );
+}
+
 function syncSessionWithRemote(
   session: AdeSessionRef,
   remote: AgentSession,
 ): { next: AdeSessionRef; changed: boolean } {
-  const remoteUpdated = Date.parse(remote.updated_at) || session.updatedAt;
-  const nextTitle = remote.title ?? session.title;
-  const nextVis: SessionVisibility = remote.visibility === 'project' ? 'project' : 'private';
-  const changed =
-    nextTitle !== session.title ||
-    nextVis !== session.visibility ||
-    remote.owner_user_id !== session.ownerUserId ||
-    remote.owner_name !== session.ownerName ||
-    remoteUpdated !== session.updatedAt;
-  if (!changed) return { next: session, changed: false };
+  const updatedAt = Date.parse(remote.updated_at) || session.updatedAt;
+  const title = remote.title ?? session.title;
+  const visibility: SessionVisibility = remote.visibility === 'project' ? 'project' : 'private';
+  const lastState = remote.last_state ?? session.lastState ?? null;
+  const lastSequence = typeof remote.last_sequence === 'number' ? remote.last_sequence : session.lastSequence;
+  if (!hasSessionRemoteChanged(session, remote, { title, visibility, lastState, lastSequence, updatedAt })) {
+    return { next: session, changed: false };
+  }
   return {
     changed: true,
     next: {
       ...session,
       agentId: remote.agent_id || session.agentId,
-      title: nextTitle,
-      visibility: nextVis,
+      providerId: remote.provider_id || session.providerId,
+      title,
+      visibility,
       ownerUserId: remote.owner_user_id ?? session.ownerUserId,
       ownerName: remote.owner_name ?? session.ownerName,
-      updatedAt: remoteUpdated,
+      lastState,
+      lastSequence,
+      updatedAt,
     },
   };
 }
@@ -72,10 +91,13 @@ function buildRemoteCard(projectId: string, remote: AgentSession): AdeCard {
     projectId,
     remoteSessionId: remote.id,
     agentId: remote.agent_id || null,
+    providerId: remote.provider_id || null,
     title: remote.title,
     visibility: remote.visibility === 'project' ? 'project' : 'private',
     ownerUserId: remote.owner_user_id ?? null,
     ownerName: remote.owner_name ?? null,
+    lastState: remote.last_state ?? null,
+    lastSequence: typeof remote.last_sequence === 'number' ? remote.last_sequence : undefined,
     createdAt: Date.parse(remote.created_at) || ts,
     updatedAt: ts,
   };

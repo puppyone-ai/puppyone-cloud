@@ -473,6 +473,8 @@ async def app_lifespan(app: FastAPI):
     _init_seat_proposal_worker(app)
     _init_runtime_billing_reaper(app)
     _init_storage_reconciler(app)
+    from src.platform.hosts.push_worker import start_push_worker
+    push_worker = await start_push_worker(settings)
 
     log_info("📁 Filesystem sync: client-side via Git smart-HTTP (no server init needed)")
 
@@ -485,7 +487,12 @@ async def app_lifespan(app: FastAPI):
     log_info("=" * 80)
     log_info("")
 
-    yield
+    try:
+        yield
+    finally:
+        if push_worker is not None:
+            push_worker.cancel()
+            await asyncio.gather(push_worker, return_exceptions=True)
     runtime_billing_reaper = getattr(app.state, "runtime_billing_reaper", None)
     if runtime_billing_reaper is not None:
         task, stop_event = runtime_billing_reaper
@@ -657,11 +664,27 @@ def create_app() -> FastAPI:
 
     app.include_router(agent_compute_router)
     app.include_router(agent_compute_legacy_router)
-    from src.platform.agent.web_host_router import router as web_host_router
+    from src.platform.agent.web_host_router import (
+        get_slack_session_check,
+        router as web_host_router,
+    )
+    from src.platform.chat_apps.dependencies import get_chat_app_service
 
+    def is_slack_session(owner: str, project_id: str, session_id: str) -> bool:
+        return get_chat_app_service().is_slack_session(owner, project_id, session_id)
+
+    app.dependency_overrides[get_slack_session_check] = lambda: is_slack_session
     app.include_router(web_host_router)
-    from src.platform.hosts.router import router as hosts_router
+    from src.platform.hosts.router import get_host_service, router as hosts_router
+    from src.platform.hosts.service import HostService
+    from src.platform.workspace.repository import WorkbenchRepository
 
+    def host_inventory() -> HostService:
+        return HostService(
+            cloud_devices=lambda owner, ids: WorkbenchRepository().linked_host_devices(owner, ids)
+        )
+
+    app.dependency_overrides[get_host_service] = host_inventory
     install_host_device_publisher()
     app.include_router(hosts_router)
     from src.composition.computer_tunnel_router import api_router as computer_tunnel_router

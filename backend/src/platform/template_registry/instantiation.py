@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from src.file_operations.commands import VersionWriteCommandService
 from src.infra.execution.runner import run_blocking
+from src.platform.entitlements.models import CLOUD_COMPUTER_LIMIT
 from src.platform.entitlements.service import EntitlementService
 from src.platform.project.control_plane import (
     ProjectControlPlaneService,
@@ -138,7 +139,7 @@ class TemplateInstantiationService:
         project_limit = await run_blocking(
             self.entitlements.enforced_limit_value,
             org_id,
-            "projects.max",
+            CLOUD_COMPUTER_LIMIT,
         )
 
         async def initialize(project: Project) -> None:

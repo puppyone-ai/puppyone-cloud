@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 
 export function getStagingConfig() {
   const baseUrl = (process.env.WEB_ADE_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -29,10 +29,9 @@ export function getStagingConfig() {
 
 export function requireStagingConfig() {
   const config = getStagingConfig();
-  test.skip(
-    !config.ready,
-    `Web ADE staging E2E skipped: missing ${config.missing.join(', ')}`,
-  );
+  if (!config.ready) {
+    throw new Error(`Missing required Web ADE staging settings: ${config.missing.join(', ')}`);
+  }
   return config;
 }
 
@@ -112,7 +111,7 @@ export async function switchToAdeWithComputerGrid(page, config) {
   await expect(page.locator('.ade-shell[data-workspace-view="ade"]')).toBeVisible({ timeout: 30_000 });
 }
 
-export async function waitForComputerGrid(page) {
+export async function waitForComputerGrid(page, { enterFromHome = false } = {}) {
   const sidebar = page.getByLabel('Agent sidebar');
   await expect(sidebar).toBeVisible({ timeout: 30_000 });
   await expect(sidebar).toHaveAttribute('data-layout', 'computer_grid');
@@ -121,6 +120,13 @@ export async function waitForComputerGrid(page) {
   await expect(grid).toBeVisible({ timeout: 30_000 });
   const tabs = grid.getByRole('tab');
   await expect.poll(async () => tabs.count(), { timeout: 30_000 }).toBeGreaterThan(0);
+
+  // /ade lands on Home, which deliberately has no active computer. Only
+  // navigate on entry. A reload must restore the selection without a click.
+  if (enterFromHome && await grid.locator('[data-home-nav][aria-current="page"]').isVisible()) {
+    await tabs.first().click();
+    await expect(grid.getByRole('tab', { selected: true })).toHaveCount(1);
+  }
 
   const activeMarker = sidebar.locator('[data-active-machine]');
   await expect
@@ -141,7 +147,7 @@ export async function getActiveMachineId(page) {
  * marker matches `projectId`.
  */
 export async function selectTargetMachine(page, projectId) {
-  const { sidebar, grid, tabs } = await waitForComputerGrid(page);
+  const { tabs } = await waitForComputerGrid(page, { enterFromHome: true });
   if (!projectId) {
     return getActiveMachineId(page);
   }

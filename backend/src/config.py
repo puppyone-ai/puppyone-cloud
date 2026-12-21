@@ -459,7 +459,7 @@ class Settings(BaseSettings):
                 for name in self.CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS.split(",")
                 if name.strip()
             }
-            if not existing <= {"fly", "e2b", "sprites"}:
+            if not existing <= {"fly", "e2b", "sprites", "sprites_v1", "sprites_v2"}:
                 raise ValueError("Hosted existing sandbox providers must be Fly, E2B or Sprites")
             if self.CLOUD_AGENT_SANDBOX_PROVIDER == "docker":
                 raise ValueError(
@@ -467,6 +467,8 @@ class Settings(BaseSettings):
                 )
             if self.SANDBOX_TYPE != "e2b":
                 raise ValueError("Hosted SANDBOX_TYPE must be 'e2b' (no Docker fallback)")
+            if self.SERVICE_ROLE in WORKSPACE_ROLES:
+                self._validate_sprites_targets(existing | {self.CLOUD_AGENT_SANDBOX_PROVIDER})
             if self.SERVICE_ROLE not in WORKSPACE_ROLES:
                 # Upload, import, synchronize and the MCP transport never operate a
                 # workspace: they neither hold nor validate its provider credentials.
@@ -478,10 +480,11 @@ class Settings(BaseSettings):
                     )
                 if not re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", self.CLOUD_AGENT_FLY_IMAGE):
                     raise ValueError("CLOUD_AGENT_FLY_IMAGE must be pinned by digest")
-            elif self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites":
-                if not self.CLOUD_AGENT_SPRITES_TOKEN:
-                    raise ValueError("Sprites requires CLOUD_AGENT_SPRITES_TOKEN")
-                if self.CLOUD_AGENT_SPRITES_API_MODE == "v1":
+            elif self.CLOUD_AGENT_SANDBOX_PROVIDER in {"sprites", "sprites_v1", "sprites_v2"}:
+                selected = self.CLOUD_AGENT_SANDBOX_PROVIDER
+                if selected == "sprites":
+                    selected = f"sprites_{self.CLOUD_AGENT_SPRITES_API_MODE}"
+                if selected == "sprites_v1":
                     from pathlib import Path
 
                     bundle_path = (self.CLOUD_AGENT_SPRITES_BUNDLE or "").strip()
@@ -524,22 +527,64 @@ class Settings(BaseSettings):
                 raise ValueError("Hosted sandbox sessions require SANDBOX_REAPER_ENABLED=true")
         return self
 
+    def _validate_sprites_targets(self, providers: set[str]) -> None:
+        """Retained workspaces need their own credentials even after a default switch."""
+        if "sprites" in providers:
+            providers = providers | {f"sprites_{self.CLOUD_AGENT_SPRITES_API_MODE}"}
+        active = providers & {"sprites_v1", "sprites_v2"}
+        for provider in sorted(active):
+            if not self.sprites_token(provider):
+                raise ValueError(
+                    f"{provider} requires CLOUD_AGENT_{provider.upper()}_TOKEN or a mapped CLOUD_AGENT_SPRITES_TOKEN"
+                )
+            target = getattr(self, f"CLOUD_AGENT_{provider.upper()}_TARGET_ID").strip()
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}", target):
+                raise ValueError(f"Invalid target for {provider}")
+        if (
+            active
+            and self.sprites_token("sprites_v1")
+            and self.sprites_token("sprites_v1") == self.sprites_token("sprites_v2")
+        ):
+            raise ValueError("Sprites generations require separate organization tokens")
+
+    def sprites_token(self, provider: str) -> str:
+        """Legacy single-token deployments own exactly one generation."""
+        if provider not in {"sprites_v1", "sprites_v2"}:
+            raise ValueError("Unknown Sprites provider")
+        explicit = getattr(self, f"CLOUD_AGENT_{provider.upper()}_TOKEN").strip()
+        if explicit:
+            return explicit
+        legacy = self.CLOUD_AGENT_SPRITES_LEGACY_API_MODE
+        if (
+            legacy is None
+            and self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites"
+            and not self.CLOUD_AGENT_SPRITES_V1_TOKEN.strip()
+            and not self.CLOUD_AGENT_SPRITES_V2_TOKEN.strip()
+        ):
+            legacy = self.CLOUD_AGENT_SPRITES_API_MODE
+        if provider == f"sprites_{legacy}":
+            return self.CLOUD_AGENT_SPRITES_TOKEN.strip()
+        return ""
+
     @model_validator(mode="after")
     def enforce_agent_collaboration_safety(self):
         """Validate pluggable multi-agent collaboration topology requirements."""
         if self.APP_ENV in {"staging", "production"} and self.SERVICE_ROLE in WORKSPACE_ROLES:
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
-                and self.CLOUD_AGENT_SANDBOX_PROVIDER not in {"fly", "sprites"}
+                and self.CLOUD_AGENT_SANDBOX_PROVIDER
+                not in {"fly", "sprites", "sprites_v1", "sprites_v2"}
             ):
                 raise ValueError(
                     "CLOUD_AGENT_COLLAB_MODE='fly_host_export' requires "
-                    "CLOUD_AGENT_SANDBOX_PROVIDER='fly' or 'sprites'"
+                    "Fly or a Sprites deployment with host export"
                 )
-            if (
-                self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
-                and self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites"
-                and self.CLOUD_AGENT_SPRITES_API_MODE == "v1"
+            if self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export" and (
+                self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites_v1"
+                or (
+                    self.CLOUD_AGENT_SANDBOX_PROVIDER == "sprites"
+                    and self.CLOUD_AGENT_SPRITES_API_MODE == "v1"
+                )
             ):
                 raise ValueError(
                     "CLOUD_AGENT_COLLAB_MODE='fly_host_export' requires Sprites v2 "
@@ -587,6 +632,19 @@ class Settings(BaseSettings):
     NOTIFICATIONS_REDIS_URL: str = ""
     # Inventory APIs stay unavailable until the device gateway and host are accepted.
     HOST_DEVICES_ENABLED: bool = False
+    # The lifecycle worker issues a one-time code after mounting the project.
+    # It does not serve device sockets, sign SSH certificates or need the gateway keys.
+    CLOUD_AGENT_HOST_ENROLLMENT_ENABLED: bool = False
+    # Comma-separated Fernet keys (current first); provider keys live in secret
+    # mounts, never in a request, repository, database or settings dump.
+    MOBILE_PUSH_ENABLED: bool = False
+    MOBILE_PUSH_KEYS: str = Field(default="", repr=False, exclude=True)
+    MOBILE_PUSH_APNS_KEY_FILE: str = ""
+    MOBILE_PUSH_APNS_KEY_ID: str = ""
+    MOBILE_PUSH_APNS_TEAM_ID: str = ""
+    MOBILE_PUSH_APNS_TOPIC: str = "ai.puppyone.mobile"
+    MOBILE_PUSH_APNS_SANDBOX: bool = False
+    MOBILE_PUSH_FCM_CREDENTIALS_FILE: str = ""
     # API workers forward device file requests to the single-process device_gateway
     # role at this private address. Empty runs the gateway in-process (dev/test only).
     HOST_GATEWAY_INTERNAL_URL: str = ""
@@ -614,8 +672,6 @@ class Settings(BaseSettings):
     # Profile (platform/sandbox/catalog.py) pinned by new workspaces. Existing
     # bindings keep theirs; bindings without one are "base".
     CLOUD_AGENT_SANDBOX_PROFILE: str = Field(default="base", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
-    # Require a paid plan or paid credit top-up before enabling the "desktop" profile.
-    CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID: bool = True
     # Pluggable multi-agent workspace collaboration topology router:
     # - "shared_machine": Tier 1 — invited external Agents execute directly in
     #   the Project's shared default Workspace VM (immediate live-file visibility).
@@ -672,7 +728,14 @@ class Settings(BaseSettings):
     # Optional JSON map of ISO country/continent -> Fly region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
     CLOUD_SCREEN_FLY_REGION_MAP: str = ""
     CLOUD_AGENT_SPRITES_TOKEN: str = ""
-    # Fly Sprites generation router for NEW workspaces:
+    CLOUD_AGENT_SPRITES_LEGACY_API_MODE: Literal["v1", "v2"] | None = None
+    CLOUD_AGENT_SPRITES_V1_TOKEN: str = ""
+    CLOUD_AGENT_SPRITES_V2_TOKEN: str = ""
+    CLOUD_AGENT_SPRITES_V1_TARGET_ID: str = "sprites-v1"
+    CLOUD_AGENT_SPRITES_V2_TARGET_ID: str = "sprites-v2"
+    CLOUD_AGENT_SPRITES_V2_NEW_MEMBERS: bool = True
+    CLOUD_AGENT_SPRITES_V2_ORG: str = ""
+    # Compatibility selector used only by the old "sprites" deployment alias.
     # - "v1": Sprites 1.0 (single-host Ubuntu Sprite + stdin worker bundle + lazy on-demand desktop)
     # - "v2": Sprites 2.0 (dual-VM Host + Personal Agent + unified OCI image + ServiceGrant mesh)
     # Existing Sprites stay pinned to their recorded api_version so v1/v2 coexist cleanly.
@@ -844,7 +907,10 @@ class Settings(BaseSettings):
     BILLING_WRITES_ENABLED: bool = False
     # Additional purchase fence. "*" preserves the explicit global rollout;
     # a CSV selects canary organizations, and an empty value admits none.
-    BILLING_PURCHASE_ORG_IDS: str = Field(default="*", max_length=25_728)
+    BILLING_PURCHASE_ORG_IDS: str = Field(
+        default_factory=lambda data: "" if data.get("APP_ENV") in {"staging", "production"} else "*",
+        max_length=25_728,
+    )
 
     @field_validator("BILLING_PURCHASE_ORG_IDS")
     @classmethod

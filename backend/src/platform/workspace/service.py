@@ -3,11 +3,12 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
+from src.platform.entitlements.dependencies import get_entitlement_service
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     SINGLE_HOST_COLLAB_ERROR_CODE,
@@ -25,13 +26,13 @@ from .admission import AdmissionSnapshots
 from .collaboration import get_agent_collaboration_router
 from .desktop_access import check_desktop_entitled
 from .errors import WorkspaceError
-from .lifecycle import WorkbenchLifecycle, meter_id
+from .lifecycle import WorkbenchBillingConflict, WorkbenchLifecycle, check_meter, meter_id
 from .opening import WorkspaceOpening, same_runtime
 from .repository import WorkbenchRepository
 from .sync import WorkspaceGit
 
 logger = logging.getLogger(__name__)
-MUTATIONS = frozenset({"write", "mkdir", "move", "remove"})
+MUTATIONS = frozenset({"write", "upload_chunk", "mkdir", "move", "remove"})
 
 
 def host_enrollment_deployment() -> str | None:
@@ -231,7 +232,10 @@ class WorkbenchService(WorkbenchAdmission):
         the Cloud's API base and a fresh one-time code, or ``None`` once the
         machine has its Host (or where devices are off)."""
         deployment = host_enrollment_deployment()
-        if not settings.HOST_DEVICES_ENABLED or not deployment or not owner or not machine:
+        enabled = settings.HOST_DEVICES_ENABLED or (
+            settings.SERVICE_ROLE == "agent_worker" and settings.CLOUD_AGENT_HOST_ENROLLMENT_ENABLED
+        )
+        if not enabled or not deployment or not owner or not machine:
             return None
         from src.platform.hosts.enrollment import HostEnrollments
 
@@ -280,7 +284,7 @@ class WorkbenchService(WorkbenchAdmission):
     async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
         """Merge the caller's Cloud Computer Screen choices on their own Personal Agent VM.
 
-        ``desktop`` requires a paid plan or paid credit top-up; when ``apply_now``
+        ``desktop`` requires a paid seat in this Space; when ``apply_now``
         is true, an unprovisioned Personal Agent VM is opened and an existing one
         is upgraded in place while preserving its persistent ``/home/node`` disk.
         ``isolated_agent_sandboxes`` updates the project's external-Agent
@@ -313,7 +317,7 @@ class WorkbenchService(WorkbenchAdmission):
                     {
                         "code": "desktop_plan_required",
                         "reason": reason,
-                        "message": "Upgrade your plan or top up credits to enable Cloud Computer Screen",
+                        "message": "A paid seat in this Space is required to enable Cloud Computer Screen",
                     },
                 )
         host_row = context.get("workbench") if isinstance(context, dict) else None
@@ -404,7 +408,7 @@ class WorkbenchService(WorkbenchAdmission):
             or current.get("resource") != row.get("resource")
         ):
             raise WorkerDisconnected("Workspace ownership changed")
-        await self.billing.check_session(meter_id(row))
+        await check_meter(self.billing, row)
 
     async def connection(self, row, *, capabilities=(), states=("running",)):
         # Used by already-admitted tasks, including revoked-task cleanup. The
@@ -473,7 +477,7 @@ class WorkbenchService(WorkbenchAdmission):
                             **_user_override(row, user),
                         ),
                     ),
-                    self.billing.check_session(meter_id(row)),
+                    check_meter(self.billing, row),
                 ]
                 if before_use:
                     checks.append(before_use())
@@ -489,18 +493,21 @@ class WorkbenchService(WorkbenchAdmission):
                         raise activity
                     # Revision changed: load fresh facts, never use the old grant.
                 else:
-                    if isinstance(billing, BaseException):
-                        # The snapshot may predate a new compute epoch; only the
-                        # current reservation decides.
-                        if meter_id(activity) == meter_id(row):
-                            raise billing
-                        await self.billing.check_session(meter_id(activity))
+                    # A valid old reservation cannot admit a new compute epoch.
+                    if isinstance(billing, BaseException) and not isinstance(
+                        billing, WorkbenchBillingConflict
+                    ):
+                        raise billing
+                    if meter_id(activity) != meter_id(row):
+                        await check_meter(self.billing, activity)
+                    elif isinstance(billing, WorkbenchBillingConflict):
+                        raise billing
                     async with _borrowed(self.channels, activity) as host:
                         yield host
                     return
         with workspace_stage("files.admission"):
             row, context = await self.bound(user, project, generation, write=write)
-        checks = [self.billing.check_session(meter_id(row))]
+        checks = [check_meter(self.billing, row)]
         if not watch:
             checks.append(
                 _staged(
@@ -518,6 +525,8 @@ class WorkbenchService(WorkbenchAdmission):
             checks.append(before_use())
         results = await _all(*checks)
         if not watch:
+            if meter_id(results[1]) != meter_id(row):
+                await check_meter(self.billing, results[1])
             row = results[1]
         async with _borrowed(self.channels, row) as host:
             yield host
@@ -557,7 +566,29 @@ class WorkbenchService(WorkbenchAdmission):
         await self.channels.close()
         await close_provider_transports()
 
+    def _admit_upload(self, user, project, operation):
+        _, grant = self.context(user, project, ProjectAction.CONTENT_WRITE)
+        limit = get_entitlement_service().enforced_limit_value(
+            grant.org_id, "upload.max_single_file_bytes"
+        )
+        if limit is not None and operation["total_bytes"] > limit:
+            raise WorkspaceError(
+                413,
+                {
+                    "code": "file_too_large",
+                    "limit": "upload.max_single_file_bytes",
+                    "max_bytes": limit,
+                },
+            )
+
     async def file_operation(self, user, project, generation, operation):
+        if operation["action"] == "upload_chunk":
+            # The client cannot carry a large upload over to a new user,
+            # workbench generation or lower entitlement. Each chunk also
+            # crosses the normal revision, write, runtime and audit fences.
+            await run_blocking(self._admit_upload, user, project, operation)
+            key = uuid5(NAMESPACE_URL, f"{user}/{project}/{generation}/{operation['upload_id']}")
+            operation = {**operation, "upload_id": str(key)}
         write = operation["action"] in MUTATIONS
         audit_id = str(uuid4())
 

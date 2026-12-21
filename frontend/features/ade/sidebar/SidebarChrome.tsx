@@ -11,13 +11,7 @@ import React, { useCallback, useState } from 'react';
 import { PanelLeft, Search, SquarePen } from 'lucide-react';
 import { useAdeRuntime } from '../store/adeRuntime';
 import { useAdeI18n } from '../i18n';
-import {
-  AddComputerTile,
-  ComputerTile,
-  CreatingComputerTile,
-  useChosenMachine,
-  useSelectMachine,
-} from './SidebarLayouts';
+import { ComputerTiles } from './SidebarLayouts';
 import { SidebarAccountFooter } from './SidebarMenus';
 
 const PRODUCT_NAME = 'PuppyOne';
@@ -36,15 +30,12 @@ export function newChatShortcut(): string {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌥N' : 'Alt+N';
 }
 
-/** New chat on the active computer (else the first); with none yet, make one. */
+/** New chat following L07: active/open chat computer, picker in pure Home grid, or create when empty. */
 export function useNewChat(): () => void {
-  const { library, libraryState, machines, setNewMachineOpen } = useAdeRuntime();
-  const activeId = libraryState.active.projectId;
+  const { openNewChat } = useAdeRuntime();
   return useCallback(() => {
-    const targetId = activeId ?? machines[0]?.id ?? null;
-    if (targetId) library.createBlankCard(targetId, null);
-    else setNewMachineOpen(true);
-  }, [activeId, library, machines, setNewMachineOpen]);
+    openNewChat();
+  }, [openNewChat]);
 }
 
 /**
@@ -93,11 +84,9 @@ export function SidebarTopBar({
 }
 
 /** The hidden sidebar: mark (show control on hover), ✎, computer tiles, account. */
-export function CollapsedSidebarRail() {
+export function CollapsedSidebarRail({ onExpand }: { onExpand?: () => void } = {}) {
   const { t } = useAdeI18n();
   const { library, machines } = useAdeRuntime();
-  const chosen = useChosenMachine();
-  const select = useSelectMachine();
   const newChat = useNewChat();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
@@ -109,7 +98,7 @@ export function CollapsedSidebarRail() {
           className="ade-collapsed-rail-logo"
           aria-label={t('shell.showSidebar')}
           title={t('sb.showShortcut')}
-          onClick={() => library.setSidebarCollapsed(false)}
+          onClick={onExpand ?? (() => library.setSidebarCollapsed(false))}
         >
           <PuppyOneMark />
           <span className="ade-collapsed-rail-logo-hover" aria-hidden="true">
@@ -139,17 +128,7 @@ export function CollapsedSidebarRail() {
         aria-orientation="vertical"
         aria-label={t('sb.cloudComputers')}
       >
-        {machines.map(machine => (
-          <ComputerTile
-            key={machine.id}
-            machine={machine}
-            kind="grid"
-            selected={chosen?.id === machine.id}
-            onSelect={() => select(machine)}
-          />
-        ))}
-        <CreatingComputerTile kind="grid" />
-        <AddComputerTile kind="grid" />
+        <ComputerTiles kind="grid" />
       </div>
 
       <SidebarAccountFooter

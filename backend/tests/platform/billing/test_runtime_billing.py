@@ -157,7 +157,9 @@ async def test_operation_failure_still_settles_and_preserves_original_error(monk
 
 
 @pytest.mark.asyncio
-async def test_shadow_reservation_failure_allows_compute(monkeypatch) -> None:
+async def test_shadow_does_not_touch_the_paid_ledger_or_allow_duplicate_execution(
+    monkeypatch,
+) -> None:
     monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "shadow")
     repository = _Repository()
     gateway = _Gateway(BillingGatewayError(503, {"error": {"code": "upstream_down"}}))
@@ -171,6 +173,7 @@ async def test_shadow_reservation_failure_allows_compute(monkeypatch) -> None:
     )
 
     assert result == "shadow-result"
+    assert gateway.calls == []
     assert repository.rows["run-1"].status == "unmetered"
 
     with pytest.raises(AppException) as caught:
@@ -603,7 +606,8 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
 
     from src.platform.workspace.lifecycle import WorkbenchLifecycle, meter_id
 
-    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", mode)
+    # A reservation made before rollback still has to settle on pause.
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "required")
     repository, gateway = _Repository(), _Gateway()
     billing = RuntimeMeteringService(repository=repository, gateway=gateway)
 
@@ -627,6 +631,7 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
         }
     )
     repository.update(run_id, {"started_at": datetime.now(UTC) - timedelta(minutes=12)})
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", mode)
 
     events: list[str] = []
     real_seal = billing.seal_session

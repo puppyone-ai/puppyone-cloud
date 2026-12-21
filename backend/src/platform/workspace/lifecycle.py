@@ -11,26 +11,27 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from src.config import settings
-from src.exceptions import NotFoundException
+from src.exceptions import AppException
 from src.infra.dependency_diagnostics import dependency_failure
 from src.infra.execution.runner import run_blocking
+from src.platform.billing.gateway import BillingGatewayError
+from src.platform.billing.runtime import RuntimeReservationInactive
 from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
-    HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
-    HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
     ComputerRequest,
     WorkspaceDiskLost,
+    WorkspaceLink,
+    binding_for_write,
     binding_profile,
-    ensure_host_export_grant_for,
-    host_export_endpoint_for,
-    host_export_transport_kind,
-    host_export_transport_wire,
+    bound_provider,
     is_host_export_row,
     platform_family,
     prepare_reverse_tunnel_boot,
     profile_artifact,
+    provider_queues,
     provisioning,
     publish_computer_revocation,
+    require_link_affinity,
     revoke_host_export_grant_for,
     select_computer,
     supports_in_place_upgrade,
@@ -208,6 +209,32 @@ def meter_id(row):
     return f"cloud-workbench:{row['id']}:{row['generation']}:{row['compute_epoch']}"
 
 
+class WorkbenchBillingConflict(WorkspaceError):
+    def __init__(self, *, settled: bool):
+        self.settled = settled
+        super().__init__(409, {"code": "workbench_billing_conflict", "retryable": False})
+
+
+async def check_meter(billing, row):
+    run_id = meter_id(row)
+    try:
+        await billing.check_session(run_id)
+    except RuntimeReservationInactive as exc:
+        run = exc.run
+        # Only a terminal record owned by this exact compute epoch can
+        # authorize maintenance to pause it. Missing or late renewals cannot.
+        settled = (
+            run is not None
+            and run.status == "settled"
+            and run.run_id == run_id
+            and bool(run.project_id)
+            and run.project_id == row["project_id"]
+            and bool(row["user_id"])
+            and run.metadata.get("actor_id") == row["user_id"]
+        )
+        raise WorkbenchBillingConflict(settled=settled) from exc
+
+
 def meter_max_units(row) -> int:
     """Upper-bound RU reservation for one compute epoch.
 
@@ -221,23 +248,58 @@ def meter_max_units(row) -> int:
     return settings.RUNTIME_AGENT_MAX_UNITS
 
 
+def _billing_failure(exc):
+    """A refusal at the internal meter says nothing about project membership."""
+    details = (
+        exc.payload.get("error")
+        if isinstance(exc, BillingGatewayError)
+        else getattr(exc, "details", None)
+    )
+    code = details.get("code") if isinstance(details, dict) else None
+    if exc.status_code == 402:
+        if code == "runtime_credit_insufficient":
+            return "workbench_hours_exhausted", False
+        return "workbench_plan_required", False
+    if code == "runtime_run_in_progress":
+        return "workbench_billing_pending", True
+    if exc.status_code == 409:
+        return "workbench_billing_conflict", False
+    retryable = exc.status_code >= 500 or exc.status_code in {408, 429}
+    if isinstance(details, dict) and details.get("retryable") is False:
+        retryable = False
+    return "workbench_billing_unavailable", retryable
+
+
 def failure(exc):
     if isinstance(exc, WorkspaceUnavailable):
         return exc.code, exc.retryable
-    if getattr(exc, "status_code", None) == 402:
-        details = getattr(exc, "details", None)
-        if isinstance(details, dict) and details.get("code") == "runtime_credit_insufficient":
-            return "workbench_hours_exhausted", False
-        return "workbench_plan_required", False
+    status = getattr(exc, "status_code", None)
+    details = getattr(exc, "details", None)
+    code = details.get("code") if isinstance(details, dict) else None
     if (
-        isinstance(exc, (PermissionError, NotFoundException))
-        or getattr(exc, "status_code", None) is not None
+        isinstance(exc, BillingGatewayError)
+        or status == 402
+        or (
+            isinstance(exc, AppException)
+            and isinstance(code, str)
+            and code.startswith(("billing_", "runtime_run_"))
+        )
     ):
+        return _billing_failure(exc)
+    if isinstance(exc, PermissionError) or status == 403:
         return "workbench_access_denied", False
-    if isinstance(exc, TimeoutError):
+    if status == 404:
+        return "workbench_unavailable", False
+    if status == 409:
+        return "workbench_start_conflict", True
+    if status == 429:
+        return "workbench_busy", True
+    if isinstance(exc, TimeoutError) or status in {408, 504}:
         return "workbench_start_timeout", True
     if isinstance(exc, WorkerLost):
         return "workbench_requires_recovery", False
+    if status is not None:
+        return "workbench_start_failed", status >= 500
     return "workbench_connection_unavailable", True
 
 
@@ -249,6 +311,10 @@ def new_binding(provider, row=None, *, host_row=None, providers=None):
     when ``host_row`` is supplied so existing Projects stay cleanly on their
     bound provider.
     """
+    # An in-place profile change has a durable owner even when the global
+    # deployment preference has changed.
+    if host_row is None and row and row.get("state") != "retired" and row.get("binding"):
+        host_row = row
     decision = select_computer(
         ComputerRequest(
             project_id=(row or {}).get("project_id") if isinstance(row, dict) else None,
@@ -258,6 +324,8 @@ def new_binding(provider, row=None, *, host_row=None, providers=None):
         ),
         default_provider_name=provider.name,
     )
+    if decision.artifact is not None:
+        return decision.binding()
     artifact_provider = provider
     if decision.provider != provider.name and callable(providers):
         artifact_provider = providers(decision.provider)
@@ -339,16 +407,19 @@ class WorkbenchLifecycle:
             binding = existing_binding or new_binding(
                 provider, row, host_row=host_row, providers=self.providers
             )
+            if not existing_binding:
+                binding = binding_for_write(binding)
+            name = bound_provider(binding, (row or {}).get("resource") if existing_binding else None)
         except ValueError as exc:
             await provider.aclose()
             raise WorkspaceUnavailable("workbench_provider_not_configured") from exc
-        if binding["provider"] not in workspace_providers(provider.name):
+        if name not in workspace_providers(provider.name):
             await provider.aclose()
             raise WorkspaceUnavailable("workbench_provider_not_configured")
-        if binding["provider"] != provider.name:
+        if name != provider.name:
             await provider.aclose()
-            resolved_provider = self.providers(binding["provider"])
-        cache_key = (binding["provider"], binding["artifact"])
+            resolved_provider = self.providers(name)
+        cache_key = (name, binding.get("target_id"), binding["artifact"])
         try:
             if (
                 not resolved_provider.capabilities.shared_workspace
@@ -382,7 +453,11 @@ class WorkbenchLifecycle:
             raise WorkspaceUnavailable("workbench_connection_unavailable", retryable=True) from exc
         finally:
             await resolved_provider.aclose()
-        return resolved_provider
+        if host_row and row.get("host_workbench_id"):
+            current = await self._host_row_for(row)
+            if not current or any(current.get(key) != host_row.get(key) for key in ("generation", "binding")):
+                raise WorkspaceUnavailable("workbench_host_unavailable", retryable=True)
+        return binding
 
     async def ready(self, row):
         async with self.channels.borrow(row) as host:
@@ -411,7 +486,7 @@ class WorkbenchLifecycle:
         if row["project_id"] != project or (not shared_default and row["user_id"] != user):
             raise PermissionError("Workbench ownership mismatch")
         user_kw = {"user": user} if user != row["user_id"] else {}
-        provider = await self.preflight(
+        binding = await self.preflight(
             row, connected=row["state"] == "running" and self.channels.is_healthy(row)
         )
         if row["state"] in {"retained", "cleanup_pending"}:
@@ -436,11 +511,6 @@ class WorkbenchLifecycle:
                 code, retryable = failure(exc)
                 raise WorkspaceUnavailable(code, retryable=retryable) from exc
             return row
-        existing_binding = row["binding"] if row["state"] != "retired" else None
-        host_row = None if existing_binding else await self._host_row_for(row)
-        binding = existing_binding or new_binding(
-            provider, row, host_row=host_row, providers=self.providers
-        )
         opened = await run_blocking(
             self.repository.request_open,
             row,
@@ -577,7 +647,7 @@ class WorkbenchLifecycle:
                     # they must not strand every pending request in the queue.
                     provider = self.providers(None)
                     rows = []
-                    for name in workspace_providers(provider.name):
+                    for name in provider_queues(workspace_providers(provider.name)):
                         rows.extend(
                             await run_blocking(
                                 self.repository.pending, name, settings.AGENT_WORKER_POOL
@@ -632,33 +702,20 @@ class WorkbenchLifecycle:
     async def ensure_host_export_mounted(self, agent_row, *, agent_host=None, host_row=None):
         """Start the Host VM exporter, grant this Agent's key (+ Sprites ServiceGrant), and mount /workspace/repo."""
         host_row = host_row or await self.ensure_host_running(agent_row)
+        require_link_affinity(host_row, agent_row)
         protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
         project_host = self.channel_factory(host_row)
         owned_agent = agent_host is None
         agent_channel = agent_host or self.channel_factory(agent_row)
+        grant_id = None
         try:
             await project_host.connect()
             host_cap = await project_host.control("capabilities")
             if host_cap.get("host_export") != 1:
                 raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
 
-            endpoint = host_export_endpoint_for(
-                project_host.runtime, host_row["resource"], binding=host_row.get("binding")
-            )
-            wire_transport = (
-                endpoint["transport"]
-                if isinstance(endpoint, dict) and endpoint.get("transport")
-                else host_export_transport_wire(HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK)
-            )
-            uses_provider_service = (
-                host_export_transport_kind(wire_transport) == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
-            )
-
-            start_params = {"protocol": protocol}
-            if uses_provider_service:
-                start_params["transport"] = wire_transport
-                start_params["port"] = endpoint["port"]
-            export_info = await project_host.control("host-export-start", start_params)
+            link = WorkspaceLink.for_host(project_host.runtime, host_row)
+            export_info = await project_host.control("host-export-start", link.start_params(protocol))
 
             if owned_agent:
                 await agent_channel.connect()
@@ -667,31 +724,19 @@ class WorkbenchLifecycle:
             if agent_cap.get("host_export") != 1:
                 raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
 
-            grant_id = None
-            if uses_provider_service:
-                grant_id = await ensure_host_export_grant_for(
-                    project_host.runtime,
-                    agent_row["id"],
-                    agent_channel.resource,
-                    host_row["resource"],
-                    binding=host_row.get("binding"),
-                )
-
             client_key = await agent_channel.control("host-export-client-key")
+            grant_id = await link.grant(agent_row["id"], agent_channel.resource)
             grant_payload = {
                 "agent_id": agent_row["id"],
                 "public_key": client_key["public_key"],
                 "protocol": export_info["protocol"],
-                "agent_ip": None if uses_provider_service else client_key.get("agent_ip"),
+                "agent_ip": None if link.managed else client_key.get("agent_ip"),
             }
-            if uses_provider_service:
-                grant_payload["transport"] = wire_transport
+            if link.managed:
+                grant_payload["transport"] = link.transport
             await project_host.control("host-export-grant", grant_payload)
 
-            target_host = (
-                endpoint["host_target"] if uses_provider_service else export_info["host_ip"]
-            )
-            target_port = endpoint["port"] if uses_provider_service else export_info["port"]
+            target_host, target_port = link.address(export_info)
             mount_payload = {
                 "protocol": export_info["protocol"],
                 "host_ip": target_host,
@@ -700,8 +745,8 @@ class WorkbenchLifecycle:
                 "export_path": export_info["export_path"],
                 "target_ref": "refs/heads/workspace",
             }
-            if uses_provider_service:
-                mount_payload["transport"] = wire_transport
+            if link.managed:
+                mount_payload["transport"] = link.transport
             mount_info = await agent_channel.control("host-export-mount", mount_payload)
             receipt = {
                 "host_workbench_id": host_row["id"],
@@ -718,12 +763,22 @@ class WorkbenchLifecycle:
                 and mount_info.get("host_bootstrap") == 1
             ):
                 receipt["host_bootstrap"] = 1
-            if uses_provider_service:
-                receipt["transport"] = wire_transport
+            if link.managed:
+                receipt["transport"] = link.transport
                 receipt["port"] = target_port
                 if grant_id:
                     receipt["grant_id"] = grant_id
             return receipt
+        except (Exception, asyncio.CancelledError):
+            # A failed mount has no durable receipt for the normal revoke path.
+            if grant_id:
+                with suppress(Exception):
+                    async with asyncio.timeout(10):
+                        await link.revoke(grant_id)
+                with suppress(Exception):
+                    async with asyncio.timeout(10):
+                        await project_host.control("host-export-revoke", {"agent_id": agent_row["id"], "protocol": protocol})
+            raise
         finally:
             await project_host.close()
             if owned_agent:
@@ -742,7 +797,7 @@ class WorkbenchLifecycle:
             if agent_provider_name:
                 provider = None
                 try:
-                    provider = self.providers(agent_provider_name)
+                    provider = self.providers(bound_provider(agent_row.get("binding"), agent_row.get("resource")))
                     async with asyncio.timeout(15):
                         await revoke_host_export_grant_for(
                             provider,
@@ -813,8 +868,16 @@ class WorkbenchLifecycle:
 
     async def _start_host(self, row, grant, host):
         # One meter per compute epoch, shared by every Chat and file channel.
-        await self.billing.ensure_session(audit_context=meter_context(row, grant.org_id))
-        await self.billing.check_session(meter_id(row))
+        audit_context = meter_context(row, grant.org_id)
+        try:
+            await self.billing.ensure_session(audit_context=audit_context)
+            await self.billing.check_session(meter_id(row))
+        except ValueError as exc:
+            # A mismatched or expired meter cannot be resumed safely.
+            raise WorkspaceUnavailable("workbench_billing_conflict") from exc
+        except (AppException, BillingGatewayError) as exc:
+            code, retryable = _billing_failure(exc)
+            raise WorkspaceUnavailable(code, retryable=retryable) from exc
         if is_host_export_row(row):
             return await self._start_host_export(row, grant, host)
         was_allocating = row["state"] == "allocating"
@@ -921,6 +984,7 @@ class WorkbenchLifecycle:
     async def _start_host_export(self, row, grant, host):
         """Start/resume an isolated Tier 2 Agent VM mounted onto the Project Host VM's disk."""
         host_row = await self.ensure_host_running(row)
+        require_link_affinity(host_row, row)
         host_resource = host_row.get("resource") or {}
         host_app = host_resource.get("app")
         host_cluster = host_resource.get("cluster")
@@ -1031,7 +1095,9 @@ class WorkbenchLifecycle:
         When ``refresh_artifact`` is True, also refreshes legacy pre-unified
         bindings whose pinned digest differs from the current unified image.
         """
-        provider = self.providers(None)
+        if row.get("state") == "retired" or row.get("resource") is None:
+            return row
+        provider = self.providers(bound_provider(row.get("binding"), row.get("resource")))
         try:
             target_binding = new_binding(provider, row)
         except ValueError as exc:
@@ -1045,8 +1111,6 @@ class WorkbenchLifecycle:
         finally:
             await provider.aclose()
 
-        if row.get("state") == "retired" or row.get("resource") is None:
-            return row
         current_binding = row.get("binding") or {}
         same_profile = binding_profile(current_binding).id == target_binding["profile"]
         same_artifact = current_binding.get("artifact") == target_binding["artifact"]
@@ -1598,7 +1662,7 @@ class WorkbenchLifecycle:
             await host.runtime.aclose()
 
     async def reap(self):
-        for name in workspace_providers(self.providers(None).name):
+        for name in provider_queues(workspace_providers(self.providers(None).name)):
             try:
                 await self._reap_provider(name)
             except asyncio.CancelledError:
@@ -1664,10 +1728,10 @@ class WorkbenchLifecycle:
                             await host.runtime.aclose()
                         await self._maybe_backup_running(row)
                     except Exception as exc:
-                        # Revoked access and lost compute both end the session.
-                        # Pausing lost compute verifies the disk survives; the
-                        # next open recreates compute on it.
-                        if not (access_failure(exc) or isinstance(exc, WorkerLost)):
+                        # A settled meter cannot be renewed. Use the same fenced
+                        # pause as revoked access or lost compute to keep the disk.
+                        settled = isinstance(exc, WorkbenchBillingConflict) and exc.settled
+                        if not (access_failure(exc) or isinstance(exc, WorkerLost) or settled):
                             raise
                         claimed = await run_blocking(
                             self.repository.lifecycle_claim, row, suspend=True

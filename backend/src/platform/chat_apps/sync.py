@@ -35,7 +35,7 @@ def should_forward(
     - run has no existing reply or inbox row (prevents echo);
     - run was created at or after ``thread['synced_at']`` (prevents historical backfill).
     """
-    if not thread or not conversation:
+    if not thread or not conversation or conversation.get("platform") == "slack":
         return False
     if not thread.get("synced", True):
         return False

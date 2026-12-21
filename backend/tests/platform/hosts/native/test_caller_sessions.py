@@ -128,6 +128,7 @@ def test_session_table_and_functions_are_service_only(database):
         "SELECT count(*) FROM information_schema.role_table_grants WHERE table_schema = 'public' "
         "AND table_name = 'host_device_sessions' AND grantee IN ('anon', 'authenticated', 'service_role')") == "0"
     for signature in ("host_session_admit(uuid,uuid)", "host_caller_key(uuid,uuid,uuid)",
+                      "host_device_revoke_access(uuid,uuid,uuid,uuid)", "host_device_set_paused(uuid,uuid,boolean)",
                       "host_caller_bind(uuid,uuid,uuid)",
                       "host_device_register_session(uuid,bytea,text,text,uuid)"):
         assert database.sql(
@@ -137,3 +138,119 @@ def test_session_table_and_functions_are_service_only(database):
     assert database.sql(
         "SELECT has_function_privilege('service_role', 'public.host_session_retired(uuid,uuid)', 'EXECUTE')"
     ) == "f"
+
+
+def test_personal_device_access_is_directional_and_recoverable(database, api):
+    client, actor = api
+    owner = str(uuid4())
+    users(database, owner)
+    actor["id"] = owner
+    devices = []
+    for platform in ("darwin", "win32", "linux"):
+        actor["session"] = str(uuid4())
+        key, public = _key()
+        response = client.post("/api/v1/hosts/devices", json={
+            "public_key": public, "name": platform, "platform": platform})
+        assert response.status_code == 201, response.text
+        devices.append((actor["session"], response.json()["device_id"], key))
+    mac, windows, linux = devices
+
+    def change(source, target, action, proof=None):
+        actor["session"] = source[0]
+        return client.post(f"/api/v1/hosts/devices/{target[1]}/access/{action}", headers=caller_headers(
+            owner, source[1], source[2], f"{proof or action}-access", target[1]))
+
+    def catalog(source):
+        actor["session"] = source[0]
+        response = client.get("/api/v1/hosts")
+        return {row["id"]: row["state"] for row in response.json()["devices"]}
+
+    assert change(mac, windows, "pause").status_code == 403
+    assert change(windows, windows, "pause").json() == {"paused": True}
+    assert catalog(mac) == catalog(windows) == catalog(linux)
+    assert catalog(mac)[windows[1]] == "paused"
+    assert change(windows, windows, "resume", proof="pause").status_code == 401
+    assert change(windows, windows, "resume").json() == {"paused": False}
+    assert catalog(linux)[windows[1]] == "active"
+    assert change(mac, mac, "revoke").status_code == 403
+    assert change(mac, windows, "revoke").json() == {"revoked": True}
+    assert change(mac, windows, "revoke").json() == {"revoked": False}
+    assert catalog(mac) == catalog(linux) == {mac[1]: "active", linux[1]: "active"}
+    assert change(windows, linux, "revoke").status_code == 403
+    assert client.get("/api/v1/hosts").status_code == 403
+    assert _register(client, "revoked")[0].status_code == 403
+    actor["session"] = str(uuid4())
+    fresh, _ = _register(client, "returned")
+    assert fresh.status_code == 201
+    assert fresh.json()["device_id"] in catalog(mac)
+    assert windows[1] not in catalog(linux)
+
+
+def test_stable_identity_survives_rejoin_without_reusing_authority(database, api):
+    import time
+
+    client, actor = api
+    owner, device, first_login = str(uuid4()), str(uuid4()), str(uuid4())
+    users(database, owner)
+    actor.update(id=owner, session=first_login)
+    initial, initial_public = _key()
+    continuity = _key()
+    # Upgrade an already populated legacy registration in place.
+    url = "/api/v1/hosts/devices"
+    legacy = client.post(url, json={"name": "STEVE", "platform": "darwin", "public_key": initial_public})
+    registration = legacy.json()["device_id"]
+
+    def body(grant, identity=continuity, stable=device, platform="darwin", account=owner):
+        key, public = grant
+        proof, pub = identity
+        now = int(time.time())
+        message = (f"puppyone-device-id-v1\n{account}\n{stable}\n{public}\n{pub}\n"
+                   f"{platform}\n{now}\nSTEVE").encode()
+        return {"public_key": public, "name": "STEVE", "platform": platform, "identity": {
+            "device_id": stable, "identity_key": pub, "timestamp": now,
+            "signature": base64.b64encode(key.sign(message)).decode(),
+            "identity_signature": base64.b64encode(proof.sign(message)).decode()}}
+
+    first = body((initial, initial_public))
+    for _ in range(2):
+        assert client.post(url, json=first).json() == {"device_id": device, "registration_id": registration}
+    row, = client.get("/api/v1/hosts").json()["devices"]
+    assert row["id"] == row["registration_id"] == registration and row["device_id"] == device
+    assert "identity_public_key" not in row
+    invalid = body((initial, initial_public))
+    invalid["identity"]["identity_signature"] = invalid["identity"]["signature"]
+    assert client.post(url, json=invalid).status_code == 403
+    invalid["identity"]["timestamp"] = 1
+    assert client.post(url, json=invalid).status_code == 401
+    changed = body(_key())
+    changed["identity"]["device_id"] = str(uuid4())
+    assert client.post(url, json=changed).status_code == 403
+    assert client.post(url, json=body(_key())).status_code == 409
+    assert client.post(url, json=body((initial, initial_public), stable=str(uuid4()))).status_code == 409
+    assert database.sql(f"SELECT count(*) FROM host_devices WHERE owner_user_id='{owner}'") == "1"
+
+    actor["session"] = str(uuid4())
+    assert client.delete(f"{url}/{registration}").json()["revoked"]
+    actor["session"] = first_login
+    renewed = body(_key(), platform="linux")
+    assert client.post(url, json=renewed).status_code == 403
+    actor["session"] = str(uuid4())
+    assert client.post(url, json=body(_key(), _key())).status_code == 409
+    returned = client.post(url, json=renewed)
+    assert returned.status_code == 201, returned.text
+    assert returned.json()["device_id"] == device
+    assert returned.json()["registration_id"] != registration
+    row, = client.get("/api/v1/hosts").json()["devices"]
+    assert row["device_id"] == device and row["folders"] == []
+    assert row["registration_id"] == returned.json()["registration_id"]
+    # Credentials and project grants do not cross between accounts on one Host.
+    second = str(uuid4())
+    users(database, second)
+    actor.update(id=second, session=str(uuid4()))
+    other = client.post(url, json=body(_key(), _key(), account=second))
+    assert other.status_code == 201, other.text
+    assert other.json()["device_id"] == device
+    assert other.json()["registration_id"] != returned.json()["registration_id"]
+    assert database.sql(f"SELECT state FROM host_devices WHERE id='{registration}'") == "revoked"
+    assert database.sql("SELECT has_function_privilege('authenticated', "
+                        "'public.host_device_register_identity(uuid,bytea,text,text,uuid,uuid,bytea)', 'EXECUTE')") == "f"

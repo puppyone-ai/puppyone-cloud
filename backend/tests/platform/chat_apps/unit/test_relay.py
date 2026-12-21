@@ -99,8 +99,12 @@ def test_finished_runs():
     partway = show(run("failed", tools=[tool("edit", path="a.md")]))
     assert partway.message.text == "Something went wrong partway. Changed so far: a.md"
     hours = show(run("failed", code="runtime_credit_unavailable"))
-    assert (
-        hours.message.text == "This space has no Agent hours left. Alex can add more in PuppyOne."
+    assert hours.message.text == (
+        "This space has run out of cloud computer hours. "
+        "Check the plan with the space owner or wait for the monthly reset."
+    )
+    assert notice_text("no_hours", "zh", name="小林") == (
+        "这个空间的云电脑时长已用完。请联系空间所有者核对套餐，或等待下次月度重置。"
     )
     # Out of AI credit: say so, not "ask again" (a real Slack run said that).
     credit = show(run("failed", code="ai_balance_insufficient"))
@@ -209,7 +213,7 @@ def test_a_knock_that_did_not_work_says_why_in_the_platform_s_words():
 
 def test_a_slack_answer_says_how_to_continue_and_keeps_it_within_the_limit():
     hint = notice_text("continue_slack", mention="@PuppyOne")
-    assert hint == "Mention @PuppyOne in this thread to continue."
+    assert hint == "Mention @PuppyOne again to continue."
 
     def answer(text, state="succeeded", pacing=TELEGRAM):
         return render(
@@ -228,7 +232,7 @@ def test_a_slack_answer_says_how_to_continue_and_keeps_it_within_the_limit():
     long = answer("x" * 500, pacing=tight)
     assert long.endswith(hint) and len(long) <= 120
     assert hint not in answer("", state="failed")
-    assert "same thread" in notice_text("welcome_slack", mention="@PuppyOne", name="Alex")
+    assert "thread" not in notice_text("welcome_slack", mention="@PuppyOne", name="Alex")
 
 
 # -- languages and approvals ---------------------------------------------------
@@ -302,12 +306,12 @@ def test_the_slack_card_says_who_may_ask_and_how_threads_continue():
     assert card == (
         "大家好，我是 PuppyOne，在「京都五日游」这台云电脑上干活，能读写里面的文件。\n"
         "• 在频道里 @PuppyOne，交给我一件事\n"
-        "• 同一个 thread 里接着说，不用再 @\n"
+        "• 直接回复我就能继续，不用再 @\n"
         "• 项目成员都能叫我；有风险的改动由 小林 批准"
     )
     owner_only = welcome_values({"who_can_ask": "owner"}, {"name": "Alex"}, thread_replies=False)
     assert owner_only["who"] == "Only Alex can ask me"
-    assert owner_only["thread_line"] == "Mention me again in the same thread to continue"
+    assert owner_only["thread_line"] == "Mention me again to continue"
 
 
 SLACK = Pacing(min_edit_seconds=1.0, max_text=12_000, steps=True)

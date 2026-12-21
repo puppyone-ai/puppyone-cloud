@@ -13,13 +13,13 @@
  * the chosen computer's ✎.
  */
 import React, { useMemo, useState } from 'react';
-import { ChevronUp, MoreHorizontal, Plus, Search, SquarePen } from 'lucide-react';
+import { ChevronUp, LayoutGrid, MoreHorizontal, Plus, Search, SquarePen } from 'lucide-react';
 import { useWorkspacePreferences, type AdeSidebarCardMark } from '@/lib/workspacePreferences';
 import { ComputerMark } from '../computer/ComputerMark';
 import { useAdeRuntime, useMachineChats } from '../store/adeRuntime';
 import { isCardListed } from '../store/libraryStore';
 import { SidebarCardRow, type CardRowPlacement, type CardRowStyle } from './SidebarCardRow';
-import { SidebarMachineHeading, SidebarSpaceHeaderRow } from './SidebarMachineGroup';
+import { CreatingMachineRow, SidebarMachineHeading, SidebarSpaceHeaderRow } from './SidebarMachineGroup';
 import {
   cardMatchesQuery,
   hasPaneDragType,
@@ -28,7 +28,7 @@ import {
   type CardDropPosition,
   type ContextMenuState,
 } from './sidebarHelpers';
-import type { AdeCard, CloudMachineCatalogItem, MachineSummary } from '../types';
+import type { AdeCard, AdeCreatingMachine, CloudMachineCatalogItem, MachineSummary } from '../types';
 import { useAdeI18n } from '../i18n';
 import { menuTriggerProps } from '../menu/AdeMenu';
 
@@ -81,14 +81,17 @@ function SectionMachineBody({
   props: AltSidebarLayoutProps;
 }) {
   const { t } = useAdeI18n();
-  const { library, libraryState, dark, userId, getSessionStatus } = useAdeRuntime();
-  useMachineChats(machine.id, true);
+  const { library, libraryState, homeState, dark, userId, getSessionStatus, openChatCard } = useAdeRuntime();
+  const inHome = homeState.view === 'home';
   const query = props.normalizedQuery;
   const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
   const cards = libraryState.cards.filter(c => c.projectId === machine.id && isCardListed(c));
+  useMachineChats(machine.id, !inHome);
   const matching = query ? cards.filter(c => cardMatchesQuery(c, spaces, query)) : cards;
   const placement: CardRowPlacement = { kind: 'section', alignToMachine: options.alignToMachine };
   const spacePlacement = options.alignToMachine ? 'section-aligned' : 'section';
+  const isCardSelected = (cardId: string) =>
+    inHome ? homeState.chat?.cardId === cardId : libraryState.active.cardId === cardId;
 
   const dragOverCard = (card: AdeCard, event: React.DragEvent) => {
     event.preventDefault();
@@ -117,7 +120,7 @@ function SectionMachineBody({
       rowStyle={options.rowStyle}
       compactTwoLine={options.compactTwoLine}
       inRail={options.inRail}
-      selected={libraryState.active.cardId === card.id}
+      selected={isCardSelected(card.id)}
       menuOpen={props.openMenu?.kind === 'card' && props.openMenu.cardId === card.id}
       dark={dark}
       userId={userId}
@@ -126,7 +129,7 @@ function SectionMachineBody({
       renameDraft={props.renameDraft}
       dropPosition={props.dropTarget?.cardId === card.id ? props.dropTarget.position : null}
       getSessionStatus={getSessionStatus}
-      onSelect={() => library.selectCard(card.id)}
+      onSelect={() => openChatCard(card.id)}
       onRenameDraftChange={props.onSetRenameDraft}
       onCommitRename={() => {
         library.renameCard(card.id, props.renameDraft);
@@ -295,14 +298,16 @@ function useSectionToggles() {
 
 /** Rust `build_machine_sections_layout` (Sections and Two-line). */
 export function SidebarSectionsLayout(props: AltSidebarLayoutProps & { twoLine: boolean }) {
-  const { machines, library, libraryState } = useAdeRuntime();
+  const { machineRows, library, libraryState, homeState } = useAdeRuntime();
   const { leftSidebarHideComputerLogo: hideLogo, leftSidebarSectionPreviewCap: cap } =
     useWorkspacePreferences();
   const [expandedSections, toggleSection] = useSectionToggles();
   const query = props.normalizedQuery;
+  const inHome = homeState.view === 'home';
 
-  const shown = machines.filter(machine => {
-    if (!query) return true;
+  const shown = machineRows.filter(row => {
+    if (!query || row.kind === 'creation') return true;
+    const { machine } = row;
     const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
     return libraryState.cards.some(
       c => c.projectId === machine.id && isCardListed(c) && cardMatchesQuery(c, spaces, query),
@@ -322,11 +327,15 @@ export function SidebarSectionsLayout(props: AltSidebarLayoutProps & { twoLine: 
 
   return (
     <div className="ade-sections-layout">
-      {shown.map((machine, index) => {
-        const expanded = Boolean(query) || !library.isMachineFolded(machine.id);
+      {shown.map((row, index) => {
+        if (row.kind === 'creation') return <CreatingMachineRow key={row.key} creating={row.creation} />;
+        const { machine } = row;
+        const hasChats = libraryState.cards.some(c => c.projectId === machine.id && isCardListed(c));
+        // In Home, temporarily expand sections that have visible chats without mutating user fold preference (L03).
+        const expanded = Boolean(query) || (inHome ? hasChats : !library.isMachineFolded(machine.id));
         return (
           <div key={machine.id} className="ade-section-block" data-first={index === 0 ? 'true' : 'false'}>
-            {index > 0 && <div className="ade-section-divider" aria-hidden="true" />}
+            {index > 0 && !inHome && <div className="ade-section-divider" aria-hidden="true" />}
             <SidebarMachineHeading
               machine={machine}
               variant="section"
@@ -366,12 +375,16 @@ function tileLed(summary: MachineSummary, connecting: boolean): TileLed | null {
 export function ComputerTile({
   machine,
   selected,
+  chatOwner = false,
+  screenFocused = false,
   kind,
   onSelect,
   onOpenMenu,
 }: {
   machine: CloudMachineCatalogItem;
   selected: boolean;
+  chatOwner?: boolean;
+  screenFocused?: boolean;
   kind: 'grid' | 'rail';
   onSelect: () => void;
   /** Without it (the collapsed rail) a right-click keeps the browser's own menu. */
@@ -388,10 +401,13 @@ export function ComputerTile({
       role="tab"
       aria-selected={selected}
       aria-label={name}
-      title={name}
+      title={[name, machine.spaceLabel].filter(Boolean).join(' · ')}
+      aria-description={machine.spaceLabel}
       className="ade-computer-tile"
       data-kind={kind}
       data-selected={selected ? 'true' : 'false'}
+      data-chat-owner={chatOwner ? 'true' : 'false'}
+      data-screen-focused={screenFocused ? 'true' : 'false'}
       onClick={onSelect}
       onContextMenu={
         onOpenMenu
@@ -423,10 +439,12 @@ export function ComputerTile({
 }
 
 /** A computer still being created: faint logo, breathing blue light. */
-export function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
+function CreatingComputerTile({ kind, creatingMachine }: {
+  kind: 'grid' | 'rail';
+  creatingMachine: AdeCreatingMachine;
+}) {
   const { t } = useAdeI18n();
-  const { creatingMachine, resumeCreatingMachine, dark } = useAdeRuntime();
-  if (!creatingMachine) return null;
+  const { setNewMachineOpen, dark } = useAdeRuntime();
   const label = `${creatingMachine.name} · ${creatingMachine.error ? t('sb.failed') : t('place.creating')}`;
   return (
     <button
@@ -435,7 +453,7 @@ export function CreatingComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
       data-kind={kind}
       title={label}
       aria-label={label}
-      onClick={resumeCreatingMachine}
+      onClick={() => setNewMachineOpen(true)}
     >
       <span className="ade-computer-tile-mark">
         <ComputerMark shape={creatingMachine.shape} color={creatingMachine.color} size={18} dark={dark} />
@@ -466,18 +484,54 @@ export function AddComputerTile({ kind }: { kind: 'grid' | 'rail' }) {
   );
 }
 
-/** The computer grid/rail shows: the one chosen, else the active one, else the first. */
-export function useChosenMachine(): CloudMachineCatalogItem | null {
-  const { machines, activeMachine } = useAdeRuntime();
-  return activeMachine ?? machines[0] ?? null;
+export function HomeNavTile({ kind }: { kind: 'grid' | 'rail' }) {
+  const { t } = useAdeI18n();
+  const { homeState, goHome } = useAdeRuntime();
+  const isHome = homeState.view === 'home';
+  return (
+    <button
+      type="button"
+      className="ade-computer-tile ade-computer-tile-home"
+      data-kind={kind}
+      data-home-nav="true"
+      data-selected={isHome ? 'true' : 'false'}
+      aria-current={isHome ? 'page' : undefined}
+      title={t('home.title')}
+      aria-label={t('home.title')}
+      onClick={goHome}
+    >
+      <LayoutGrid size={15} strokeWidth={1.8} />
+    </button>
+  );
 }
 
-export function useSelectMachine() {
-  const { library } = useAdeRuntime();
-  return (machine: CloudMachineCatalogItem) => {
-    library.ensureActiveProject(machine.id);
-    library.setMachineFolded(machine.id, false);
-  };
+/** Shared by grid, rail and the collapsed sidebar. */
+export function ComputerTiles({ kind, onOpenMenu }: {
+  kind: 'grid' | 'rail';
+  onOpenMenu?: (menu: ContextMenuState) => void;
+}) {
+  const { machineRows, activeMachine, homeState, enterComputer } = useAdeRuntime();
+  const inHome = homeState.view === 'home';
+  return (
+    <>
+      <HomeNavTile kind={kind} />
+      {machineRows.map(row => row.kind === 'creation' ? (
+        <CreatingComputerTile key={row.key} kind={kind} creatingMachine={row.creation} />
+      ) : (
+        <ComputerTile
+          key={row.key}
+          machine={row.machine}
+          kind={kind}
+          selected={!inHome && activeMachine?.id === row.machine.id}
+          chatOwner={inHome && homeState.chat?.projectId === row.machine.id}
+          screenFocused={inHome && homeState.focusedProjectId === row.machine.id}
+          onSelect={() => enterComputer(row.machine.id)}
+          onOpenMenu={onOpenMenu}
+        />
+      ))}
+      <AddComputerTile kind={kind} />
+    </>
+  );
 }
 
 /**
@@ -496,7 +550,7 @@ function ChosenComputerHeader({
   onOpenMenu: (menu: ContextMenuState) => void;
 }) {
   const { t } = useAdeI18n();
-  const { library, dark, getIdentity, getMachineSummary } = useAdeRuntime();
+  const { enterComputer, openNewChat, dark, getIdentity, getMachineSummary } = useAdeRuntime();
   const identity = getIdentity(machine.id);
   const summary = getMachineSummary(machine.id);
   return (
@@ -507,8 +561,7 @@ function ChosenComputerHeader({
           className="ade-chosen-header-name"
           style={{ color: machineNameSoftColor(identity.color, dark) }}
           onClick={() => {
-            library.ensureActiveProject(machine.id);
-            library.openDrawerSurface('files');
+            enterComputer(machine.id, { openSurface: 'files' });
           }}
         >
           {identity.name || machine.name}
@@ -544,7 +597,7 @@ function ChosenComputerHeader({
           className="ade-row-icon-btn ade-chosen-header-new"
           aria-label={t('newChat')}
           title={t('newChat')}
-          onClick={() => library.createBlankCard(machine.id, null)}
+          onClick={() => openNewChat(machine.id, null)}
         >
           <SquarePen size={15} strokeWidth={1.8} />
         </button>
@@ -605,49 +658,161 @@ function ChosenComputerList({
   );
 }
 
+function HomeOverviewHeader({
+  showSearch,
+  onSearch,
+}: {
+  showSearch: boolean;
+  onSearch: () => void;
+}) {
+  const { t } = useAdeI18n();
+  const { openNewChat } = useAdeRuntime();
+  return (
+    <div className="ade-chosen-header" data-search={showSearch ? 'true' : 'false'}>
+      <div className="ade-chosen-header-lead">
+        <span className="ade-chosen-header-name">{t('home.title')}</span>
+      </div>
+      <div className="ade-chosen-header-trail">
+        {showSearch && (
+          <button
+            type="button"
+            className="ade-row-icon-btn ade-chosen-header-quiet"
+            aria-label={t('sb.search')}
+            onClick={onSearch}
+          >
+            <Search size={14} strokeWidth={1.8} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="ade-row-icon-btn ade-chosen-header-new"
+          aria-label={t('newChat')}
+          title={t('newChat')}
+          onClick={() => openNewChat()}
+        >
+          <SquarePen size={15} strokeWidth={1.8} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Cross-computer chat list shown in Grid/Rail layouts while Home is open (Rust `overview_cards`). */
+function HomeCrossComputerList({
+  rowStyle,
+  inRail,
+  props,
+}: {
+  rowStyle: CardRowStyle;
+  inRail: boolean;
+  props: AltSidebarLayoutProps;
+}) {
+  const { t } = useAdeI18n();
+  const { machines, libraryState, poolState } = useAdeRuntime();
+  const [recent, setRecent] = useState(false);
+  const [expandedSections, toggleSection] = useSectionToggles();
+  const query = props.normalizedQuery;
+
+  const visibleMachines = useMemo(
+    () =>
+      machines.filter(machine => {
+        const spaces = libraryState.spaces.filter(s => s.projectId === machine.id);
+        const cards = libraryState.cards.filter(c => c.projectId === machine.id && isCardListed(c));
+        if (cards.length === 0) return false;
+        if (!query) return true;
+        return cards.some(c => cardMatchesQuery(c, spaces, query));
+      }),
+    [libraryState.cards, libraryState.spaces, machines, query],
+  );
+
+  const ordered = useMemo(() => {
+    if (!recent) return visibleMachines;
+    const latest = new Map<string, number>();
+    for (const card of libraryState.cards) {
+      if (isCardListed(card)) latest.set(card.projectId, Math.max(card.updatedAt, latest.get(card.projectId) ?? 0));
+    }
+    return [...visibleMachines].sort((a, b) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0));
+  }, [libraryState.cards, recent, visibleMachines]);
+
+  return (
+    <div className="ade-sections-layout">
+      {visibleMachines.length > 1 && (
+        <button className="ade-history-order" type="button" aria-pressed={recent} onClick={() => setRecent(v => !v)}>
+          {t('sb.recentFirst')}
+        </button>
+      )}
+      {ordered.map((machine, idx) => (
+        <div key={machine.id} className="ade-section-block" data-first={idx === 0 ? 'true' : 'false'}>
+          <SidebarMachineHeading
+            machine={machine}
+            variant="section"
+            showMark
+            onToggleFold={props.onToggleFold}
+            onOpenMenu={props.onOpenMenu}
+          />
+          <SectionMachineBody
+            machine={machine}
+            options={{
+              rowStyle,
+              alignToMachine: !inRail,
+              compactTwoLine: inRail,
+              inRail,
+              capLoose: false,
+              emptyInset: inRail ? 'none' : 'aligned',
+            }}
+            expandedSections={expandedSections}
+            onToggleSection={toggleSection}
+            props={props}
+          />
+        </div>
+      ))}
+      {query && visibleMachines.length === 0 && machines.every(m => m.sessionsLoaded && !poolState.sessionsError?.[m.id]) && (
+        <div className="ade-sidebar-empty">{t('sb.noMatches')}</div>
+      )}
+    </div>
+  );
+}
+
 /** Rust `render_computer_grid` + header + list (Scheme I). */
 export function SidebarComputerGridLayout(props: AltSidebarLayoutProps & ChosenLayoutSlots) {
   const { t } = useAdeI18n();
-  const { machines } = useAdeRuntime();
+  const { activeMachine: chosen, homeState } = useAdeRuntime();
   const { leftSidebarGridTwoLine } = useWorkspacePreferences();
-  const chosen = useChosenMachine();
-  const select = useSelectMachine();
+  const inHome = homeState.view === 'home';
+  const rowStyle: CardRowStyle = leftSidebarGridTwoLine ? 'twoLine' : 'standard';
   return (
     <div className="ade-grid-layout">
       <div className="ade-computer-grid">
         <div className="ade-computer-grid-tiles" role="tablist" aria-label={t('sb.cloudComputers')}>
-          {machines.map(machine => (
-            <ComputerTile
-              key={machine.id}
-              machine={machine}
-              kind="grid"
-              selected={chosen?.id === machine.id}
-              onSelect={() => select(machine)}
-              onOpenMenu={props.onOpenMenu}
-            />
-          ))}
-          <CreatingComputerTile kind="grid" />
-          <AddComputerTile kind="grid" />
+          <ComputerTiles kind="grid" onOpenMenu={props.onOpenMenu} />
         </div>
       </div>
       <div className="ade-computer-grid-rule" aria-hidden="true" />
-      {chosen && (
-        <ChosenComputerHeader
-          machine={chosen}
-          showSearch={false}
-          onSearch={props.onSearch}
-          onOpenMenu={props.onOpenMenu}
-        />
+      {inHome ? (
+        <HomeOverviewHeader showSearch={false} onSearch={props.onSearch} />
+      ) : (
+        chosen && (
+          <ChosenComputerHeader
+            machine={chosen}
+            showSearch={false}
+            onSearch={props.onSearch}
+            onOpenMenu={props.onOpenMenu}
+          />
+        )
       )}
       {props.search}
       <div ref={props.scrollRef} className="ade-sidebar-scroll" data-flush="true" onScroll={props.onScroll}>
-        {chosen && (
-          <ChosenComputerList
-            machine={chosen}
-            rowStyle={leftSidebarGridTwoLine ? 'twoLine' : 'standard'}
-            inRail={false}
-            props={props}
-          />
+        {inHome ? (
+          <HomeCrossComputerList rowStyle={rowStyle} inRail={false} props={props} />
+        ) : (
+          chosen && (
+            <ChosenComputerList
+              machine={chosen}
+              rowStyle={rowStyle}
+              inRail={false}
+              props={props}
+            />
+          )
         )}
       </div>
     </div>
@@ -657,44 +822,41 @@ export function SidebarComputerGridLayout(props: AltSidebarLayoutProps & ChosenL
 /** Rust `render_computer_rail` + header + list (Scheme H). */
 export function SidebarComputerRailLayout(props: AltSidebarLayoutProps & ChosenLayoutSlots) {
   const { t } = useAdeI18n();
-  const { machines } = useAdeRuntime();
+  const { activeMachine: chosen, homeState } = useAdeRuntime();
   const { leftSidebarRailTwoLine } = useWorkspacePreferences();
-  const chosen = useChosenMachine();
-  const select = useSelectMachine();
+  const inHome = homeState.view === 'home';
+  const rowStyle: CardRowStyle = leftSidebarRailTwoLine ? 'twoLine' : 'standard';
   return (
     <div className="ade-rail-layout">
       <div className="ade-computer-rail" role="tablist" aria-label={t('sb.cloudComputers')}>
-        {machines.map(machine => (
-          <ComputerTile
-            key={machine.id}
-            machine={machine}
-            kind="rail"
-            selected={chosen?.id === machine.id}
-            onSelect={() => select(machine)}
-            onOpenMenu={props.onOpenMenu}
-          />
-        ))}
-        <CreatingComputerTile kind="rail" />
-        <AddComputerTile kind="rail" />
+        <ComputerTiles kind="rail" onOpenMenu={props.onOpenMenu} />
       </div>
       <div className="ade-rail-column">
-        {chosen && (
-          <ChosenComputerHeader
-            machine={chosen}
-            showSearch
-            onSearch={props.onSearch}
-            onOpenMenu={props.onOpenMenu}
-          />
+        {inHome ? (
+          <HomeOverviewHeader showSearch onSearch={props.onSearch} />
+        ) : (
+          chosen && (
+            <ChosenComputerHeader
+              machine={chosen}
+              showSearch
+              onSearch={props.onSearch}
+              onOpenMenu={props.onOpenMenu}
+            />
+          )
         )}
         {props.search}
         <div ref={props.scrollRef} className="ade-sidebar-scroll" data-flush="true" onScroll={props.onScroll}>
-          {chosen && (
-            <ChosenComputerList
-              machine={chosen}
-              rowStyle={leftSidebarRailTwoLine ? 'twoLine' : 'standard'}
-              inRail
-              props={props}
-            />
+          {inHome ? (
+            <HomeCrossComputerList rowStyle={rowStyle} inRail props={props} />
+          ) : (
+            chosen && (
+              <ChosenComputerList
+                machine={chosen}
+                rowStyle={rowStyle}
+                inRail
+                props={props}
+              />
+            )
           )}
         </div>
       </div>

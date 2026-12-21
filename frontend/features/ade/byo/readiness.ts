@@ -12,7 +12,7 @@ export type CliReadiness =
   | { kind: 'preparing' }
   | { kind: 'needs_sign_in'; expired: boolean }
   | { kind: 'signing_in'; code: string | null; url: string | null; mode: string }
-  | { kind: 'checking_sign_in' }
+  | { kind: 'needs_setup' }
   | { kind: 'signing_out' }
   | { kind: 'failed'; message: string }
   | { kind: 'not_offered' };
@@ -35,7 +35,8 @@ export interface ByoProjectState {
   authInFlight: AuthInFlight | null;
   loggingOut: CliAgentId | null;
   lastError: string | null;
-  vmRunning: boolean;
+  catalog: CliAgentId[];
+  hostedModels?: DiscoveredCli['models'];
 }
 
 export const EMPTY_BYO_PROJECT: ByoProjectState = {
@@ -46,7 +47,7 @@ export const EMPTY_BYO_PROJECT: ByoProjectState = {
   authInFlight: null,
   loggingOut: null,
   lastError: null,
-  vmRunning: false,
+  catalog: [],
 };
 
 function signedInReadiness(project: ByoProjectState, discovered: DiscoveredCli): CliReadiness {
@@ -65,16 +66,18 @@ export function cliReadiness(project: ByoProjectState, cli: CliAgentId): CliRead
   if (project.installing === cli || project.loading) return { kind: 'preparing' };
   const message = project.lastError?.trim();
   if (message) return { kind: 'failed', message };
-  if (!discovered) return project.discovered ? { kind: 'not_offered' } : { kind: 'preparing' };
-  // Installing is part of signing in: the sign-in button installs first.
-  if (!discovered.installed) return discovered.installable ? { kind: 'needs_sign_in', expired: false } : { kind: 'not_offered' };
-  if (discovered.authState === 'unknown') return { kind: 'checking_sign_in' };
+  if (!discovered) {
+    if (!project.discovered) return { kind: 'preparing' };
+    return project.catalog.includes(cli) ? { kind: 'needs_setup' } : { kind: 'not_offered' };
+  }
+  if (!discovered.installed) return discovered.installable ? { kind: 'needs_setup' } : { kind: 'not_offered' };
+  if (discovered.authState === 'unknown') return { kind: 'needs_setup' };
   return { kind: 'needs_sign_in', expired: discovered.authState === 'expired' };
 }
 
 /** The session menu offers the sign-in card instead of models. */
 export function offersSignIn(readiness: CliReadiness): boolean {
-  return readiness.kind === 'needs_sign_in' || readiness.kind === 'signing_in' || readiness.kind === 'failed';
+  return readiness.kind === 'needs_setup' || readiness.kind === 'needs_sign_in' || readiness.kind === 'signing_in' || readiness.kind === 'failed';
 }
 
 /** A device code when the CLI offers one (Codex, Copilot), else the browser round trip (Claude). */
