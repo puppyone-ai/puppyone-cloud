@@ -31,6 +31,7 @@
         "path": "string, '' for the folder root"
       },
       "result": {
+        "remove_if_revision": "optional boolean; true advertises conditional single-file removal",
         "entries": [
           {
             "name": "string",
@@ -87,6 +88,14 @@
       "http": "POST /api/v1/hosts/folders/{folder_id}/files {action:'move', path, destination}",
       "result": {},
       "overwrite": false
+    },
+    "remove_if_revision": {
+      "capability": "folder.write",
+      "requires": ["folder.read", "folder.write"],
+      "request": {"action": "remove_if_revision", "path": "relative file path", "expected_revision": "lowercase sha256 hex of source bytes"},
+      "result": {"removed_revision": "expected_revision"},
+      "conflict": "Source changed; never remove a replacement or a directory",
+      "replay": "never; require list.remove_if_revision and never fall back to remove"
     },
     "remove": {
       "capability": "folder.write",
