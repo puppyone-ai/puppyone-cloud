@@ -482,10 +482,11 @@ export function resolveSpaceAccess(
   if (!org || !userId) return { orgId: null, spaceName: null, isSpaceOwner: null };
   const members = machine.orgId ? orgMembersCache[machine.orgId] : undefined;
   const me = members && userId ? members.find(m => m.user_id === userId) : undefined;
+  const memberIsOwner = me ? me.role === 'owner' : null;
   return {
     orgId: machine.orgId || null,
     spaceName: org?.name ?? null,
-    isSpaceOwner: org.role ? org.role === 'owner' : me ? me.role === 'owner' : null,
+    isSpaceOwner: org.role ? org.role === 'owner' : memberIsOwner,
   };
 }
 
