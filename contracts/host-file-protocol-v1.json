@@ -31,6 +31,8 @@
         "path": "string, '' for the folder root"
       },
       "result": {
+        "remove_empty_dir": "optional boolean, true advertises nonrecursive removal of empty directories",
+        "incomplete": "true if a child was filtered or could not be listed",
         "remove_if_revision": "optional boolean; true advertises conditional single-file removal",
         "entries": [
           {
@@ -88,6 +90,13 @@
       "http": "POST /api/v1/hosts/folders/{folder_id}/files {action:'move', path, destination}",
       "result": {},
       "overwrite": false
+    },
+    "remove_empty_dir": {
+      "capability": "folder.write",
+      "requires": ["folder.read", "folder.write"],
+      "request": {"action": "remove_empty_dir", "path": "relative non-root directory"},
+      "result": {"removed_empty_dir": true},
+      "replay": "never; fail if nonempty, never fall back to recursive remove"
     },
     "remove_if_revision": {
       "capability": "folder.write",

@@ -229,8 +229,12 @@ export async function executeWorkspaceFileOp(rootDir, request) {
     const dirPath = await resolveConfinedDir(rootReal, names);
     const dirEntries = await readdir(dirPath);
     const result = [];
+    let incomplete = false;
     for (const itemName of dirEntries) {
-      if (itemName.toLowerCase() === '.git') continue;
+      if (itemName.toLowerCase() === '.git') {
+        incomplete = true;
+        continue;
+      }
       if (result.length >= MAX_ENTRIES) {
         throw new Error('Directory exceeds live listing limit');
       }
@@ -238,7 +242,10 @@ export async function executeWorkspaceFileOp(rootDir, request) {
         const info = await lstat(path.join(dirPath, itemName), { bigint: true });
         result.push(formatEntry(itemName, info));
       } catch (err) {
-        if (err?.code === 'ENOENT') continue;
+        if (err?.code === 'ENOENT') {
+          incomplete = true;
+          continue;
+        }
         throw err;
       }
     }
@@ -248,7 +255,7 @@ export async function executeWorkspaceFileOp(rootDir, request) {
       if (aNotDir !== bNotDir) return aNotDir - bNotDir;
       return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
     });
-    return { entries: result };
+    return { entries: result, incomplete, remove_if_revision: true, remove_empty_dir: true };
   }
 
   if (names.length === 0) {
@@ -346,6 +353,41 @@ export async function executeWorkspaceFileOp(rootDir, request) {
     }
   }
 
+  if (action === 'remove_if_revision') {
+    const expected = request.expected_revision;
+    const source = await readRegularFile(rootReal, parentDir, name);
+    if (source.info.nlink !== 1n || sha256Hex(source.data) !== expected) {
+      throw new ConflictError('Source changed');
+    }
+    const original = path.join(parentDir, name);
+    const stage = path.join(parentDir, '.puppy-move-' + randomUUID());
+    const claimed = path.join(stage, 'entry');
+    await mkdir(stage);
+    try {
+      await rename(original, claimed);
+      try {
+        const { data, info } = await readRegularFile(rootReal, stage, 'entry');
+        if (info.dev !== source.info.dev || info.ino !== source.info.ino ||
+            info.nlink !== 1n || sha256Hex(data) !== expected) {
+          throw new ConflictError('Source changed');
+        }
+        await unlink(claimed);
+      } catch (err) {
+        // Exclusive restore. Leave the claim intact if the name was reused.
+        await link(claimed, original);
+        await unlink(claimed);
+        throw err;
+      }
+    } finally {
+      await rmdir(stage).catch(() => {});
+    }
+    return { removed_revision: expected };
+  }
+  if (action === 'remove_empty_dir') {
+    const dir = await resolveConfinedDir(rootReal, names);
+    await rmdir(dir);
+    return { removed_empty_dir: true };
+  }
   if (action === 'remove') {
     await removeTree(parentDir, name, { remaining: MAX_ENTRIES });
     return {};
