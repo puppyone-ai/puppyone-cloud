@@ -124,7 +124,7 @@ def shell_fixture(provider):
     return WorkspaceShell(connection, adapter=adapter), adapter
 
 
-@pytest.mark.parametrize("provider", ["fly", "e2b", "docker"])
+@pytest.mark.parametrize("provider", ["sprites_v2", "e2b", "docker"])
 async def test_shell_reuses_provider_connection_and_reaper_only_inspects_running_resource(provider):
     shell, provider = shell_fixture(provider)
     shell.control = AsyncMock(
@@ -145,7 +145,7 @@ async def test_shell_reuses_provider_connection_and_reaper_only_inspects_running
 
 
 async def test_slow_shell_output_cannot_block_cleanup_ack():
-    shell, _ = shell_fixture("fly")
+    shell, _ = shell_fixture("sprites_v2")
     for _ in range(shell.queue.maxsize + 1):
         await shell._event({"type": "shell_data", "data": "YQ=="})
     assert await shell.receive() == {"type": "disconnected"}

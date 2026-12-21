@@ -70,18 +70,12 @@ MANAGED_AI_ENABLED=false
 # 生产环境禁止回退到共享内核 Docker 沙箱
 SANDBOX_TYPE=e2b
 SANDBOX_REAPER_ENABLED=true
-CLOUD_AGENT_SANDBOX_PROVIDER=sprites
-CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly
-CLOUD_AGENT_SPRITES_TOKEN=your-sprites-org-token-placeholder
-# 兼容期先保留 sprites。所有读写服务都升级后，可以显式选择 sprites_v1 或 sprites_v2。
-# 如新建改用 sprites_v2 并保留两种存量机，按以下示例替换对应变量，给每个组织设置独立凭据。
-# CLOUD_AGENT_SANDBOX_PROVIDER=sprites_v2
-# CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly,sprites_v1
-# CLOUD_AGENT_SPRITES_V1_TARGET_ID=sprites-v1
-# CLOUD_AGENT_SPRITES_V1_TOKEN=your-existing-v1-token
-# CLOUD_AGENT_SPRITES_V2_TARGET_ID=sprites-v2
-# CLOUD_AGENT_SPRITES_V2_TOKEN=your-new-v2-token
-# CLOUD_AGENT_SPRITES_V2_ORG=your-v2-organization-slug
+CLOUD_AGENT_SANDBOX_PROVIDER=sprites_v2
+CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=
+CLOUD_AGENT_SPRITES_V2_TARGET_ID=production-sprites-v2
+CLOUD_AGENT_SPRITES_V2_ORG=your-v2-organization-slug
+CLOUD_AGENT_SPRITES_V2_TOKEN=your-v2-token
+# For existing Sprites 1 workspaces, add sprites_v1 and its separate token.
 # Set only on agent-worker when the API accepts Host enrollment. Uses PUBLIC_URL.
 # Leave SSH CA and gateway secrets on the services that own them.
 CLOUD_AGENT_HOST_ENROLLMENT_ENABLED=false
@@ -96,14 +90,6 @@ CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/puppyone-ai/puppyone-sandbox@sha256:0000000000
 # 如先使用 Sprites 1.0 上线，设置 CLOUD_AGENT_SPRITES_API_MODE=v1（镜像内置 /opt/runtime/worker.tar.gz 会自动生效；也可手动覆写）：
 # CLOUD_AGENT_SPRITES_BUNDLE=/opt/runtime/worker.tar.gz
 # CLOUD_AGENT_SPRITES_SHA256=0000000000000000000000000000000000000000000000000000000000000000
-# 如改为 E2B 或 Fly 沙箱，请取消对应注释并填写凭据：
-# CLOUD_AGENT_SANDBOX_PROVIDER=e2b
-# E2B_API_KEY=your-e2b-api-key
-# CLOUD_AGENT_SANDBOX_PROVIDER=fly
-# CLOUD_AGENT_FLY_APP=your-fly-app
-# CLOUD_AGENT_FLY_TOKEN=your-fly-token
-# CLOUD_AGENT_FLY_IMAGE=registry.fly.io/your-fly-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
-
 # ==================== API 服务专用 ====================
 # SERVICE_ROLE=api  (或不设置，默认值)
 # 指向单独部署的 MCP Server 服务。生产建议使用 Railway private domain。

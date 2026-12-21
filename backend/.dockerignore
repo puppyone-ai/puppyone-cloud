@@ -11,7 +11,6 @@ __pycache__
 tests
 docs
 scripts/*
-!scripts/install_flyctl.py
 !scripts/start-service.sh
 # The sandbox artifact is built and published separately (sandbox_image job).
 # Retain only declarative provisioning manifests, lockfile, and BYO CLI catalog read by backend Python.

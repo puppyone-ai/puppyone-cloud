@@ -18,16 +18,16 @@ SANDBOX_DIR = PLATFORM_DIR / "sandbox"
 PROVIDER_PATTERN = re.compile(
     r"is_sprites_v1_binding"
     r"|uses_sprites_v1_single_host"
-    r"|_is_fly_host_export"
+    r"|_is_host_export"
     r"|is_sprites_v1_deployment"
     r"|sprites_api_mode"
-    r'|provider"\)\s*==\s*"(?:fly|sprites(?:_v[12])?|docker|e2b)"'
-    r'|provider"\)\s*!=\s*"(?:fly|sprites(?:_v[12])?)"'
-    r'|==\s*"(?:fly|sprites(?:_v[12])?|docker|e2b)"'
-    r'|!=\s*"(?:fly|sprites(?:_v[12])?|docker|e2b)"'
+    r'|provider"\)\s*==\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
+    r'|provider"\)\s*!=\s*"(?:sprites(?:_v[12])?)"'
+    r'|==\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
+    r'|!=\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
     r'|"fly_host_export"'
     r'|"sprites_internal"'
-    r"|fly_6pn"
+    r"|sprites_internal"
 )
 
 FORBIDDEN_PROVIDER_GETATTR_HOOKS = frozenset(

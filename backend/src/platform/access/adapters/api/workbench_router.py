@@ -480,7 +480,7 @@ def _client_geo_hints(headers) -> tuple[str | None, str | None]:
         or headers.get("x-vercel-ip-country")
         or headers.get("x-client-country")
     )
-    region = headers.get("x-puppyone-region") or headers.get("fly-region")
+    region = headers.get("x-puppyone-region")
     return country, region
 
 

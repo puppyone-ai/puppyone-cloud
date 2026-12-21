@@ -51,23 +51,22 @@ def test_real_catalog_loads_validates_and_matches_registered_providers():
     assert set(cat.offerings) == {
         "sprites_v1/ubuntu-26.04/x86_64",
         "sprites_v2/debian-12/x86_64",
-        "fly/debian-12/x86_64",
         "docker/debian-12/x86_64",
         "e2b/debian-12/x86_64",
     }
     assert cat.offerings["sprites_v1/ubuntu-26.04/x86_64"].regions == ("auto",)
     assert cat.os_versions["ubuntu-26.04"].family == "linux"
     assert cat.os_versions["debian-12"].family == "linux"
-    assert cat.placement["linux"].providers == ("sprites_v2", "sprites_v1", "fly", "docker", "e2b")
+    assert cat.placement["linux"].providers == ("sprites_v2", "sprites_v1", "docker", "e2b")
     assert cat.placement["linux"].prefer == "listed_order"
 
 
 def test_catalog_validation_rejects_capabilities_duplication_in_offerings(tmp_path):
     cat_dir = _copy_catalog(tmp_path / "dup_caps")
-    fly_path = cat_dir / "offerings" / "fly.json"
-    rows = json.loads(fly_path.read_text(encoding="utf-8"))
+    sprite_path = cat_dir / "offerings" / "sprites_v2.json"
+    rows = json.loads(sprite_path.read_text(encoding="utf-8"))
     rows[0]["capabilities"] = {"topology": "host_and_agents"}
-    fly_path.write_text(json.dumps(rows), encoding="utf-8")
+    sprite_path.write_text(json.dumps(rows), encoding="utf-8")
     with pytest.raises(ValueError, match="must not duplicate capabilities"):
         load_catalog(cat_dir)
 
@@ -79,28 +78,28 @@ def test_catalog_validation_rejects_unknown_provider_and_os_version(tmp_path):
         load_catalog(cat_dir)
 
     cat_dir2 = _copy_catalog(tmp_path / "unknown_version")
-    fly_path = cat_dir2 / "offerings" / "fly.json"
-    rows = json.loads(fly_path.read_text(encoding="utf-8"))
+    sprite_path = cat_dir2 / "offerings" / "sprites_v2.json"
+    rows = json.loads(sprite_path.read_text(encoding="utf-8"))
     rows[0]["os_version"] = "nonexistent-os"
-    fly_path.write_text(json.dumps(rows), encoding="utf-8")
+    sprite_path.write_text(json.dumps(rows), encoding="utf-8")
     with pytest.raises(ValueError, match="unknown os_version"):
         load_catalog(cat_dir2)
 
 
 def test_catalog_validation_rejects_arch_mismatch_and_duplicate_offering(tmp_path):
     cat_dir = _copy_catalog(tmp_path / "bad_arch")
-    fly_path = cat_dir / "offerings" / "fly.json"
-    rows = json.loads(fly_path.read_text(encoding="utf-8"))
+    sprite_path = cat_dir / "offerings" / "sprites_v2.json"
+    rows = json.loads(sprite_path.read_text(encoding="utf-8"))
     rows[0]["arch"] = "arm64"
-    fly_path.write_text(json.dumps(rows), encoding="utf-8")
+    sprite_path.write_text(json.dumps(rows), encoding="utf-8")
     with pytest.raises(ValueError, match="is not supported by os_version"):
         load_catalog(cat_dir)
 
     cat_dir2 = _copy_catalog(tmp_path / "dup")
-    fly_path2 = cat_dir2 / "offerings" / "fly.json"
-    rows2 = json.loads(fly_path2.read_text(encoding="utf-8"))
+    sprite_path2 = cat_dir2 / "offerings" / "sprites_v2.json"
+    rows2 = json.loads(sprite_path2.read_text(encoding="utf-8"))
     rows2.append(dict(rows2[0]))
-    fly_path2.write_text(json.dumps(rows2), encoding="utf-8")
+    sprite_path2.write_text(json.dumps(rows2), encoding="utf-8")
     with pytest.raises(ValueError, match="Duplicate offering ID"):
         load_catalog(cat_dir2)
 
@@ -177,17 +176,15 @@ def test_catalog_validation_rejects_invalid_prefer_rule_and_missing_family_layer
 
 
 def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeypatch, tmp_path):
-    """Keep the 84 legacy scenarios and explicitly account for the split and fixed affinity."""
+    """Check retained providers against their original selection and image fixtures."""
     baseline = json.loads(PARITY_BASELINE_PATH.read_text(encoding="utf-8"))
-    assert len(baseline) == 84
+    assert len(baseline) == 20
 
     bundle = tmp_path / "worker.tar.gz"
     bundle.write_bytes(b"bundle")
     images_set = {
         "CLOUD_AGENT_IMAGE": "puppyone/worker:latest",
         "CLOUD_AGENT_DESKTOP_IMAGE": "puppyone/desktop:latest",
-        "CLOUD_AGENT_FLY_IMAGE": "registry.fly.io/app@sha256:" + "1" * 64,
-        "CLOUD_AGENT_FLY_DESKTOP_IMAGE": "registry.fly.io/desktop@sha256:" + "2" * 64,
         "CLOUD_AGENT_E2B_TEMPLATE": "tmpl-e2b-123",
         "CLOUD_AGENT_SPRITES_IMAGE": "ghcr.io/puppyone/sandbox@sha256:" + "3" * 64,
         "CLOUD_AGENT_SPRITES_BUNDLE": str(bundle),
@@ -198,14 +195,6 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
 
     hosts = {
         "none": None,
-        "fly_host": {
-            "state": "running",
-            "binding": {
-                "provider": "fly",
-                "profile": "base",
-                "artifact": "registry.fly.io/app@sha256:" + "1" * 64,
-            },
-        },
         "sprites_v1_host": {
             "state": "running",
             "binding": {
@@ -227,7 +216,7 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
         },
         "retired_host": {
             "state": "retired",
-            "binding": {"provider": "fly", "profile": "base", "artifact": "x"},
+            "binding": {"provider": "sprites_v2", "profile": "base", "artifact": "x"},
         },
     }
     rows = {
@@ -250,10 +239,10 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
 
     actual: dict[str, dict] = {}
     for default, mode, images, existing, app_env in itertools.product(
-        ["sprites", "fly", "docker", "e2b"],
+        ["sprites", "docker", "e2b"],
         ["v1", "v2"],
         ["set", "empty"],
-        ["", "fly", "fly,sprites"],
+        [""],
         ["development", "staging"],
     ):
         if app_env == "staging" and default == "docker":
@@ -273,8 +262,7 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
             f"sprites_{mode}" if p == "sprites" else p for p in expected["workspace_providers"]
         ]
         for label in hosts:
-            owner = {"sprites_v1_host": "sprites_v1", "sprites_v2_host": "sprites_v2",
-                     "fly_host": "fly"}.get(label, active)
+            owner = {"sprites_v1_host": "sprites_v1", "sprites_v2_host": "sprites_v2"}.get(label, active)
             expected[f"project_provider[{label}]"] = owner
             for kind in rows:
                 key = f"new_binding[{kind},{label}]"
@@ -299,7 +287,7 @@ def test_selection_and_image_resolution_match_64fe1234_baseline_snapshot(monkeyp
             res[f"project_provider[{host_name}]"] = _capture(lambda h=host_row: project_provider(h))
 
         for profile_id in ("base", "desktop", "personal_agent"):
-            for provider_name in ("sprites", "fly", "docker", "e2b"):
+            for provider_name in ("sprites", "docker", "e2b"):
                 entry_key = f"profile_artifact[{profile_id},{provider_name}]"
                 res[entry_key] = _capture(
                     lambda pid=profile_id, pn=provider_name: profile_artifact(

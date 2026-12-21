@@ -3,12 +3,9 @@ import { test } from 'node:test';
 import {
   NFS_PORT,
   TUNNEL_SSH_PORT,
-  detectFlyPrivateIpv6,
   formatKnownHostsLine,
-  isFlyPrivateIpv6,
   isSpritesInternalHost,
   parseMountTable,
-  parsePeerSshdPids,
   removeAuthorizedKey,
   renderAuthorizedKeyLine,
   renderGaneshaConfig,
@@ -22,30 +19,7 @@ import {
 
 const VALID_KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOV/sharedagentkeyAsharedagentkeyAshareda';
 const VALID_KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOV/sharedagentkeyBsharedagentkeyBsharedb';
-const HOST_IP = 'fdaa:d9:cf93:a7b:354:4af9:aad4:2';
-const AGENT_IP_A = 'fdaa:d9:cf93:a7b:354:aaaa:bbbb:2';
-
-test('Fly 6pn IPv6 validator accepts only fdaa::/16 addresses', () => {
-  assert.equal(isFlyPrivateIpv6(HOST_IP), true);
-  assert.equal(isFlyPrivateIpv6('fdaa::1'), true);
-  assert.equal(isFlyPrivateIpv6('127.0.0.1'), false);
-  assert.equal(isFlyPrivateIpv6('8.8.8.8'), false);
-  assert.equal(isFlyPrivateIpv6('2001:db8::1'), false);
-  assert.equal(isFlyPrivateIpv6('fe80::1'), false);
-  assert.equal(isFlyPrivateIpv6('fdaa::1; rm -rf /'), false);
-});
-
-test('detectFlyPrivateIpv6 extracts non-internal Fly 6pn interface address', () => {
-  const detected = detectFlyPrivateIpv6({
-    lo: [{ family: 'IPv6', internal: true, address: '::1' }],
-    eth0: [
-      { family: 'IPv4', internal: false, address: '172.19.1.2' },
-      { family: 'IPv6', internal: false, address: HOST_IP },
-    ],
-  });
-  assert.equal(detected, HOST_IP);
-  assert.equal(detectFlyPrivateIpv6({ lo: [] }), null);
-});
+const HOST_IP = 'workspace--pw-host.sprite.internal';
 
 test('validators reject malformed keys, agent ids, and protocols', () => {
   assert.equal(validateEd25519PublicKey(`${VALID_KEY_A} comment@host`), VALID_KEY_A);
@@ -57,7 +31,7 @@ test('validators reject malformed keys, agent ids, and protocols', () => {
   assert.throws(() => validateAgentId('../escape'), /Invalid agent_id/);
   assert.equal(validateProtocol('nfs_ganesha'), 'nfs_ganesha');
   assert.equal(validateProtocol('sshfs'), 'sshfs');
-  assert.throws(() => validateProtocol('smb'), /Unsupported fly_host_export protocol/);
+  assert.throws(() => validateProtocol('smb'), /Unsupported export protocol/);
 });
 
 test('ganesha config binds strictly to 127.0.0.1 and squashes to UID/GID 1000', () => {
@@ -71,7 +45,7 @@ test('ganesha config binds strictly to 127.0.0.1 and squashes to UID/GID 1000', 
   assert.match(cfg, /Anonymous_gid = 1000;/);
 });
 
-test('sshd config binds strictly to Fly 6pn IPv6 and enforces protocol-scoped confinement', () => {
+test('sshd config binds to the internal service and enforces protocol-scoped confinement', () => {
   const nfsCfg = renderSshdConfig({
     protocol: 'nfs_ganesha',
     hostIp: HOST_IP,
@@ -80,7 +54,7 @@ test('sshd config binds strictly to Fly 6pn IPv6 and enforces protocol-scoped co
     authorizedKeysPath: '/run/puppyone-workbench/export/authorized_keys_nfs_ganesha',
     pidFile: '/run/puppyone-workbench/export/sshd_nfs_ganesha.pid',
   });
-  assert.match(nfsCfg, new RegExp(`ListenAddress \\[${HOST_IP}\\]`));
+  assert.match(nfsCfg, /ListenAddress 0\.0\.0\.0/);
   assert.match(nfsCfg, /AllowUsers puppyone-export/);
   assert.match(nfsCfg, /Match User puppyone-export/);
   assert.match(nfsCfg, /AllowTcpForwarding local/);
@@ -102,25 +76,24 @@ test('sshd config binds strictly to Fly 6pn IPv6 and enforces protocol-scoped co
   assert.match(sftpCfg, /AllowTcpForwarding no/);
 
   assert.throws(
-    () => renderSshdConfig({ protocol: 'nfs_ganesha', hostIp: '0.0.0.0', port: 2223, hostKeyPath: 'k', authorizedKeysPath: 'a', pidFile: 'p' }),
-    /Fly 6pn/,
+    () => renderSshdConfig({ protocol: 'nfs_ganesha', transport: 'public', port: 2223, hostKeyPath: 'k', authorizedKeysPath: 'a', pidFile: 'p' }),
+    /Unsupported host export transport/,
   );
 });
 
-test('authorized_keys upsert & revoke isolate individual agents and pin from=<agent_ip>', () => {
+test('authorized_keys upsert & revoke isolate individual agents', () => {
   let content = '';
   content = upsertAuthorizedKeys(content, {
     agentId: 'wb-a',
     publicKey: VALID_KEY_A,
     protocol: 'nfs_ganesha',
-    agentIp: AGENT_IP_A,
   });
   content = upsertAuthorizedKeys(content, {
     agentId: 'wb-b',
     publicKey: VALID_KEY_B,
     protocol: 'nfs_ganesha',
   });
-  assert.match(content, new RegExp(`from="${AGENT_IP_A}",permitopen="127\\.0\\.0\\.1:2049".*# agent:wb-a`));
+  assert.match(content, new RegExp(`permitopen="127\\.0\\.0\\.1:2049".*# agent:wb-a`));
   assert.match(content, /permitopen="127\.0\.0\.1:2049".*# agent:wb-b/);
 
   // Re-granting wb-a replaces its line without duplicating.
@@ -128,7 +101,6 @@ test('authorized_keys upsert & revoke isolate individual agents and pin from=<ag
     agentId: 'wb-a',
     publicKey: VALID_KEY_A,
     protocol: 'nfs_ganesha',
-    agentIp: AGENT_IP_A,
   });
   assert.equal(content.trim().split('\n').length, 2);
 
@@ -146,7 +118,7 @@ test('authorized_keys upsert & revoke isolate individual agents and pin from=<ag
   assert.match(sshfsLine, /^no-port-forwarding,no-pty/);
 });
 
-test('known_hosts formatting, mount table parsing, and peer sshd PID extraction', () => {
+test('known_hosts formatting and mount table parsing', () => {
   assert.equal(
     formatKnownHostsLine(HOST_IP, 2223, VALID_KEY_A),
     `[${HOST_IP}]:2223 ${VALID_KEY_A}\n`,
@@ -158,11 +130,6 @@ test('known_hosts formatting, mount table parsing, and peer sshd PID extraction'
   assert.equal(mounts.length, 1);
   assert.equal(mounts[0].fstype, 'nfs4');
 
-  const ssOut = [
-    `ESTAB 0 0 [${HOST_IP}]:2223 [${AGENT_IP_A}]:44112 users:(("sshd",pid=4102,fd=4),("sshd",pid=4101,fd=4))`,
-    `ESTAB 0 0 [${HOST_IP}]:2223 [fdaa:d9:cf93:a7b:354:cccc:dddd:2]:55000 users:(("sshd",pid=5200,fd=4))`,
-  ].join('\n');
-  assert.deepEqual(parsePeerSshdPids(ssOut, AGENT_IP_A).sort(), [4101, 4102]);
 });
 
 test('Sprites internal TCP transport validates *.sprite.internal hostnames and renders port 2222 sshd config', () => {

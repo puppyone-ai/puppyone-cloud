@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { egressRules } from './fly-egress.mjs';
+import { egressRules } from './sprites-egress.mjs';
 import { superviseFiles } from './workbench-files-supervisor.mjs';
 import { prepareImageHost, superviseComputerHost } from './host-supervisor.mjs';
 import { screenAutostart, superviseScreen } from './screen/supervisor.mjs';
@@ -43,7 +43,7 @@ export const SPRITES_READY_FILE = '/run/puppyone-sprites-ready';
 /**
  * Render nftables UID 1000 egress rules for Sprites 2.
  *
- * Reuses ``fly-egress.mjs`` so UID 1000 can always reach local model/Git relays
+ * Reuses ``sprites-egress.mjs`` so UID 1000 can always reach local model/Git relays
  * and Chromium CDP (127.0.0.1:9222), can NEVER reach root-only export ports
  * (127.0.0.1:{2049,2222,2223}) or RFC1918/CGNAT/link-local/ULA internal
  * networks (including Sprites internal mesh routes), and reaches public
@@ -154,16 +154,20 @@ async function sealManagementSocketIfPresent() {
   }
 }
 
-export async function bootSpritesInit(env = process.env) {
-  if (process.getuid() !== 0) throw new Error('Sprites service requires root');
-
-  await sealManagementSocketIfPresent();
-
+export function installTaskFirewall(env) {
   const tableExists = spawnSync('nft', ['list', 'table', 'inet', 'puppyone_task_egress']).status === 0;
   execFileSync('nft', ['-f', '-'], {
     input: spritesEgressRules(env.PUPPYONE_TASK_INTERNET, { tableExists }),
     stdio: ['pipe', 'inherit', 'inherit'],
   });
+}
+
+export async function bootSpritesInit(env = process.env) {
+  if (process.getuid() !== 0) throw new Error('Sprites service requires root');
+
+  await sealManagementSocketIfPresent();
+
+  installTaskFirewall(env);
 
   const layout = resolveSpritesLayout(env);
   for (const item of layout.mounts) {

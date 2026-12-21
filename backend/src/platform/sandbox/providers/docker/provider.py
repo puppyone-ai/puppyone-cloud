@@ -88,7 +88,7 @@ class DockerRuntimeProvider:
             ]
         features = getattr(host, "sandbox_features", ()) if host.resource.get("workbench_id") else ()
         # A desktop or Personal BYO Agent VM keeps /home/node on a persistent
-        # volume (mirroring Fly's /data/home bind mount) so user CLI installs,
+        # volume so user CLI installs,
         # OAuth tokens, and browser state survive in-place image upgrades.
         persist_home = "desktop" in features or getattr(host, "workbench_kind", None) == "personal_agent"
         if persist_home:

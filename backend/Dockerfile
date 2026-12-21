@@ -15,8 +15,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 
-# /opt/venv keeps the interpreter and the Fly client at the paths the hosted
-# configuration already uses (CLOUD_AGENT_FLY_CLI=/opt/venv/bin/fly).
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
@@ -32,7 +30,6 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY . .
 RUN uv sync --frozen --no-dev \
-    && python scripts/install_flyctl.py /opt/venv/bin/fly \
     && chmod 0755 scripts/start-service.sh \
     && ln -sfn /app/.sprites-runtime /opt/runtime
 

@@ -95,7 +95,7 @@ class SpritesV2Provider(SpriteRuntime):
         return {
             "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
             "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol
-            or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            or settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL,
             "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
         }
 
