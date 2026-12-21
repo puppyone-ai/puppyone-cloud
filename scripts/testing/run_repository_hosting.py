@@ -314,6 +314,29 @@ def record_sql_tests(output, result):
     )
 
 
+def prepare_inventory_upgrade(stack, result):
+    """Recreate the input to the inventory phase, only on our disposable stack."""
+    if not re.fullmatch(r"supabase_db_puppy-baseline-[a-z0-9]{8}", stack.container):
+        raise ValueError("Inventory rehearsal requires an owned Supabase container")
+    plan = json.loads((ROOT / "supabase/releases/upgrade-plan.json").read_text())
+    # The post-migration application also needs the later publication, proof
+    # and paged object APIs. Use the last schema before the inventory source
+    # is retired, not the first schema that permits a data-only upgrade.
+    inventory, = [p for p in plan["phases"] if p["id"] == "native-inventory"]
+    cutoff = inventory["until_schema"]
+    versions = sorted(p.name.split("_", 1)[0] for p in (ROOT / "supabase/migrations").glob("*.sql"))
+    if cutoff not in versions or versions[0] == cutoff:
+        raise ValueError("Unexpected native inventory upgrade boundary")
+    version = versions[versions.index(cutoff) - 1]
+    # Supabase CLI is scoped to the TemporaryDirectory created in main().
+    # The latest schema has already retired the source tables this phase migrates.
+    stack.cli("db", "reset", "--local", "--no-seed", "--version", version, capture=True)
+    applied = stack.sql("SELECT max(version) FROM supabase_migrations.schema_migrations;")
+    if applied != version:
+        raise ValueError(f"Expected native inventory schema {version}, got {applied}")
+    result["inventory_source_version"] = applied
+
+
 def run_supabase_suites(stack, command, env, cli_env, result, *, pytest_runner=None):
     # Existing pgTAP contracts assume a nearly empty DB (global claim batch=25).
     # Seed one org so the GC smoke probe runs, then test SQL before Python tenants.
@@ -332,6 +355,10 @@ def run_supabase_suites(stack, command, env, cli_env, result, *, pytest_runner=N
     print(output, flush=True)
     result["sql_exit"] = sql.returncode
     record_sql_tests(output, result)
+    if result.get("migration"):
+        # Keep the complete current-schema pgTAP result separate from the historical
+        # inventory and post-cutover exercises. Neither substitutes for the other.
+        prepare_inventory_upgrade(stack, result)
     result["pytest_exit"] = (
         pytest_runner()
         if pytest_runner is not None
