@@ -105,14 +105,14 @@ def test_default_is_shared_per_project_across_members(postgres, submitted):
 
 def test_provider_binding_cannot_be_changed_by_new_default(postgres, submitted):
     args, _ = submitted
-    row = claim(postgres, args, default(postgres, args), provider="fly")["workbench"]
-    assert row["binding"]["provider"] == "fly"
+    row = claim(postgres, args, default(postgres, args), provider="sprites_v2")["workbench"]
+    assert row["binding"]["provider"] == "sprites_v2"
     with pytest.raises(RuntimeError, match="workbench_binding_mismatch"):
         claim(postgres, args, row, provider="e2b")
     postgres.sql(
         f"UPDATE cloud_workbenches SET operation_until=now()-interval '1 second' WHERE id='{row['id']}'"
     )
-    retry = claim(postgres, args, row, provider="fly")["workbench"]
+    retry = claim(postgres, args, row, provider="sprites_v2")["workbench"]
     assert retry["generation"] == row["generation"]
     assert retry["compute_epoch"] == row["compute_epoch"]
 

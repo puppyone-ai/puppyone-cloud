@@ -5,9 +5,8 @@ execution session store and refreshes ``last_activity`` while it runs. When a
 worker dies before its run owner retains the resource, this reaper stops the
 idle resource through the provider's ``cleanup`` and then forgets the record.
 
-Only providers with a bounded provider-side lifetime are reaped here. Fly
-records lack the app and volume identity that ``cleanup`` requires, so they stay
-owned by the Workspace lifecycle reapers.
+Only providers with a bounded provider-side lifetime are reaped here.
+Persistent workspaces belong to the workspace lifecycle.
 
 The worker's sandbox module runs these passes (``reclamation_passes``) together
 with retirement of machines left by the removed Scope Sandbox (``legacy_scope``).

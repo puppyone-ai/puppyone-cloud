@@ -40,13 +40,13 @@ def _resources(monkeypatch, *, absent=True, fail=()):
 async def test_live_rows_are_destroyed_in_the_legacy_pool_and_marked(monkeypatch):
     sessions = _Sessions([
         {"scope_id": "s-1", "provider": "e2b", "sandbox_id": "sbx-1"},
-        {"scope_id": "s-2", "provider": "fly", "sandbox_id": "m-1"},
+        {"scope_id": "s-2", "provider": "sprites_v2", "sandbox_id": "m-1"},
     ])
     calls = _resources(monkeypatch)
 
     assert await legacy_scope.retire_legacy_scope_sandboxes_once(sessions, now=50.0) == 2
     assert ("destroy", "e2b", "sbx-1", "legacy_scope") in calls
-    assert ("destroy", "fly", "m-1", "legacy_scope") in calls
+    assert ("destroy", "sprites_v2", "m-1", "legacy_scope") in calls
     assert {row["state"] for row in sessions.rows.values()} == {"destroyed"}
     assert sessions.rows["s-1"]["last_state_change_at"] == 50.0
 

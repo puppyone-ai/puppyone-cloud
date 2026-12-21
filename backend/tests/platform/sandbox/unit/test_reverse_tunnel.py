@@ -153,7 +153,7 @@ def _reset_tunnel_state():
 def test_implemented_transports_and_existing_providers_remain_provider_exec():
     assert "reverse_tunnel" in IMPLEMENTED_TRANSPORTS
     assert "provider_exec" in IMPLEMENTED_TRANSPORTS
-    assert set(PROVIDERS) == {"e2b", "fly", "docker", "sprites_v1", "sprites_v2"}
+    assert set(PROVIDERS) == {"e2b", "sprites_v2", "docker", "sprites_v1", "sprites_v2"}
     for name in PROVIDERS:
         prov = provider_class(name)()
         assert prov.capabilities.transport == "provider_exec"

@@ -43,7 +43,7 @@ def v1_bundle(tmp_path, monkeypatch):
     bundle_file = tmp_path / "worker.tar.gz"
     bundle_file.write_bytes(payload)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v2")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_TOKEN", "fixture-v1-token")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_BUNDLE", str(bundle_file))
@@ -324,12 +324,12 @@ async def test_sprites_v1_lazy_desktop_install_is_idempotent_and_runs_before_scr
         assert len(install_calls) == 1
 
 
-def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bundle, monkeypatch):
+def test_sprites_generation_coexistence_bindings_and_single_host_predicates(v1_bundle, monkeypatch):
     _, _, v1_artifact = v1_bundle
     v1_prov = SimpleNamespace(name="sprites", artifact=Mock(return_value=v1_artifact))
-    fly_prov = SimpleNamespace(name="fly", artifact=Mock(return_value="registry.fly.io/app@sha256:" + "c" * 64))
+    v2_prov = SimpleNamespace(name="sprites_v2", artifact=Mock(return_value="registry.fly.io/app@sha256:" + "c" * 64))
     def providers(name):
-        return {"sprites": v1_prov, "fly": fly_prov}[name]
+        return {"sprites": v1_prov, "sprites_v2": v2_prov}[name]
 
     # New Project Host on Sprites v1 pins desktop profile + api_version=v1 + catalog metadata.
     from src.platform.sandbox import get_catalog
@@ -363,12 +363,12 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
         "binding": v1_host_binding,
         "resource": {"provider": "sprites", "api_version": "v1"},
     }
-    fly_host_row = {
+    explicit_v2_host_row = {
         "id": str(uuid4()),
         "is_default": True,
         "state": "running",
-        "binding": {"provider": "fly", "profile": "base", "artifact": "registry.fly.io/app@sha256:" + "c" * 64},
-        "resource": {"provider": "fly"},
+        "binding": {"provider": "sprites_v2", "profile": "base", "artifact": "registry.fly.io/app@sha256:" + "c" * 64},
+        "resource": {"provider": "sprites_v2"},
     }
     v2_host_row = {
         "id": str(uuid4()),
@@ -380,7 +380,7 @@ def test_three_generation_coexistence_bindings_and_single_host_predicates(v1_bun
 
     assert is_sprites_v1_binding(v1_host_binding) is True
     assert uses_sprites_v1_single_host(v1_host_row) is True
-    assert uses_sprites_v1_single_host(fly_host_row) is False
+    assert uses_sprites_v1_single_host(explicit_v2_host_row) is False
     assert uses_sprites_v1_single_host(v2_host_row) is False
 
     # After upgrading deployment to Sprites 2, existing v1 Projects stay pinned on v1 single-host,

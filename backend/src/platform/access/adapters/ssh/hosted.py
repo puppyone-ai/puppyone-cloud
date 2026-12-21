@@ -276,7 +276,7 @@ class HostedSshAccess:
         if row["generation"] != grant["generation"]:
             raise WorkspaceError(409, {"code": "workbench_generation_changed"})
 
-    async def _ensure_fly_host_ready(self, row, notify=None):
+    async def _ensure_host_ready(self, row, notify=None):
         """Ensure the Project default Host VM is running for a Tier 2 Agent VM."""
         if not is_host_export_row(row):
             return None
@@ -301,7 +301,7 @@ class HostedSshAccess:
     async def start_agent_workspace(self, connection, notify=None):
         """A ticket binds one generation, so a machine must exist before it is minted."""
         row = await self.linked_agents().workspace(connection)
-        await self._ensure_fly_host_ready(row, notify)
+        await self._ensure_host_ready(row, notify)
         if row["state"] == "running" or row["state"] in RESUMABLE_STATES:
             return
         if notify:
@@ -371,7 +371,7 @@ class HostedSshAccess:
         project_mode = wb.get("collaboration_mode") if isinstance(wb, dict) else None
         collab_mode = router.resolve(project_override=project_mode).mode
         if isinstance(wb, dict) and is_host_export_mode(collab_mode) and wb.get("host_workbench_id"):
-            host_row = await self._ensure_fly_host_ready(wb, notify)
+            host_row = await self._ensure_host_ready(wb, notify)
             mounted = (wb.get("resource") or {}).get("host_export") or {}
             if host_row and (
                 mounted.get("host_compute_epoch") != host_row.get("compute_epoch")

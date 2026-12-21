@@ -10,12 +10,10 @@ import pytest
 
 from src.config import Settings, settings
 from src.platform.repository_policy import reset_policy_cache
-from src.platform.sandbox.providers.fly.naming import workspace_app
-from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
 from src.platform.workspace.collaboration import (
     PRE_AGENT_BACKUP_MESSAGE,
     AgentCollaborationRouter,
-    FlyHostExportTopology,
+    HostExportTopology,
     IsolatedBranchTopology,
     JuiceFsSharedTopology,
     SharedMachineTopology,
@@ -65,7 +63,7 @@ def test_unimplemented_tiers_fail_closed_on_require_ready(mode):
     assert exc.value.detail == {"code": "agent_collaboration_mode_not_ready", "mode": mode}
 
 
-def test_tier2_fly_host_export_is_ready_and_can_still_be_overridden():
+def test_tier2_host_export_is_ready_and_can_still_be_overridden():
     router = AgentCollaborationRouter()
     active = router.require_ready("fly_host_export")
     assert active.mode == "fly_host_export"
@@ -73,11 +71,11 @@ def test_tier2_fly_host_export_is_ready_and_can_still_be_overridden():
     assert active.shared_live_files is True
     assert active.uses_agent_branch is False
 
-    class CustomFlyHostExport(FlyHostExportTopology):
+    class CustomHostExport(HostExportTopology):
         def instructions_footer(self) -> str:
             return "custom tier2 footer"
 
-    router.register(CustomFlyHostExport())
+    router.register(CustomHostExport())
     assert router.require_ready("fly_host_export").instructions_footer() == "custom tier2 footer"
 
 
@@ -96,17 +94,9 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
     assert SharedMachineTopology().resolve_mount(compute, storage).worker_env() == {}
     assert IsolatedBranchTopology().resolve_mount(compute, storage).worker_env() == {}
 
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL", "nfs_ganesha")
-    host_mount = FlyHostExportTopology().resolve_mount(compute, storage)
-    assert host_mount.mode == "fly_host_export"
-    assert host_mount.protocol == "nfs_ganesha"
-    assert host_mount.worker_env() == {
-        "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
-        "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs_ganesha",
-        "PUPPYONE_HOST_EXPORT_TARGET": "mach-99.vm.puppyone-ws.internal",
-    }
+    monkeypatch.setattr(settings, "CLOUD_AGENT_HOST_EXPORT_PROTOCOL", "nfs_ganesha")
     with pytest.raises(WorkspaceError) as missing_host:
-        FlyHostExportTopology().resolve_mount(compute, None)
+        HostExportTopology().resolve_mount(compute, None)
     assert missing_host.value.code == "agent_collaboration_host_missing"
 
     # Sprites 2 Tier 2 host-export resolves to workspace--<host>.sprite.internal.
@@ -125,7 +115,7 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
             "cluster": "p-abc123",
         },
     }
-    sprites_mount = FlyHostExportTopology().resolve_mount(compute, sprites_storage)
+    sprites_mount = HostExportTopology().resolve_mount(compute, sprites_storage)
     assert sprites_mount.worker_env() == {
         "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
         "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs_ganesha",
@@ -148,13 +138,13 @@ def test_mount_descriptors_across_all_four_topologies(monkeypatch):
         **compute,
         "binding": {"provider": "docker", "profile": "base", "platform": "windows"},
     }
-    assert SharedMachineTopology().resolve_mount(win_compute, storage).target_path == (
+    assert SharedMachineTopology().resolve_mount(win_compute, sprites_storage).target_path == (
         "C:\\workspace\\repo"
     )
-    assert FlyHostExportTopology().resolve_mount(win_compute, storage).target_path == (
+    assert HostExportTopology().resolve_mount(win_compute, sprites_storage).target_path == (
         "C:\\workspace\\repo"
     )
-    assert JuiceFsSharedTopology().resolve_mount(win_compute, storage).target_path == (
+    assert JuiceFsSharedTopology().resolve_mount(win_compute, sprites_storage).target_path == (
         "C:\\workspace\\repo"
     )
 
@@ -172,18 +162,16 @@ def test_hosted_settings_validate_tier_prerequisites():
         "NOTIFICATIONS_REDIS_URL": "redis://localhost:6379/0",
         "SANDBOX_TYPE": "e2b",
         "SANDBOX_REAPER_ENABLED": True,
-        "CLOUD_AGENT_SANDBOX_PROVIDER": "fly",
-        "CLOUD_AGENT_FLY_APP": "puppyone-ws",
-        "CLOUD_AGENT_FLY_TOKEN": "tok-123",
-        "CLOUD_AGENT_FLY_IMAGE": "registry.example/agent@sha256:" + "a" * 64,
+        "CLOUD_AGENT_SANDBOX_PROVIDER": "sprites_v2",
+        "CLOUD_AGENT_SPRITES_V2_TOKEN": "tok-123",
         "CLOUD_AGENT_SPRITES_TOKEN": "spr-123",
         "CLOUD_AGENT_SPRITES_IMAGE": "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "b" * 64,
     }
-    # Default Tier 1 works cleanly on Fly.
+    # Default Tier 1 works on Sprites.
     assert Settings(**base).CLOUD_AGENT_COLLAB_MODE == "shared_machine"
 
-    # Tier 2 requires Fly or Sprites provider in hosted environments.
-    with pytest.raises(ValueError, match="fly_host_export"):
+    # Tier 2 requires Sprites provider in hosted environments.
+    with pytest.raises(ValueError, match="Sprites"):
         Settings(
             **{
                 **base,
@@ -278,61 +266,13 @@ async def test_shared_machine_pre_agent_backup_checkpoints_dirty_default_workspa
     git.snapshot.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_fly_provider_propagates_pluggable_mount_env_without_overriding_security_env(
-    monkeypatch,
-):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "fly-test-token")
-    sent = []
-
-    class FakeClient:
-        async def request(self, method, path, **kwargs):
-            sent.append((method, path, kwargs.get("json")))
-            return SimpleNamespace(
-                status_code=200,
-                content=b'{"id":"mach-1"}',
-                text='{"id":"mach-1"}',
-                raise_for_status=lambda: None,
-                json=lambda: {"id": "mach-1"},
-            )
-
-    provider = FlyRuntimeProvider(client=FakeClient())
-    wb_id = str(uuid4())
-    gen_id = str(uuid4())
-    host = SimpleNamespace(
-        artifact="registry.example/agent@sha256:" + "a" * 64,
-        internet_access=True,
-        sandbox_features=("desktop",),
-        workspace_mount_env={
-            "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
-            "PUPPYONE_HOST_EXPORT_PROTOCOL": "sshfs",
-            "PUPPYONE_TASK_INTERNET": "ignored-override",
-            "NON_PUPPYONE_VAR": "dropped",
-        },
-        resource={
-            "app": workspace_app(wb_id),
-            "workbench_id": wb_id,
-            "workbench_generation": gen_id,
-            "project_id": "proj-1",
-        },
-    )
-    await provider._create_machine(host, {"id": "vol-1", "region": "sin"})
-    post_payload = sent[0][2]
-    env = post_payload["config"]["env"]
-    assert env["PUPPYONE_TASK_INTERNET"] == "open"
-    assert env["PUPPYONE_SANDBOX_FEATURES"] == "desktop"
-    assert env["PUPPYONE_WORKSPACE_MOUNT_MODE"] == "fly_host_export"
-    assert env["PUPPYONE_HOST_EXPORT_PROTOCOL"] == "sshfs"
-    assert "NON_PUPPYONE_VAR" not in env
-
-
 def test_public_sandbox_reports_isolated_agent_sandboxes_from_project_mode(monkeypatch):
     from src.platform.access.adapters.api.workbench_router import public_sandbox
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_COLLAB_MODE", "shared_machine")
     base_row = {
         "state": "running",
-        "binding": {"provider": "fly", "profile": "base"},
+        "binding": {"provider": "sprites_v2", "profile": "base"},
         "sandbox_settings": {},
     }
     assert public_sandbox(base_row)["settings"]["isolated_agent_sandboxes"] is False
@@ -394,7 +334,7 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
         "workbench_kind": "project_host",
         "agent_registration_id": None,
         "owner_deleted_at": None,
-        "binding": {"provider": "fly", "profile": "base", "artifact": "img"},
+        "binding": {"provider": "sprites_v2", "profile": "base", "artifact": "img"},
         "sandbox_settings": {},
     }
     personal_row = {
@@ -410,7 +350,7 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
         "collaboration_mode": "fly_host_export",
         "agent_registration_id": None,
         "owner_deleted_at": None,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img"},
         "sandbox_settings": {},
     }
     state = {"collab_mode": None, "sandbox_calls": [], "collab_calls": []}
@@ -532,6 +472,7 @@ async def test_hosted_ssh_meters_shared_machine_external_agent_commands_without_
         cancel_session=AsyncMock(return_value=None),
     )
     workspace = SimpleNamespace(
+        lifecycle=SimpleNamespace(ensure_host_export_mounted=AsyncMock()),
         repository=SimpleNamespace(get=lambda wid: rows.get(wid)),
         billing=billing,
     )
@@ -551,7 +492,7 @@ async def test_hosted_ssh_meters_shared_machine_external_agent_commands_without_
         config=SimpleNamespace(public_host="ssh.example", public_port=22, public_host_key=""),
     )
     access.resume = AsyncMock(return_value=None)
-    access._ensure_fly_host_ready = AsyncMock(return_value=None)
+    access._ensure_host_ready = AsyncMock(return_value=None)
 
     # 1. Tier 1 delegated command -> reserves & settles as "external_agent".
     shared_session = SshSession(

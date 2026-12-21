@@ -8,13 +8,10 @@ agent/runtime/test_agent_machines_live.py
 agent/runtime/test_e2b_file_service.py
 agent/runtime/test_external_agent_lifecycle.py
 agent/runtime/test_file_transfer.py
-agent/runtime/test_fly_ssh.py
-agent/runtime/test_fly_transport.py
 agent/runtime/test_hosted_ssh_live.py
 agent/runtime/test_incremental_storage.py
 agent/runtime/test_live_workbench_control.py
 agent/runtime/test_local_workspace_launcher.py
-agent/runtime/test_managed_fly_agent.py
 agent/runtime/test_mcp_runtime_credential_sql.py
 agent/runtime/test_migration_release.py
 agent/runtime/test_operation_transactions.py

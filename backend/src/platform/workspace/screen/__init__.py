@@ -14,7 +14,7 @@ from src.platform.sandbox import runtime_provider
 
 from .ice import (
     build_ice_servers,
-    choose_fly_region,
+    choose_screen_region,
     clear_cloudflare_turn_cache,
     fetch_cloudflare_ice_servers,
     mint_turn_credentials,
@@ -44,7 +44,7 @@ __all__ = [
     "ScreenTickets",
     "WorkspaceScreen",
     "build_ice_servers",
-    "choose_fly_region",
+    "choose_screen_region",
     "clear_cloudflare_turn_cache",
     "fetch_cloudflare_ice_servers",
     "mint_turn_credentials",

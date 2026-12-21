@@ -36,12 +36,13 @@ DIGEST = "registry.fly.io/app@sha256:" + "a" * 64
 
 @pytest.fixture(autouse=True)
 def neutral_policy(monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DIGEST)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "base")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DISABLED_FEATURES", "")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES", "")
 
 
-def provider(name="fly"):
+def provider(name="sprites_v2"):
     return SimpleNamespace(name=name, artifact=Mock(return_value="base-image"))
 
 
@@ -65,7 +66,7 @@ def test_image_declaration_matches_the_catalog():
 
 
 def test_bindings_without_a_profile_are_base():
-    assert binding_profile({"provider": "fly", "artifact": "x"}).id == "base"
+    assert binding_profile({"provider": "sprites_v2", "artifact": "x"}).id == "base"
     assert binding_profile(None).id == "base"
     with pytest.raises(ValueError):
         binding_profile({"profile": "unknown"})
@@ -92,34 +93,40 @@ def test_settings_are_a_closed_set_of_booleans():
 
 def test_new_binding_uses_the_unified_profile(monkeypatch):
     cat_ver = get_catalog().catalog_version
-    fly_meta = {
+    sprite_meta = {
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": cat_ver,
     }
     assert new_binding(provider()) == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "base",
-        "artifact": "base-image",
-        **fly_meta,
+        "artifact": DIGEST,
+        **sprite_meta,
     }
     assert new_binding(provider(), {"sandbox_settings": {"desktop": True}}) == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "base",
-        "artifact": "base-image",
-        **fly_meta,
+        "artifact": DIGEST,
+        **sprite_meta,
     }
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DIGEST)
     chosen = new_binding(provider(), {"sandbox_settings": {"desktop": True}})
-    assert chosen == {"provider": "fly", "profile": "desktop", "artifact": DIGEST, **fly_meta}
+    assert chosen == {"provider": "sprites_v2", "profile": "desktop", "artifact": DIGEST, **sprite_meta}
 
 
 def test_desktop_profile_fails_closed_without_its_image(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", "")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
     with pytest.raises(ValueError):
         new_binding(provider(), {"sandbox_settings": {"desktop": True}})
@@ -161,20 +168,27 @@ def test_host_base_is_headless_and_personal_agent_ships_screen_features():
         "puppyone_host",)
 
     # Project Host VM always pins headless `base`, even if desktop setting is toggled.
-    fly_meta = {
+    sprite_meta = {
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": get_catalog().catalog_version,
     }
     assert new_binding(
         provider(),
         {"is_default": True, "workbench_kind": "project_host", "sandbox_settings": {"desktop": True}},
-    ) == {"provider": "fly", "profile": "base", "artifact": "base-image", **fly_meta}
+    ) == {"provider": "sprites_v2", "profile": "base", "artifact": DIGEST, **sprite_meta}
     assert new_binding(
         provider(), {"is_default": False, "workbench_kind": "personal_agent"}
-    ) == {"provider": "fly", "profile": "personal_agent", "artifact": "base-image", **fly_meta}
+    ) == {"provider": "sprites_v2", "profile": "personal_agent", "artifact": DIGEST, **sprite_meta}
 
 
 def test_owner_toggle_withdraws_the_stream_but_not_the_machine_service():
@@ -231,7 +245,7 @@ def test_client_view_reports_personal_agent_screen_profile_and_entitlement(monke
     bound = public_sandbox(
         {
             "state": "paused",
-            "binding": {"provider": "fly", "profile": "desktop", "artifact": "x"},
+            "binding": {"provider": "sprites_v2", "profile": "desktop", "artifact": "x"},
             "sandbox_settings": {"desktop": False},
         }
     )
@@ -241,7 +255,7 @@ def test_client_view_reports_personal_agent_screen_profile_and_entitlement(monke
         {
             "workbench_kind": "personal_agent",
             "state": "running",
-            "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "x"},
+            "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "x"},
             "sandbox_settings": {},
         },
         desktop_entitled=False,
@@ -272,8 +286,7 @@ def test_preview_features_reach_the_client_but_never_the_machine(monkeypatch):
 def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
     sprites_digest = "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "b" * 64
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v2")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", sprites_digest)
     sprites = provider("sprites")
     assert new_binding(sprites)["provider"] == "sprites_v2"
@@ -298,19 +311,7 @@ def test_a_profile_goes_to_a_configured_provider_that_ships_it(monkeypatch):
         "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": cat_ver,
     }
-    # When sprites image is missing while fly is retained, falls back to fly.
+    # No fallback to an unrelated provider when the image is missing.
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "")
-    assert new_binding(sprites, {"sandbox_settings": {"desktop": True}}) == {
-        "provider": "fly",
-        "profile": "desktop",
-        "artifact": DIGEST,
-        "platform": "linux",
-        "os_version": "debian-12",
-        "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
-        "catalog_version": cat_ver,
-    }
-    # Without any retained provider shipping it, fails closed.
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "")
     with pytest.raises(ValueError, match="No artifact configured"):
         new_binding(sprites, {"sandbox_settings": {"desktop": True}})

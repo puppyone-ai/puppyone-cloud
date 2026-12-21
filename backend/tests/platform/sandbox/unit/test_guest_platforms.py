@@ -99,7 +99,7 @@ def test_linux_stream_commands_are_unchanged():
     assert guest_platform("linux").stream_commands == LEGACY_LINUX_STREAM_COMMANDS
 
 
-@pytest.mark.parametrize("provider", ["docker", "fly", "sprites", "e2b"])
+@pytest.mark.parametrize("provider", ["docker", "sprites_v2", "sprites", "e2b"])
 def test_workbench_channels_start_the_same_linux_entries(provider):
     row = _row(provider=provider)
     lifecycle = WorkbenchChannel(row, store=Mock())
@@ -166,11 +166,11 @@ def test_hosts_follow_the_binding_platform():
 
 def test_platform_family_reads_bindings_like_placement():
     assert platform_family(None) == "linux"
-    assert platform_family({"provider": "fly"}) == "linux"
+    assert platform_family({"provider": "sprites_v2"}) == "linux"
     assert platform_family({"platform": "Windows "}) == "windows"
     assert platform_family({}, {"platform": "macos"}) == "macos"
     assert guest_platform_for({"platform": "windows"}).family == "windows"
-    for binding in ({"provider": "fly"}, {"platform": "linux", "os_version": "debian-12"}):
+    for binding in ({"provider": "sprites_v2"}, {"platform": "linux", "os_version": "debian-12"}):
         assert platform_family(binding) == read_binding_metadata(binding).platform
     with pytest.raises(ValueError):
         guest_platform("solaris")

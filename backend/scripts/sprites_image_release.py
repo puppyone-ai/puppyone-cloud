@@ -159,7 +159,16 @@ def main(argv=None) -> int:
 
     prepull = {"state": "skipped"}
     sprites_token = os.environ.get("CLOUD_AGENT_SPRITES_V2_TOKEN", "").strip()
-    if args.prepull and sprites_token:
+    if args.prepull:
+        org = os.environ.get("CLOUD_AGENT_SPRITES_V2_ORG", "").strip()
+        if not sprites_token or not org:
+            raise ReleaseError("Pre-pull requires a Sprites 2 token and target organization")
+        listing = _sprites_request(
+            "GET", "/v1/sprites?max_results=1", token=sprites_token,
+            api_version=os.environ.get("CLOUD_AGENT_SPRITES_API_VERSION", "2026-12-01"),
+        ) or {}
+        if ((listing.get("org") or {}).get("name") or listing.get("name")) != org:
+            raise ReleaseError("Unexpected Sprites 2 organization")
         prepull = prepull_image(
             reference,
             token=sprites_token,
@@ -181,7 +190,9 @@ def main(argv=None) -> int:
             os.environ["RAILWAY_ENVIRONMENT_ID"],
             variable=SPRITES_IMAGE_VARIABLE,
         )
-    pins = pin_all(railway, services, reference)
+    pins = pin_all(railway, services, reference, same_repository=True)
+    if railway and set(pins["services"]) != set(services):
+        raise ReleaseError("A workspace service does not use the configured Sprites repository")
     report = {
         "provider": "sprites",
         "build_id": build_id,

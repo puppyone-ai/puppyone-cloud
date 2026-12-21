@@ -10,7 +10,7 @@ from src.platform.workspace.execution import preflight
 @pytest.fixture
 def dependencies(monkeypatch):
     provider = SimpleNamespace(
-        name="fly",
+        name="sprites_v1",
         artifact=Mock(return_value="pinned"),
         capabilities=SimpleNamespace(shared_workspace=True, native_files=True),
         preflight=AsyncMock(),
@@ -28,11 +28,11 @@ def dependencies(monkeypatch):
 async def test_preflight_proves_provider_and_both_database_contracts_without_writes(dependencies):
     provider, authorization, workspace = dependencies
     result = await preflight.check()
-    assert result["provider"] == "fly"
+    assert result["provider"] == "sprites_v1"
     absent = "00000000-0000-0000-0000-000000000000"
     authorization.load_project_facts.assert_called_once_with(absent, absent)
     # Probes this deployment's own pool: never another deployment's queue.
-    workspace.pending.assert_called_once_with("fly", preflight.settings.AGENT_WORKER_POOL)
+    workspace.pending.assert_called_once_with("sprites_v1", preflight.settings.AGENT_WORKER_POOL)
     workspace.verify_opening_contract.assert_called_once_with()
     workspace.request_open.assert_not_called()
     provider.aclose.assert_awaited_once()
@@ -108,24 +108,23 @@ def test_preflight_cli_returns_structured_failure_and_nonzero_exit(monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_a_desktop_default_is_preflighted_on_the_provider_that_ships_it(monkeypatch):
-    sprites = SimpleNamespace(name="sprites", aclose=AsyncMock())
-    fly = SimpleNamespace(
-        name="fly",
+    sprites_v2 = SimpleNamespace(
+        name="sprites_v2",
         capabilities=SimpleNamespace(shared_workspace=True, native_files=True),
         preflight=AsyncMock(),
         aclose=AsyncMock(),
     )
-    image = "registry.fly.io/app@sha256:" + "d" * 64
-    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
+    image = "registry.example.com/app@sha256:" + "d" * 64
+    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
+    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v2")
     monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
-    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", image)
-    monkeypatch.setattr(preflight, "runtime_provider", lambda name=None: fly if name == "fly" else sprites)
+    monkeypatch.setattr(preflight.settings, "CLOUD_AGENT_SPRITES_IMAGE", image)
+    monkeypatch.setattr(preflight, "runtime_provider", lambda name=None: sprites_v2)
     monkeypatch.setattr(preflight, "AuthorizationRepository", lambda: Mock())
     workspace = Mock()
     monkeypatch.setattr(preflight, "WorkbenchRepository", lambda: workspace)
     result = await preflight.check()
-    assert (result["provider"], result["profile"], result["artifact"]) == ("fly", "desktop", image)
-    fly.preflight.assert_awaited_once_with(image)
-    sprites.aclose.assert_awaited_once()
-    workspace.pending.assert_called_once_with("fly", preflight.settings.AGENT_WORKER_POOL)
+    assert (result["provider"], result["profile"], result["artifact"]) == ("sprites_v2", "desktop", image)
+    sprites_v2.preflight.assert_awaited_once_with(image)
+    sprites_v2.aclose.assert_awaited_once()
+    workspace.pending.assert_called_once_with("sprites_v2", preflight.settings.AGENT_WORKER_POOL)

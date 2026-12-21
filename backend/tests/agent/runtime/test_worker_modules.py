@@ -52,9 +52,9 @@ def test_settings_validate_roles_and_default_to_sandbox():
 
 def test_identity_names_the_sandbox_module_not_deployment_role(monkeypatch):
     monkeypatch.setenv("SERVICE_ROLE", "api")  # A shared local .env.
-    identity = worker.worker_identity("fly", service="worker:sandbox")
+    identity = worker.worker_identity("sprites_v2", service="worker:sandbox")
     assert identity.service == "worker:sandbox"
-    assert identity.provider == "fly"
+    assert identity.provider == "sprites_v2"
 
 
 def owner_with_lifecycle(served):

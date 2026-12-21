@@ -495,7 +495,7 @@ def test_tier2_fly_host_export_routes_separate_agent_vms_linked_to_host_and_guar
     # Bring Agent A's compute workbench to running and verify Project Host idle pause is deferred!
     pg.sql(
         f"UPDATE public.cloud_workbenches SET state='running', compute_epoch=1, "
-        f"binding='{{\"provider\":\"fly\",\"artifact\":\"img\"}}'::jsonb, "
+        f"binding='{{\"provider\":\"sprites_v2\",\"artifact\":\"img\"}}'::jsonb, "
         f"resource='{{\"app\":\"pw-host\",\"resource_id\":\"mach-a\",\"allocation_pending\":false}}'::jsonb "
         f"WHERE id='{wb_a['id']}'"
     )

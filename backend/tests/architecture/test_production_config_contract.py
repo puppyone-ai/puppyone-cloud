@@ -47,7 +47,7 @@ def _synthetic_value_for(
     name: str,
     *,
     service_role: str,
-    sandbox_provider_profile: str = "fly",
+    sandbox_provider_profile: str = "sprites_v2",
 ) -> str:
     """Return a deterministic, non-secret, schema-valid fixture value for an env var name."""
     fixed: dict[str, str] = {
@@ -91,12 +91,12 @@ def _synthetic_value_for(
         "SANDBOX_TYPE": "e2b",
         "SANDBOX_REAPER_ENABLED": "true",
         "CLOUD_AGENT_SANDBOX_PROVIDER": sandbox_provider_profile,
-        "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS": "fly",
-        "CLOUD_AGENT_FLY_APP": "fixture-fly-app",
-        "CLOUD_AGENT_FLY_TOKEN": "fixture-fly-token-not-real",
-        "CLOUD_AGENT_FLY_REGION": "sin",
-        "CLOUD_AGENT_FLY_IMAGE": f"registry.fly.io/fixture-fly-app@sha256:{SYNTHETIC_DIGEST}",
-        "CLOUD_AGENT_FLY_DESKTOP_IMAGE": f"registry.fly.io/fixture-fly-desktop@sha256:{SYNTHETIC_DIGEST}",
+        "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS": "sprites_v2",
+        "CLOUD_AGENT_SPRITES_V2_TOKEN": "fixture-sprites-v2-token-not-real",
+        "CLOUD_AGENT_SPRITES_IMAGE_AUTH": "ZmFrZTpmaXh0dXJl",
+        "CLOUD_AGENT_SPRITES_V2_NEW_MEMBERS": "true",
+        "CLOUD_AGENT_SPRITES_V2_ORG": "fixture",
+        "CLOUD_AGENT_SPRITES_V2_TARGET_ID": "production-fixture-v2",
         "CLOUD_AGENT_SPRITES_TOKEN": "fixture-sprites-token-not-real",
         "CLOUD_AGENT_SPRITES_API_MODE": "v2",
         "CLOUD_AGENT_SPRITES_IMAGE": f"ghcr.io/puppyone-ai/sandbox@sha256:{SYNTHETIC_DIGEST}",
@@ -142,7 +142,7 @@ def build_production_env(
     env_names: list[str],
     *,
     service_role: str,
-    sandbox_provider_profile: str = "fly",
+    sandbox_provider_profile: str = "sprites_v2",
 ) -> dict[str, str]:
     """Build an isolated environment dict containing ONLY the listed variable names."""
     return {
@@ -160,7 +160,7 @@ def instantiate_production_settings(
     env_names: list[str],
     *,
     service_role: str,
-    sandbox_provider_profile: str = "fly",
+    sandbox_provider_profile: str = "sprites_v2",
 ) -> dict[str, Any]:
     """Clear process env, inject ONLY the listed production variable names, and load all config models."""
     isolated = build_production_env(
@@ -249,15 +249,12 @@ def evaluate_disabled_features(env_names: set[str], settings_obj: Settings) -> d
             if v not in env_names
         ) or ["MANAGED_AI_ENABLED=false"]
 
-    if settings_obj.CLOUD_AGENT_SANDBOX_PROVIDER != "sprites" or "CLOUD_AGENT_SPRITES_TOKEN" not in env_names:
+    if settings_obj.CLOUD_AGENT_SANDBOX_PROVIDER != "sprites_v2" or "CLOUD_AGENT_SPRITES_V2_TOKEN" not in env_names:
         disabled["sprites_sandbox"] = sorted(
             v
-            for v in ("CLOUD_AGENT_SPRITES_TOKEN", "CLOUD_AGENT_SPRITES_IMAGE")
+            for v in ("CLOUD_AGENT_SPRITES_V2_TOKEN", "CLOUD_AGENT_SPRITES_IMAGE")
             if v not in env_names
         ) or [f"CLOUD_AGENT_SANDBOX_PROVIDER={settings_obj.CLOUD_AGENT_SANDBOX_PROVIDER}"]
-
-    if "CLOUD_AGENT_FLY_DESKTOP_IMAGE" not in env_names:
-        disabled["fly_desktop_profile"] = ["CLOUD_AGENT_FLY_DESKTOP_IMAGE"]
 
     if "PUPPYONE_OFFICE_ENABLED" not in env_names:
         disabled["office_editing"] = sorted(
@@ -333,7 +330,7 @@ def test_production_env_manifest_holds_only_names_and_covers_all_required_backen
 def test_service_boots_under_production_env_names(monkeypatch: pytest.MonkeyPatch, service_name: str):
     manifest = _load_manifest()
     spec = manifest["services"][service_name]
-    profile = manifest.get("sandbox_provider_profile", "fly")
+    profile = manifest.get("sandbox_provider_profile", "sprites_v2")
     loaded = instantiate_production_settings(
         monkeypatch,
         spec["env_names"],
@@ -355,7 +352,7 @@ def test_api_disabled_features_report_is_explicit_and_deterministic(
         monkeypatch,
         api_spec["env_names"],
         service_role="api",
-        sandbox_provider_profile=manifest.get("sandbox_provider_profile", "fly"),
+        sandbox_provider_profile=manifest.get("sandbox_provider_profile", "sprites_v2"),
     )
     disabled = evaluate_disabled_features(set(api_spec["env_names"]), loaded["settings"])
     # Emit the disabled feature list so CI logs document what production disables.
@@ -377,7 +374,7 @@ def test_api_disabled_features_report_is_explicit_and_deterministic(
         "MCP_TOKEN_SECRET",
         "ACCESS_CREDENTIAL_HASH_SECRET",
         "NOTIFICATIONS_REDIS_URL",
-        "CLOUD_AGENT_FLY_IMAGE",
+        "CLOUD_AGENT_SPRITES_IMAGE",
         "PUPPYPAY_INTERNAL_API_SECRET",
     ],
 )
@@ -391,5 +388,5 @@ def test_missing_required_production_variable_fails_config_boot(
             monkeypatch,
             api_vars,
             service_role="api",
-            sandbox_provider_profile=manifest.get("sandbox_provider_profile", "fly"),
+            sandbox_provider_profile=manifest.get("sandbox_provider_profile", "sprites_v2"),
         )

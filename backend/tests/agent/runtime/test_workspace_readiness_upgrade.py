@@ -56,10 +56,10 @@ def test_populated_upgrade_preserves_running_and_pausing_resources(migration):
                 workbench=row["id"],
                 user=user,
                 project=project,
-                binding={"provider": "fly", "artifact": "existing-image"},
+                binding={"provider": "sprites_v2", "artifact": "existing-image"},
             )["workbench"]
             resource = {
-                "provider": "fly",
+                "provider": "sprites_v2",
                 "resource_id": str(uuid4()),
                 "volume_id": str(uuid4()),
                 "workbench_id": row["id"],

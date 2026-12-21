@@ -120,7 +120,7 @@ async def test_ready_desktop_does_not_skip_retrying_a_missing_host():
     assert issued == [(ROW["user_id"], ROW["id"])]
 
 
-@pytest.mark.parametrize("provider", ["fly", "sprites"])
+@pytest.mark.parametrize("provider", ["sprites_v2", "sprites"])
 async def test_split_vm_enrolls_only_with_an_explicit_personal_mount_receipt(provider):
     runtime = Runtime()
     service, issued = _service(runtime, [dict(ENROLLMENT)])

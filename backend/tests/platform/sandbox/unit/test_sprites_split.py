@@ -17,7 +17,7 @@ def mixed(monkeypatch, tmp_path):
     bundle.write_bytes(b"fixture")
     for key, value in {
         "SANDBOX_PROVIDER": "sprites",
-        "EXISTING_SANDBOX_PROVIDERS": "fly",
+        "EXISTING_SANDBOX_PROVIDERS": "sprites_v2",
         "SPRITES_API_MODE": "v1",
         "SPRITES_BUNDLE": str(bundle),
         "SPRITES_SHA256": sha256(bundle.read_bytes()).hexdigest(),
@@ -65,7 +65,7 @@ def test_legacy_write_gate_and_explicit_mode_do_not_change_existing_owners(mixed
         ({"provider": "sprites", "artifact": "sha256:abc"}, {}),
         ({"provider": "sprites", "api_version": "v1"}, {"api_version": "v2"}),
         ({"provider": "sprites_v1"}, {"image_id": IMAGE}),
-        ({"provider": "sprites", "artifact": IMAGE}, {"provider": "fly"}),
+        ({"provider": "sprites", "artifact": IMAGE}, {"provider": "sprites_v1"}),
         ({"provider": "sprites_v2", "target_id": "unknown"}, {}),
         ({"provider": "sprites_v2", "binding_version": 2}, {}),
         ({"provider": "sprites", "artifact": IMAGE}, {"image_id": IMAGE.replace("b", "c")}),
@@ -93,7 +93,7 @@ def test_host_affinity_applies_to_region_and_os_requests(mixed, monkeypatch):
 @pytest.mark.asyncio
 async def test_targets_isolate_credentials_capacity_and_connections(mixed, monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v1")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly,sprites_v2")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v2")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_LEGACY_API_MODE", "v1")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_V2_TOKEN", "")
     with pytest.raises(sandbox.WorkspaceUnavailable):
@@ -172,3 +172,12 @@ async def test_member_does_not_bind_if_parent_replaced_during_preflight(mixed, m
     with pytest.raises(sandbox.WorkspaceUnavailable, match="host_unavailable"):
         await owner.request("user", "project", row)
     owner.repository.request_open.assert_not_called()
+
+
+def test_retired_provider_identity_cannot_be_rebound_to_a_sprite(mixed):
+    # Unsupported persisted resources require explicit recovery. Never use the default account.
+    previous = {"binding": {"provider": "retired_provider"}, "state": "paused"}
+    with pytest.raises(ValueError, match="Unsupported"):
+        sandbox.project_provider(previous)
+    assert previous["binding"]["provider"] == "retired_provider"
+    assert sandbox.project_provider({"state": "retired"}) == sandbox.default_provider()
