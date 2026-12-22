@@ -110,6 +110,7 @@ class HostSshCertificateRequest(BaseModel):
     """The client's own SSH key; the certificate lets it log in to this device's host service."""
     model_config = ConfigDict(extra="forbid")
     public_key: str = Field(min_length=60, max_length=200)
+    exec_folder_id: UUID | None = None
 
 
 class FolderRegistration(BaseModel):
@@ -283,7 +284,10 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         request.headers.get(CALLER_TIMESTAMP_HEADER),
         request.headers.get(CALLER_SIGNATURE_HEADER),
         scope="ssh-certificate",
-        target=str(device_id),
+        # A proof for a scoped request cannot be reused to mint a desktop
+        # certificate or redirected to another folder or ephemeral key.
+        target=(f"exec-v1:{device_id}:{body.exec_folder_id}:{body.public_key}"
+                if body.exec_folder_id else str(device_id)),
         session_id=session_of(user),
     )
     try:
@@ -292,7 +296,8 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         if getattr(exc, "code", "") == "42501":
             raise HTTPException(404, {"code": "device_unavailable"}) from exc
         raise HTTPException(503, {"code": "device_unavailable"}) from exc
-    issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key)
+    issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key,
+                                        exec_folder_id=body.exec_folder_id)
     return {**issued, "host_key": device_host_key(record["public_key"]),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL or None}
 

@@ -1,6 +1,7 @@
 """The Cloud's SSH certificate authority: what it signs for a person, and what it refuses."""
 
 import base64
+from uuid import uuid4
 
 import asyncssh
 import pytest
@@ -41,6 +42,17 @@ def test_a_certificate_is_for_one_owner_and_one_device_for_five_minutes_and_allo
     for refused in (b"permit-X11-forwarding", b"permit-agent-forwarding", b"permit-port-forwarding", b"permit-user-rc"):
         assert refused not in blob
     assert b"permit-pty" in blob and b"force-command" not in blob
+
+
+def test_exec_certificate_binds_owner_device_and_folder_without_pty():
+    authority = HostSshAuthority(asyncssh.generate_private_key("ssh-ed25519").export_private_key().decode())
+    folder = uuid4()
+    public = client_key().export_public_key("openssh").decode()
+    issued = authority.issue(OWNER, DEVICE, public, now=NOW, exec_folder_id=folder)
+    certificate = asyncssh.import_certificate(issued["certificate"])
+    assert certificate._key_id == f"exec-v1:{OWNER}:{folder}"
+    assert certificate.principals == [DEVICE]
+    assert b"permit-pty" not in base64.b64decode(issued["certificate"].split()[1])
 
 
 @pytest.mark.parametrize("public_key", [
