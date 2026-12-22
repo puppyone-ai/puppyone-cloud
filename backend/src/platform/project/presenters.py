@@ -10,6 +10,7 @@ def project_to_out(
     grant: ProjectGrant,
     *,
     access_point_count: int | None = 0,
+    computer_platform: str = "linux",
 ) -> ProjectOut:
     """Project metadata only; content remains in the Content API."""
 
@@ -26,5 +27,6 @@ def project_to_out(
         appearance=getattr(project, "appearance", None),
         updated_at=project.updated_at.isoformat() if project.updated_at else None,
         access_point_count=access_point_count,
+        computer_platform=computer_platform,
         **grant.as_api_fields(),
     )

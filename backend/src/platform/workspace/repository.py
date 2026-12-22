@@ -47,6 +47,19 @@ class WorkbenchRepository:
         )
         return rows[0] if rows else None
 
+    def platforms(self, projects):
+        """The chosen operating system of each project's computer, where it is not Linux."""
+        rows = (
+            self.client.table("cloud_workbenches")
+            .select("project_id,platform:sandbox_settings->>platform")
+            .in_("project_id", projects)
+            .eq("is_default", True)
+            .eq("sandbox_settings->>platform", "windows")
+            .execute()
+            .data
+        )
+        return {row["project_id"]: row["platform"] for row in rows}
+
     def linked_host_devices(self, owner, device_ids):
         """Provider-owned IDs only, scoped to the caller's existing inventory."""
         if not device_ids:
