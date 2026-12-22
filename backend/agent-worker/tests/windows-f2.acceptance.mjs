@@ -392,7 +392,8 @@ async function main() {
     const statusAfterInstall = JSON.parse(runCmd(process.execPath, [runScript, 'status'], { env: layerEnv }).stdout.trim());
     for (const id of ['windows-system-base', 'windows-computer-use', 'windows-desktop']) {
       assert.equal(statusAfterInstall.layers[id]?.state, 'ready', `Layer ${id} not ready`);
-      assert.equal(statusAfterInstall.layers[id]?.installed, 1);
+      const { version } = JSON.parse(await readFile(path.win32.join(AGENT_ROOT, 'layers', id, 'layer.json'), 'utf8'));
+      assert.equal(statusAfterInstall.layers[id]?.installed, version);
       // Independently verify every check.ps1 passes
       const checkScript = path.win32.join(AGENT_ROOT, 'layers', id, 'check.ps1');
       const chk = runCmd(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', checkScript], {
@@ -401,6 +402,15 @@ async function main() {
       });
       assert.equal(chk.code, 0, `${id}/check.ps1 failed: ${chk.stderr} ${chk.stdout}`);
     }
+
+    // Windows PowerShell must hand the driver the JSON an Agent writes, quotes and all: a driver
+    // that parsed it goes on to look for its service, one that did not reports the argument.
+    const quoted = runCmd(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      `& '${path.win32.join(BIN_DIR, 'cua-driver.ps1')}' call type_text '{"pid":1,"text":"say \\"hi\\" there"}'`], {
+      env: layerEnv,
+      timeout: 30_000,
+    });
+    assert.doesNotMatch(quoted.stdout + quoted.stderr, /did not parse/);
 
     const cuaMeta = JSON.parse(await readFile(path.win32.join(BIN_DIR, '.cua-driver-version.json'), 'utf8'));
     assert.equal(cuaMeta.version, EXPECTED_CUA_VERSION);
