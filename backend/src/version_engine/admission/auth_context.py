@@ -30,7 +30,7 @@ def repository_target_from_auth(auth: dict) -> RepositoryTarget:
 def repository_mode_from_auth(auth: dict) -> str:
     runtime_grant = auth.get("_runtime_grant")
     if isinstance(runtime_grant, RuntimeGrant):
-        return runtime_grant.mode.value
+        return "rw" if runtime_grant.can_write else "r"
     project_grant = auth.get("_project_grant")
     if isinstance(project_grant, ProjectGrant):
         return (

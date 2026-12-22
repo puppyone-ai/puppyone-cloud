@@ -144,8 +144,22 @@ async def test_canonical_git_auth_accepts_bearer_and_builds_readonly_grant(monke
     )
     assert detail["actor"] == "client-claimed@example.com"
     assert detail["runtime_principal_id"] == "credential-1"
+    assert detail["on_behalf_of"] == "user-1"
     assert detail["runtime_credential_kind"] == "git_http_token"
     assert detail["access_surface_id"] == "surface-1"
+
+
+@pytest.mark.asyncio
+async def test_external_git_registration_is_not_a_member_delegation(monkeypatch):
+    _install_resolver(monkeypatch, _resolved_root(registration_id="client", access_grant_id="grant"))
+    auth = await git_auth.resolve_git_project_auth("project-1", _request("Bearer git_secret"))
+    detail = git_router._git_audit_detail(
+        auth=auth, entry_point="project_git_remote", actor="admin", project_id="project-1",
+    )
+    assert detail["runtime_principal_id"] == "client"
+    assert detail["runtime_credential_id"] == "credential-1"
+    assert detail["access_grant_id"] == "grant"
+    assert detail["on_behalf_of"] is None
 
 
 @pytest.mark.asyncio

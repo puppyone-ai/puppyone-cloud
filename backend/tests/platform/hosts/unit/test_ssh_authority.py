@@ -92,3 +92,16 @@ def test_the_device_key_becomes_its_ssh_host_key_and_nothing_else_does():
     assert line.startswith("ssh-ed25519 ")
     with pytest.raises(ValueError):
         device_host_key(bytes(31).hex())
+
+
+def test_file_read_is_folder_bound_and_cannot_be_combined_with_exec():
+    authority = HostSshAuthority(client_key().export_private_key().decode())
+    folder = uuid4()
+    public = client_key().export_public_key("openssh").decode()
+    issued = authority.issue(OWNER, DEVICE, public, now=NOW, read_folder_id=folder)
+    cert = asyncssh.import_certificate(issued["certificate"])
+    assert cert._key_id == f"read-v1:{OWNER}:{folder}"
+    assert cert.principals == [DEVICE]
+    assert b"permit-pty" not in base64.b64decode(issued["certificate"].split()[1])
+    with pytest.raises(HTTPException):
+        authority.issue(OWNER, DEVICE, public, now=NOW, exec_folder_id=folder, read_folder_id=folder)

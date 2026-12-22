@@ -11,7 +11,7 @@ from src.infra.execution.runner import run_blocking
 from src.infra.supabase.client import SupabaseClient
 from src.platform.access.adapters.git.locator import validate_git_locator_id
 from src.platform.access.credential_repository import AccessCredentialRepository
-from src.platform.access.credentials import resolve_access_point
+from src.platform.access.credentials import represented_member, resolve_access_point
 from src.shared_types.grants import RuntimeGrant, RuntimeMode, RuntimePrincipal
 from src.version_engine.admission.auth_context import repository_view_from_auth
 from src.shared_types.repository_target import (
@@ -167,6 +167,7 @@ async def resolve_canonical_git_auth(
         raise _git_unauthorized() from None
 
     runtime_grant = RuntimeGrant(
+        on_behalf_of=represented_member(resolved),
         principal=RuntimePrincipal(
             principal_id=resolved.get("registration_id") or credential_id,
             credential_kind="git_http_token",
