@@ -67,7 +67,11 @@ def _cli(action: str, **fields) -> dict:
         args += [f"--{key}", str(value)]
     done = subprocess.run(args, text=True, capture_output=True, timeout=60, check=False)
     if done.returncode:
-        raise RuntimeError(f"{action}: CliError")
+        try:
+            code = json.loads(done.stderr or done.stdout)["error_code"]
+        except (ValueError, KeyError, TypeError):
+            code = "CliError"
+        raise RuntimeError(f"{action}: {code}")
     return json.loads(done.stdout)
 
 
