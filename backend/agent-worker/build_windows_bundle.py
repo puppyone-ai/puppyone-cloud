@@ -84,6 +84,7 @@ REQUIRED_AGENT_FILES = (
     "layers/windows-system-base/install.ps1",
     "layers/windows-computer-use/install.ps1",
     "layers/windows-desktop/install.ps1",
+    "platform/win32/machine.ps1",
     "platform/win32/unattended-desktop.ps1",
     "platform/win32/run-in-desktop.ps1",
     "tests/windows-unattended.acceptance.ps1",

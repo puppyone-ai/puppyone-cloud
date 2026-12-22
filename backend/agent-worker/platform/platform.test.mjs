@@ -193,3 +193,11 @@ test('workbench-files-win.mjs implements full confined file protocol', async (t)
   assert.deepEqual((await runOperation({ action: 'remove', path: 'sub' }, repo)).result, {});
   assert.equal((await runOperation({ action: 'read', path: 'sub/moved.txt' }, repo)).error, 'file_not_found');
 });
+
+test('the Windows screen streamer is started in the signed-in desktop session', async () => {
+  const source = await readFile(new URL('./windows.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export async function spawnScreenStreamer'));
+  assert.match(body.slice(0, body.indexOf('\n}\n')), /desktopSession: true/);
+  const relay = await readFile(new URL('../screen/signal-relay.mjs', import.meta.url), 'utf8');
+  assert.match(relay, /isWindows\s*\?\s*await windows\.spawnScreenStreamer/);
+});
