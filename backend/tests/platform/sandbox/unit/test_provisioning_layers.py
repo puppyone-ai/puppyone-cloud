@@ -481,7 +481,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         "layers": {
             "computer-use": {"version": 1, "allowed": True, "reason": None},
             "desktop": {"version": 1, "allowed": True, "reason": None},
-            "host": {"version": 1, "allowed": True, "reason": None},
+            "host": {"version": 2, "allowed": True, "reason": None},
             "system-base": {"version": 1, "allowed": True, "reason": None},
         },
     }
@@ -493,7 +493,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
     assert win_paid == {
         "written_at": "2026-12-09T00:00:00Z",
         "layers": {
-            "windows-computer-use": {"version": 1, "allowed": True, "reason": None},
+            "windows-computer-use": {"version": 2, "allowed": True, "reason": None},
             "windows-desktop": {"version": 1, "allowed": True, "reason": None},
             "windows-host": {"version": 2, "allowed": True, "reason": None},
             "windows-system-base": {"version": 1, "allowed": True, "reason": None},
@@ -509,7 +509,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         PROFILES["desktop"], entitled=lambda _: False, platform="windows", now=fixed_now
     )
     assert win_free["layers"]["windows-computer-use"] == {
-        "version": 1,
+        "version": 2,
         "allowed": True,
         "reason": None,
     }

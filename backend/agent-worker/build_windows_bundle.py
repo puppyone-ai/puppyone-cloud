@@ -6,7 +6,7 @@ produces a Windows-native ZIP containing:
   ``platform/win32/bootstrap.ps1``, and ``layers/windows-*``)
 - ``bin/PuppyOneTaskHelper.exe``: precompiled LocalSystem task-isolation Windows Service
 - ``bin/puppyone-stream.exe``: prebuilt DXGI/GDI + OpenH264 + SendInput streamer
-- ``bin/{cua-driver.cmd,cua-driver-win.mjs,puppyone-desktop.cmd,puppyone-chromium.cmd}``:
+- ``bin/{cua-driver.ps1,cua-driver.cmd,cua-driver-win.mjs,puppyone-desktop.cmd,puppyone-chromium.cmd}``:
   Windows computer-use and desktop wrappers
 - ``skills/computer-use/SKILL.windows.md``: Windows computer-use skill asset
 - ``bundle-manifest.json``: pinned Node 22 + Git for Windows + cua-driver URLs/SHA-256s
@@ -65,6 +65,7 @@ PINNED_TOOLCHAIN = {
 }
 
 REQUIRED_CUA_WRAPPERS = (
+    "cua-driver.ps1",
     "cua-driver.cmd",
     "cua-driver-win.mjs",
     "puppyone-desktop.cmd",

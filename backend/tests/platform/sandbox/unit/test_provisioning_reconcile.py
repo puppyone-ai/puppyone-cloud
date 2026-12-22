@@ -293,7 +293,7 @@ async def test_windows_reconcile_resolves_windows_desktop_and_enforces_d10_never
             status_override={
                 "layers": {
                     "windows-system-base": {"available": 1, "installed": 1, "state": "ready"},
-                    "windows-computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-computer-use": {"available": 2, "installed": 2, "state": "ready"},
                     "windows-desktop": {
                         "available": 1,
                         "installed": None,
@@ -339,7 +339,7 @@ async def test_windows_reconcile_resolves_windows_desktop_and_enforces_d10_never
             status_override={
                 "layers": {
                     "windows-system-base": {"available": 1, "installed": 1, "state": "ready"},
-                    "windows-computer-use": {"available": 1, "installed": 1, "state": "ready"},
+                    "windows-computer-use": {"available": 2, "installed": 2, "state": "ready"},
                     "windows-desktop": {
                         "available": 1,
                         "installed": 1,

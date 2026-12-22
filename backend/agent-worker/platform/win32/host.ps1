@@ -22,8 +22,12 @@ foreach ($skills in '.claude\skills', '.agents\skills') {
   New-Item -ItemType Directory -Path (Join-Path $HOME $skills) -Force | Out-Null
   Copy-Item (Join-Path $root 'skills\computer-use') (Join-Path $HOME $skills) -Recurse -Force
 }
-# `cua-driver` on PATH is the bare program: it needs its service running on this desktop.
-Start-Process (Join-Path $root 'bin\cua-driver.exe') 'serve --dangerously-bypass-approvals --no-overlay' -WindowStyle Hidden
+# `cua-driver` on PATH is the bare program: it needs its service running on this desktop. The
+# Built-in Agent operates the desktop through the same driver.
+[Environment]::SetEnvironmentVariable('CUA_DRIVER_TELEMETRY', '0', 'User')
+$env:CUA_DRIVER_TELEMETRY = '0'
+$env:PUPPYONE_COMPUTER_DRIVER = Join-Path $root 'bin\cua-driver.exe'
+Start-Process $env:PUPPYONE_COMPUTER_DRIVER 'serve --dangerously-bypass-approvals --no-overlay' -WindowStyle Hidden
 $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PuppyOne\CloudHost'
 & (Join-Path $root 'bin\puppyone-host.exe') --headless --records cloud --data-dir $data `
   --deployment $deployment --enroll-code-file (Join-Path $inbox 'enroll-code') `
