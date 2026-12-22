@@ -24,7 +24,7 @@ from src.platform.sandbox import (
 )
 from src.shared_types.grants import ProjectAction
 
-from ..errors import WorkspaceError
+from ..errors import BILLING_REFUSALS, WorkspaceError
 from ..execution.worker_port import WorkerLost
 from .ice import resolve_ice_servers, resolve_region
 from .tickets import SIGNAL_SUBPROTOCOL, SUBPROTOCOL, TICKET_PREFIX, ScreenTickets
@@ -322,6 +322,8 @@ class WorkspaceScreen:
     @staticmethod
     def _require_stream(row: dict, *, service_name: str = "screen") -> None:
         if row["state"] != "running":
+            if row.get("operation_error") in BILLING_REFUSALS:
+                raise WorkspaceError(402, {"code": row["operation_error"], "retryable": False})
             raise WorkspaceError(409, {"code": "workbench_not_running", "state": row["state"]})
         feature = _screen_feature(row)
         if not feature["enabled"] or feature["preview"]:

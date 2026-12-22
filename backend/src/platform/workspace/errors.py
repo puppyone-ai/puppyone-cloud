@@ -2,6 +2,21 @@
 
 from src.platform.sandbox import WorkerLost, WorkspaceDiskLost, WorkspaceUnavailable
 
+BILLING_REFUSALS = frozenset({"workbench_hours_exhausted", "workbench_plan_required"})
+
+
+def check_open_block(row: dict) -> None:
+    """Keep a refused start distinct from a disk that needs operator recovery."""
+    state = row.get("state")
+    protected = state in {"retained", "cleanup_pending"}
+    # A failed operation can still be waiting for the maintenance worker. Do not
+    # accept another intent and clear its error before the worker takes ownership.
+    reconciling = state in {"allocating", "resuming"} and not row.get("open_requested")
+    if (protected or reconciling) and row.get("operation_error") in BILLING_REFUSALS:
+        raise WorkspaceUnavailable(row["operation_error"])
+    if protected:
+        raise WorkspaceUnavailable("workbench_requires_recovery")
+
 
 class WorkspaceError(Exception):
     def __init__(self, status_code: int, detail: dict | str):
@@ -49,6 +64,10 @@ def opening_failure(error: Exception) -> WorkspaceError | None:
     if isinstance(error, WorkspaceError) or hasattr(error, "status_code"):
         return None
     if isinstance(error, WorkspaceUnavailable):
+        if error.code in BILLING_REFUSALS:
+            return _failure(402, error.code, False)
+        if error.code == "workbench_requires_recovery":
+            return _failure(409, error.code, False)
         return _failure(503, error.code, error.retryable)
     if isinstance(error, WorkspaceDiskLost):
         return _failure(503, "workbench_disk_lost", True)

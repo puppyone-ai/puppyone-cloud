@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import useSWR, {mutate} from 'swr';
+import { getErrorCode } from '@/features/agent/runtime/errors';
+import { billingMessage } from '@/features/cloud-files/openingFailure';
 import { useAuth } from '@/contexts/SupabaseAuthProvider';
 import { apiRawRequest, apiStreamRequest } from '@/lib/apiClient';
 import { createWorkspaceFiles, publishedFiles, workspaceEndpoint, workspaceStatus } from '@/lib/workspaceFiles';
@@ -77,12 +79,12 @@ export function WorkspaceFilesProvider({projectId, children}: {projectId: string
   async function resume() {
     setOpening(true); setOpenError(undefined);
     try { await apiRawRequest(workspaceEndpoint(projectId), {method: 'POST', timeoutMs: 180000}); await refresh(); }
-    catch (error) { setOpenError(error instanceof Error ? error.message : String(error)); }
+    catch (error) { setOpenError(billingMessage(getErrorCode(error)) ?? (error instanceof Error ? error.message : String(error))); }
     finally { setOpening(false); }
   }
   return <Context.Provider value={{files, identity, revision, ready: Boolean(data) && !error, workspace}}>
     {workspace && workspace.state !== 'running' && <div role="status" className="px-4 py-2 text-sm">
-      {workspaceMessage(workspace.state)}
+      {billingMessage(workspace.operation?.error) ?? workspaceMessage(workspace.state)}
       {canResume && <button onClick={() => { void resume(); }} disabled={opening}>
         {opening ? 'Opening…' : 'Resume workspace'}
       </button>}{openError && <span role="alert"> {openError}</span>}
