@@ -495,7 +495,7 @@ def test_linux_plan_snapshot_is_verbatim_unchanged_and_windows_plan_isolates_pla
         "layers": {
             "windows-computer-use": {"version": 1, "allowed": True, "reason": None},
             "windows-desktop": {"version": 1, "allowed": True, "reason": None},
-            "windows-host": {"version": 1, "allowed": True, "reason": None},
+            "windows-host": {"version": 2, "allowed": True, "reason": None},
             "windows-system-base": {"version": 1, "allowed": True, "reason": None},
         },
     }
