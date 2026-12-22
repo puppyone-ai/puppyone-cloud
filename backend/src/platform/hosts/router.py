@@ -15,7 +15,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
@@ -111,6 +111,20 @@ class HostSshCertificateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     public_key: str = Field(min_length=60, max_length=200)
     exec_folder_id: UUID | None = None
+    read_folder_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def one_scope(self):
+        if self.exec_folder_id and self.read_folder_id:
+            raise ValueError("Exactly one folder scope is allowed")
+        return self
+
+    def proof_target(self, device: UUID) -> str:
+        if self.read_folder_id:
+            return f"read-v1:{device}:{self.read_folder_id}:{self.public_key}"
+        if self.exec_folder_id:
+            return f"exec-v1:{device}:{self.exec_folder_id}:{self.public_key}"
+        return str(device)
 
 
 class FolderRegistration(BaseModel):
@@ -286,8 +300,7 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         scope="ssh-certificate",
         # A proof for a scoped request cannot be reused to mint a desktop
         # certificate or redirected to another folder or ephemeral key.
-        target=(f"exec-v1:{device_id}:{body.exec_folder_id}:{body.public_key}"
-                if body.exec_folder_id else str(device_id)),
+        target=body.proof_target(device_id),
         session_id=session_of(user),
     )
     try:
@@ -297,7 +310,8 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
             raise HTTPException(404, {"code": "device_unavailable"}) from exc
         raise HTTPException(503, {"code": "device_unavailable"}) from exc
     issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key,
-                                        exec_folder_id=body.exec_folder_id)
+                                        exec_folder_id=body.exec_folder_id,
+                                        read_folder_id=body.read_folder_id)
     return {**issued, "host_key": device_host_key(record["public_key"]),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL or None}
 

@@ -1,4 +1,4 @@
-"""Immutable types for human Project authorization.
+"""Immutable subjects, targets and actions at the authorization boundary.
 
 Roles are storage facts. Capabilities are the stable product contract. Actions
 are the only vocabulary routers and services may authorize.
@@ -164,7 +164,12 @@ class ProjectGrant:
     capabilities: frozenset[ProjectCapability]
 
     def allows(self, action: ProjectAction) -> bool:
-        return ACTION_CAPABILITY[action] in self.capabilities
+        return self.request(action).permitted_by(self)
+
+    def request(self, action: ProjectAction) -> AccessRequest:
+        return AccessRequest(
+            HumanPrincipal(self.user_id), ProjectResource(self.org_id, self.project_id), action,
+        )
 
     def as_api_fields(self) -> dict[str, object]:
         return {
@@ -201,10 +206,16 @@ class RuntimeGrant:
     repository_view: ResolvedRepositoryView
     mode: RuntimeMode
     tools: frozenset[str] = frozenset()
+    # Only a trusted adapter that rechecked a member grant can set this.
+    on_behalf_of: HumanPrincipal | None = None
 
     def __post_init__(self) -> None:
         if self.target != self.repository_view.target:
             raise ValueError("RuntimeGrant target/view mismatch")
+        if self.principal.access_grant_id and self.on_behalf_of is not None:
+            raise ValueError("An external grant does not delegate a member identity")
+        if self.mode is RuntimeMode.READ_WRITE and self.repository_view.max_mode == "r":
+            object.__setattr__(self, "mode", RuntimeMode.READ)
 
     @property
     def project_id(self) -> str:
@@ -220,7 +231,10 @@ class RuntimeGrant:
 
     @property
     def can_write(self) -> bool:
-        return self.mode is RuntimeMode.READ_WRITE
+        return self.request(AccessCapability.REPOSITORY_WRITE).permitted_by(self)
+
+    def request(self, action: AccessCapability) -> AccessRequest:
+        return AccessRequest(self.principal, self.target, action, self.on_behalf_of)
 
 
 class AccessChannel(StrEnum):
@@ -257,4 +271,65 @@ class DelegatedAccess:
     revision: int
 
     def allows(self, capability: AccessCapability) -> bool:
-        return capability in self.capabilities
+        return self.request(capability).permitted_by(self)
+
+    def request(self, action: AccessCapability) -> AccessRequest:
+        # The approver owns the invitation, not the external actor's identity.
+        return AccessRequest(
+            RuntimePrincipal(self.registration_id, self.channel.value, access_grant_id=self.grant_id),
+            DelegatedResource(self.org_id, self.project_id, self.target_kind, self.workbench_id, self.revision),
+            action,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectResource:
+    org_id: str
+    project_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DelegatedResource:
+    org_id: str
+    project_id: str
+    target_kind: str
+    workbench_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class AccessRequest:
+    """Internal decision input. Only admission code supplies the authenticated facts.
+
+    No client field is parsed into this type. A request cannot create a grant.
+    Credential freshness, view constraints and path checks remain mandatory.
+    """
+
+    principal: HumanPrincipal | RuntimePrincipal
+    resource: ProjectResource | RepositoryTarget | DelegatedResource
+    action: ProjectAction | AccessCapability
+    on_behalf_of: HumanPrincipal | None = None
+
+    def permitted_by(self, grant: ProjectGrant | RuntimeGrant | DelegatedAccess) -> bool:
+        action = self.action
+        if isinstance(grant, ProjectGrant):
+            return (
+                isinstance(action, ProjectAction)
+                and self == grant.request(action)
+                and ACTION_CAPABILITY[action] in grant.capabilities
+            )
+        if not isinstance(action, AccessCapability):
+            return False
+        if isinstance(grant, RuntimeGrant):
+            if self != grant.request(action):
+                return False
+            if action is AccessCapability.REPOSITORY_READ:
+                return grant.mode in (RuntimeMode.READ, RuntimeMode.READ_WRITE)
+            return (
+                action is AccessCapability.REPOSITORY_WRITE
+                and grant.mode is RuntimeMode.READ_WRITE
+                and grant.repository_view.max_mode == "rw"
+            )
+        if isinstance(grant, DelegatedAccess):
+            return self == grant.request(action) and action in grant.capabilities
+        return False
