@@ -302,11 +302,13 @@ def evaluate(
     bundle_url: str | Callable[[], str],
     bundle_sha256: str,
     keep: bool = False,
+    keep_on_success: bool = False,
     resume: bool = False,
     sleep=time.sleep,
 ) -> dict:
     remote = Remote(call, instance, sleep)
     report: dict = {"instance": instance, "stages": []}
+    retained = keep
     try:
         bootstrap(remote, bundle_url, bundle_sha256)
         report["stages"].append("bootstrap")
@@ -326,9 +328,10 @@ def evaluate(
         if resume and report["passed"]:
             report["resume"] = resume_check(call, remote, instance, sid, sleep=sleep)
             report["passed"] = report["resume"]["passed"]
+        retained = keep or (keep_on_success and report["passed"] is True)
         return report
     finally:
-        if not keep:
+        if not retained:
             failure = release(call, instance, sleep=sleep)
             report["released"] = failure is None
             if failure:
@@ -358,7 +361,11 @@ def main() -> int:
     source.add_argument("--github-artifact", help="owner/repo:artifact-id")
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--profile")
-    parser.add_argument("--keep", action="store_true")
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="retain a new instance only on success; always retain an existing instance",
+    )
     parser.add_argument("--resume", action="store_true", help="also stop, start and re-verify")
     args = parser.parse_args()
     trial.PROFILE = args.profile
@@ -393,14 +400,15 @@ def main() -> int:
         instance=instance,
         bundle_url=bundle_url,
         bundle_sha256=args.bundle_sha256,
-        keep=args.keep,
+        keep=args.keep and bool(args.instance),
+        keep_on_success=args.keep and not args.instance,
         resume=args.resume,
     )
     report["receipt"] = {
         key: value for key, value in report.get("receipt", {}).items() if key != "report"
     }
     print(json.dumps(report, ensure_ascii=False))
-    return 0 if report.get("passed") else 1
+    return 0 if report.get("passed") and not report.get("release_error") else 1
 
 
 if __name__ == "__main__":

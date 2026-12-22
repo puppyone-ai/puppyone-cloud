@@ -338,3 +338,17 @@ def test_bootstrap_asks_for_a_fresh_signed_url_on_every_attempt():
     with pytest.raises(ev.StageFailed):
         ecs.fail_on = "bootstrap.ps1"
         ev.bootstrap(remote, "https://example.test/x.zip", SHA, attempts=2)
+
+
+def test_new_instance_handoff_requires_a_verified_desktop():
+    ready = FakeEcs(boots=("a", "a", "b"))
+    assert _run(ready, keep_on_success=True)["passed"]
+    assert "DeleteInstance" not in ready.calls
+    failed = FakeEcs(fail_on="bootstrap.ps1")
+    with pytest.raises(ev.StageFailed):
+        _run(failed, keep_on_success=True)
+    assert "DeleteInstance" in failed.calls
+    retained = FakeEcs(fail_on="bootstrap.ps1")
+    with pytest.raises(ev.StageFailed):
+        _run(retained, keep=True)
+    assert "DeleteInstance" not in retained.calls
