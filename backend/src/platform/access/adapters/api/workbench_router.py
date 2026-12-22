@@ -18,7 +18,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.platform.access.composition import get_workbench_service
 from src.platform.auth.dependencies import get_current_user
@@ -326,9 +326,16 @@ async def write_file(
 
 class DirectoryOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["mkdir", "move", "remove"]
+    action: Literal["mkdir", "move", "remove", "remove_if_revision", "remove_empty_dir"]
     path: str = Field(min_length=1, max_length=4096)
     destination: str | None = Field(default=None, max_length=4096)
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def check_precondition(self):
+        if (self.action == "remove_if_revision") != (self.expected_revision is not None):
+            raise ValueError("Only a guarded file removal takes a required revision")
+        return self
 
 
 @router.post("/files")
@@ -340,7 +347,7 @@ async def change_files(
     service=Depends(get_workbench_service),
 ):
     return await service.file_operation(
-        user.user_id, project_id, str(generation), body.model_dump()
+        user.user_id, project_id, str(generation), body.model_dump(exclude_unset=True)
     )
 
 
