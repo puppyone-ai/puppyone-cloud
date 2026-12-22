@@ -995,6 +995,21 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     project = app.openapi()["components"]["schemas"]["ProjectOut"]["properties"]
     assert {"id", "org_id", "computer"} <= project.keys()
     assert project["computer"]["readOnly"] is True
+    # Transfers add guarded file removal and non-recursive directory removal.
+    transfers = json.loads(
+        Path(__file__).with_name("guarded_workspace_transfer_contract_delta.json").read_text()
+    )
+    assert set(transfers["changed_schemas"]) == {"DirectoryOperation"}
+    change = transfers["changed_schemas"]["DirectoryOperation"]
+    schemas = expected["contract"]["schemas"]
+    assert schemas["DirectoryOperation"] == change["before"]
+    schemas["DirectoryOperation"] = change["after"]
+    operation = app.openapi()["components"]["schemas"]["DirectoryOperation"]
+    assert set(operation["properties"]["action"]["enum"]) == {
+        "mkdir", "move", "remove", "remove_if_revision", "remove_empty_dir"
+    }
+    assert "expected_revision" in operation["properties"]
+    assert set(operation["required"]) == {"action", "path"}
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()
