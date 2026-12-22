@@ -284,6 +284,9 @@ class AliyunEcsProvider:
             words = " ".join("'" + str(arg).replace("'", "''") + "'" for arg in argv)
             command = f"& '{DATA}\\tools\\node\\node.exe' '{DATA}\\agent\\layers\\run.mjs' {words}"
         script = f"$env:PUPPYONE_HOST_USER_SID='{sid}'\n" + with_stdin(text, command)
+        if list(argv) == ["host-enrollment"]:
+            # The Host's logon task ended while it had nothing to enroll with.
+            script += "Start-ScheduledTask -TaskName PuppyOneCloudHost\n"
         remote = Remote(self.call, host.resource["instance_id"])
         try:
             return await run_blocking(remote.run, script, timeout=max(30, int(timeout)))

@@ -150,6 +150,7 @@ async def test_enrollment_code_is_never_in_the_command_line():
     await provider.run_layers(one, ["host-enrollment"], stdin='{"code":"secret-code"}')
     assert "enroll-host.ps1" in ecs.scripts[-1] and "secret-code" not in ecs.scripts[-1]
     assert decoded(ecs.scripts[-1]) == '{"code":"secret-code"}'
+    assert ecs.scripts[-1].rstrip().endswith("Start-ScheduledTask -TaskName PuppyOneCloudHost")
 
 
 def test_signature_matches_an_independent_calculation(monkeypatch):

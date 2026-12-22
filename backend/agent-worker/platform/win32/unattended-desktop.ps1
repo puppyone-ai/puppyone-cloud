@@ -75,8 +75,15 @@ if ($user.SID.Value -match '-500$') { throw 'The built-in Administrator is not a
 foreach ($group in 'Administrators', 'Remote Desktop Users') {
   Remove-LocalGroupMember -Group $group -Member $AccountName -ErrorAction SilentlyContinue
 }
-if (-not (Get-LocalGroupMember -Group 'Users' -Member $AccountName -ErrorAction SilentlyContinue)) {
-  Add-LocalGroupMember -Group 'Users' -Member $AccountName
+# PuppyOneTasks (created by PuppyOneTaskHelper) is who may use the project's files. The Host
+# and its Agents run as this account; a sign-in only carries groups it had before it began.
+if (-not (Get-LocalGroup -Name 'PuppyOneTasks' -ErrorAction SilentlyContinue)) {
+  New-LocalGroup -Name 'PuppyOneTasks' -Description 'PuppyOne isolated low-privilege task accounts' | Out-Null
+}
+foreach ($group in 'Users', 'PuppyOneTasks') {
+  if (-not (Get-LocalGroupMember -Group $group -Member $AccountName -ErrorAction SilentlyContinue)) {
+    Add-LocalGroupMember -Group $group -Member $AccountName
+  }
 }
 
 $logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
