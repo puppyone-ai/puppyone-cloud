@@ -714,7 +714,8 @@ class Settings(BaseSettings):
     # Optional JSON map of ISO country/continent -> TURN region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
     CLOUD_SCREEN_REGION_MAP: str = ""
     # Windows computers on Alibaba Cloud ECS. The image is baked by
-    # ``providers/aliyun_ecs/bake.py``; the security group must have no inbound rule.
+    # ``providers/aliyun_ecs/bake.py``; the security group isolates its members and lets in
+    # only the two UDP ports of the screen.
     CLOUD_AGENT_ALIYUN_ECS_REGION: str = "cn-hongkong"
     CLOUD_AGENT_ALIYUN_ECS_IMAGE: str = ""
     CLOUD_AGENT_ALIYUN_ECS_VSWITCH: str = ""
