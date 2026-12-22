@@ -14,17 +14,15 @@ from websockets.asyncio.server import serve
 from src.config import settings
 from src.platform.sandbox.errors import (
     WorkerDisconnected,
-    WorkerLost,
     WorkspaceDiskLost,
-    WorkspaceUnavailable,
 )
+from src.platform.sandbox.integrations.sprites.capacity import CreateRateLimiter
+from src.platform.sandbox.integrations.sprites.client import SpritesApiClient
+from src.platform.sandbox.integrations.sprites.exec import SpritesExecClient
+from src.platform.sandbox.integrations.sprites.naming import cluster_id_for_project, sprite_labels
 from src.platform.sandbox.port import RuntimeConnection, resource_identity
-from src.platform.sandbox.providers.sprites.api.client import SpritesApiClient
-from src.platform.sandbox.providers.sprites.api.exec import SpritesExecClient
-from src.platform.sandbox.providers.sprites.api.v2 import SpritesV2Api
-from src.platform.sandbox.providers.sprites.capacity import CreateRateLimiter
-from src.platform.sandbox.providers.sprites.naming import cluster_id_for_project, sprite_labels
-from src.platform.sandbox.providers.sprites.provider import SpritesRuntimeProvider
+from src.platform.sandbox.providers.sprites_v2 import SpritesV2Provider
+from src.platform.sandbox.providers.sprites_v2.api import SpritesV2Api
 from src.platform.sandbox.registry import runtime_provider
 from src.platform.sandbox.store import InMemoryExecutionSessionStore
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
@@ -34,7 +32,7 @@ TEST_IMAGE = "ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "a" * 64
 
 @pytest.fixture
 def configured(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_TOKEN", "fixture-token")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_V2_TOKEN", "fixture-token")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_VERSION", "2026-12-01")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", TEST_IMAGE)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE_AUTH", "")
@@ -112,7 +110,7 @@ def make_provider(handler, *, execute_mock=None, connector=None):
     exec_client = SpritesExecClient("fixture-token", **exec_kwargs)
     if execute_mock is not None:
         exec_client.execute = execute_mock
-    provider = SpritesRuntimeProvider(
+    provider = SpritesV2Provider(
         api_client=api_client,
         v2=v2,
         exec_client=exec_client,
@@ -124,17 +122,21 @@ def make_provider(handler, *, execute_mock=None, connector=None):
 def test_registry_selection_and_streams_capability(configured, monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     provider = runtime_provider()
-    assert provider.name == "sprites"
+    assert provider.name == "sprites_v2"
     assert provider.capabilities.streams == frozenset({"screen", "screen_signal"})
     assert provider.artifact("unused") == TEST_IMAGE
-    assert runtime_provider("fly").name == "fly"
+    assert runtime_provider("sprites_v2").name == "sprites_v2"
     assert runtime_provider("e2b").name == "e2b"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preexisting", [False, True])
-async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(configured, preexisting):
+@pytest.mark.parametrize("suffix", ["", "--default"])
+async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(
+    configured, preexisting, suffix
+):
     host = host_for(configured, workbench_kind="project_host")
+    workspace_host = f"workspace--{host.resource['resource_id']}{suffix}.sprite.internal"
     host.resource["allocation_pending"] = True
     host.resource.pop("sprites_id")
     events: list[tuple[str, str]] = []
@@ -144,14 +146,16 @@ async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(config
     def api(request: httpx.Request):
         nonlocal created, started
         assert request.headers["Authorization"] == "Bearer fixture-token"
-        assert request.headers["Sprites-Api-Beta"] == "2026-12-01"
+        assert request.headers["Sprites-Api-Version"] == "2026-12-01"
         events.append((request.method, request.url.path))
         if request.method == "POST" and request.url.path == "/v1/sprites":
             assert not created
             body = json.loads(request.content)
             assert body["name"] == host.resource["resource_id"]
-            assert body["cluster_id"] == host.resource["cluster"]
+            assert "cluster_id" not in body
             assert body["start"] is False
+            assert body["services"]["puppyone-files"]["desired_state"] == "running"
+            assert body["services"]["workspace"]["endpoint"] == {"port": 2222, "protocol": "tcp"}
             assert body["url_settings"] == {"auth": "sprite"}
             assert body["config"]["image_url"] == TEST_IMAGE
             assert body["config"]["max_cpus"] == 1
@@ -167,8 +171,12 @@ async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(config
             return httpx.Response(200, json={})
         if "/services/" in request.url.path:
             if request.method == "PUT":
+                assert preexisting and any(p.endswith("/policy/network") for _, p in events)
                 return httpx.Response(200, text='{"type":"complete"}\n')
-            return httpx.Response(200, json={"runtime": {"running": True}})
+            if request.url.path.endswith("/services/workspace"):
+                address = f"tcp://{workspace_host}:2222"
+                return httpx.Response(200, json={"data": {"internal_url": address}})
+            return httpx.Response(200, json={"data": {"runtime": {"running": True}}})
         if request.url.path.endswith("/start"):
             started = True
             return httpx.Response(200, text='{"type":"started"}\n')
@@ -186,10 +194,13 @@ async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(config
 
     assert host.resource["sprites_id"] == "unique-id"
     assert host.resource["allocation_pending"] is False
+    assert host.resource["workspace_host"] == workspace_host
+    assert provider.host_export_endpoint(host.resource)["host_target"] == workspace_host
     assert events.count(("POST", "/v1/sprites")) == (0 if preexisting else 1)
     policy_idx = next(i for i, (_, p) in enumerate(events) if p.endswith("/policy/network"))
     start_idx = next(i for i, (_, p) in enumerate(events) if p.endswith("/start"))
     assert policy_idx < start_idx
+    assert sum(method == "PUT" for method, _ in events) == (2 if preexisting else 0)
     assert any(p.endswith("/services/workspace") for _, p in events)
     assert any(p.endswith("/services/puppyone-files") for _, p in events)
     assert any(p.endswith("/keep-awake") for _, p in events)
@@ -198,13 +209,22 @@ async def test_allocation_sets_policy_before_first_start_and_uses_no_sudo(config
     assert ready_cmd == ["python3", "/opt/puppyone-agent/sprites-control.py", "ready", TEST_IMAGE]
 
 
+def test_workspace_export_rejects_an_unbound_cluster(configured):
+    resource = configured["resource"]
+    resource["workspace_host"] = f"workspace--{resource['resource_id']}--other.sprite.internal"
+    with pytest.raises(ValueError, match="endpoint"):
+        SpritesV2Provider.host_export_endpoint_for_resource(resource)
+
+
 @pytest.mark.asyncio
 async def test_invalid_image_fails_before_allocating(configured):
     host = host_for(configured)
     host.artifact = "ghcr.io/puppyone-ai/puppyone-sandbox:latest"
     host.resource["image_id"] = host.artifact
     calls = []
-    provider, client, _ = make_provider(lambda r: (calls.append(r), httpx.Response(200, json={}))[1])
+    provider, client, _ = make_provider(
+        lambda r: (calls.append(r), httpx.Response(200, json={}))[1]
+    )
     async with client:
         with pytest.raises(ValueError, match="digest-pinned OCI image"):
             await provider.allocate(host)
@@ -247,6 +267,28 @@ async def test_file_attachment_does_not_wake_a_sleeping_sprite(configured):
         with pytest.raises(WorkerDisconnected, match="lifecycle"):
             await provider.connect_task(host, host.resource, None)
     exec_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["warm", "cold", "suspended", "running"])
+async def test_resume_boots_from_files_only_for_warm_sprites(configured, state):
+    host = host_for(configured)
+    requests = []
+
+    def api(request):
+        if request.url.path.endswith("/start"):
+            requests.append(json.loads(request.content) if request.content else {})
+            return httpx.Response(200, text='{"type":"vm"}\n')
+        if request.url.path.endswith("/services/puppyone-files"):
+            return httpx.Response(200, json={"runtime": {"running": True}})
+        if request.url.path.endswith(("/keep-awake", "/services/workspace")):
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json=metadata(host.resource, status=state))
+
+    provider, client, _ = make_provider(api, execute_mock=AsyncMock(return_value=""))
+    async with client:
+        await provider.resume(host)
+    assert requests == ([] if state == "running" else [{"cold": True} if state == "warm" else {}])
 
 
 @pytest.mark.asyncio
@@ -301,6 +343,7 @@ async def test_pause_stops_mount_service_releases_keep_awake_kills_execs_and_con
         if request.url.path.endswith("/exec"):
             return httpx.Response(200, json={"sessions": [{"id": "watch-session"}]})
         if request.url.path.endswith("/watch-session/kill"):
+            assert json.loads(request.content) == {"signal": "KILL"}
             return httpx.Response(200, text='{"type":"killed"}\n')
         if request.url.path.endswith("/stop"):
             return httpx.Response(200, text='{"type":"stopped"}\n')
@@ -316,8 +359,12 @@ async def test_pause_stops_mount_service_releases_keep_awake_kills_execs_and_con
 
     assert result.receipt(host.resource) == {"files_retained": True, "processes_retained": False}
     mount_stop_idx = next(i for i, (_, p) in enumerate(calls) if p.endswith("/puppyone-mount/stop"))
-    keep_del_idx = next(i for i, (m, p) in enumerate(calls) if m == "DELETE" and p.endswith("/keep-awake"))
-    stop_idx = next(i for i, (_, p) in enumerate(calls) if p.endswith(f"/{host.resource['resource_id']}/stop"))
+    keep_del_idx = next(
+        i for i, (m, p) in enumerate(calls) if m == "DELETE" and p.endswith("/keep-awake")
+    )
+    stop_idx = next(
+        i for i, (_, p) in enumerate(calls) if p.endswith(f"/{host.resource['resource_id']}/stop")
+    )
     assert mount_stop_idx < keep_del_idx < stop_idx
     assert any(p.endswith("/watch-session/kill") for _, p in calls)
     assert all(not (m == "DELETE" and p.endswith(host.resource["resource_id"])) for m, p in calls)
@@ -364,7 +411,7 @@ async def test_real_websocket_streams_framed_files_without_sudo(configured):
         assert query["cmd"] == ["node", "/opt/puppyone-agent/workbench-file-client.mjs"]
         assert "env" not in query
         assert socket.request.headers["Authorization"] == "Bearer fixture-token"
-        assert socket.request.headers["Sprites-Api-Beta"] == "2026-12-01"
+        assert socket.request.headers["Sprites-Api-Version"] == "2026-12-01"
         await socket.send(json.dumps({"type": "session_info", "session_id": "17", "tty": False}))
         buffer, sequence = b"", 0
         async for message in socket:
@@ -439,13 +486,13 @@ async def test_real_websocket_streams_framed_files_without_sudo(configured):
 @pytest.mark.asyncio
 async def test_destroy_revokes_grants_and_deletes_only_owned_sprite(configured):
     host = host_for(configured)
-    host.resource["host_export"] = {"grant_id": "ws-abc"}
+    host.resource["host_export"] = {"grant_id": "ws-" + "a" * 24}
     seen = []
 
     def api(request: httpx.Request):
         seen.append((request.method, request.url.path))
         if request.method == "GET" and request.url.path.endswith("/service-grants"):
-            return httpx.Response(200, json=[{"id": "ws-extra", "service_name": "workspace"}])
+            return httpx.Response(200, json=[{"id": "ws-" + "b" * 24, "service_name": "workspace"}])
         if request.method == "GET":
             return httpx.Response(200, json=metadata(host.resource))
         return httpx.Response(204)
@@ -453,8 +500,8 @@ async def test_destroy_revokes_grants_and_deletes_only_owned_sprite(configured):
     provider, client, _ = make_provider(api)
     async with client:
         await provider.destroy_workspace(host.resource)
-    assert ("DELETE", "/v1/service-grants/workspace/ws-abc") in seen
-    assert ("DELETE", "/v1/service-grants/workspace/ws-extra") in seen
+    assert ("DELETE", "/v1/service-grants/workspace/ws-" + "a" * 24) in seen
+    assert ("DELETE", "/v1/service-grants/workspace/ws-" + "b" * 24) in seen
     assert ("DELETE", f"/v1/sprites/{host.resource['resource_id']}") in seen
 
 
@@ -480,15 +527,27 @@ async def test_find_orphan_sprites_scopes_strictly_to_environment_and_owner_labe
                 "sprites": [
                     {
                         "name": "pw-" + "1" * 32,
+                        "backend": "sprites_2",
                         "labels": ["puppyone", "env-staging", "puppyone-workbench"],
                     },
                     {
                         "name": "pw-" + "2" * 32,
+                        "backend": "sprites_2",
                         "labels": ["puppyone", "env-staging", "puppyone-workbench"],
                     },
                     {
                         "name": "pw-" + "3" * 32,
+                        "backend": "sprites_2",
                         "labels": ["puppyone", "env-production", "puppyone-workbench"],
+                    },
+                    {
+                        "name": "pw-" + "4" * 32,
+                        "backend": "sprites_1",
+                        "labels": ["puppyone", "env-staging", "puppyone-workbench"],
+                    },
+                    {
+                        "name": "pw-" + "5" * 32,
+                        "labels": ["puppyone", "env-staging", "puppyone-workbench"],
                     },
                     {
                         "name": "unrelated",
@@ -502,3 +561,27 @@ async def test_find_orphan_sprites_scopes_strictly_to_environment_and_owner_labe
     async with client:
         orphans = await provider.find_orphan_sprites(known)
     assert [item["name"] for item in orphans] == ["pw-" + "2" * 32]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sprites_1", None])
+async def test_orphan_removal_rechecks_generation(configured, monkeypatch, backend):
+    monkeypatch.setattr(settings, "APP_ENV", "staging")
+    name = "pw-" + "6" * 32
+
+    def api(request):
+        assert request.method == "GET"
+        return httpx.Response(
+            200,
+            json={
+                "id": "another-generation",
+                "name": name,
+                "backend": backend,
+                "labels": ["puppyone", "env-staging", "puppyone-workbench"],
+            },
+        )
+
+    provider, client, _ = make_provider(api)
+    async with client:
+        with pytest.raises(PermissionError):
+            await provider.destroy_resource(name)

@@ -11,7 +11,6 @@ from src.config import settings
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     HOST_EXPORT_TRANSPORT_NONE,
-    HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
     PROVIDERS,
     HostExportHooks,
@@ -53,7 +52,6 @@ def test_every_registered_provider_declares_complete_capabilities():
         assert caps.topology in {"single_host", "host_and_agents"}
         assert caps.host_export_transport in {
             HOST_EXPORT_TRANSPORT_NONE,
-            HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
             HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
         }
         assert caps.billing_unit in {"second", "day"}
@@ -137,15 +135,7 @@ def test_sprites_v1_and_v2_capabilities_follow_binding_not_deployment_default(mo
     )  # retired falls back to deployment default
 
 
-def test_fly_docker_e2b_capability_declarations():
-    fly = binding_capabilities({"provider": "fly"})
-    assert fly.topology == "host_and_agents"
-    assert fly.host_export_transport == HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK
-    assert fly.custom_images is True
-    assert fly.provisioning_hooks is False
-    assert fly.in_place_upgrade is True
-    assert fly.auto_sleep is False
-    assert fly.keep_awake == "none"
+def test_docker_e2b_capability_declarations():
 
     docker = binding_capabilities({"provider": "docker"})
     assert docker.topology == "host_and_agents"
@@ -164,17 +154,17 @@ def test_fly_docker_e2b_capability_declarations():
 
 
 def test_provider_hook_protocols():
-    sprites_cls = provider_class("sprites")
-    fly_cls = provider_class("fly")
+    sprites_cls = provider_class("sprites_v1")
+    modern = provider_class("sprites_v2")
     docker_cls = provider_class("docker")
     e2b_cls = provider_class("e2b")
 
     assert isinstance(sprites_cls(), ProvisioningHooks)
-    assert isinstance(sprites_cls(), HostExportHooks)
+    assert not isinstance(sprites_cls(), HostExportHooks)
+    assert isinstance(modern(), HostExportHooks)
+    assert not isinstance(modern(), ProvisioningHooks)
     assert not isinstance(sprites_cls(), InPlaceUpgradeHooks)
 
-    assert not isinstance(fly_cls(), ProvisioningHooks)
-    assert isinstance(fly_cls(), InPlaceUpgradeHooks)
 
     assert not isinstance(docker_cls(), ProvisioningHooks)
     assert isinstance(docker_cls(), InPlaceUpgradeHooks)
@@ -184,11 +174,9 @@ def test_provider_hook_protocols():
 
 
 def test_wire_translation_and_host_export_helpers():
-    assert host_export_transport_wire(HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK) == "fly_6pn"
     assert host_export_transport_wire(HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE) == "sprites_internal"
     assert host_export_transport_wire(HOST_EXPORT_TRANSPORT_NONE) is None
 
-    assert host_export_transport_kind("fly_6pn") == HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK
     assert host_export_transport_kind("sprites_internal") == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
     assert host_export_transport_kind(None) == HOST_EXPORT_TRANSPORT_NONE
 
@@ -203,12 +191,11 @@ def test_wire_translation_and_host_export_helpers():
 def test_provider_binding_extras_and_mount_env(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
     assert provider_binding_extras("sprites") == {"api_version": "v1"}
-    assert provider_binding_extras("fly") == {}
     assert (
         provider_binding_extras(
             "sprites", host_row={"binding": {"provider": "sprites", "api_version": "v2"}}
         )
-        == {}
+        == {"api_version": "v2"}
     )
 
     assert (
@@ -235,26 +222,9 @@ def test_provider_binding_extras_and_mount_env(monkeypatch):
         "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
     }
 
-    fly_env = workbench_mount_env(
-        {"provider": "fly"},
-        host_workbench_id="host-1",
-        protocol="nfs",
-    )
-    assert fly_env == {
-        "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
-        "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs",
-    }
 
 
-def test_resolve_host_export_endpoint_for_fly_and_sprites(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_APP", "puppyone-fly-app")
-    fly_ep = resolve_host_export_endpoint(
-        {"binding": {"provider": "fly"}, "resource": {"resource_id": "m-123"}}
-    )
-    assert fly_ep["transport"] == "fly_6pn"
-    assert fly_ep["transport_kind"] == HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK
-    assert fly_ep["host_target"] == "m-123.vm.puppyone-fly-app.internal"
-
+def test_resolve_host_export_endpoint_for_sprites():
     sprite_id = "pw-" + "0" * 32
     sprites_ep = resolve_host_export_endpoint(
         {
@@ -285,12 +255,13 @@ async def test_capability_dispatch_helpers_support_providers_and_lightweight_fak
     assert await ensure_npm_installed_for(fake_v1, object()) is True
 
     # Sprites v2 binding on a real SpritesRuntimeProvider disables v1 on-demand hooks.
-    sprites = provider_class("sprites")()
+    sprites = provider_class("sprites_v2")()
+    legacy = provider_class("sprites_v1")()
     v2_binding = {"provider": "sprites", "api_version": "v2"}
     v1_binding = {"provider": "sprites", "api_version": "v1"}
-    assert supports_provisioning_layers(sprites, binding=v1_binding) is True
+    assert supports_provisioning_layers(legacy, binding=v1_binding) is True
     assert supports_provisioning_layers(sprites, binding=v2_binding) is False
-    assert supports_on_demand_desktop(sprites, binding=v1_binding) is True
+    assert supports_on_demand_desktop(legacy, binding=v1_binding) is True
     assert supports_on_demand_desktop(sprites, binding=v2_binding) is False
     assert await is_desktop_installed_for(sprites, object(), binding=v2_binding) is None
     assert await ensure_desktop_installed_for(sprites, object(), binding=v2_binding) is False

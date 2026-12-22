@@ -317,11 +317,15 @@ class FakeChatRepo:
             self.finished.append(payload)
             reply_spec = payload.get("reply")
             if reply_spec and reply_spec.get("run_id"):
+                if payload.get("agent_session_id"):
+                    self.thread["agent_session_id"] = payload["agent_session_id"]
                 rid = f"reply-{len(self.replies) + 1}"
                 self.replies[rid] = {
                     "id": rid,
                     "fence": "f1",
                     "run_id": reply_spec["run_id"],
+                    "inbox_id": payload["id"],
+                    "thread_id": payload["thread_id"],
                     "state": "open",
                     "attempts": 0,
                     "payload": dict(reply_spec.get("payload") or {}),
@@ -332,6 +336,11 @@ class FakeChatRepo:
             return None
         if action == "sync_runs":
             return {"synced": 0}
+        if action == "renew_lease":
+            if "slack_run_id" in payload:
+                assert payload["slack_run_id"] == self.replies[payload["id"]]["run_id"]
+                assert payload["session_id"] == self.thread["agent_session_id"]
+            return {}
         if action == "claim_reply":
             if not self.reply_queue:
                 return None
@@ -340,7 +349,12 @@ class FakeChatRepo:
                 "reply": self.replies[rid],
                 "conversation": self.conversation,
                 "thread": self.thread,
-                "inbox": {"asker_external_id": "U-OWNER", "asker_label": "Alice"},
+                "inbox": {
+                    "id": self.replies[rid]["inbox_id"], "platform": "slack", "kind": "question",
+                    "run_id": self.replies[rid]["run_id"], "thread_id": self.thread["id"],
+                    "conversation_id": self.conversation["id"], "external_chat_id": "C123",
+                    "asker_external_id": "U-OWNER", "asker_label": "Alice",
+                },
             }
         if action == "save_reply":
             reply = self.replies[payload["id"]]

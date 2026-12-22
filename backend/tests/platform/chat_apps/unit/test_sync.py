@@ -78,6 +78,7 @@ def test_should_forward_respects_sync_flag_echo_and_timestamp():
         "created_at": "2026-12-08T12:01:00+00:00",
     }
     assert should_forward(thread, conv, run) is True
+    assert not should_forward(thread, {**conv, "platform": "slack"}, run)
     # Existing reply or inbox prevents echo.
     assert should_forward(thread, conv, run, existing_reply_run_ids={"run-ade-1"}) is False
     assert should_forward(thread, conv, run, existing_inbox_run_ids={"run-ade-1"}) is False
@@ -164,7 +165,8 @@ def test_control_words_and_muted_thread_dispatch():
     assert decide(_event("!aside talking to Mia"), _situation(), NOW).action == "drop"
     assert decide(_event("!aside talking to Mia"), _situation(), NOW).outcome == "aside"
 
-    unsync = decide(_event("unsync"), _situation(), NOW)
+    assert decide(_event("unsync"), _situation(), NOW).action == "drop"
+    unsync = decide(_event("unsync", platform="telegram"), _situation(), NOW)
     assert unsync.action == "unsync" and unsync.notice == "unsynced"
 
     mute = decide(_event("mute"), _situation(), NOW)
@@ -178,7 +180,7 @@ def test_control_words_and_muted_thread_dispatch():
     # unmute and unsync still work while muted.
     unmute = decide(_event("unmute"), muted_sit, NOW)
     assert unmute.action == "unmute" and unmute.notice == "unmuted"
-    assert decide(_event("unsync"), muted_sit, NOW).action == "unsync"
+    assert decide(_event("unsync"), muted_sit, NOW).action == "drop"
 
     # Unauthorized asker cannot unsync or mute.
     non_owner = _event("unsync", asker_external_id="U-other")

@@ -97,6 +97,15 @@ it('a removed card cannot be restored by a pending read, including after reopeni
   expect(pool.getTranscript(id).draft).toBe('');
 });
 
+it('uses the Host submission ID rather than history turn ID for a live Slack snapshot', async () => {
+  const card = importChat();
+  api.raw.mockResolvedValueOnce([makeRun({ id: 'agent-turn', request_id: 'host-run-42', state: 'running' })])
+    .mockResolvedValueOnce(makeRun({ id: 'host-run-42', state: 'succeeded' }));
+  await pool.loadSession(card.focusedSessionId, card.projectId, session.id);
+  expect(api.raw.mock.calls[1][0]).toContain('/runs/host-run-42?session_id=session-1');
+  expect(pool.getTranscript(card.focusedSessionId).runs[0]?.state).toBe('succeeded');
+});
+
 it('uses the run cursor rather than the much larger persisted session cursor on reconnect', async () => {
   const card = importChat();
   api.raw.mockResolvedValueOnce([makeRun({ state: 'running', sequence: 200 })])
@@ -146,9 +155,9 @@ it('does not send a fresh turn twice while the workbench is waking or bind it af
   const first = send();
   expect(await send()).toBe(false);
   library.removeMachine(card.projectId);
-  wake.resolve({ workspace: { id: 'w', state: 'running', generation: '1' } });
+  wake.resolve({ personal_agent: { id: 'w', state: 'running', generation: '1' } });
   expect(await first).toBe(false);
-  expect(api.raw.mock.calls.map(([url]) => url)).toEqual(['/api/v1/projects/project-1/workbench']);
+  expect(api.raw.mock.calls.map(([url]) => url)).toEqual(['/api/v1/projects/project-1/agent-compute']);
   expect(pool.getSnapshot().transcripts[id]).toBeUndefined();
 });
 
@@ -159,7 +168,7 @@ it('consumes only submitted attachments and persists the following draft', async
   pool.addAttachments(id, [image]);
   pool.setDraft(id, card.projectId, 'first');
   const receipt = deferred<AgentRun>();
-  api.raw.mockResolvedValueOnce({ workspace: { id: 'w', state: 'running', generation: '1' } })
+  api.raw.mockResolvedValueOnce({ personal_agent: { id: 'w', state: 'running', generation: '1' } })
     .mockReturnValueOnce(receipt.promise);
   const send = pool.sendMessage({ cardId: card.id, projectId: card.projectId, localSessionId: id,
     prompt: 'first', agentId: null, remoteSessionId: null, isTeamProject: false });

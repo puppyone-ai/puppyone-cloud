@@ -26,10 +26,14 @@ afterEach(() => { pool.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); });
 async function interrupt(continued = false) {
   if (continued) library.mergeRemoteSessions(project, [session]);
   const ref = continued ? library.getSnapshot().cards[0]!.sessions[0]! : launcher();
-  pool.setSessionProvider(ref.id, 'byo', 'codex');
+  if (continued) {
+    api.raw.mockResolvedValueOnce([makeRun({ provider_id: 'codex', state: 'succeeded', id: 'previous' })]);
+    await pool.loadSession(ref.id, project, session.id);
+  } else pool.setSessionProvider(ref.id, 'byo', 'codex');
   pool.setDraft(ref.id, project, 'first');
   let respond!: (run: ReturnType<typeof makeRun>) => void;
-  api.raw.mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+  api.raw.mockResolvedValueOnce({ personal_agent: { id: 'vm', state: 'running' } })
+    .mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
   const message = { localSessionId: ref.id, projectId: project, remoteSessionId: ref.remoteSessionId,
     cardId: library.getSnapshot().cards[0]!.id, agentId: null, prompt: 'first', isTeamProject: false };
   const sending = pool.sendMessage(message);
@@ -65,17 +69,15 @@ it.each([401, 403, 404, 503, 'offline', 'wrong receipt', 'wrong session'])('relo
   await pool.restoreSubmission(recovered);
   expect(posts()).toHaveLength(1);
   expect(pool.getTranscript(recovered.id)).toMatchObject({ submitting: false, draft: 'second', runs: [] });
-  if (status !== 404) {
-    api.raw.mockResolvedValueOnce(run);
-    await pool.retry(recovered);
-    expect(pool.getTranscript(recovered.id).runs).toEqual([run]);
-    expect(posts()).toHaveLength(1);
-  }
+  api.raw.mockResolvedValueOnce(run);
+  await pool.retry(recovered);
+  expect(pool.getTranscript(recovered.id).runs).toEqual([run]);
+  expect(posts()).toHaveLength(1);
 });
 
 it('a missing Host receipt warns before resending and does not orphan the launcher draft', async () => {
   const { recovered } = await interrupt();
-  api.raw.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }));
+  api.raw.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404, detail: { data: { code: 'host_receipt_not_found' } } }));
   await pool.restoreSubmission(recovered);
   expect(pool.getTranscript(recovered.id).error).toMatch(/check before resending/i);
   boot();
@@ -129,7 +131,8 @@ it.each(['quota', 'disabled'])('storage %s does not break a healthy turn', async
   const ref = launcher();
   pool.setDraft(ref.id, project, 'work');
   pool.setSessionProvider(ref.id, 'byo', 'codex');
-  api.raw.mockImplementationOnce(async (_, opts) => makeRun({ ...JSON.parse(opts.body), state: 'succeeded' }));
+  api.raw.mockResolvedValueOnce({ personal_agent: { id: 'vm', state: 'running' } })
+    .mockImplementationOnce(async (_, opts) => makeRun({ ...JSON.parse(opts.body), state: 'succeeded' }));
   expect(await pool.sendMessage({ localSessionId: ref.id, projectId: project, remoteSessionId: null,
     cardId: library.getSnapshot().cards[0]!.id, agentId: null, prompt: 'work', isTeamProject: false })).toBe(true);
 });

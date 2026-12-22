@@ -373,7 +373,7 @@ def test_plan_generation_across_profiles_entitlements_and_deployment_switches(mo
 
 
 def test_bootstrap_is_stdlib_only_and_provisioning_respects_boundaries():
-    bootstrap_path = REPO_BACKEND / "src/platform/sandbox/providers/sprites/bootstrap.py"
+    bootstrap_path = REPO_BACKEND / "src/platform/sandbox/providers/sprites_v1/bootstrap.py"
     tree = ast.parse(bootstrap_path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

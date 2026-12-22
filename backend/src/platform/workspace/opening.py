@@ -156,7 +156,7 @@ class WorkspaceOpening:
     async def prepare(self, user, project, generation, *, context=None, connection=None):
         from src.shared_types.grants import ProjectAction
 
-        from .lifecycle import meter_id, schedule_post_ready_provisioning
+        from .lifecycle import check_meter, schedule_post_ready_provisioning
 
         service = self.service
         if context is None:
@@ -180,7 +180,7 @@ class WorkspaceOpening:
             context["facts"], project, user, ProjectAction.AGENT_RUN
         )
         async with asyncio.timeout(35):
-            await service.billing.check_session(meter_id(row))
+            await check_meter(service.billing, row)
             options = {"connection": connection} if connection is not None else {}
             async with service.channels.borrow(row, **options) as host:
                 with workspace_stage("opening.root"):

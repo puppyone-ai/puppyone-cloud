@@ -45,7 +45,7 @@ async def test_existing_resource_needs_binding_validation_not_duplicate_allocati
     row["resource"] = {"resource_id": "existing"}
     await owner.preflight(row)
     provider.validate.assert_called_once_with("pinned", row["resource"])
-    provider.preflight.assert_not_awaited()  # actual resume/inspect still authenticates with Fly
+    provider.preflight.assert_not_awaited()  # actual resume/inspect still authenticates with the provider
 
 
 def service():

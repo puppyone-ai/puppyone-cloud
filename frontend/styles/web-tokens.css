@@ -59,8 +59,7 @@
   --po-ade-disabled-surface: color-mix(in srgb, var(--po-text) 12%, transparent);
   --po-ade-disabled-text: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
   --po-ade-primary-hover: color-mix(in srgb, var(--po-text) 88%, var(--po-canvas) 12%);
-  --po-ade-tool-action: color-mix(in srgb, var(--po-ade-sidebar-text) 22%, var(--po-text-subtle) 78%);
-  --po-ade-tool-glyph: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
+  --po-ade-tool-step: color-mix(in srgb, var(--po-text-subtle) 78%, transparent);
   --po-ade-tool-ok: color-mix(in srgb, var(--po-success) 78%, var(--po-text) 22%);
   --po-ade-tool-bad: color-mix(in srgb, var(--po-danger) 78%, var(--po-text) 22%);
   --po-ade-guide: color-mix(in srgb, var(--po-ade-sidebar) 94%, var(--po-text) 6%);
@@ -70,7 +69,7 @@
   --po-ade-choice-border-active: color-mix(in srgb, var(--po-ade-accent) 42%, var(--po-border));
   --po-ade-choice-bg-active: color-mix(in srgb, var(--po-selected) 72%, var(--po-panel));
   --po-ade-choice-ring: color-mix(in srgb, var(--po-ade-accent) 26%, transparent);
-  --po-ade-chrome-h: 48px;
+  --po-ade-chrome-h: 40px;
   --po-ade-subbar-h: 38px;
   --po-ade-column-max: 680px;
   --po-ade-gutter: 24px;
@@ -83,6 +82,14 @@
   --po-ade-font-micro-line: 15px;
   --po-ade-font-hero: 25px;
   --po-ade-font-hero-line: 31px;
+  --po-ade-chat-body: 14px;
+  --po-ade-chat-line: 22.4px;
+  --po-ade-drawer-title: 14px;
+  --po-ade-drawer-title-line: 20px;
+  --po-ade-drawer-body: 14px;
+  --po-ade-drawer-body-line: 24px;
+  --po-ade-drawer-edge: 20px;
+  --po-ade-drawer-divider-inset: 14px;
   --po-ade-screen-bezel: #000000;
   --po-ade-screen-glass: #070709;
   --po-ade-screen-surface: #0c0c0c;

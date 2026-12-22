@@ -3,7 +3,7 @@ import {
   treeList,
   type NodeInfo,
 } from '@/lib/contentTreeApi';
-import { uploadFilesWithAuth } from '@/lib/uploadApi';
+import { WORKSPACE_FILE_LIMIT } from '@/features/cloud-files/protocol';
 import type { FileClient } from '@/lib/workspaceFiles';
 import { adeT } from '../i18n';
 
@@ -31,11 +31,6 @@ export function sortFileNodes(nodes: readonly NodeInfo[]): NodeInfo[] {
   });
 }
 
-/**
- * Binary-safe & directory-aware upload:
- * - Published mode: uses `uploadFilesWithAuth` multipart S3 upload (preserves `webkitRelativePath`).
- * - Live sandbox mode: creates nested subdirectories via `mkdir` and writes raw bytes via `writeBinaryFile`.
- */
 /** Uploads always land on the computer (it wakes if it sleeps); the published copy is its backup. */
 export async function uploadWorkspaceFiles(params: {
   projectId: string;
@@ -61,6 +56,10 @@ export async function uploadWorkspaceFiles(params: {
           await fileClient.mkdir(projectId, acc).catch(() => {});
         }
       }
+    }
+    if (file.size > WORKSPACE_FILE_LIMIT && fileClient.uploadFile) {
+      await fileClient.uploadFile(projectId, dest, file);
+      continue;
     }
     const buf = await file.arrayBuffer();
     await fileClient.writeBinaryFile(

@@ -6,18 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
-import httpx
 import pytest
 
 from src.config import settings
 from src.platform.sandbox import PROFILES, profile_artifact
-from src.platform.sandbox.providers.fly.naming import (
-    dedicated,
-    isolated_app,
-    shared_dedicated_network,
-    workspace_app,
-)
-from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.lifecycle import WorkbenchLifecycle, meter_source, new_binding
@@ -41,7 +33,7 @@ def _personal_row(*, user_id="user-alice", host_id=None, state="running", intern
         "state": state,
         "target_ref": "refs/heads/workspace",
         "binding": {
-            "provider": "fly",
+            "provider": "sprites_v2",
             "profile": "personal_agent",
             "artifact": "registry/agent@sha256:" + "a" * 64,
         },
@@ -50,91 +42,52 @@ def _personal_row(*, user_id="user-alice", host_id=None, state="running", intern
 
 
 def test_personal_agent_profile_persists_home_and_uses_base_image(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", "base-image")
-    provider = SimpleNamespace(name="fly", artifact=Mock(return_value="base-image"))
+    image = "registry.example/agent@sha256:" + "a" * 64
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", image)
+    provider = SimpleNamespace(name="sprites_v2", artifact=Mock(return_value=image))
 
     from src.platform.sandbox import get_catalog
 
     row = _personal_row()
-    binding = new_binding(provider, row)
+    binding = new_binding(provider, row, host_row={"binding": {"provider": "sprites_v2"}})
     assert binding == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "personal_agent",
-        "artifact": "base-image",
+        "artifact": image,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": get_catalog().catalog_version,
     }
     assert PROFILES["personal_agent"].persist_paths == ("/home/node",)
-    assert profile_artifact(PROFILES["personal_agent"], provider) == "base-image"
+    assert profile_artifact(PROFILES["personal_agent"], provider) == image
     assert meter_source(row) == "personal_agent"
 
 
 def test_personal_agent_channel_mounts_host_export_persists_home_and_allows_controlled_egress(
     monkeypatch,
 ):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_APP", "shared-fly")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_ORG", "puppy-org")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL", "nfs_ganesha")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_HOST_EXPORT_PROTOCOL", "nfs_ganesha")
 
     host_id = str(uuid4())
     row = _personal_row(host_id=host_id)
     ch = WorkbenchChannel(row)
 
-    assert ch.resource["app"] == workspace_app(host_id)
-    assert dedicated(ch.resource) is False
-    assert shared_dedicated_network(ch.resource) is True
-    assert isolated_app(ch.resource) is True
     assert ch.allow_shared_network_internet is True
     assert ch.workspace_mount_env == {
         "PUPPYONE_WORKSPACE_MOUNT_MODE": "fly_host_export",
         "PUPPYONE_HOST_EXPORT_PROTOCOL": "nfs_ganesha",
+        "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
         "PUPPYONE_PERSIST_HOME": "1",
     }
-
-
-@pytest.mark.asyncio
-async def test_fly_provider_opens_internet_for_personal_agent_but_keeps_external_agent_sealed(
-    monkeypatch,
-):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_TOKEN", "fly-test-token")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_APP", "shared-fly")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_ORG", "puppy-org")
-
-    captured_envs = []
-
-    def handle(request):
-        if request.method == "POST" and request.url.path.endswith("/machines"):
-            body = request.read()
-            import json
-
-            payload = json.loads(body)
-            captured_envs.append(payload["config"]["env"])
-            return httpx.Response(200, json={"id": f"mach-{len(captured_envs)}"})
-        if request.method == "GET" and "/wait" in request.url.path:
-            return httpx.Response(200, json={"ok": True})
-        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
-
-    provider = FlyRuntimeProvider(client=httpx.AsyncClient(base_url="https://api.machines.dev", transport=httpx.MockTransport(handle)))
-    host_id = str(uuid4())
-
-    personal_ch = WorkbenchChannel(_personal_row(host_id=host_id, internet_access=True))
-    await provider._create_machine(personal_ch, {"id": "vol-1", "region": "iad"})
-    assert captured_envs[0]["PUPPYONE_TASK_INTERNET"] == "open"
-    assert captured_envs[0]["PUPPYONE_PERSIST_HOME"] == "1"
-    assert captured_envs[0]["PUPPYONE_WORKSPACE_MOUNT_MODE"] == "fly_host_export"
-
-    # An external invited Agent VM inside the same Project 6pn app must NEVER get open internet.
-    external_row = {
-        **_personal_row(host_id=host_id, internet_access=True),
-        "workbench_kind": "external_agent",
-        "agent_registration_id": str(uuid4()),
-    }
-    external_ch = WorkbenchChannel(external_row)
-    await provider._create_machine(external_ch, {"id": "vol-2", "region": "iad"})
-    assert "PUPPYONE_TASK_INTERNET" not in captured_envs[1]
 
 
 @pytest.mark.asyncio
@@ -195,6 +148,7 @@ async def test_member_offboarding_revokes_all_personal_agent_nfs_tunnels():
 @pytest.mark.asyncio
 async def test_personal_agent_router_endpoints_bind_caller_identity():
     from fastapi import Response
+
     from src.platform.agent_compute.router import (
         open_personal_agent,
         personal_agent_status,
@@ -223,17 +177,16 @@ async def test_personal_agent_router_endpoints_bind_caller_identity():
     assert opened["personal_agent"]["state"] == "running"
 
 
-
 @pytest.mark.asyncio
 async def test_open_personal_agent_delegates_paused_upgrade_to_lifecycle_worker():
     """Paused Personal Agent VMs must never call `apply_profile` synchronously in
-    the public API process (which may hold a read/SSH-only Fly token). Instead
+    the public API process (which does not own provider upgrades). Instead
     `open_personal_agent` enqueues `request_open` so `agent-worker` upgrades the
     compute in place while resuming under the exclusive operation lease."""
     old_vm = {
         **_personal_row(user_id="user-alice", state="paused"),
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     queued_vm = {**old_vm, "open_requested": True, "operation_phase": "queued"}
     host_vm = {"id": "wb-host", "state": "running", "open_requested": False}
@@ -259,8 +212,8 @@ async def test_open_personal_agent_never_replaces_running_vm():
     forcibly upgrade it in place even when the global image digest has changed."""
     running_vm = {
         **_personal_row(user_id="user-alice", state="running"),
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     host_vm = {"id": "wb-host", "state": "running", "open_requested": False}
     repo = SimpleNamespace(
@@ -288,14 +241,14 @@ async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(m
     old_vm = {
         **_personal_row(user_id="user-alice", state="running"),
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     replaced_vm = {
         **old_vm,
         "version": 4,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
-        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
     }
     mount_receipt = {"host_workbench_id": "wb-host", "protocol": "nfs_ganesha", "fstype": "nfs4"}
     remounted_vm = {
@@ -305,7 +258,7 @@ async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(m
     }
 
     fake_provider = SimpleNamespace(
-        name="fly",
+        name="sprites_v2",
         preflight=AsyncMock(),
         replace_compute=AsyncMock(),
         aclose=AsyncMock(),
@@ -336,7 +289,7 @@ async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(m
 
     monkeypatch.setattr(
         "src.platform.workspace.lifecycle.new_binding",
-        lambda provider, row: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        lambda provider, row: {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
     )
 
     updated = await lc.apply_profile(old_vm, user="user-alice", refresh_artifact=True)
@@ -352,98 +305,20 @@ async def test_apply_profile_remounts_host_export_on_running_personal_agent_vm(m
 
 
 @pytest.mark.asyncio
-async def test_fly_ssh_open_retries_transient_boot_connection_errors_but_not_permission_error():
-    from src.platform.sandbox.providers.fly.ssh import FlySSHConnections
-
-    pool = FlySSHConnections(
-        "pw-app",
-        "tok",
-        "flyctl",
-        {},
-        connect_retry_delays=(0.0, 0.0, 0.0),
-    )
-    resource = {"app": "pw-app", "workbench_id": str(uuid4()), "workbench_generation": str(uuid4())}
-    address = "fdaa:0:1::2"
-
-    attempts = {"count": 0}
-    fake_proc = object()
-    fake_ssh = SimpleNamespace(
-        is_closed=lambda: False,
-        create_process=AsyncMock(return_value=fake_proc),
-        close=Mock(),
-        wait_closed=AsyncMock(),
-    )
-
-    async def flaky_connect(entry, addr):
-        attempts["count"] += 1
-        if attempts["count"] < 3:
-            raise ConnectionRefusedError("sshd booting")
-        entry.ssh = fake_ssh
-
-    pool._connect = flaky_connect
-    lease = await pool.open(resource, address, "echo ok")
-    assert lease.process is fake_proc
-    assert attempts["count"] == 3
-    lease.release()
-
-    # PermissionError must fail immediately with zero retries.
-    perm_attempts = {"count": 0}
-
-    async def denied_connect(entry, addr):
-        perm_attempts["count"] += 1
-        raise PermissionError("bad cert")
-
-    pool._connect = denied_connect
-    with pytest.raises(PermissionError):
-        await pool.open(resource, "fdaa:0:1::3", "echo ok")
-    assert perm_attempts["count"] == 1
-
-    # ExceptionGroup from TaskGroup wrapping transient proxy errors MUST retry,
-    # while ExceptionGroup containing PermissionError MUST fail immediately.
-    from src.platform.sandbox.errors import WorkerDisconnected
-
-    eg_attempts = {"count": 0}
-
-    async def taskgroup_flaky_connect(entry, addr):
-        eg_attempts["count"] += 1
-        if eg_attempts["count"] == 1:
-            raise ExceptionGroup("proxy", [WorkerDisconnected("proxy starting")])
-        entry.ssh = fake_ssh
-
-    pool._connect = taskgroup_flaky_connect
-    lease2 = await pool.open(resource, "fdaa:0:1::4", "echo ok")
-    assert lease2.process is fake_proc
-    assert eg_attempts["count"] == 2
-    lease2.release()
-
-    eg_perm_attempts = {"count": 0}
-
-    async def taskgroup_denied_connect(entry, addr):
-        eg_perm_attempts["count"] += 1
-        raise ExceptionGroup("cred", [PermissionError("revoked")])
-
-    pool._connect = taskgroup_denied_connect
-    with pytest.raises(ExceptionGroup):
-        await pool.open(resource, "fdaa:0:1::5", "echo ok")
-    assert eg_perm_attempts["count"] == 1
-    await pool.close()
-
-
-@pytest.mark.asyncio
 async def test_apply_profile_retries_transient_remount_errors_after_replace_compute(monkeypatch):
     from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
     old_vm = {
         **_personal_row(user_id="user-alice", state="running"),
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     replaced_vm = {
         **old_vm,
         "version": 4,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
-        "resource": {"provider": "fly", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-new", "image_id": "img@sha256:new", "volume_id": "vol-1"},
     }
     mount_receipt = {"host_workbench_id": "wb-host", "protocol": "nfs_ganesha", "fstype": "nfs4"}
     remounted_vm = {
@@ -452,7 +327,7 @@ async def test_apply_profile_retries_transient_remount_errors_after_replace_comp
         "resource": {**replaced_vm["resource"], "host_export": mount_receipt},
     }
 
-    fake_provider = SimpleNamespace(name="fly", preflight=AsyncMock(), replace_compute=AsyncMock(), aclose=AsyncMock())
+    fake_provider = SimpleNamespace(name="sprites_v2", preflight=AsyncMock(), replace_compute=AsyncMock(), aclose=AsyncMock())
     fake_host_runtime = SimpleNamespace(
         replace_compute=AsyncMock(side_effect=lambda h: h.resource.update(resource_id="m-new")),
         aclose=AsyncMock(),
@@ -482,7 +357,7 @@ async def test_apply_profile_retries_transient_remount_errors_after_replace_comp
     monkeypatch.setattr("src.platform.workspace.lifecycle.asyncio.sleep", AsyncMock())
     monkeypatch.setattr(
         "src.platform.workspace.lifecycle.new_binding",
-        lambda provider, row: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        lambda provider, row: {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
     )
 
     updated = await lc.apply_profile(old_vm, user="user-alice", refresh_artifact=True)
@@ -498,14 +373,14 @@ async def test_apply_profile_preserves_workspace_unavailable_code_and_retryable(
 
     old_vm = {
         **_personal_row(user_id="user-alice", state="running"),
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     monkeypatch.setattr(
         "src.platform.workspace.lifecycle.new_binding",
-        lambda _p, _r: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        lambda _p, _r: {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
     )
-    fake_provider = SimpleNamespace(name="fly", preflight=AsyncMock(), replace_compute=AsyncMock(), aclose=AsyncMock())
+    fake_provider = SimpleNamespace(name="sprites_v2", preflight=AsyncMock(), replace_compute=AsyncMock(), aclose=AsyncMock())
     fake_host_runtime = SimpleNamespace(
         replace_compute=AsyncMock(side_effect=WorkspaceUnavailable("workbench_provider_authentication", retryable=False)),
         aclose=AsyncMock(),
@@ -539,15 +414,15 @@ async def test_lifecycle_resume_never_replaces_existing_personal_agent_vm(monkey
     old_vm = {
         **_personal_row(user_id="user-alice", state="resuming"),
         "version": 17,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:old"},
-        "resource": {"provider": "fly", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:old"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-old", "image_id": "img@sha256:old", "volume_id": "vol-1"},
     }
     monkeypatch.setattr(
         "src.platform.workspace.lifecycle.new_binding",
-        lambda _p, _r: {"provider": "fly", "profile": "personal_agent", "artifact": "img@sha256:new"},
+        lambda _p, _r: {"provider": "sprites_v2", "profile": "personal_agent", "artifact": "img@sha256:new"},
     )
 
-    existing_runtime = SimpleNamespace(name="fly", replace_compute=AsyncMock(), resume=AsyncMock())
+    existing_runtime = SimpleNamespace(name="sprites_v2", replace_compute=AsyncMock(), resume=AsyncMock())
     host = SimpleNamespace(
         runtime=existing_runtime,
         resource=dict(old_vm["resource"]),
@@ -577,80 +452,3 @@ async def test_lifecycle_resume_never_replaces_existing_personal_agent_vm(monkey
     svc.repository.update_binding_and_resource.assert_not_called()
     assert host.resource["resource_id"] == "m-old"
     assert host.artifact == "img@sha256:old"
-
-
-@pytest.mark.asyncio
-async def test_fly_replace_compute_adopts_orphaned_target_replacement_machine(monkeypatch):
-    from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
-
-    provider = FlyRuntimeProvider()
-    target_image = "registry.fly.io/app@sha256:" + "a" * 64
-    meta = {
-        "workbench_id": "wb-1",
-        "workbench_generation": "gen-1",
-        "project_id": "proj-1",
-    }
-    calls = []
-
-    async def fake_request(resource, method, suffix, **kwargs):
-        calls.append((method, suffix))
-        if method == "GET" and suffix == "":
-            return {"name": resource["app"], "status": "deployed"}
-        if method == "DELETE" and suffix == "/machines/m-old":
-            return None
-        if method == "GET" and suffix == "/volumes/vol-1":
-            return {"id": "vol-1", "region": "sin", "state": "created", "attached_machine_id": "m-adopted"}
-        if method == "GET" and suffix == "/machines/m-adopted":
-            return {
-                "id": "m-adopted",
-                "state": "started",
-                "config": {"image": target_image, "metadata": meta},
-            }
-        if method == "GET" and suffix == "/machines/m-adopted/wait":
-            return {"ok": True}
-        raise AssertionError(f"Unexpected call: {method} {suffix}")
-
-    monkeypatch.setattr(provider, "_request", fake_request)
-    host = SimpleNamespace(
-        artifact=target_image,
-        resource={
-            "app": "pw-app",
-            "resource_id": "m-old",
-            "volume_id": "vol-1",
-            **meta,
-        },
-        attached=False,
-    )
-
-    await provider.replace_compute(host)
-
-    assert host.resource["resource_id"] == "m-adopted"
-    assert host.resource["image_id"] == target_image
-    assert host.attached is True
-    assert ("GET", "/machines/m-adopted/wait") in calls
-
-
-@pytest.mark.asyncio
-async def test_fly_replace_compute_refuses_to_delete_machine_on_suspended_app(monkeypatch):
-    from src.platform.sandbox.errors import WorkspaceUnavailable
-    from src.platform.sandbox.providers.fly.provider import FlyRuntimeProvider
-
-    provider = FlyRuntimeProvider()
-    calls = []
-
-    async def fake_request(resource, method, suffix, **kwargs):
-        calls.append((method, suffix))
-        if method == "GET" and suffix == "":
-            return {"name": resource["app"], "status": "suspended"}
-        raise AssertionError(f"Must not mutate suspended app: {method} {suffix}")
-
-    monkeypatch.setattr(provider, "_request", fake_request)
-    host = SimpleNamespace(
-        artifact="registry.fly.io/app@sha256:" + "b" * 64,
-        resource={"app": "pw-suspended", "resource_id": "m-old", "volume_id": "vol-1"},
-        attached=False,
-    )
-    with pytest.raises(WorkspaceUnavailable) as exc:
-        await provider.replace_compute(host)
-    assert exc.value.code == "workbench_provider_app_suspended"
-    assert calls == [("GET", "")]

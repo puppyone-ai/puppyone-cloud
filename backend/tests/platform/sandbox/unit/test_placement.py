@@ -32,12 +32,12 @@ from src.platform.workspace.lifecycle import WorkbenchLifecycle, new_binding
 @pytest.mark.parametrize(
     ("sandbox_provider", "sandbox_type", "e2b_key", "expected"),
     [
-        ("sprites", "docker", "", "sprites"),
-        ("fly", "docker", "", "fly"),
-        ("docker", "fly", "", "docker"),
+        ("sprites", "docker", "", "sprites_v2"),
+        ("sprites_v2", "docker", "", "sprites_v2"),
+        ("docker", "sprites_v2", "", "docker"),
         ("e2b", "docker", "", "e2b"),
-        ("auto", "fly", "", "fly"),
-        ("auto", "sprites", "", "sprites"),
+        ("auto", "sprites_v2", "", "sprites_v2"),
+        ("auto", "sprites", "", "sprites_v2"),
         ("auto", "auto", "key-123", "e2b"),
         ("auto", "auto", "", "docker"),
     ],
@@ -63,29 +63,30 @@ def test_default_provider_selection_parity(
 def test_workspace_providers_and_project_host_affinity_parity(monkeypatch):
     monkeypatch.setattr(settings, "APP_ENV", "staging")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly,sprites")
-    assert workspace_providers() == ("sprites", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v1,sprites")
+    assert workspace_providers() == ("sprites_v2", "sprites_v1")
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "docker")
     with pytest.raises(ValueError, match="cannot use Docker"):
         workspace_providers()
 
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
-    assert project_provider(None) == "sprites"
-    assert project_provider({"binding": {"provider": "fly"}}) == "fly"
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "sprites_v2")
+    assert project_provider(None) == "sprites_v2"
+    assert project_provider({"binding": {"provider": "sprites_v2"}}) == "sprites_v2"
 
-    # Placement follows project host affinity onto Fly even when default is Sprites v1.
+    # Placement follows project host affinity onto Sprites 2 even when default is Sprites v1.
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
     decision = select_computer(
         ComputerRequest(
-            host_row={"binding": {"provider": "fly", "profile": "base", "artifact": "img"}},
+            host_row={"binding": {"provider": "sprites_v2", "profile": "base", "artifact": "img"}},
             row={"workbench_kind": "personal_agent"},
         )
     )
-    assert decision.provider == "fly"
+    assert decision.provider == "sprites_v2"
     assert decision.os_version == "debian-12"
-    assert decision.offering.id == "fly/debian-12/x86_64"
-    assert decision.binding_extras == {}
+    assert decision.offering.id == "sprites_v2/debian-12/x86_64"
+    assert decision.binding_extras["api_version"] == "v2"
+    assert decision.binding_extras["target_id"] == "sprites-v2"
 
 
 def test_sprites_v1_vs_v2_new_binding_metadata(monkeypatch):
@@ -93,44 +94,60 @@ def test_sprites_v1_vs_v2_new_binding_metadata(monkeypatch):
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v1")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_SHA256", "a" * 64)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_BUNDLE", "fixture")
     sprites_v1_prov = SimpleNamespace(
         name="sprites", artifact=Mock(return_value="sha256:" + "a" * 64)
     )
     b_v1 = new_binding(sprites_v1_prov, {"is_default": True, "workbench_kind": "project_host"})
     assert b_v1 == {
-        "provider": "sprites",
+        "provider": "sprites_v1",
+        "binding_version": 2,
+        "target_id": "sprites-v1",
+        "topology": "single_host",
+        "workspace_link": "none",
+        "transport": "provider_exec",
+        "artifact_kind": "bundle",
         "profile": "desktop",
         "artifact": "sha256:" + "a" * 64,
         "platform": "linux",
         "os_version": "ubuntu-26.04",
         "arch": "x86_64",
-        "offering": "sprites/ubuntu-26.04/x86_64",
+        "offering": "sprites_v1/ubuntu-26.04/x86_64",
         "catalog_version": cat.catalog_version,
         "api_version": "v1",
     }
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2")
     v2_img = "ghcr.io/puppyone/sandbox@sha256:" + "b" * 64
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", v2_img)
     sprites_v2_prov = SimpleNamespace(name="sprites", artifact=Mock(return_value=v2_img))
     b_v2 = new_binding(sprites_v2_prov, {"is_default": True, "workbench_kind": "project_host"})
     assert b_v2 == {
-        "provider": "sprites",
+        "provider": "sprites_v2",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
         "profile": "base",
         "artifact": v2_img,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "sprites/debian-12/x86_64",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": cat.catalog_version,
     }
 
 
 def test_legacy_binding_reads_as_linux_legacy_without_mutating():
-    legacy = {"provider": "fly", "profile": "base", "artifact": "registry.fly.io/app@sha256:abc"}
+    legacy = {"provider": "sprites_v2", "profile": "base", "artifact": "registry.fly.io/app@sha256:abc"}
     snapshot = dict(legacy)
 
     meta = read_binding_metadata(legacy)
-    assert meta.provider == "fly"
+    assert meta.provider == "sprites_v2"
     assert meta.profile == "base"
     assert meta.artifact == "registry.fly.io/app@sha256:abc"
     assert meta.platform == "linux"
@@ -154,14 +171,21 @@ def test_legacy_binding_reads_as_linux_legacy_without_mutating():
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": "sha256:" + "0" * 64,
     }
     modern_meta = read_binding_metadata(modern)
     assert modern_meta.is_legacy is False
     assert modern_meta.platform == "linux"
     assert modern_meta.os_version == "debian-12"
-    assert modern_meta.offering == "fly/debian-12/x86_64"
+    assert modern_meta.offering == "sprites_v2/debian-12/x86_64"
 
 
 def _multi_os_catalog() -> ComputerCatalog:
@@ -288,12 +312,12 @@ def test_fixed_prefer_rules_and_version_guardrails():
 @pytest.mark.asyncio
 async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_resource(monkeypatch):
     new_digest = "registry.fly.io/desktop@sha256:" + "f" * 64
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROFILE", "desktop")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", new_digest)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", new_digest)
 
-    fly_provider = SimpleNamespace(
-        name="fly",
+    sprite_provider = SimpleNamespace(
+        name="sprites_v2",
         artifact=Mock(return_value="registry.fly.io/base@sha256:" + "0" * 64),
         preflight=AsyncMock(),
         replace_compute=AsyncMock(),
@@ -315,7 +339,7 @@ async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_re
         def __init__(self, row, **_kw):
             self.row = row
             self.resource = dict(row["resource"])
-            self.runtime = fly_provider
+            self.runtime = sprite_provider
             self.artifact = row["binding"]["artifact"]
 
         async def close(self):
@@ -327,7 +351,7 @@ async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_re
         filesystem=SimpleNamespace(),
         billing=SimpleNamespace(),
         channel_factory=FakeChannel,
-        providers=lambda _name=None: fly_provider,
+        providers=lambda _name=None: sprite_provider,
         channels=SimpleNamespace(invalidate=AsyncMock()),
         check=AsyncMock(),
         context=Mock(),
@@ -341,8 +365,8 @@ async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_re
         "project_id": str(uuid4()),
         "user_id": str(uuid4()),
         "state": "paused",
-        "binding": {"provider": "fly", "profile": "base", "artifact": "old-img"},
-        "resource": {"provider": "fly", "resource_id": "m-1", "image_id": "old-img"},
+        "binding": {"provider": "sprites_v2", "profile": "base", "artifact": "old-img"},
+        "resource": {"provider": "sprites_v2", "resource_id": "m-1", "image_id": "old-img"},
         "sandbox_settings": {"desktop": True},
     }
 
@@ -350,13 +374,20 @@ async def test_apply_profile_writes_new_catalog_fields_via_update_binding_and_re
     assert len(updated_calls) == 1
     written_binding, _ = updated_calls[0]
     assert written_binding == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "desktop",
         "artifact": new_digest,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": get_catalog().catalog_version,
     }
     assert result["binding"] == written_binding

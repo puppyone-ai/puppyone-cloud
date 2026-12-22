@@ -157,7 +157,9 @@ async def test_operation_failure_still_settles_and_preserves_original_error(monk
 
 
 @pytest.mark.asyncio
-async def test_shadow_reservation_failure_allows_compute(monkeypatch) -> None:
+async def test_shadow_does_not_touch_the_paid_ledger_or_allow_duplicate_execution(
+    monkeypatch,
+) -> None:
     monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "shadow")
     repository = _Repository()
     gateway = _Gateway(BillingGatewayError(503, {"error": {"code": "upstream_down"}}))
@@ -171,6 +173,7 @@ async def test_shadow_reservation_failure_allows_compute(monkeypatch) -> None:
     )
 
     assert result == "shadow-result"
+    assert gateway.calls == []
     assert repository.rows["run-1"].status == "unmetered"
 
     with pytest.raises(AppException) as caught:
@@ -603,7 +606,8 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
 
     from src.platform.workspace.lifecycle import WorkbenchLifecycle, meter_id
 
-    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", mode)
+    # A reservation made before rollback still has to settle on pause.
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", "required")
     repository, gateway = _Repository(), _Gateway()
     billing = RuntimeMeteringService(repository=repository, gateway=gateway)
 
@@ -616,7 +620,7 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
         "state": "pausing",
         "is_default": True,
         "agent_registration_id": None,
-        "resource": {"provider": "fly"},
+        "resource": {"provider": "sprites_v2"},
     }
     run_id = meter_id(row)
     await billing.ensure_session(
@@ -627,6 +631,7 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
         }
     )
     repository.update(run_id, {"started_at": datetime.now(UTC) - timedelta(minutes=12)})
+    monkeypatch.setattr(settings, "RUNTIME_METERING_MODE", mode)
 
     events: list[str] = []
     real_seal = billing.seal_session
@@ -654,7 +659,7 @@ async def test_workspace_pause_seals_locally_and_never_deadlocks_on_puppypay_out
         ),
         aclose=AsyncMock(),
     )
-    host = SimpleNamespace(resource={"provider": "fly"}, runtime=runtime_provider)
+    host = SimpleNamespace(resource={"provider": "sprites_v2"}, runtime=runtime_provider)
     repo = Mock(
         save_outcome=Mock(),
         transition=Mock(
@@ -716,7 +721,7 @@ async def test_workspace_pause_refuses_transition_if_local_outbox_seal_fails(mon
         ),
         aclose=AsyncMock(),
     )
-    host = SimpleNamespace(resource={"provider": "fly"}, runtime=runtime_provider)
+    host = SimpleNamespace(resource={"provider": "sprites_v2"}, runtime=runtime_provider)
     repo = Mock(save_outcome=Mock(), transition=Mock(), progress=Mock())
     service = SimpleNamespace(
         repository=repo,
@@ -741,7 +746,7 @@ async def test_workspace_pause_refuses_transition_if_local_outbox_seal_fails(mon
         "state": "pausing",
         "is_default": True,
         "agent_registration_id": None,
-        "resource": {"provider": "fly"},
+        "resource": {"provider": "sprites_v2"},
     }
     with pytest.raises(RuntimeError, match="postgres unavailable"):
         await WorkbenchLifecycle(service).pause(row)
@@ -769,7 +774,7 @@ async def test_workspace_destroy_and_recovery_bound_fast_path_settlement_timeout
     runtime_provider = SimpleNamespace(
         destroy_workspace=AsyncMock(),
         resolve=AsyncMock(
-            return_value=[{"provider": "fly", "resource_id": "m1", "initialized": True}]
+            return_value=[{"provider": "sprites_v2", "resource_id": "m1", "initialized": True}]
         ),
         pause_resource=AsyncMock(
             return_value=SimpleNamespace(receipt=lambda _res: {"files_retained": True})
@@ -777,7 +782,7 @@ async def test_workspace_destroy_and_recovery_bound_fast_path_settlement_timeout
         aclose=AsyncMock(),
     )
     host = SimpleNamespace(
-        resource={"provider": "fly", "resource_id": "m1", "initialized": True},
+        resource={"provider": "sprites_v2", "resource_id": "m1", "initialized": True},
         runtime=runtime_provider,
     )
     repo = Mock(
@@ -805,7 +810,7 @@ async def test_workspace_destroy_and_recovery_bound_fast_path_settlement_timeout
         "state": "retained",
         "is_default": True,
         "agent_registration_id": None,
-        "resource": {"provider": "fly", "resource_id": "m1", "initialized": True},
+        "resource": {"provider": "sprites_v2", "resource_id": "m1", "initialized": True},
     }
     lc = WorkbenchLifecycle(service)
     await lc._preserve_failed_start(row)

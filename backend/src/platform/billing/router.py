@@ -13,7 +13,7 @@ from src.exceptions import AppException, ErrorCode, ForbiddenException
 from src.infra.execution.runner import run_blocking
 from src.platform.auth.dependencies import get_current_user
 from src.platform.auth.models import CurrentUser
-from src.platform.billing.facts import ComputerUsageRepository
+from src.platform.billing.facts import ComputerUsageRepository, merge_computer_usage
 from src.platform.billing.gateway import (
     BillingGatewayError,
     PuppyPayGateway,
@@ -64,11 +64,25 @@ def _require_ui() -> None:
         )
 
 
+def _meter_ready_for_sales() -> bool:
+    return settings.APP_ENV not in {"staging", "production"} or (
+        settings.RUNTIME_COMPUTER_BILLING == "rolling"
+        and settings.RUNTIME_METERING_MODE == "required"
+    )
+
+
 def _require_writes(org_id: str, *, cancellation: bool = False) -> None:
     _require_ui()
     # Stopping renewal remains available when new purchases are paused.
     if cancellation:
         return
+    if not _meter_ready_for_sales():
+        raise AppException(
+            code=ErrorCode.FORBIDDEN,
+            status_code=503,
+            message="Cloud computer metering is not ready for plan purchases",
+            details={"code": "billing_meter_not_ready"},
+        )
     if not settings.BILLING_WRITES_ENABLED:
         raise AppException(
             code=ErrorCode.FORBIDDEN,
@@ -144,7 +158,22 @@ async def _call(gateway: PuppyPayGateway, method: str, path: str, **kwargs: Any)
 @router.get("/catalog")
 async def catalog(gateway: PuppyPayGateway = Depends(get_billing_gateway)) -> dict[str, Any]:
     _require_ui()
-    return await _call(gateway, "GET", "/api/v1/billing/catalog")
+    payload = await _call(gateway, "GET", "/api/v1/billing/catalog")
+    # During staggered deployments an older Pay instance may still advertise
+    # packs. Never offer those, or mix old prices with V4 allowances.
+    payload["add_ons"] = []
+    runtime = payload.get("runtime")
+    if isinstance(runtime, dict):
+        runtime.update(
+            top_up_packs=[],
+            top_ups_enabled=False,
+            overage_enabled=False,
+            overage_price_cents_per_unit=0,
+        )
+    if payload.get("schema_version") != "1.2" or not _meter_ready_for_sales():
+        for plan in payload.get("plans") or []:
+            plan.update(purchasable=False, highlighted=False)
+    return payload
 
 
 async def _authorized_org_call(
@@ -168,6 +197,17 @@ async def _authorized_org_call(
     else:
         _require_ui()
     await _require_owner(org_service, org_id, current_user.user_id)
+    if (
+        write
+        and (suffix in {"runtime/top-up", "runtime/overage"} or suffix.startswith("add-ons/"))
+        and not _stops_future_charges(suffix, body)
+    ):
+        raise AppException(
+            code=ErrorCode.BAD_REQUEST,
+            status_code=410,
+            message="Computer hours and storage are included in the plan. No extra packs or overage.",
+            details={"code": "billing_product_retired"},
+        )
     # The Desktop bearer token terminates at PuppyOne. PuppyPay receives a
     # service-authenticated acting principal and independently rechecks billing
     # access against PuppyOne; no end-user credential crosses the trust boundary.
@@ -229,12 +269,11 @@ async def usage(
         method="GET",
         suffix="usage",
     )
-    now = datetime.now(UTC)
-    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    charges = runtime.pop("computers", None)
     storage, raw_limit, computers = await asyncio.gather(
         run_blocking(StorageUsageRepository().get, org_id),
         run_blocking(EntitlementService().limit_value, org_id, "storage.max_bytes"),
-        _computer_usage(org_id, since=month_start),
+        _computer_usage(org_id, charges=charges),
     )
     limit_bytes = int(raw_limit) if raw_limit is not None else None
     percent = _usage_percent(storage.value, limit_bytes)
@@ -251,14 +290,21 @@ async def usage(
     }
 
 
-async def _computer_usage(org_id: str, *, since: datetime) -> list[dict[str, Any]]:
+async def _computer_usage(org_id: str, *, charges: list[dict] | None) -> list[dict[str, Any]]:
     # Per-computer hours are a convenience view; the balance above stays the
     # authority, so a failed read never fails the whole usage answer.
     try:
-        return await run_blocking(ComputerUsageRepository().for_org, org_id, since=since)
+        repository = ComputerUsageRepository()
+        if charges is None:
+            # Backward compatibility while Pay and Cloud deploy independently.
+            now = datetime.now(UTC)
+            since = datetime(now.year, now.month, 1, tzinfo=UTC)
+            return await run_blocking(repository.for_org, org_id, since=since)
+        running = await run_blocking(repository.running, org_id)
     except Exception:
         logger.warning("billing_computer_usage_unavailable", extra={"org_id": org_id})
-        return []
+        running = []
+    return merge_computer_usage(charges or [], running)
 
 
 @router.get("/organizations/{org_id}/operations")
@@ -1257,10 +1303,9 @@ async def add_on(
     org_service: OrganizationService = Depends(get_org_service),
     gateway: PuppyPayGateway = Depends(get_billing_gateway),
 ) -> dict[str, Any]:
-    """Hold a number of packs of one add-on (extra agent hours or storage).
+    """Cancel a legacy add-on at period end. Positive quantities are retired.
 
-    PuppyPay decides whether this opens a checkout or changes an existing
-    add-on; the provider webhook stays the authority for what is held.
+    The provider webhook stays the authority for the remaining paid term.
     """
     return await _idempotent_mutation(
         org_id=org_id,

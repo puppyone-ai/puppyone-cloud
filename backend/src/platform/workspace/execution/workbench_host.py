@@ -14,6 +14,7 @@ from uuid import UUID
 from src.config import settings
 from src.platform.sandbox import (
     binding_profile,
+    bound_provider,
     enabled_features,
     platform_family,
     prepare_reverse_tunnel_boot,
@@ -49,7 +50,7 @@ class WorkbenchChannel(ControlChannel):
             binding,
             resource,
             host_workbench_id=self.host_workbench_id,
-            protocol=settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            protocol=settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL,
         )
         self.internet_access = row.get("internet_access") is True
         self.workbench_kind = row.get("workbench_kind") or (
@@ -66,7 +67,7 @@ class WorkbenchChannel(ControlChannel):
             str(UUID(row["generation"])),
             row["project_id"],
             store=store,
-            provider=binding["provider"],
+            provider=bound_provider(binding, resource),
             image=resource.get("image_id", binding["artifact"]),
             artifact=resource.get("template", resource.get("image_id", binding["artifact"])),
             platform=platform_family(binding),
@@ -81,6 +82,10 @@ class WorkbenchChannel(ControlChannel):
             workspace_id=self.workbench_id,
         )
         self.resource.update(resource)
+        self.resource["provider"] = binding["provider"]
+        if resource and "target_id" not in resource:
+            # Never change the connection identity of an existing legacy row.
+            self.resource.pop("target_id", None)
         self.compute_epoch = row.get("compute_epoch")
         self.admitted_row = json.loads(json.dumps(row))
         self.attached = True

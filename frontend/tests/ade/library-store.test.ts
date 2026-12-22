@@ -102,7 +102,7 @@ describe('AdeLibraryStore', () => {
     expect(store.getSnapshot().active.cardId).not.toBe(started.id);
 
     // Multi-pane splits, combining, extracting, and deleteSpace (removes space + its cards)
-    const space = store.createSpace('proj-1', 'Design', started.id);
+    const space = store.createSessionGroup('proj-1', 'Design', started.id);
     expect(store.getSnapshot().cards.find(c => c.id === started.id)?.spaceId).toBe(space.id);
 
     const added = store.splitSession(started.id, started.sessions[0]!.id, 'horizontal');
@@ -114,7 +114,7 @@ describe('AdeLibraryStore', () => {
     store.combineCards(started.id, extracted.id, 'vertical');
     expect(countLeaves(store.getSnapshot().cards.find(c => c.id === started.id)!.layout)).toBe(2);
 
-    store.deleteSpace(space.id);
+    store.deleteSessionGroup(space.id);
     expect(store.getSnapshot().spaces).toHaveLength(0);
     expect(store.getSnapshot().cards.filter(isCardListed)).toHaveLength(0);
   });
@@ -136,4 +136,19 @@ describe('AdeLibraryStore', () => {
     expect(store.getSnapshot().drawer.surface).toBe('preview');
     expect(store.getSnapshot().drawer.preview?.name).toBe('ade.md');
   });
+});
+
+it('loads a legacy sidebar and preserves its groups across an account switch and downgrade', () => {
+  const key = 'puppyone_ade_library_v1:old-account';
+  const original = { id: 'group-1', name: 'Build', projectId: 'pc-1', folded: true };
+  localStorage.setItem(key, JSON.stringify({ spaces: [original], cards: [], lastProjectId: 'pc-1' }));
+  const store = new AdeLibraryStore('old-account');
+  expect(store.getSnapshot().restoredProjectId).toBe('pc-1');
+  store.renameSessionGroup('group-1', 'Docs');
+  store.createSessionGroup('pc-2', 'Docs');
+  expect(new AdeLibraryStore('other-account').getSnapshot().spaces).toEqual([]);
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  expect(saved.spaces).toHaveLength(2);
+  expect(saved.spaces).toContainEqual({ ...original, name: 'Docs' });
+  expect(new AdeLibraryStore('old-account').getSnapshot().spaces).toEqual(saved.spaces);
 });

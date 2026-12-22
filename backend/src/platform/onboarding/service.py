@@ -18,6 +18,7 @@ from uuid import UUID
 from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.billing import provisioning
+from src.platform.entitlements.models import CLOUD_COMPUTER_LIMIT
 from src.platform.entitlements.service import EntitlementService
 from src.platform.onboarding.schemas import InitializeResponse
 from src.platform.project.orchestration import create_project_with_tree
@@ -159,7 +160,7 @@ class OnboardingService:
             project_limit = await run_blocking(
                 EntitlementService().enforced_limit_value,
                 org_id,
-                "projects.max",
+                CLOUD_COMPUTER_LIMIT,
             )
             container = build_worker_version_engine_container()
             publication = await create_project_with_tree(

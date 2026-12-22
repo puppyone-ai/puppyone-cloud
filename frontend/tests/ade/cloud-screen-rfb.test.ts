@@ -29,6 +29,32 @@ describe('Cloud Screen RFB 3.8 Decoder & Input Parity', () => {
       1080,
     );
     expect(mapped).toEqual([960, 540]);
+
+    // S08: corners inside the fitted picture map within 1 remote pixel.
+    expect(
+      mapPointer({ left: 100, top: 50, width: 1000, height: 1000 }, 100, 50 + 219, 1920, 1080),
+    ).toEqual([0, 0]);
+    expect(
+      mapPointer({ left: 100, top: 50, width: 1000, height: 1000 }, 1100, 50 + 218.75 + 562.5, 1920, 1080),
+    ).toEqual([1919, 1079]);
+
+    // S08: letterbox black bars (top/bottom or left/right) return null instead of clamping to edges.
+    expect(
+      mapPointer({ left: 100, top: 50, width: 1000, height: 1000 }, 600, 100, 1920, 1080),
+    ).toBeNull();
+    expect(
+      mapPointer({ left: 100, top: 50, width: 1000, height: 1000 }, 600, 950, 1920, 1080),
+    ).toBeNull();
+    // 4:3 picture inside wide 16:9 container -> left & right pillarbox bars return null.
+    expect(
+      mapPointer({ left: 0, top: 0, width: 1600, height: 900 }, 50, 450, 1024, 768),
+    ).toBeNull();
+    expect(
+      mapPointer({ left: 0, top: 0, width: 1600, height: 900 }, 1550, 450, 1024, 768),
+    ).toBeNull();
+    expect(
+      mapPointer({ left: 0, top: 0, width: 1600, height: 900 }, 800, 450, 1024, 768),
+    ).toEqual([512, 384]);
   });
 
   it('handles overlapping CopyRect shifts and RGBA blitting without corruption', () => {

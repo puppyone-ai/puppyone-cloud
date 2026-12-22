@@ -147,7 +147,9 @@ export function createWorkspaceFiles(workspace: LiveWorkspace) {
   };
 }
 
-export type FileClient = ReturnType<typeof createWorkspaceFiles>;
+export type FileClient = ReturnType<typeof createWorkspaceFiles> & {
+  uploadFile?: (project: string, path: string, file: File) => Promise<void>;
+};
 export const publishedFiles: FileClient = published;
 
 /** Capture the editor's displayed base, independently of preview/cache reads. */

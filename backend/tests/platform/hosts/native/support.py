@@ -64,6 +64,14 @@ def register_device(client, actor, owner, name="Cloud computer"):
 BOOT = str(uuid4())
 
 
+def client_registration(key, owner, platform="ios"):
+    public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
+    now = int(time.time())
+    payload = f"puppyone-client-v1\n{owner}\n{public}\n{platform}\n{now}\nPhone".encode()
+    return dict(name="Phone", platform=platform, public_key=public, timestamp=now,
+                signature=base64.b64encode(key.sign(payload)).decode())
+
+
 def caller_headers(owner, device, key, scope: str, target: str, timestamp: int | None = None) -> dict[str, str]:
     """Signed headers proving the calling computer is an active device of ``owner``."""
     ts = int(time.time() if timestamp is None else timestamp)

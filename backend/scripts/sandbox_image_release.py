@@ -1,36 +1,11 @@
-"""Publish the hosted sandbox image and pin it for new workspaces.
-
-Run by the environment release workflow after the image was built locally as
-``--image``. Steps, each idempotent:
-
-1. Read the runtime manifest inside the image and refuse it unless its runtime
-   and file protocols and capabilities match what this backend expects.
-2. Tag it by content (``build-<build_id>``) in the Fly registry; an existing tag
-   is reused, never overwritten.
-3. Pin the Profile's image variable (``CLOUD_AGENT_FLY_IMAGE`` for ``base``,
-   ``CLOUD_AGENT_FLY_DESKTOP_IMAGE`` for ``desktop``; ``registry@sha256:...``)
-   on the configured Railway services with ``skipDeploys``. The next
-   application deployment applies it. Existing workspaces keep the artifact
-   they were bound to.
-
-``--profile`` names the sandbox Profile the image was built for
-(``agent-worker/Dockerfile`` target); its manifest must declare that Profile
-and the capabilities ``agent-worker/sandbox-profiles.json`` lists for it.
-
-Pinning needs ``RAILWAY_TOKEN`` (a project token scoped to one environment).
-Without it the image is still verified and published, and the summary states
-that nothing was pinned. Standard library only; no secrets are printed.
-"""
+"""Shared immutable image verification, registry publication and Railway pinning for Sprites."""
 
 from __future__ import annotations
 
-import argparse
 import ast
 import json
-import os
 import re
 import subprocess
-import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -42,7 +17,7 @@ CONTRACT = (
 )
 PROFILES_FILE = Path(__file__).resolve().parents[1] / "agent-worker/sandbox-profiles.json"
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
-PROFILE_VARIABLES = {"base": "CLOUD_AGENT_FLY_IMAGE", "desktop": "CLOUD_AGENT_FLY_DESKTOP_IMAGE"}
+SPRITES_IMAGE_VARIABLE = "CLOUD_AGENT_SPRITES_IMAGE"
 
 
 class ReleaseError(RuntimeError):
@@ -130,7 +105,7 @@ class Railway:
         project: str,
         environment: str,
         opener=urllib.request.urlopen,
-        variable: str = PROFILE_VARIABLES["base"],
+        variable: str = SPRITES_IMAGE_VARIABLE,
     ):
         self.token, self.project, self.environment, self.opener = (
             token,
@@ -180,12 +155,20 @@ class Railway:
         )
 
 
-def pin_all(railway: Railway | None, services: list[str], reference: str) -> dict:
+def pin_all(
+    railway: Railway | None, services: list[str], reference: str, *, same_repository: bool = False
+) -> dict:
     if railway is None:
         return {"state": "not_configured", "services": {}}
     result = {}
     for service in services:
         previous = railway.pinned(service)
+        if same_repository:
+            # Never enroll a service or change its registry or credentials.
+            # Only replace a literal digest in the existing base repository.
+            repo, _, digest = (previous or "").partition("@")
+            if repo != reference.partition("@")[0] or not DIGEST.fullmatch(digest):
+                continue
         if previous == reference:
             result[service] = {"changed": False}
             continue
@@ -194,70 +177,3 @@ def pin_all(railway: Railway | None, services: list[str], reference: str) -> dic
             raise ReleaseError("Railway did not store the pinned image")
         result[service] = {"changed": True, "previous": previous}
     return {"state": "pinned", "services": result}
-
-
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--image", required=True, help="locally built image reference")
-    parser.add_argument("--app", required=True, help="Fly app owning the registry repository")
-    parser.add_argument("--profile", choices=sorted(PROFILE_VARIABLES), default="base")
-    parser.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"))
-    args = parser.parse_args(argv)
-
-    contract = expected_contract()
-    build_id = check_manifest(read_manifest(args.image), contract, args.profile)
-    reference, pushed = publish(args.image, f"registry.fly.io/{args.app}", build_id)
-    token = os.environ.get("RAILWAY_TOKEN", "").strip()
-    services = [
-        s.strip()
-        for s in os.environ.get("RAILWAY_SANDBOX_IMAGE_SERVICES", "").split(",")
-        if s.strip()
-    ]
-    railway = None
-    if token and services:
-        railway = Railway(
-            token,
-            os.environ["RAILWAY_PROJECT_ID"],
-            os.environ["RAILWAY_ENVIRONMENT_ID"],
-            variable=PROFILE_VARIABLES[args.profile],
-        )
-    pins = pin_all(railway, services, reference)
-    report = {
-        "profile": args.profile,
-        "build_id": build_id,
-        "image": reference,
-        "pushed": pushed,
-        "pin": pins,
-    }
-    print(json.dumps(report, indent=2))
-    if args.summary:
-        lines = [
-            f"### Sandbox image ({args.profile})",
-            f"- build `{build_id[:16]}`",
-            f"- `{reference}` ({'pushed' if pushed else 'already published'})",
-        ]
-        if pins["state"] == "not_configured":
-            lines.append(
-                "- **Not pinned**: configure `RAILWAY_TOKEN` and `RAILWAY_SANDBOX_IMAGE_SERVICES` in this environment."
-            )
-        else:
-            changed = sum(1 for value in pins["services"].values() if value["changed"])
-            lines.append(
-                f"- pinned on {len(pins['services'])} service(s), {changed} changed; applied by the next deployment"
-            )
-        with open(args.summary, "a") as output:
-            output.write("\n".join(lines) + "\n")
-    if pins["state"] == "not_configured":
-        print(
-            "::warning::Sandbox image published but not pinned: RAILWAY_TOKEN is not configured",
-            file=sys.stderr,
-        )
-    return 0
-
-
-if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except ReleaseError as error:
-        print(f"::error::{error}", file=sys.stderr)
-        raise SystemExit(1) from None

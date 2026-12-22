@@ -953,6 +953,48 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     assert app.openapi()["components"]["schemas"]["OrganizationOut"]["properties"]["kind"] == {
         "const": "space", "default": "space", "title": "Kind", "type": "string",
     }
+    # Signed device access is additive. Older clients can still send a registration
+    # without an identity proof. Pin both sides of the one changed input type.
+    device = json.loads(Path(__file__).with_name("host_device_identity_contract_delta.json").read_text())
+    assert set(device["added_paths"]) == {"/api/v1/hosts/devices/{device_id}/access/{action}"}
+    assert set(device["added_schemas"]) == {"DeviceIdentityProof"}
+    assert set(device["changed_schemas"]) == {"DeviceRegistration"}
+    for category in ("paths", "schemas"):
+        additions = device["added_" + category]
+        assert not additions.keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(additions)
+    change = device["changed_schemas"]["DeviceRegistration"]
+    assert expected["contract"]["schemas"]["DeviceRegistration"] == change["before"]
+    expected["contract"]["schemas"]["DeviceRegistration"] = change["after"]
+    assert "identity" not in app.openapi()["components"]["schemas"]["DeviceRegistration"]["required"]
+    # Outbound registration is additive; it must not change the Host registration schema.
+    pinned = json.loads(Path(__file__).with_name("host_client_access_contract_delta.json").read_text())
+    clients = {key: {item["name"]: item["sha256"] for item in rows} for key, rows in pinned.items()}
+    assert set(clients["paths"]) == {"/api/v1/hosts/clients", "/api/v1/hosts/clients/{client_id}"}
+    assert set(clients["schemas"]) == {"ClientRegistration"}
+    for category in ("paths", "schemas"):
+        assert not clients[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(clients[category])
+    # Preserve the audited baseline. The existing Host/Slack routes added optional
+    # selectors and Slack binding is members-only. Uploads add a chunk variant.
+    computer = json.loads(Path(__file__).with_name("computer_host_contract_delta.json").read_text())
+    assert set(computer["added_schemas"]) == {"CloudComputerIdentity", "FileUploadChunk"}
+    assert set(computer["changed_schemas"]) == {"ProjectOut", "BindChannel"}
+    assert set(computer["changed_paths"]) == {
+        "/api/v1/projects/{project_id}/chat-apps/sessions",
+        "/api/v1/projects/{project_id}/host/capabilities",
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/runs",
+        "/api/v1/projects/{project_id}/workbench/file",
+    }
+    for category in ("paths", "schemas"):
+        for name, change in computer["changed_" + category].items():
+            assert expected["contract"][category][name] == change["before"]
+            expected["contract"][category][name] = change["after"]
+    assert not computer["added_schemas"].keys() & expected["contract"]["schemas"].keys()
+    expected["contract"]["schemas"].update(computer["added_schemas"])
+    project = app.openapi()["components"]["schemas"]["ProjectOut"]["properties"]
+    assert {"id", "org_id", "computer"} <= project.keys()
+    assert project["computer"]["readOnly"] is True
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()

@@ -33,6 +33,12 @@ export function fitRect(vw: number, vh: number, fw: number, fh: number): FitRect
   };
 }
 
+/**
+ * Map a DOM pointer coordinate inside the viewport container to remote pixel
+ * coordinates `[rx, ry]` ONLY when the pointer lands inside the aspect-fit
+ * picture rectangle. Letterbox / black-bar areas return `null` so out-of-bounds
+ * clicks, hovers and wheel events never clamp to remote screen edges (S08).
+ */
 export function mapPointer(
   bounds: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
   clientX: number,
@@ -44,6 +50,9 @@ export function mapPointer(
   if (!fit) return null;
   const localX = clientX - bounds.left - fit.x;
   const localY = clientY - bounds.top - fit.y;
+  if (localX < 0 || localY < 0 || localX > fit.width || localY > fit.height) {
+    return null;
+  }
   const rx = Math.max(0, Math.min(fw - 1, Math.round((localX / fit.width) * fw)));
   const ry = Math.max(0, Math.min(fh - 1, Math.round((localY / fit.height) * fh)));
   return [rx, ry];

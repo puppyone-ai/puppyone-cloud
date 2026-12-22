@@ -15,6 +15,7 @@ from src.platform.sandbox import (
     PROFILES,
     binding_capabilities,
     binding_profile,
+    bound_provider,
     ensure_desktop_installed_for,
     platform_family,
     provisioning,
@@ -306,7 +307,7 @@ class WorkspaceScreen:
     async def _require_desktop_entitled(self, user: str, grant) -> None:
         checker = getattr(self.service, "desktop_entitled", None)
         if not callable(checker):
-            return
+            raise WorkspaceError(503, {"code": "desktop_entitlement_unavailable", "retryable": True})
         entitled, reason = await checker(user, getattr(grant, "org_id", None))
         if not entitled:
             raise WorkspaceError(
@@ -314,7 +315,7 @@ class WorkspaceScreen:
                 {
                     "code": "desktop_plan_required",
                     "reason": reason,
-                    "message": "Upgrade your plan or top up credits to use Cloud Computer Screen",
+                    "message": "A paid seat in this Space is required to use Cloud Computer Screen",
                 },
             )
 
@@ -327,13 +328,13 @@ class WorkspaceScreen:
             raise WorkspaceError(
                 409, {"code": "screen_unavailable", "reason": feature["reason"] or "preview"}
             )
-        provider = _runtime_provider((row.get("binding") or {}).get("provider"))
+        provider = _runtime_provider(bound_provider(row.get("binding"), row.get("resource")))
         if service_name not in provider.capabilities.streams:
             raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "unsupported"})
 
     @staticmethod
     def _available_transports(row: dict) -> list[str]:
-        provider = _runtime_provider((row.get("binding") or {}).get("provider"))
+        provider = _runtime_provider(bound_provider(row.get("binding"), row.get("resource")))
         transports: list[str] = []
         if (
             settings.CLOUD_SCREEN_WEBRTC_ENABLED

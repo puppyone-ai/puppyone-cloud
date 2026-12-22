@@ -26,8 +26,10 @@ from ..catalog import (
     SandboxProfile,
     get_catalog,
     profile_provider,
+    resolve_offering_image,
     settings_profile,
 )
+from ..identity import SPRITES, bound_provider, configured_provider, target_id
 from ..platforms import LEGACY_PLATFORM
 from ..port import REGISTERED_PROVIDERS, RuntimeCapabilities
 
@@ -78,10 +80,17 @@ class PlacementDecision:
     os_version: str
     arch: Arch
     catalog_version: str
+    artifact: str | None = None
     binding_extras: Mapping[str, Any] = field(default_factory=dict)
 
-    def binding(self, artifact: str) -> dict[str, Any]:
+    def binding(self, artifact: str | None = None) -> dict[str, Any]:
         """Build the persisted ``cloud_workbenches.binding`` dict with additive metadata."""
+        if self.artifact is not None:
+            if artifact is not None and artifact != self.artifact:
+                raise ValueError("Artifact differs from the selected offering")
+            artifact = self.artifact
+        if self.artifact is not None and not artifact:
+            raise ValueError(f"No artifact configured for {self.provider}/{self.profile.id}")
         return {
             "provider": self.provider,
             "profile": self.profile.id,
@@ -130,6 +139,7 @@ def resolve_default_provider() -> str:
         selected = settings.SANDBOX_TYPE
     if selected == "auto":
         selected = "e2b" if settings.E2B_API_KEY else "docker"
+    selected = configured_provider(selected)
     if selected not in REGISTERED_PROVIDERS:
         raise ValueError(f"Unsupported Agent sandbox provider: {selected}")
     return selected
@@ -137,9 +147,9 @@ def resolve_default_provider() -> str:
 
 def resolve_workspace_providers(default: str | None = None) -> tuple[str, ...]:
     """Default provider for new workspaces plus explicitly retained providers for old bindings."""
-    selected = default if default is not None else resolve_default_provider()
+    selected = configured_provider(default) if default is not None else resolve_default_provider()
     existing = [
-        name.strip()
+        configured_provider(name.strip())
         for name in settings.CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS.split(",")
         if name.strip()
     ]
@@ -155,51 +165,14 @@ def resolve_project_provider(
     default: str | None = None,
 ) -> str:
     """Resolve provider under project-host affinity (non-Host workbenches follow their Host)."""
-    if isinstance(host_row, Mapping):
-        host_binding = host_row.get("binding") or {}
-        host_resource = host_row.get("resource") or {}
-        bound = (host_binding.get("provider") if isinstance(host_binding, Mapping) else None) or (
-            host_resource.get("provider") if isinstance(host_resource, Mapping) else None
-        )
-        if bound:
-            if bound not in REGISTERED_PROVIDERS:
-                raise ValueError(f"Unsupported Agent sandbox provider: {bound}")
-            return str(bound)
-    return default if default is not None else resolve_default_provider()
-
-
-def _active_sprites_api_mode() -> str:
-    raw = (getattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2") or "v2").strip().lower()
-    return "v1" if raw == "v1" else "v2"
-
-
-def _resolve_api_version_for_provider(
-    provider_name: str,
-    host_row: Mapping[str, Any] | None = None,
-) -> str | None:
-    if provider_name != "sprites":
-        return None
-    if isinstance(host_row, Mapping):
-        binding = host_row.get("binding") if isinstance(host_row.get("binding"), Mapping) else {}
-        resource = host_row.get("resource") if isinstance(host_row.get("resource"), Mapping) else {}
-        bound_provider = binding.get("provider") or resource.get("provider")
-        if bound_provider == "sprites":
-            explicit = (
-                str(resource.get("api_version") or binding.get("api_version") or "").strip().lower()
-            )
-            if explicit in {"v1", "v2"}:
-                return explicit
-            artifact = str(resource.get("image_id") or binding.get("artifact") or "")
-            if artifact.startswith("sha256:"):
-                return "v1"
-            if "@sha256:" in artifact:
-                return "v2"
-            os_ver = binding.get("os_version")
-            if os_ver == "ubuntu-26.04":
-                return "v1"
-            if os_ver == "debian-12":
-                return "v2"
-    return _active_sprites_api_mode()
+    if isinstance(host_row, Mapping) and host_row.get("state") != "retired":
+        binding, resource = host_row.get("binding"), host_row.get("resource")
+        if binding or resource:
+            name = bound_provider(binding, resource)
+            if name not in REGISTERED_PROVIDERS:
+                raise ValueError(f"Unsupported Agent sandbox provider: {name}")
+            return name
+    return configured_provider(default) if default else resolve_default_provider()
 
 
 def _price_sort_key(offering: Offering) -> float:
@@ -337,7 +310,22 @@ def _decision_from_offering(
 ) -> PlacementDecision:
     version = catalog.os_versions[offering.os_version]
     _validate_version_for_profile(catalog, offering.os_version, profile)
-    extras = {"api_version": "v1"} if offering.api_version == "v1" else {}
+    extras = {}
+    artifact = None
+    if offering.provider in SPRITES:
+        if offering.provider != f"sprites_{offering.api_version}":
+            raise ValueError("Inconsistent Sprites catalog generation")
+        caps = _adapter_capabilities(offering.provider)
+        artifact = resolve_offering_image(offering, profile_id=profile.id)
+        extras = {
+            "api_version": offering.api_version,
+            "binding_version": 2,
+            "target_id": target_id(offering.provider),
+            "topology": caps.topology,
+            "workspace_link": caps.host_export_transport,
+            "transport": caps.transport,
+            "artifact_kind": offering.image.kind,
+        }
     if region:
         extras["region"] = region
     return PlacementDecision(
@@ -348,6 +336,7 @@ def _decision_from_offering(
         os_version=offering.os_version,
         arch=offering.arch,
         catalog_version=catalog.catalog_version,
+        artifact=artifact,
         binding_extras=extras,
     )
 
@@ -362,6 +351,27 @@ def select_computer(
     req = request if request is not None else ComputerRequest()
     cat = catalog if catalog is not None else get_catalog()
 
+    effective_default = (
+        configured_provider(default_provider_name)
+        if default_provider_name
+        else resolve_default_provider()
+    )
+    preferred = resolve_project_provider(req.host_row, default=effective_default)
+    pinned = bool(
+        req.host_row
+        and req.host_row.get("state") != "retired"
+        and (req.host_row.get("binding") or req.host_row.get("resource"))
+    )
+    if (
+        pinned
+        and not (req.row and req.row.get("binding") and req.row.get("state") != "retired")
+        and preferred == "sprites_v2"
+        and not settings.CLOUD_AGENT_SPRITES_V2_NEW_MEMBERS
+    ):
+        raise ValueError("New members disabled for this target")
+    if req.row and req.row.get("host_workbench_id") and not pinned:
+        raise ValueError("Project host binding is required")
+
     # Explicit multi-OS / explicit OS-version / explicit region selection path.
     explicit_catalog_query = (
         req.os_version is not None
@@ -369,13 +379,11 @@ def select_computer(
         or req.region is not None
     )
     if explicit_catalog_query:
-        return _select_by_catalog_rules(req, cat)
+        return _select_by_catalog_rules(
+            req, cat, pinned=preferred if pinned else None, default=effective_default
+        )
 
     # Default Linux deployment path: exact parity with existing provider & profile selection.
-    effective_default = (
-        default_provider_name if default_provider_name is not None else resolve_default_provider()
-    )
-    preferred = resolve_project_provider(req.host_row, default=effective_default)
     preferred_caps = _adapter_capabilities(preferred, host_row=req.host_row)
     single_host_desktop = _is_single_host_desktop(preferred_caps)
     selected_profile = _resolve_profile(
@@ -384,21 +392,23 @@ def select_computer(
         catalog=cat,
     )
 
-    if req.host_row is not None and preferred != effective_default:
+    if pinned:
         chosen_provider = preferred
     else:
         chosen_provider = profile_provider(
             selected_profile,
             preferred,
-            resolve_workspace_providers(effective_default),
+            [
+                p
+                for p in resolve_workspace_providers(effective_default)
+                if p not in SPRITES or p == preferred
+            ],
         )
 
-    chosen_api = _resolve_api_version_for_provider(chosen_provider, req.host_row)
-    chosen_offering = cat.offering_for(chosen_provider, arch=req.arch, api_version=chosen_api)
+    chosen_offering = cat.offering_for(chosen_provider, arch=req.arch)
     if chosen_offering is None:
         raise ValueError(
-            f"No enabled catalog offering for provider={chosen_provider!r} "
-            f"(arch={req.arch!r}, api_version={chosen_api!r})"
+            f"No enabled catalog offering for provider={chosen_provider!r} (arch={req.arch!r})"
         )
     return _decision_from_offering(cat, chosen_offering, selected_profile)
 
@@ -406,6 +416,9 @@ def select_computer(
 def _select_by_catalog_rules(
     req: ComputerRequest,
     cat: ComputerCatalog,
+    *,
+    pinned: str | None,
+    default: str,
 ) -> PlacementDecision:
     target_family: str | None = req.platform
     if req.os_version is not None:
@@ -441,9 +454,11 @@ def _select_by_catalog_rules(
         )
     )
     allowed_providers = set(rule.providers)
-    if isinstance(req.host_row, Mapping):
-        pinned = resolve_project_provider(req.host_row, default=None)
+    if pinned:
         allowed_providers &= {pinned}
+    elif family == "linux":
+        # Retained providers are only eligible for their own existing projects.
+        allowed_providers &= {default}
     candidates = [item for item in candidates if item.provider in allowed_providers]
     # Explicit non-Linux residency is a constraint, never a price preference.
     # Keep existing Linux requests and old bindings byte-for-byte compatible.

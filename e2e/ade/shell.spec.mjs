@@ -18,7 +18,7 @@ test('7.1 switches to Web ADE, displays computer grid, and remembers the selecte
   await signInWithPassword(page, config);
   await switchToAdeWithComputerGrid(page, config);
 
-  const { sidebar, grid, tabs } = await waitForComputerGrid(page);
+  const { sidebar, tabs } = await waitForComputerGrid(page, { enterFromHome: true });
   const count = await tabs.count();
   expect(count, 'At least one Cloud Computer tile should appear in the computer grid').toBeGreaterThan(0);
 
@@ -78,6 +78,10 @@ test('7.1 switches to Web ADE, displays computer grid, and remembers the selecte
     }, { timeout: 10_000 })
     .toBe(true);
 
+  // Selection and storage update before the router leaves Home. Reload the
+  // chosen computer only once its URL has committed, including on slow links.
+  const computerPath = `/projects/${encodeURIComponent(chosenMachineId)}/data`;
+  await expect(page).toHaveURL(url => url.pathname === computerPath);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.ade-shell[data-workspace-view="ade"]')).toBeVisible({ timeout: 30_000 });
 

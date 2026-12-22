@@ -61,11 +61,11 @@ it.each(['running', 'waiting'])('blocks deleting a chat with a %s sibling pane',
 it('blocks deleting a space if any of its chats is waiting for input', () => {
   library.mergeRemoteSessions('alpha', [session, { ...session, id: 'another' }]);
   const [first, second] = library.getSnapshot().cards;
-  const space = library.createSpace('alpha', 'Notes', first!.id);
+  const space = library.createSessionGroup('alpha', 'Notes', first!.id);
   library.moveCardToSpace(second!.id, space.id);
   ports.runtime.getSessionStatus = (id: string) => id === second!.focusedSessionId ? 'waiting' : null;
   menu({ kind: 'space', spaceId: space.id, x: 0, y: 0 });
-  const button = screen.getByRole('menuitem', { name: /Delete space/ }) as HTMLButtonElement;
+  const button = screen.getByRole('menuitem', { name: /Delete group/ }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   fireEvent.click(button);
   expect(library.getSnapshot().spaces).toEqual([space]);

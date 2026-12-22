@@ -149,7 +149,7 @@ def railway_with(response):
 
 
 def test_railway_uses_the_environment_scoped_project_token():
-    railway, seen = railway_with({"data": {"variables": {"CLOUD_AGENT_FLY_IMAGE": "ref"}}})
+    railway, seen = railway_with({"data": {"variables": {"CLOUD_AGENT_SPRITES_IMAGE": "ref"}}})
     assert railway.pinned("service") == "ref"
     request = seen[0]
     assert request.get_header("Project-access-token") == "secret-token"
@@ -169,51 +169,6 @@ def test_railway_failures_never_echo_the_token(response):
     with pytest.raises(release.ReleaseError) as caught:
         railway.pinned("service")
     assert "secret-token" not in str(caught.value)
-
-
-def test_main_publishes_and_states_that_nothing_was_pinned(monkeypatch, tmp_path, capsys):
-    summary = tmp_path / "summary.md"
-    monkeypatch.setattr(release, "read_manifest", lambda image: MANIFEST)
-    monkeypatch.setattr(
-        release, "publish", lambda image, repository, build_id: (f"{repository}@{DIGEST}", True)
-    )
-    monkeypatch.delenv("RAILWAY_TOKEN", raising=False)
-    monkeypatch.setenv("RAILWAY_SANDBOX_IMAGE_SERVICES", "api,worker")
-    assert release.main(["--image", "local:image", "--app", "app", "--summary", str(summary)]) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert (
-        report["image"] == f"registry.fly.io/app@{DIGEST}"
-        and report["pin"]["state"] == "not_configured"
-    )
-    assert "Not pinned" in summary.read_text()
-
-
-def test_main_pins_configured_services(monkeypatch, tmp_path, capsys):
-    railway = FakeRailway({"api": "old", "worker": "old"})
-    monkeypatch.setattr(release, "read_manifest", lambda image: MANIFEST)
-    monkeypatch.setattr(
-        release, "publish", lambda image, repository, build_id: (f"{repository}@{DIGEST}", False)
-    )
-    monkeypatch.setattr(release, "Railway", lambda *args, **kwargs: railway)
-    for key, value in {
-        "RAILWAY_TOKEN": "secret-token",
-        "RAILWAY_PROJECT_ID": "project",
-        "RAILWAY_ENVIRONMENT_ID": "environment",
-        "RAILWAY_SANDBOX_IMAGE_SERVICES": "api, worker",
-    }.items():
-        monkeypatch.setenv(key, value)
-    assert (
-        release.main(
-            ["--image", "local:image", "--app", "app", "--summary", str(tmp_path / "s.md")]
-        )
-        == 0
-    )
-    report = json.loads(capsys.readouterr().out)
-    assert sorted(railway.pins) == [
-        ("api", f"registry.fly.io/app@{DIGEST}"),
-        ("worker", f"registry.fly.io/app@{DIGEST}"),
-    ]
-    assert "secret-token" not in json.dumps(report)
 
 
 def test_desktop_images_must_declare_their_profile_and_capabilities():
@@ -247,13 +202,22 @@ def test_an_image_without_the_puppyone_host_is_not_released():
             release.check_manifest(without, release.expected_contract(), profile)
 
 
-def test_desktop_images_pin_their_own_variable():
-    opener_calls = []
-
-    def opener(request, timeout):
-        opener_calls.append(json.loads(request.data))
-        return io.BytesIO(json.dumps({"data": {"variables": {}}}).encode())
-
-    railway = release.Railway("t", "p", "e", opener=opener, variable="CLOUD_AGENT_FLY_DESKTOP_IMAGE")
-    railway.pin("service", "ref")
-    assert opener_calls[0]["variables"]["i"]["variables"] == {"CLOUD_AGENT_FLY_DESKTOP_IMAGE": "ref"}
+def test_only_existing_sprites_pins_in_the_same_repository_follow_the_base():
+    ref = f"registry.fly.io/app@{DIGEST}"
+    old = "registry.fly.io/app@sha256:" + "0" * 64
+    services = {
+        "api": old,
+        "worker": ref,
+        "unset": None,
+        "unresolved": "${{shared.SPRITES_IMAGE}}",
+        "another": old.replace("app@", "app-other@"),
+        "malformed": "registry.fly.io/app@latest",
+    }
+    railway = FakeRailway(services)
+    result = release.pin_all(railway, list(services), ref, same_repository=True)
+    assert set(result["services"]) == {"api", "worker"}
+    assert railway.pins == [("api", ref)]
+    release.pin_all(railway, list(services), ref, same_repository=True)
+    assert railway.pins == [("api", ref)]
+    with pytest.raises(release.ReleaseError, match="did not store"):
+        release.pin_all(FakeRailway(services, store=False), ["api"], ref, same_repository=True)

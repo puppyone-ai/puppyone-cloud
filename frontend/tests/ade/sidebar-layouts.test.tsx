@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdeWorkspaceShell } from '@/features/ade/AdeWorkspaceShell';
 import {
   resetWorkspacePreferencesForTests,
+  getWorkspacePreferences,
   updateWorkspacePreferences,
   type AdeSidebarLayoutMode,
 } from '@/lib/workspacePreferences';
+import { hydrateLibraryState } from '@/features/ade/store/libraryPersistence';
 import { compactTime } from '@/features/ade/sidebar/sidebarHelpers';
 import { translateAde } from '@/features/ade/i18n';
 
@@ -70,6 +72,19 @@ function renderShell(layout: AdeSidebarLayoutMode) {
   render(<AdeWorkspaceShell initialProjectId="proj-alpha" />);
   return screen.getByLabelText('Agent sidebar');
 }
+
+it('uses desktop grid widths for a fresh profile and keeps saved tree layouts and custom widths', () => {
+  resetWorkspacePreferencesForTests();
+  expect(getWorkspacePreferences().leftSidebarLayout).toBe('computer_grid');
+  expect(hydrateLibraryState('fresh-layout')).toMatchObject({ sidebarWidth: 290, drawer: { width: 360 } });
+  resetWorkspacePreferencesForTests();
+  localStorage.setItem('puppyone_workspace_preferences_v1', JSON.stringify({ leftSidebarLayout: 'default' }));
+  expect(getWorkspacePreferences()).toMatchObject({ leftSidebarLayout: 'default', adeAllSpaces: true });
+  localStorage.setItem('custom-layout', JSON.stringify({ sidebarWidth: 330, drawerWidth: 560 }));
+  expect(hydrateLibraryState('custom-layout')).toMatchObject({ sidebarWidth: 330, drawer: { width: 560 } });
+  localStorage.removeItem('custom-layout');
+  resetWorkspacePreferencesForTests();
+});
 
 describe('ADE sidebar layouts follow the desktop', () => {
   beforeEach(() => {
@@ -197,7 +212,7 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     // No route project here: a route's project re-asserts itself over any switch.
     resetWorkspacePreferencesForTests();
     updateWorkspacePreferences({ workspaceView: 'ade', leftSidebarLayout: 'computer_grid' });
-    render(<AdeWorkspaceShell />);
+    render(<AdeWorkspaceShell initialView="computer" />);
     const sidebar = screen.getByLabelText('Agent sidebar');
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Hide sidebar' }));
 
@@ -225,7 +240,11 @@ describe('web chrome: one 48px band, no title-bar stand-ins', () => {
     expect(chip.getAttribute('aria-label')).toBe('Hide right sidebar');
     expect(within(chip).getByText('Alpha Machine')).toBeTruthy();
     const tabs = within(header).getByRole('navigation');
-    expect(within(tabs).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Files', 'Screen']);
+    expect(header.lastElementChild).toBe(tabs);
+    expect(chip.nextElementSibling?.contains(within(header).getByRole('button', { name: 'Computer actions' }))).toBe(true);
+    expect(chip.textContent).toBe('Alpha Machine');
+    expect(chip.title).toContain('Asleep');
+    expect(within(tabs).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Files']); // This project has no agent.run grant.
 
     fireEvent.click(chip);
     const bench = document.querySelector('.ade-bench-main .ade-pane-header') as HTMLElement;

@@ -120,7 +120,7 @@ async def test_ready_desktop_does_not_skip_retrying_a_missing_host():
     assert issued == [(ROW["user_id"], ROW["id"])]
 
 
-@pytest.mark.parametrize("provider", ["fly", "sprites"])
+@pytest.mark.parametrize("provider", ["sprites_v2", "sprites"])
 async def test_split_vm_enrolls_only_with_an_explicit_personal_mount_receipt(provider):
     runtime = Runtime()
     service, issued = _service(runtime, [dict(ENROLLMENT)])
@@ -147,3 +147,39 @@ async def test_split_vm_enrolls_only_with_an_explicit_personal_mount_receipt(pro
     channel.control.assert_awaited_once_with("host-enrollment", ENROLLMENT, timeout=30)
     channel.close.assert_awaited_once()
     assert "code" not in str(row)
+
+
+@pytest.mark.parametrize(
+    ("role", "devices", "worker_enrollment", "issued"),
+    [
+        ("agent_worker", False, True, True),
+        ("agent_worker", False, False, False),
+        ("api", True, False, True),
+        ("api", False, True, False),
+        ("ssh_gateway", False, True, False),
+    ],
+)
+async def test_worker_enrollment_does_not_require_gateway_keys(
+    monkeypatch, role, devices, worker_enrollment, issued
+):
+    from unittest.mock import Mock
+
+    from src.platform.hosts import enrollment
+    from src.platform.workspace.service import WorkbenchService
+
+    monkeypatch.setattr(settings, "SERVICE_ROLE", role)
+    monkeypatch.setattr(settings, "HOST_DEVICES_ENABLED", devices)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_HOST_ENROLLMENT_ENABLED", worker_enrollment)
+    monkeypatch.setattr(settings, "PUBLIC_URL", "https://qubits.example.invalid")
+    monkeypatch.setattr(settings, "HOST_SSH_CA_PRIVATE_KEY", "")
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", "")
+    issue = Mock(return_value="one-time-code")
+    monkeypatch.setattr(enrollment, "HostEnrollments", lambda: SimpleNamespace(issue=issue))
+    svc = WorkbenchService.__new__(WorkbenchService)
+    result = await svc.host_enrollment(ROW["user_id"], ROW["id"])
+    if issued:
+        assert result == {"deployment": "https://qubits.example.invalid/api/v1", "code": "one-time-code"}
+        issue.assert_called_once_with(ROW["user_id"], ROW["id"])
+    else:
+        assert result is None
+        issue.assert_not_called()

@@ -8,6 +8,8 @@ Real PostgreSQL.
 """
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -98,3 +100,30 @@ def test_a_project_still_initializing_counts(pg):
         f"SELECT lifecycle_status FROM projects WHERE id='{first['project']['id']}'"
     ) == "initializing"
     assert create(pg, org, owner, 1)["outcome"] == "capacity_exceeded"
+
+
+def test_pro_last_computer_slot_is_shared_across_members_and_creation_clients(pg):
+    team = space(pg, members=2)
+    org = team["org"]
+    for _ in range(4):
+        assert admitted(create(pg, org, team["owner"], 5))
+
+    # Both client generations use this same RPC. Start two independent
+    # connections against the last slot with distinct operation keys.
+    start = Barrier(2, timeout=10)
+
+    def claim(user_id):
+        start.wait()
+        return create(pg, org, user_id, 5)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, team["members"]))
+    assert sum(map(admitted, results)) == 1, results
+    refused = next(row for row in results if not admitted(row))
+    assert refused["outcome"] == "capacity_exceeded"
+    assert refused["current"] == refused["maximum"] == 5
+
+    # Reducing capacity blocks a new computer without deleting existing ones.
+    limited = create(pg, org, team["owner"], 1)
+    assert limited["outcome"] == "capacity_exceeded"
+    assert pg.sql(f"SELECT count(*) FROM projects WHERE org_id='{org}'") == "5"

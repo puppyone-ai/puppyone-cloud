@@ -286,7 +286,7 @@ class HostExportTopology(_BaseTopology):
             )
         resource = storage_row.get("resource") or {}
         host_machine = resource.get("resource_id") or ""
-        protocol = settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
+        protocol = settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
         endpoint = resolve_host_export_endpoint(storage_row)
         transport = endpoint.get("transport")
         transport_kind = endpoint.get("transport_kind")
@@ -322,9 +322,6 @@ class HostExportTopology(_BaseTopology):
         )
 
 
-FlyHostExportTopology = HostExportTopology
-
-
 def _juicefs_schema_name(project_id: str, prefix: str = "") -> str:
     safe = re.sub(r"[^a-z0-9_]", "_", project_id.lower()).strip("_") or "project"
     base = f"{prefix.strip('_')}_" if prefix.strip("_") else ""
@@ -332,7 +329,7 @@ def _juicefs_schema_name(project_id: str, prefix: str = "") -> str:
 
 
 class JuiceFsSharedTopology(_BaseTopology):
-    """Tier 3 (pluggable slot): Isolated Fly MicroVMs sharing a per-Project JuiceFS volume."""
+    """Tier 3 (pluggable slot): Isolated Agent computers sharing a per-Project JuiceFS volume."""
 
     mode: AgentCollaborationMode = "juicefs_shared"
     tier = 3
@@ -408,7 +405,7 @@ class AgentCollaborationRouter:
         self._registry: dict[str, AgentCollaborationTopology] = {}
         defaults: tuple[AgentCollaborationTopology, ...] = topologies or (
             SharedMachineTopology(),
-            FlyHostExportTopology(),
+            HostExportTopology(),
             JuiceFsSharedTopology(),
             IsolatedBranchTopology(),
         )
@@ -470,7 +467,6 @@ __all__ = [
     "AgentCollaborationMode",
     "AgentCollaborationRouter",
     "AgentCollaborationTopology",
-    "FlyHostExportTopology",
     "HostExportTopology",
     "IsolatedBranchTopology",
     "JuiceFsSharedTopology",

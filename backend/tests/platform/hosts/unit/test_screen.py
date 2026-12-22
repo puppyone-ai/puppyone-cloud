@@ -28,9 +28,34 @@ def pair(monkeypatch):
     viewer.send_json.side_effect = outbound.put
     viewer.receive_text.side_effect = inbound.get
     conn.websocket.send_json.side_effect = requests.put
+    paid = Mock(return_value=True)
+    monkeypatch.setattr(screen, "personal_screen_entitled", paid)
     monkeypatch.setattr(screen, "_personal", lambda *args: True)
     monkeypatch.setattr(ice, "resolve_ice_servers", AsyncMock(return_value=[]))
     return SimpleNamespace(**locals())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("down", [True, False])
+async def test_paid_seat_checked_before_probe(pair, down):
+    pair.paid.return_value = False
+    if down:
+        pair.paid.side_effect = screen.WorkspaceError(503, "unavailable")
+    await screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person)
+    pair.paid.assert_called_once_with(pair.owner)
+    code = "desktop_entitlement_unavailable" if down else "desktop_plan_required"
+    pair.viewer.send_json.assert_awaited_once_with({"type": "error", "code": code})
+    assert pair.requests.empty() and not pair.conn.screens
+    ice.resolve_ice_servers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_seat_lost_during_selection(pair):
+    pair.paid.side_effect = [True, False]
+    task, _ = await negotiate(pair)
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+    ice.resolve_ice_servers.assert_not_awaited()
 
 
 async def get(queue):
@@ -89,7 +114,7 @@ async def test_selection_must_match_offer(pair, invalid):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reason", ["revoke", "epoch", "token", "key", "input", "replay", "overflow"]
+    "reason", ["revoke", "epoch", "token", "key", "input", "replay", "overflow", "unpaid", "down"]
 )
 async def test_signaling_lease_ends_without_affecting_tunnels(pair, monkeypatch, reason):
     p = pair
@@ -111,6 +136,10 @@ async def test_signaling_lease_ends_without_affecting_tunnels(pair, monkeypatch,
     assert (await get(p.requests))["data"]["type"] == "renew"
     assert p.auth.verify_caller.call_args.kwargs["scope"] == "screen"
     assert p.auth.verify_caller.call_args.kwargs["target"] == str(p.target)
+    if reason == "unpaid":
+        p.paid.return_value = False
+    if reason == "down":
+        p.paid.side_effect = screen.WorkspaceError(503, "unavailable")
     if reason == "revoke":
         screen.end_screens(p.conn, p.caller)
     if reason == "epoch":

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..port import RuntimeStream
+from ..port import ProviderConnection, RuntimeStream
 
 
 class ProviderExecTransport:
@@ -12,11 +12,11 @@ class ProviderExecTransport:
 
     kind = "provider_exec"
 
-    def __init__(self, provider: Any):
+    def __init__(self, provider: ProviderConnection):
         self._provider = provider
 
     @property
-    def provider(self) -> Any:
+    def provider(self) -> ProviderConnection:
         return self._provider
 
     async def open_channel(self, host: Any) -> None:

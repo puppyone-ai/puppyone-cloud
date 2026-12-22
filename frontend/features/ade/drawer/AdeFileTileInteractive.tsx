@@ -78,16 +78,16 @@ function getShadowSpec(kind: AdeFileTileKind): ShadowSpec {
 function getCurlSpec(kind: AdeFileTileKind): CurlSpec | null {
   switch (kind) {
     case 'markdown':
-      return { x: 39, y: 44, rotDeg: 0, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: 'var(--po-canvas)' };
+      return { x: 39, y: 44, rotDeg: 0, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: 'var(--po-ade-file-tile-ground, var(--po-canvas))' };
     case 'word':
     case 'document':
       return { x: 36, y: 44, rotDeg: 0, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: '#F7F4EC' };
     case 'pdf':
       return { x: 37, y: 43.5, rotDeg: -3, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: '#EEE9DE' };
     case 'code':
-      return { x: 38, y: 43.5, rotDeg: 0, ox: 24, oy: 24, flapColor: '#4A4843', hideColor: 'var(--po-canvas)' };
+      return { x: 38, y: 43.5, rotDeg: 0, ox: 24, oy: 24, flapColor: '#4A4843', hideColor: 'var(--po-ade-file-tile-ground, var(--po-canvas))' };
     case 'whiteboard':
-      return { x: 32, y: 39, rotDeg: -6, ox: 19, oy: 26, flapColor: '#E3BC45', hideColor: 'var(--po-canvas)' };
+      return { x: 32, y: 39, rotDeg: -6, ox: 19, oy: 26, flapColor: '#E3BC45', hideColor: 'var(--po-ade-file-tile-ground, var(--po-canvas))' };
     case 'text':
     case 'excel':
     case 'spreadsheet':
@@ -97,7 +97,7 @@ function getCurlSpec(kind: AdeFileTileKind): CurlSpec | null {
     case 'workflow':
     case 'binary':
     case 'file':
-      return { x: 38, y: 43.5, rotDeg: 0, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: 'var(--po-canvas)' };
+      return { x: 38, y: 43.5, rotDeg: 0, ox: 24, oy: 24, flapColor: '#E7E1D4', hideColor: 'var(--po-ade-file-tile-ground, var(--po-canvas))' };
     default:
       return null;
   }

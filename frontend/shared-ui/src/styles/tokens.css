@@ -387,8 +387,7 @@
   --po-ade-disabled-surface: color-mix(in srgb, var(--po-text) 12%, transparent);
   --po-ade-disabled-text: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
   --po-ade-primary-hover: color-mix(in srgb, var(--po-text) 88%, var(--po-canvas) 12%);
-  --po-ade-tool-action: color-mix(in srgb, var(--po-ade-sidebar-text) 22%, var(--po-text-subtle) 78%);
-  --po-ade-tool-glyph: color-mix(in srgb, var(--po-ade-sidebar-text) 58%, var(--po-text-subtle) 42%);
+  --po-ade-tool-step: color-mix(in srgb, var(--po-text-subtle) 78%, transparent);
   --po-ade-tool-ok: color-mix(in srgb, var(--po-success) 78%, var(--po-text) 22%);
   --po-ade-tool-bad: color-mix(in srgb, var(--po-danger) 78%, var(--po-text) 22%);
   --po-ade-guide: color-mix(in srgb, var(--po-ade-sidebar) 94%, var(--po-text) 6%);

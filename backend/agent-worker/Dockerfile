@@ -99,7 +99,7 @@ COPY controller.mjs protocol.mjs git.mjs git-relay.mjs ./
 COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
-COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs fly-init.mjs fly-egress.mjs fly-mount.mjs ./
+COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs sprites-egress.mjs ./
 COPY desktop-relay.mjs desktop-signal-relay.mjs reverse-tunnel-client.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
 COPY platform/ /opt/puppyone-agent/platform/
@@ -123,7 +123,7 @@ RUN chmod 755 /opt/puppyone-agent/screen/install.sh /opt/puppyone-agent/screen/i
     && node /opt/puppyone-agent/screen/verify.mjs --installed
 COPY git-gate.sh /usr/local/bin/git
 RUN chmod 755 /usr/local/bin/git
-# Personal Fly and Sprites 2 images use the same pinned launcher as the v1 layer.
+# Sprites 2 images use the same pinned launcher as the v1 layer.
 RUN if [ -x /opt/puppyone-agent/host/bin/puppyone-host ]; then \
       /opt/puppyone-agent/layers/host/install.sh; \
     fi

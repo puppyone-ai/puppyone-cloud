@@ -6,7 +6,7 @@ import { AdeFilesSkeleton, AdeSpinner } from '../loading/AdeLoadingMark';
 import { DisclosureReveal } from '../motion/motionPrimitives';
 import { useWorkspaceFiles } from '@/lib/hooks/useWorkspaceFiles';
 import type { NodeInfo } from '@/lib/contentTreeApi';
-import type { AdeFilesViewMode } from '@/lib/workspacePreferences';
+import { useWorkspacePreferences, type AdeFilesViewMode } from '@/lib/workspacePreferences';
 import { AdeFileTileIcon } from './AdeFileTileIcon';
 import {
   DrawerBreadcrumbBar,
@@ -100,6 +100,7 @@ function OutlineNode({
   const { t } = useAdeI18n();
   const { files } = useWorkspaceFiles();
   const [open, setOpen] = useState(false);
+  const { adeShowHiddenFiles } = useWorkspacePreferences();
   const [children, setChildren] = useState<NodeInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -136,6 +137,7 @@ function OutlineNode({
         draggable
         onDragStart={e => {
           e.dataTransfer.setData('application/x-puppyone-ade-file', node.path);
+          e.dataTransfer.setData('application/x-puppyone-ade-project', projectId);
           e.dataTransfer.effectAllowed = 'copyMove';
         }}
         onDragOver={e => {
@@ -198,7 +200,7 @@ function OutlineNode({
       </button>
       <DisclosureReveal open={open && Boolean(children && children.length > 0)}>
         <div className="ade-outline-children">
-          {(children ?? []).map(child => (
+          {(children ?? []).filter(child => adeShowHiddenFiles || !child.name.startsWith('.')).map(child => (
             <OutlineNode
               key={child.path}
               projectId={projectId}
@@ -429,6 +431,7 @@ function makeFolderDropHandlers(params: {
 export function FilesBody({
   projectId,
   entries,
+  freshPaths,
   filesView,
   dark,
   canEdit,
@@ -448,6 +451,8 @@ export function FilesBody({
 }: {
   projectId: string;
   entries: readonly NodeInfo[];
+  /** Entries that just appeared; the icon view lands them. */
+  freshPaths?: ReadonlySet<string>;
   filesView: AdeFilesViewMode;
   dark: boolean;
   canEdit: boolean;
@@ -516,10 +521,12 @@ export function FilesBody({
             type="button"
             className="ade-icon-tile"
             data-drop-folder={dropFolderPath === node.path ? 'true' : 'false'}
+            data-fresh={freshPaths?.has(node.path) ? 'true' : undefined}
             title={node.name}
             draggable
             onDragStart={e => {
               e.dataTransfer.setData('application/x-puppyone-ade-file', node.path);
+              e.dataTransfer.setData('application/x-puppyone-ade-project', projectId);
               e.dataTransfer.effectAllowed = 'copyMove';
             }}
             {...makeFolderDropHandlers({ node, canEdit, dropFolderPath, setDropFolderPath, onDropIntoFolder })}
@@ -554,6 +561,7 @@ export function FilesBody({
             draggable
             onDragStart={e => {
               e.dataTransfer.setData('application/x-puppyone-ade-file', node.path);
+              e.dataTransfer.setData('application/x-puppyone-ade-project', projectId);
               e.dataTransfer.effectAllowed = 'copyMove';
             }}
             {...makeFolderDropHandlers({ node, canEdit, dropFolderPath, setDropFolderPath, onDropIntoFolder })}

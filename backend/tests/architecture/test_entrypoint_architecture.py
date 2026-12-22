@@ -68,14 +68,14 @@ def test_repository_api_dependencies_remain_one_way():
         ("platform/sandbox", (
             "src.platform.access", "src.platform.workspace", "fastapi", "starlette",
         )),
-        ("platform/sandbox/providers/fly", (
+        ("platform/sandbox/providers/sprites_v2", (
             "src.platform.sandbox.providers.e2b", "src.platform.sandbox.providers.docker",
         )),
         ("platform/sandbox/providers/e2b", (
-            "src.platform.sandbox.providers.fly", "src.platform.sandbox.providers.docker",
+            "src.platform.sandbox.providers.sprites_v2", "src.platform.sandbox.providers.docker",
         )),
         ("platform/sandbox/providers/docker", (
-            "src.platform.sandbox.providers.fly", "src.platform.sandbox.providers.e2b",
+            "src.platform.sandbox.providers.sprites_v2", "src.platform.sandbox.providers.e2b",
         )),
         ("platform/access/adapters/ssh", (
             "src.platform.sandbox",
@@ -145,6 +145,8 @@ def test_only_sandbox_providers_talk_to_compute_providers():
     )
     violations = []
     for path in SRC.rglob("*.py"):
+        if "api.machines.dev" in path.read_text():
+            violations.append((str(path.relative_to(SRC)), "retired compute API"))
         if providers in path.parents or release_tooling in path.parents:
             continue
         relative, text = str(path.relative_to(SRC)), path.read_text()
@@ -153,8 +155,6 @@ def test_only_sandbox_providers_talk_to_compute_providers():
             for module in imports(path)
             if module.split(".")[0] in {"e2b", "e2b_code_interpreter"}
         )
-        if "api.machines.dev" in text:
-            violations.append((relative, "Fly Machines API"))
         if docker_cli.search(text):
             violations.append((relative, "docker CLI"))
     assert not violations

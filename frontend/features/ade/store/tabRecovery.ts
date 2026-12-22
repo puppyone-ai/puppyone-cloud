@@ -7,6 +7,7 @@ interface Marker {
   project: string;
   remote: string | null;
   request?: string;
+  provider?: string;
   decision?: { run: string; call: string; allow: boolean; token: string };
 }
 
@@ -25,6 +26,7 @@ export class TabRecovery {
         if (typeof entry?.id !== 'string' || !entry.id.startsWith('sess_') || typeof entry.project !== 'string') continue;
         if (entry.remote !== null && typeof entry.remote !== 'string') continue;
         if (entry.request != null && typeof entry.request !== 'string') continue;
+        if (entry.provider != null && typeof entry.provider !== 'string') continue;
         this.entries.set(entry.id, entry);
       }
     } catch { /* Session storage may be unavailable. */ }
@@ -55,12 +57,17 @@ export class TabRecovery {
 
   remember(attempt: SubmissionAttempt) {
     const { localSessionId: id, projectId: project, remoteSessionId: remote, requestId: request } = attempt;
-    this.store(id, { id, project, remote, request });
+    const provider = attempt.state.providerKind === 'byo' ? attempt.state.personalAgentId ?? undefined : 'puppyone-agent';
+    this.store(id, { id, project, remote, request, provider });
   }
 
   pending(ref: AdeSessionRef) {
     const entry = this.entries.get(ref.id);
     return entry?.project === ref.projectId && entry.remote === ref.remoteSessionId ? entry.request : undefined;
+  }
+
+  provider(ref: AdeSessionRef) {
+    return this.pending(ref) ? this.entries.get(ref.id)?.provider : undefined;
   }
 
   decision(id: string, target: AgentRun, call: string, allow: boolean) {

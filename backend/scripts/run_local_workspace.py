@@ -18,7 +18,6 @@ from dotenv import dotenv_values
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.local_fly_agent import LocalFlyAgent
 
 
 def runtime_inputs(backend: Path, env_file: Path) -> tuple:
@@ -82,14 +81,10 @@ def main():
             "20",
         ],
     ]
-    agent = LocalFlyAgent()
-    try:
-        run_services(backend, env_file, args, commands, parser, lambda: stopping, agent)
-    finally:
-        agent.close()
+    run_services(backend, env_file, args, commands, parser, lambda: stopping)
 
 
-def run_services(backend, env_file, args, commands, parser, is_stopping, agent):
+def run_services(backend, env_file, args, commands, parser, is_stopping):
     while not is_stopping():
         identity = runtime_inputs(backend, env_file)
         configuration = {
@@ -111,7 +106,6 @@ def run_services(backend, env_file, args, commands, parser, is_stopping, agent):
             break
         if runtime_inputs(backend, env_file) != identity:
             continue  # Source/config changed during preflight; check the new snapshot.
-        agent.configure(environment)
         children = []
         changed = False
         try:
@@ -124,10 +118,6 @@ def run_services(backend, env_file, args, commands, parser, is_stopping, agent):
                 time.sleep(0.25)
                 if time.monotonic() >= next_check:
                     next_check = time.monotonic() + 1
-                    if not agent.healthy():
-                        print("Local Fly agent exited; restarting its owned service group", flush=True)
-                        changed = True
-                        break
                     if runtime_inputs(backend, env_file) != identity:
                         if args.reload:
                             print(

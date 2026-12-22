@@ -125,8 +125,8 @@ test('a layered Sprites v1 single computer keeps its Host', async () => {
   assert.equal(starts, 1);
 });
 
-test('Fly, Sprites and Docker boot through the same role-aware supervisor', async () => {
-  for (const entry of ['fly-init', 'sprites-init', 'workbench-machine']) {
+test('Sprites and Docker boot through the same role-aware supervisor', async () => {
+  for (const entry of ['sprites-init', 'workbench-machine']) {
     const source = await readFile(new URL('./' + entry + '.mjs', import.meta.url), 'utf8');
     assert.match(source, /from '\.\/host-supervisor\.mjs'/);
     assert.ok(source.indexOf('superviseComputerHost(') > source.indexOf('await superviseFiles()'));
@@ -157,4 +157,15 @@ test('split image only admits a Host with a launcher, personal role, network and
   } finally {
     await rm(root, {recursive:true,force:true});
   }
+});
+
+test('explicit roles override legacy hints and reject incompatible machine kinds', async () => {
+  const {superviseComputerHost} = await import('./host-supervisor.mjs');
+  const env = {PUPPYONE_WORKBENCH_KIND: 'project_host', PUPPYONE_SANDBOX_FEATURES: 'puppyone_host'};
+  const run = extra => superviseComputerHost({...env, ...extra}, () => 'started');
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'combined'}), 'started');
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'files_only', PUPPYONE_SPRITES_API_VERSION: 'v1'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'personal_executor'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'files_only', PUPPYONE_WORKBENCH_KIND: 'personal_agent'}), null);
+  assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'combined', PUPPYONE_WORKBENCH_KIND: 'external_agent'}), null);
 });

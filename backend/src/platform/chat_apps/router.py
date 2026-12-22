@@ -28,8 +28,13 @@ def chats(project_id: str, user=Depends(get_current_user), service=Depends(get_c
 
 
 @router.get("/sessions", dependencies=[READ])
-def sessions(project_id: str, user=Depends(get_current_user), service=Depends(get_chat_app_service)):
-    return service.list_sessions(user.user_id, project_id)
+def sessions(
+    project_id: str,
+    session_id: str | None = Query(None, min_length=1, max_length=512),
+    user=Depends(get_current_user),
+    service=Depends(get_chat_app_service),
+):
+    return service.list_sessions(user.user_id, project_id, session_id)
 
 
 @router.patch("/sessions/{session_id}/sync", dependencies=[MANAGE])

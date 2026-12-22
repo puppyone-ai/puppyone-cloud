@@ -112,3 +112,91 @@ def test_upgrading_a_machine_with_a_removed_folder_does_not_reopen_it():
               decode(repeat('ab',32),'hex'),true)->>'skipped';
         """) == "true"
         assert psql(url, f"SELECT state,personal_home FROM public.host_folders WHERE device_id='{device}'") == "removed|f"
+
+
+def test_access_upgrade_preserves_history_and_retires_all_bound_logins():
+    module = native()
+    migration = ROOT / "supabase/migrations/20261218010000_expand_host_access_lifecycle.sql"
+    with module.native_postgres(through="20261216030000_expand_host_personal_home.sql") as cluster:
+        url = cluster["url"]
+        mac = "11111111-1111-4111-8111-111111111111"
+        win = "22222222-2222-4222-8222-222222222222"
+        one = "33333333-3333-4333-8333-333333333333"
+        two = "44444444-4444-4444-8444-444444444444"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}');
+          INSERT INTO public.host_devices(id,owner_user_id,display_name,platform,public_key) VALUES
+            ('{mac}','{OWNER}','STEVE','darwin',decode(repeat('12',32),'hex')),
+            ('{win}','{OWNER}','CNM','win32',decode(repeat('34',32),'hex'));
+          INSERT INTO public.host_device_sessions(device_id,owner_user_id,session_id) VALUES
+            ('{win}','{OWNER}','{one}'), ('{win}','{OWNER}','{two}');
+          INSERT INTO public.host_chat_record_sessions(device_id,id,owner_user_id,workspace_root,
+              provider_id,title,title_source,last_state,created_at,updated_at)
+            VALUES ('{win}','s1','{OWNER}','/home','provider','hello','manual','finished','2026','2026');
+          INSERT INTO public.host_chat_record_events(device_id,session_id,sequence,kind,emitted_at,envelope)
+            VALUES ('{win}','s1',1,'msg','2026','{{}}');
+        """)
+        psql(url, module.product_migration_sql(migration))
+        assert psql(url, f"""
+          SET ROLE service_role;
+          SELECT jsonb_array_length(public.host_device_catalog('{OWNER}'));
+          SELECT public.host_device_set_paused('{OWNER}','{win}',true);
+          SELECT public.host_device_revoke_access('{OWNER}','{win}','{mac}',gen_random_uuid());
+          SELECT jsonb_array_length(public.host_device_catalog('{OWNER}'));
+        """) == "2\nt\nt\n1"
+        assert psql(url, f"SELECT count(*) FROM public.host_chat_record_events WHERE device_id='{win}'") == "1"
+        for session in (one, two):
+            assert psql(url, f"SELECT public.host_session_retired('{OWNER}','{session}')") == "t"
+
+
+def test_client_upgrade_neither_reclassifies_empty_linux_hosts_nor_revives_sessions():
+    module = native()
+    migration = ROOT / "supabase/migrations/20261219010000_expand_host_client_access.sql"
+    with module.native_postgres(through="20261218020000_expand_host_device_identity.sql") as cluster:
+        url = cluster["url"]
+        login = "33333333-3333-4333-8333-333333333333"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}');
+          SELECT public.host_device_register('{OWNER}',decode(repeat('12',32),'hex'),'Server','linux');
+          SELECT public.host_device_revoke('{OWNER}',public.host_device_register_session(
+            '{OWNER}',decode(repeat('34',32),'hex'),'Old','linux','{login}'));
+        """)
+        before = psql(url, f"SELECT public.host_device_catalog('{OWNER}')")
+        psql(url, module.product_migration_sql(migration))
+        assert psql(url, f"SELECT public.host_device_catalog('{OWNER}')") == before
+        assert psql(url, f"SELECT public.host_session_retired('{OWNER}','{login}')") == "t"
+        assert psql(url, f"SET ROLE service_role; SELECT public.host_client_catalog('{OWNER}')") == "[]"
+
+
+def test_device_id_upgrade_keeps_the_registration_and_existing_resources():
+    module = native()
+    migration = ROOT / "supabase/migrations/20261218020000_expand_host_device_identity.sql"
+    baseline = "20261218010000_expand_host_access_lifecycle.sql"
+    with module.native_postgres(through=baseline) as cluster:
+        assert cluster["migrations"] == sorted(p.name for p in migration.parent.glob("*.sql") if p.name <= baseline)
+        url = cluster["url"]
+        registration = "11111111-1111-4111-8111-111111111111"
+        stable = "22222222-2222-4222-8222-222222222222"
+        login = "33333333-3333-4333-8333-333333333333"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}');
+          INSERT INTO public.host_devices(id,owner_user_id,display_name,platform,public_key)
+            VALUES ('{registration}','{OWNER}','CNM','win32',decode(repeat('12',32),'hex'));
+          INSERT INTO public.host_device_sessions(device_id,owner_user_id,session_id)
+            VALUES ('{registration}','{OWNER}','{login}');
+          INSERT INTO public.host_folders(device_id,display_name) VALUES ('{registration}','Home');
+          INSERT INTO public.host_chat_record_sessions(device_id,id,owner_user_id,workspace_root,
+              provider_id,title,title_source,last_state,created_at,updated_at)
+            VALUES ('{registration}','s1','{OWNER}','/home','provider','hello','manual','finished','2026','2026');
+        """)
+        psql(url, module.product_migration_sql(migration))
+        assert psql(url, f"""
+          SET ROLE service_role;
+          SELECT public.host_device_catalog('{OWNER}')->0->>'device_id';
+          SELECT public.host_device_register_identity('{OWNER}',decode(repeat('12',32),'hex'),
+            'CNM','win32','{login}','{stable}',decode(repeat('34',32),'hex'));
+          SELECT d->>'device_id',d->>'registration_id',d->'folders'->0->>'name'
+            FROM jsonb_array_elements(public.host_device_catalog('{OWNER}')) d;
+        """) == f"{registration}\n{registration}\n{stable}|{registration}|Home"
+        assert psql(url, f"SELECT title FROM host_chat_record_sessions WHERE device_id='{registration}'") == "hello"
+        assert psql(url, f"SELECT session_id FROM host_device_sessions WHERE device_id='{registration}'") == login

@@ -5,7 +5,7 @@ Steps, each idempotent:
    ``runtime_contract.py`` and ``sandbox-profiles.json``.
 2. Tag and push ``<registry-repo>:build-<build_id>`` (reusing an existing tag if
    already published) and resolve the immutable ``<registry-repo>@sha256:...``.
-3. When ``--prepull`` is enabled and ``CLOUD_AGENT_SPRITES_TOKEN`` is set, create
+3. When ``--prepull`` is enabled and ``CLOUD_AGENT_SPRITES_V2_TOKEN`` is set, create
    one disposable smoke Sprite in the Sprites 2 org so the platform pre-caches
    the OCI image before user allocations hit it, then delete the smoke Sprite.
 4. Pin ``CLOUD_AGENT_SPRITES_IMAGE`` on configured Railway services with
@@ -17,6 +17,7 @@ Standard library only; no secrets are printed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import time
@@ -53,7 +54,7 @@ def _sprites_request(
         "User-Agent": "puppyone-sprites-image-release",
     }
     if api_version:
-        headers["Sprites-Api-Beta"] = api_version
+        headers["Sprites-Api-Version"] = api_version
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -125,7 +126,7 @@ def prepull_image(
             "elapsed_s": round(time.monotonic() - started, 2),
         }
     finally:
-        try:
+        with contextlib.suppress(Exception):
             _sprites_request(
                 "DELETE",
                 f"/v1/sprites/{smoke_name}",
@@ -134,8 +135,6 @@ def prepull_image(
                 opener=opener,
                 timeout=60,
             )
-        except Exception:
-            pass
 
 
 def main(argv=None) -> int:
@@ -159,8 +158,17 @@ def main(argv=None) -> int:
     reference, pushed = publish(args.image, args.registry_repo.rstrip("/"), build_id)
 
     prepull = {"state": "skipped"}
-    sprites_token = os.environ.get("CLOUD_AGENT_SPRITES_TOKEN", "").strip()
-    if args.prepull and sprites_token:
+    sprites_token = os.environ.get("CLOUD_AGENT_SPRITES_V2_TOKEN", "").strip()
+    if args.prepull:
+        org = os.environ.get("CLOUD_AGENT_SPRITES_V2_ORG", "").strip()
+        if not sprites_token or not org:
+            raise ReleaseError("Pre-pull requires a Sprites 2 token and target organization")
+        listing = _sprites_request(
+            "GET", "/v1/sprites?max_results=1", token=sprites_token,
+            api_version=os.environ.get("CLOUD_AGENT_SPRITES_API_VERSION", "2026-12-01"),
+        ) or {}
+        if ((listing.get("org") or {}).get("name") or listing.get("name")) != org:
+            raise ReleaseError("Unexpected Sprites 2 organization")
         prepull = prepull_image(
             reference,
             token=sprites_token,
@@ -182,7 +190,9 @@ def main(argv=None) -> int:
             os.environ["RAILWAY_ENVIRONMENT_ID"],
             variable=SPRITES_IMAGE_VARIABLE,
         )
-    pins = pin_all(railway, services, reference)
+    pins = pin_all(railway, services, reference, same_repository=True)
+    if railway and set(pins["services"]) != set(services):
+        raise ReleaseError("A workspace service does not use the configured Sprites repository")
     report = {
         "provider": "sprites",
         "build_id": build_id,

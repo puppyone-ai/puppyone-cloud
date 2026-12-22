@@ -121,6 +121,7 @@ async def test_service_check_and_sandbox_settings_scope_desktop_to_personal_agen
         authorization=auth,
     )
 
+    service.desktop_entitled = AsyncMock(return_value=(True, "paid_plan"))
     await service.check(shared, user="user-b")
     assert context_calls[-1][0] == "user-b"
 
@@ -242,6 +243,7 @@ async def test_screen_ticket_binds_and_rechecks_viewing_member_personal_agent(mo
             personal_agent_get=lambda user, project: personal_b if user == "user-b" else None
         ),
         connection=AsyncMock(return_value="handle"),
+        desktop_entitled=AsyncMock(return_value=(True, "paid_plan")),
     )
     tickets = ScreenTickets(secret="test-screen-secret")
     screen = WorkspaceScreen(service=service, tickets=tickets)

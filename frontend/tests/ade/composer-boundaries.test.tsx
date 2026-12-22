@@ -115,3 +115,27 @@ it('never moves the caret to an inactive composer on a background rerender', () 
   view.rerender(<><Input focusKey={null} /><Input focusKey="b" /></>);
   expect(document.activeElement).toBe(b);
 });
+
+it('replaces the selected text, protects IME and deletes a quoted token as a unit', () => {
+  render(<Input initial="看看旧内容然后回复" />);
+  input().focus();
+  input().setSelectionRange(2, 5);
+  drop('我的 文件/README');
+  expect(input().value).toBe('看看 @"我的 文件/README" 然后回复');
+  const caret = input().value.indexOf('然后');
+  input().setSelectionRange(caret, caret);
+  fireEvent.keyDown(input(), { key: 'Backspace', isComposing: true });
+  expect(input().value).toContain('README');
+  fireEvent.keyDown(input(), { key: 'Backspace' });
+  expect(input().value).toBe('看看 然后回复');
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('rejects a workspace file from another computer before insertion', () => {
+  render(<Input projectId="a" />);
+  fireEvent.drop(frame(), { dataTransfer: {
+    getData: (type: string) => type.endsWith('-project') ? 'b' : 'private.txt', files: [],
+  } });
+  expect(input().value).toBe('原文');
+  expect(notice).toHaveBeenCalledOnce();
+});

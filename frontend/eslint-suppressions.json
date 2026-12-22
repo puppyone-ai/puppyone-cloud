@@ -788,11 +788,6 @@
       "count": 3
     }
   },
-  "frontend/lib/hooks/useData.ts": {
-    "no-nested-ternary": {
-      "count": 1
-    }
-  },
   "frontend/lib/importApi.ts": {
     "no-nested-ternary": {
       "count": 2

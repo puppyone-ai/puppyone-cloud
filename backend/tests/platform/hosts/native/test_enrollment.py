@@ -66,6 +66,8 @@ def test_a_new_cloud_computers_host_enrolls_once_as_its_owners_device(api, datab
     devices = client.get("/api/v1/hosts").json()["devices"]
     mine = next(d for d in devices if d["id"] == device)
     assert mine["platform"] == "linux"
+    assert mine["device_id"] == f"vm:project-{machine[:8]}"
+    assert mine["registration_id"] == device
     shared = next(f for f in mine["folders"] if f["id"] == folder)
     assert sorted(shared["capabilities"]) == sorted(FULL)
     actor["id"] = None

@@ -236,6 +236,7 @@ const FILE_VIEW_OPTIONS: { id: AdeFilesViewMode; label: AdeMessageKey; icon: Rea
 
 function ScreenSettingControl({
   planLocked,
+  isSpaceOwner,
   screenInstalled,
   screenEnabled,
   updatingKey,
@@ -244,6 +245,7 @@ function ScreenSettingControl({
   onActivate,
 }: {
   planLocked: boolean;
+  isSpaceOwner: boolean | null;
   screenInstalled: boolean;
   screenEnabled: boolean;
   updatingKey: string | null;
@@ -253,11 +255,14 @@ function ScreenSettingControl({
 }) {
   const { t } = useAdeI18n();
   if (planLocked) {
-    return (
-      <button type="button" className="ade-inline-link" onClick={onUpgrade}>
-        {t('dr.upgradePlan')}
-      </button>
-    );
+    if (isSpaceOwner === true) {
+      return (
+        <button type="button" className="ade-inline-link" onClick={onUpgrade}>
+          {t('dr.upgradePlan')}
+        </button>
+      );
+    }
+    return <span className="ade-info-muted">{t('dr.contactSpaceOwner')}</span>;
   }
   if (screenInstalled) {
     return (
@@ -394,6 +399,7 @@ export function DrawerSettingsPane({
     dark,
     activeMachine,
     getIdentity,
+    getSpaceAccess,
     deleteCloudMachine,
     pushNotice,
   } = useAdeRuntime();
@@ -471,6 +477,7 @@ export function DrawerSettingsPane({
             <span className="ade-info-val">
               <ScreenSettingControl
                 planLocked={sandboxMeta.planLocked}
+                isSpaceOwner={getSpaceAccess(activeMachine.id).isSpaceOwner}
                 screenInstalled={sandboxMeta.screenInstalled}
                 screenEnabled={sandboxMeta.screenEnabled}
                 updatingKey={updatingSandbox}

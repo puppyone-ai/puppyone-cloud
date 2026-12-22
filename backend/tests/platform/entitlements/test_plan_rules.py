@@ -138,3 +138,30 @@ def test_expired_hosted_snapshot_fails_closed_without_downgrading_to_free(monkey
     assert caught.value.status_code == 503
     assert caught.value.details["code"] == "entitlement_snapshot_expired"
     assert caught.value.details["retryable"] is True
+
+
+def test_pro_limits_count_cloud_computers_by_project_and_separate_file_size(monkeypatch):
+    class ProRepository(_ValidEntitlementRepository):
+        def get_by_org_id(self, org_id):
+            snapshot = super().get_by_org_id(org_id)
+            snapshot.plan_id = "team_v2"
+            snapshot.status = "active"
+            snapshot.entitlements["limits"].update(
+                {
+                    "projects.max": 5,
+                    "storage.max_bytes": 10_000_000_000,
+                    "upload.max_single_file_bytes": 1_000_000_000,
+                }
+            )
+            return snapshot
+
+    monkeypatch.setattr(settings, "ENTITLEMENTS_MODE", "db")
+    monkeypatch.setattr(settings, "BILLING_ENFORCEMENT", "required")
+    service = EntitlementService(repository=ProRepository())
+    service.require_capacity("org-1", "projects.max", current_count=4)
+    for count in (5, 20):
+        with pytest.raises(AppException) as caught:
+            service.require_capacity("org-1", "projects.max", current_count=count)
+        assert caught.value.status_code == 403
+    assert service.enforced_limit_value("org-1", "upload.max_single_file_bytes") == 1_000_000_000
+    assert service.enforced_limit_value("org-1", "storage.max_bytes") == 10_000_000_000

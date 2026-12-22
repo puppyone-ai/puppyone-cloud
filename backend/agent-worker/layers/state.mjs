@@ -194,7 +194,7 @@ export function computeComputerUseState({
 /**
  * Convenience reader for in-VM callers (`helper.mjs`).
  * Returns `null` when `/opt/puppyone/layers/plan.json` does not exist so
- * pre-P1 / Fly / Docker VMs fall back cleanly to legacy behavior.
+ * pre-P1 / Docker VMs fall back cleanly to legacy behavior.
  */
 export function readComputerUseState({
   stateDir = process.env.PUPPYONE_LAYERS_STATE_DIR || DEFAULT_STATE_DIR,

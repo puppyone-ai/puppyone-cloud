@@ -4,11 +4,15 @@ Symlinks are listed but never followed by the browser API. Bash retains native
 semantics. The helper runs as the same unprivileged file owner as every task.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
+import tempfile
+import time
 import uuid
 import zlib
 
@@ -102,9 +106,92 @@ def move(parent, name, target, destination):
         raise OSError(code, os.strerror(code))
 
 
+# One serial file helper owns these open, anonymous staging files. A
+# disconnected upload never appears in the working tree. Bound abandoned
+# disk use, reclaim it on the next upload, and let process exit close all FDs.
+CHUNK_BYTES = 4 * 1024 * 1024
+uploads = {}
+
+
+def upload_chunk(parent, name, request):
+    now = time.monotonic()
+    for key, entry in list(uploads.items()):
+        if now - entry["seen"] > 300:
+            uploads.pop(key)["file"].close()
+
+    key = str(uuid.UUID(request["upload_id"]))
+    total, offset = request["total_bytes"], request["offset"]
+    data = base64.b64decode(request["content_base64"], validate=True)
+    if not (0 <= offset < total <= 1_000_000_000 and len(data) == min(CHUNK_BYTES, total - offset)):
+        raise ValueError("Invalid upload range")
+    info = os.fstat(parent)
+    target = (info.st_dev, info.st_ino, request["path"], total)
+    if offset == 0 and key not in uploads:
+        if len(uploads) >= 2:
+            raise ValueError("Too many unfinished uploads")
+        try:
+            os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise Conflict("File already exists")
+        try:
+            fd = os.open(".", os.O_RDWR | os.O_TMPFILE, 0o600, dir_fd=parent)
+            stream = os.fdopen(fd, "w+b")
+        except (AttributeError, OSError):
+            stream = tempfile.TemporaryFile()  # noqa: SIM115 - held across chunks until commit or expiry
+        uploads[key] = {"file": stream, "target": target, "hash": hashlib.sha256(), "seen": now}
+    entry = uploads.get(key)
+    if not entry or entry["target"] != target or entry["file"].tell() != offset:
+        raise ValueError("Upload changed or expired")
+    stream = entry["file"]
+    keep = False
+    try:
+        stream.write(data)
+        entry["hash"].update(data)
+        entry["seen"] = now
+        if stream.tell() < total:
+            keep = True
+            return {"size": stream.tell()}
+        stream.flush()
+        os.fsync(stream.fileno())
+        try:
+            # Linux O_TMPFILE can be linked directly without a second copy.
+            os.link(
+                f"/proc/self/fd/{stream.fileno()}", name, dst_dir_fd=parent, follow_symlinks=True
+            )
+        except FileExistsError:
+            raise
+        except OSError:
+            # Other filesystems: use the same no-clobber commit as a small save.
+            temporary = ".puppy-save-" + uuid.uuid4().hex
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent,
+            )
+            try:
+                with os.fdopen(fd, "wb") as staging:
+                    stream.seek(0)
+                    shutil.copyfileobj(stream, staging, CHUNK_BYTES)
+                    staging.flush()
+                    os.fsync(staging.fileno())
+                os.link(
+                    temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False
+                )
+            finally:
+                os.unlink(temporary, dir_fd=parent)
+        os.fsync(parent)
+        return {"size": total, "revision": entry["hash"].hexdigest()}
+    finally:
+        if not keep:
+            uploads.pop(key)["file"].close()
+
+
 def execute(root, request):
-    names = parts(request.get('path', ''))
-    action = request['action']
+    names = parts(request.get("path", ""))
+    action = request["action"]
     if action == 'list':
         fd = directory(root, names)
         try:
@@ -130,6 +217,8 @@ def execute(root, request):
         if action == 'read':
             data, info = read(parent, name)
             return {**entry(name, info), 'content_base64': base64.b64encode(data).decode(), 'revision': version(data)}
+        if action == 'upload_chunk':
+            return upload_chunk(parent, name, request)
         if action == 'write':
             expected = request.get('expected_revision')
             if expected is not None and (not isinstance(expected, str) or len(expected) != 64):
@@ -178,10 +267,8 @@ def execute(root, request):
                 os.fsync(parent)
                 return {'revision': version(data), 'size': len(data)}
             finally:
-                try:
+                with contextlib.suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=parent)
-                except FileNotFoundError:
-                    pass
         if action == 'remove':
             remove(parent, name, [MAX_ENTRIES])
             return {}

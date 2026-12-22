@@ -7,6 +7,7 @@ from typing import Any
 
 from src.config import settings
 
+from .identity import SPRITES, bound_provider, configured_provider
 from .placement import (
     resolve_default_provider,
     resolve_project_provider,
@@ -28,8 +29,10 @@ PROVIDERS = REGISTERED_PROVIDERS
 
 def sprites_api_mode() -> str:
     """Active Fly Sprites generation for NEW workspaces (``v1`` or ``v2``)."""
-    raw = (getattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2") or "v2").strip().lower()
-    return "v1" if raw == "v1" else "v2"
+    name = default_provider()
+    return (
+        name.removeprefix("sprites_") if name in SPRITES else settings.CLOUD_AGENT_SPRITES_API_MODE
+    )
 
 
 def sprites_v1_bundle_configured() -> bool:
@@ -48,27 +51,20 @@ def is_sprites_v1_binding(
     """True when an already-bound workspace is pinned to Fly Sprites 1.0 (single-host mode)."""
     binding = binding if isinstance(binding, dict) else {}
     resource = resource if isinstance(resource, dict) else {}
-    provider = binding.get("provider") or resource.get("provider")
-    if provider != "sprites":
+    if not binding and not resource:
         return False
-    explicit = str(resource.get("api_version") or binding.get("api_version") or "").strip().lower()
-    if explicit in {"v1", "v2"}:
-        return explicit == "v1"
-    artifact = str(resource.get("image_id") or binding.get("artifact") or "")
-    return artifact.startswith("sha256:")
+    return bound_provider(binding, resource) == "sprites_v1"
 
 
 def is_sprites_v1_deployment() -> bool:
-    """True when newly allocated workspaces use Fly Sprites 1.0."""
-    return default_provider() == "sprites" and sprites_api_mode() == "v1"
+    return default_provider() == "sprites_v1"
 
 
 def uses_sprites_v1_single_host(host_row: dict[str, Any] | None) -> bool:
     """True when a Project routes Files, Agent Chat, BYO CLIs, and Screen onto one v1 Host Sprite.
 
     Already-bound Projects follow their Host's persisted provider & api_version
-    (so legacy Fly Projects stay on Fly and future Sprites 2 Projects use dual-VM
-    isolation, while existing Sprites 1 Projects stay cleanly on single-host).
+    to prevent cross-provider mounts.
     Unbound/retired Projects follow the active deployment router.
     """
     if isinstance(host_row, dict):
@@ -94,16 +90,15 @@ def workspace_providers(default: str | None = None) -> tuple[str, ...]:
 def project_provider(host_row: dict | None = None, default: str | None = None) -> str:
     """Resolve the compute provider for a workbench under project-host affinity.
 
-    All new Project Hosts select the deployment default (``sprites``). Non-Host
+    New Project Hosts select the deployment default. Non-Host
     workbenches (Personal Agent, External Agent) inherit their Project Host's
-    persisted provider so legacy Fly Projects remain cleanly on ``fly`` with
-    zero cross-provider mounts or unintended Fly mutations.
+    persisted provider to prevent cross-provider mounts.
     """
     return resolve_project_provider(host_row, default)
 
 
 def provider_class(name: str | None = None) -> type[Any]:
-    selected = name if name is not None else default_provider()
+    selected = configured_provider(name) if name is not None else default_provider()
     if selected not in PROVIDERS:
         raise ValueError(f"Unsupported Agent sandbox provider: {selected}")
     module, factory = PROVIDERS[selected]
@@ -133,9 +128,10 @@ def binding_capabilities(
     name = binding_map.get("provider") or resource_map.get("provider")
     if not name:
         return default_capabilities()
+    name = bound_provider(binding_map, resource_map)
     if name not in PROVIDERS:
         return RuntimeCapabilities(recovery_backend=None)
-    cls = provider_class(str(name))
+    cls = provider_class(name)
     resolver = getattr(cls, "capabilities_for", None)
     if callable(resolver):
         return resolver(binding=binding_map, resource=resource_map)
@@ -161,6 +157,8 @@ def provider_capabilities_for_name(
     host_row: Mapping[str, Any] | None = None,
 ) -> RuntimeCapabilities:
     """Resolve capabilities for ``name`` when selecting a new binding (honoring ``host_row`` affinity)."""
+    if name == "sprites":
+        name = project_provider(host_row, name)
     if name not in PROVIDERS:
         return RuntimeCapabilities(recovery_backend=None)
     cls = provider_class(name)
@@ -178,6 +176,10 @@ def provider_binding_extras(
     host_row: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Provider-owned extra binding fields (e.g. ``api_version`` for multi-generation providers)."""
+    if name == "sprites":
+        name = project_provider(host_row, name)
+    if name in SPRITES:
+        return {"api_version": name.removeprefix("sprites_")}
     if name not in PROVIDERS:
         return {}
     cls = provider_class(name)
@@ -198,7 +200,9 @@ def workbench_mount_env(
     binding_map = binding if isinstance(binding, Mapping) else {}
     resource_map = resource if isinstance(resource, Mapping) else {}
     name = binding_map.get("provider") or resource_map.get("provider")
-    effective_protocol = protocol or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
+    effective_protocol = protocol or settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
+    if name:
+        name = bound_provider(binding_map, resource_map)
     if name in PROVIDERS:
         cls = provider_class(str(name))
         env_fn = getattr(cls, "workbench_mount_env", None)
@@ -225,8 +229,7 @@ def resolve_host_export_endpoint(storage_row: Mapping[str, Any]) -> dict[str, An
     resource = (
         storage_row.get("resource") if isinstance(storage_row.get("resource"), Mapping) else {}
     )
-    # Pre-provider-binding legacy rows default to the private-network host-export provider.
-    name = str(binding.get("provider") or resource.get("provider") or "fly")
+    name = bound_provider(binding, resource)
     if name not in PROVIDERS:
         raise ValueError(f"Unsupported Agent sandbox provider: {name}")
     cls = provider_class(name)

@@ -5,7 +5,7 @@ import { adeT } from '../i18n';
 import { resolveSpaceLivery } from '../livery/liveryEngine';
 import type { AdeCreatingMachine, ComputerShape } from '../types';
 import type { AdeLibraryStore } from './libraryStore';
-import { isTeamOrg } from './machineCatalog';
+import { isTeamOrg, matchesComputer } from './machineCatalog';
 import type { AdeMachinePool } from './machinePool';
 
 export interface MachineCreateInput {
@@ -21,6 +21,7 @@ export interface MachineCreateInput {
 interface CreationPorts {
   publishProject: (project: ProjectInfo) => void;
   notifyReady: (name: string) => void;
+  onForegroundArrived?: (projectId: string) => boolean;
 }
 
 interface CreationSnapshot {
@@ -88,7 +89,7 @@ export class MachineCreationController {
 
   retry = () => {
     const creation = this.snapshot.creatingMachine;
-    if (creation?.error) void this.run({ ...creation, error: null, startedAt: Date.now() });
+    if (creation?.error && creation.retryable !== false) void this.run({ ...creation, error: null, startedAt: Date.now() });
   };
 
   /** Advance only after a step succeeds. The phase is the retry checkpoint. */
@@ -104,6 +105,7 @@ export class MachineCreationController {
           appearance: { version: 1, shape, color: formatHexColor(color) },
         });
         if (this.disposed) return;
+        if (!matchesComputer(project, orgId)) throw new Error(adeT('nm.failed'));
         this.unconfirmed = null;
         creation = { ...creation, phase: 'configuring', project };
         this.publish({ creatingMachine: creation });
@@ -119,7 +121,9 @@ export class MachineCreationController {
       if (this.disposed) return;
       if (!workbenchId) {
         const compute = this.pool.getComputeState(id);
-        throw new Error(compute.status === 'failed' ? compute.message : adeT('run.wakeTimeout'));
+        if (compute.status !== 'failed') throw new Error(adeT('run.wakeTimeout'));
+        creation = { ...creation, retryable: compute.retryable };
+        throw new Error(compute.message);
       }
     } catch (error) {
       if (this.disposed) return;
@@ -135,8 +139,15 @@ export class MachineCreationController {
     this.job = null;
     this.publish({ creatingMachine: null, newMachineOpen: false });
     this.library.markArrivedMachine(creation.project.id);
-    if (foreground) this.library.createBlankCard(creation.project.id, null);
-    else ports.notifyReady(creation.name);
+    if (foreground) {
+      if (ports.onForegroundArrived?.(creation.project.id) === false) {
+        ports.notifyReady(creation.name);
+        return;
+      }
+      this.library.createBlankCard(creation.project.id, null);
+    } else {
+      ports.notifyReady(creation.name);
+    }
   }
 
   private async configure(project: ProjectInfo, input: MachineCreateInput): Promise<ProjectInfo> {
@@ -145,6 +156,9 @@ export class MachineCreationController {
     this.library.storeIdentity(project.id, { name, shape, color, banner: { kind: 'livery', family, seed } });
     const makePrivate = ownerChoice === 'personal' ? isTeamOrg(targetOrg) : selectedMemberIds.length > 0;
     const configured = makePrivate ? await updateProject(project.id, { visibility: 'private' }) : project;
+    if (!matchesComputer(configured, targetOrg.id) || configured.id !== project.id) {
+      throw new Error(adeT('nm.failed'));
+    }
     if (ownerChoice === 'team' && !this.disposed) {
       await Promise.allSettled(selectedMemberIds.map(uid => addProjectMember(project.id, uid, 'editor')));
       if (!this.disposed) await Promise.allSettled(invites.map(email => inviteMember(targetOrg.id, email, 'member')));

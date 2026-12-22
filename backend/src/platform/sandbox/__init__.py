@@ -54,6 +54,7 @@ from .catalog import (
     validate_settings,
 )
 from .errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost, WorkspaceUnavailable
+from .identity import binding_for_write, bound_provider, provider_queues
 from .placement import (
     BindingMetadata,
     ComputerRequest,
@@ -73,7 +74,6 @@ from .platforms import (
 from .port import (
     HOST_EXPORT_COLLABORATION_MODE,
     HOST_EXPORT_TRANSPORT_NONE,
-    HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
     RESOURCE_POOLS,
     SEND_TIMEOUT,
@@ -129,6 +129,7 @@ from .registry import (
     workspace_providers,
 )
 from .resources import destroy_resource, resource_absent
+from .sharing import WorkspaceLink, require_link_affinity
 from .store import ExecutionSession, ExecutionSessionStore, durable_execution_store
 from .timing import workspace_event, workspace_stage
 from .transport import (
@@ -148,7 +149,6 @@ __all__ = [
     "GUEST_PLATFORMS",
     "HOST_EXPORT_COLLABORATION_MODE",
     "HOST_EXPORT_TRANSPORT_NONE",
-    "HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK",
     "HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE",
     "PERSONAL_AGENT_PROFILE",
     "PROFILES",
@@ -190,9 +190,12 @@ __all__ = [
     "WorkerDisconnected",
     "WorkerLost",
     "WorkspaceDiskLost",
+    "WorkspaceLink",
     "WorkspaceUnavailable",
     "binding_capabilities",
+    "binding_for_write",
     "binding_profile",
+    "bound_provider",
     "close_provider_transports",
     "computer_transport",
     "default_capabilities",
@@ -228,11 +231,13 @@ __all__ = [
     "provider_capabilities",
     "provider_capabilities_for_name",
     "provider_class",
+    "provider_queues",
     "provisioning",
     "publish_computer_revocation",
     "read_binding_metadata",
     "reclamation_passes",
     "require_binding",
+    "require_link_affinity",
     "resolve_features",
     "resolve_host_export_endpoint",
     "resolve_offering_image",

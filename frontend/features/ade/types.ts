@@ -45,6 +45,8 @@ export interface AdeSessionRef {
   remoteSessionId: string | null;
   /** Bound server agent surface ID if known. */
   agentId: string | null;
+  /** Provider identity is independent of an optional project Agent configuration. */
+  providerId?: string | null;
   /** Optional display title override or first prompt snippet. */
   title: string | null;
   /** Team visibility for blank draft or synced session. */
@@ -52,6 +54,9 @@ export interface AdeSessionRef {
   /** Session owner user ID (for team sessions). */
   ownerUserId: string | null;
   ownerName: string | null;
+  /** Latest persisted session state from passive listing (never overrides loaded live transcript). */
+  lastState?: string | null;
+  lastSequence?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -68,7 +73,7 @@ export interface AdeCard {
   updatedAt: number;
 }
 
-export interface AdeSpace {
+export interface SessionGroup {
   id: string;
   projectId: string;
   name: string;
@@ -90,7 +95,7 @@ export type ComputeState =
   | { status: 'cold' }
   | { status: 'connecting'; generation: number; detail: string }
   | { status: 'live'; workbenchId: string; generation: string }
-  | { status: 'failed'; message: string };
+  | { status: 'failed'; message: string; code?: string; retryable?: boolean };
 
 export type RightDrawerSurface =
   | 'files'
@@ -130,6 +135,8 @@ export interface PreviewTarget {
   inlineHtml?: string;
   /** A file just created to be written: it opens with editing on. */
   startEditing?: boolean;
+  /** Plain project URLs may point to a directory even if the name has a suffix. */
+  resolveType?: boolean;
 }
 
 export interface ActiveContext {
@@ -176,6 +183,8 @@ export interface TranscriptSessionState {
   waking: boolean;
   resolving: string | null;
   controlError?: { runId: string; key: string; message: string } | null;
+  binding?: 'restoring' | 'verified' | 'unverified';
+  retryable?: boolean;
   reconnecting: boolean;
   hasEarlier: boolean;
   error: string | null;
@@ -187,6 +196,8 @@ export interface TranscriptSessionState {
   reasoningEffort?: string | null;
   providerKind?: 'hosted' | 'byo';
   personalAgentId?: CliAgentId | null;
+  /** The message on its way while the computer wakes, before the run receipt exists. */
+  pending?: { prompt: string; draft: string; at: number } | null;
 }
 
 export type AdeCreatingMachine = {
@@ -200,6 +211,7 @@ export type AdeCreatingMachine = {
   startedAt: number;
   /** Failure stays at the step that should be retried. */
   error: string | null;
+  retryable?: boolean;
 } & (
   | { phase: 'creating'; project: null; knownIds: ReadonlySet<string> }
   | { phase: 'configuring' | 'starting'; project: ProjectInfo }
@@ -213,6 +225,7 @@ export interface AdeNotice {
 }
 
 export interface CloudMachineCatalogItem {
+  spaceLabel?: string;
   id: string;
   orgId: string;
   name: string;

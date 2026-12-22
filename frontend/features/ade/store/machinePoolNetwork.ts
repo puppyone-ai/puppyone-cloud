@@ -1,15 +1,43 @@
 import { apiRawRequest } from '@/lib/apiClient';
 import { workspaceEndpoint } from '@/lib/workspaceFiles';
 import { WebAgentClient } from '@/features/agent/runtime/client';
-import { AgentProtocolError, runActive, type AgentEvent, type AgentRun } from '@/features/agent/runtime/types';
-import type { ComputeState } from '../types';
+import { AgentProtocolError, runActive, type AgentEvent, type AgentRun, type AgentSession } from '@/features/agent/runtime/types';
+import { chatAppsApi, type SlackOrigin } from '../chatApps/api';
+import type { ComputeState, MachinePresence, WorkbenchMemberPresence } from '../types';
 import {
   delay,
   formatError,
-  getErrorStatus,
+  getErrorCode,
   type WorkbenchStatusPayload,
 } from './machinePoolHelpers';
-import { adeT } from '../i18n';
+import { startFailure, waitForCompute } from '../byo/byoTurn';
+import { providerMatches } from './agentAdmission';
+import { canFollowPersistedHistory } from './machinePoolRun';
+
+export interface PresencePayload {
+  members?: WorkbenchMemberPresence[];
+  activity_buckets?: number[];
+  active_runs?: number;
+}
+
+export function projectPresence(payload: PresencePayload): MachinePresence {
+  const members = Array.isArray(payload?.members) ? payload.members : [];
+  return {
+    members,
+    starMembers: members.map(m => ({ id: m.user_id, here: m.here, working: m.working })),
+    activityBuckets: Array.isArray(payload?.activity_buckets) ? payload.activity_buckets : [],
+    activeRuns: typeof payload?.active_runs === 'number' ? payload.active_runs : 0,
+  };
+}
+
+export function workspaceFromPayload(project: string,
+  payload: WorkbenchStatusPayload | WorkbenchStatusPayload['workspace'] | null | undefined) {
+  if (!payload) return null;
+  const ws = 'workspace' in payload ? payload.workspace : payload;
+  if (!ws || !('id' in ws) || !('state' in ws)) return null;
+  if (ws.project_id && ws.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
+  return ws;
+}
 
 // Coalesce status and Screen access checks within one pool. A read never wakes a computer.
 export function createWorkbenchReader(
@@ -31,23 +59,6 @@ export function createWorkbenchReader(
   };
 }
 
-const STARTING_STATES = new Set([
-  'allocating',
-  'connecting',
-  'initializing',
-  'checking_files',
-  'resuming',
-]);
-
-export function isWorkbenchTransitioning(ws: WorkbenchStatusPayload['workspace']): boolean {
-  if (!ws) return false;
-  return STARTING_STATES.has(ws.state) || Boolean(ws.operation?.pending);
-}
-
-export function isWorkbenchUnrecoverable(ws: WorkbenchStatusPayload['workspace']): boolean {
-  return ws?.state === 'retained' || ws?.state === 'cleanup_pending';
-}
-
 export async function runWorkbenchWakeFlow(params: {
   projectId: string;
   prevCompute: ComputeState;
@@ -60,35 +71,20 @@ export async function runWorkbenchWakeFlow(params: {
   const read = async (url: string, method?: 'POST') => {
     const payload = await apiRawRequest<WorkbenchStatusPayload>(url, { signal, method });
     signal.throwIfAborted();
-    const ws = recordPayload(payload);
-    if (isWorkbenchUnrecoverable(ws)) throw new Error(adeT('run.needsRecovery'));
-    return ws;
+    return recordPayload(payload);
   };
   const gen = prevCompute.status === 'connecting' ? prevCompute.generation + 1 : 1;
   setCompute({ status: 'connecting', generation: gen, detail: 'Checking machine…' });
 
   try {
-    const ws = await read(endpoint);
-    if (ws?.state === 'running') return ws.id;
-    if (!isWorkbenchTransitioning(ws)) {
-      setCompute({ status: 'connecting', generation: gen, detail: 'Starting Cloud Computer…' });
-      const startedWs = await read(endpoint, 'POST');
-      if (startedWs?.state === 'running') return startedWs.id;
-    }
-
-    const deadline = Date.now() + 90_000;
-    while (Date.now() < deadline) {
-      const cur = await read(`${endpoint}?wait_seconds=10`);
-      if (cur?.state === 'running') return cur.id;
-      const phase = cur?.operation?.phase || cur?.state || 'starting';
-      setCompute({ status: 'connecting', generation: gen, detail: `Waking (${phase})…` });
-      await delay(500, signal);
-      if (signal.aborted) return null;
-    }
-    setCompute({ status: 'failed', message: adeT('run.wakeTimeout') });
-    return null;
+    const ws = await waitForCompute(projectId, signal, step => {
+      if (step === 'open') return read(endpoint, 'POST');
+      return read(step === 'poll' ? `${endpoint}?wait_seconds=10` : endpoint);
+    }, 500);
+    return ws.id;
   } catch (error) {
-    if (!signal.aborted) setCompute({ status: 'failed', message: formatError(error) });
+    const { code, message, retryable } = startFailure(error);
+    if (!signal.aborted) setCompute({ status: 'failed', message, code, retryable });
     return null;
   }
 }
@@ -103,7 +99,7 @@ function applyText(run: AgentRun, event: AgentEvent): AgentRun {
   const value = reset ? payload?.text : payload?.delta;
   if (typeof value !== 'string') throw new AgentProtocolError('Cloud Agent returned invalid text.');
   const text = reset ? value : ((run.snapshot.text ?? '') + value).slice(-200_000);
-  return { ...run, sequence: event.id, snapshot: { ...run.snapshot, text } };
+  return { ...run, sequence: event.id, snapshot: { ...run.snapshot, text, reply_phase: 'streaming' } };
 }
 
 async function applyEventBatch(params: {
@@ -147,6 +143,25 @@ async function applyEventBatch(params: {
   return getRun()?.sequence ?? cursor;
 }
 
+/** After a disconnect the VM can sleep before the terminal frame arrives. Only
+ * a matching, closed history turn can finish this observer. Never adopt its cursor. */
+async function persistedEnd(client: WebAgentClient, current: AgentRun | undefined, signal: AbortSignal) {
+  if (!current) return null;
+  const { runs } = await client.history(current.session_id, signal);
+  const end = runs.find(r => r.request_id === current.id || r.id === current.id);
+  if (!end || runActive(end) || signal.aborted) return null;
+  if (current.provider_id && end.provider_id && !providerMatches(current.provider_id, end.provider_id)) {
+    throw new AgentProtocolError('Cloud Agent returned a different provider.');
+  }
+  return { ...current, state: end.state, updated_at: end.updated_at, stop_requested: end.stop_requested,
+    snapshot: { ...current.snapshot, ...end.snapshot, text: end.snapshot.text || current.snapshot.text },
+    tools: end.tools?.length ? end.tools : current.tools };
+}
+
+function hostAsleep(error: unknown) {
+  return ['cloud_computer_no_host', 'device_unavailable', 'host_run_not_found'].includes(getErrorCode(error) ?? '');
+}
+
 export async function runSseObservationLoop(params: {
   projectId: string;
   remoteSessionId: string;
@@ -174,9 +189,16 @@ export async function runSseObservationLoop(params: {
   const client = new WebAgentClient(projectId);
   let cursor = initialSequence;
   let failures = 0;
+  let checkHistory = false;
 
   while (!signal.aborted) {
     try {
+      if (checkHistory) {
+        checkHistory = false;
+        const end = await persistedEnd(client, getRun(), signal);
+        if (signal.aborted) return;
+        if (end) { acceptRun(end); onFinished(); return; }
+      }
       for await (const batch of client.events(runId, cursor, signal, remoteSessionId)) {
         if (signal.aborted) break;
         cursor = await applyEventBatch({ client, runId, batch, cursor, signal, getRun, acceptRun });
@@ -201,8 +223,8 @@ export async function runSseObservationLoop(params: {
       await delay(250, signal);
     } catch (error) {
       if (signal.aborted) break;
-      const status = getErrorStatus(error);
-      if (error instanceof AgentProtocolError || status === 401 || status === 403 || status === 404) {
+      checkHistory = hostAsleep(error);
+      if (!canFollowPersistedHistory(error)) {
         setError(formatError(error));
         setReconnecting(false);
         break;
@@ -211,4 +233,21 @@ export async function runSseObservationLoop(params: {
       await delay(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), signal);
     }
   }
+}
+
+export async function fetchProjectSessionBundle(projectId: string): Promise<{
+  defaultAgentId: string | null;
+  sessions: AgentSession[];
+  origins: Map<string, SlackOrigin> | null;
+}> {
+  const client = new WebAgentClient(projectId);
+  const [agentIds, hostSessions, origins] = await Promise.all([
+    client.projectAgents().catch(() => [] as string[]),
+    client.projectSessions(),
+    chatAppsApi.origins(projectId).catch(() => null),
+  ]);
+  const deduped = new Map<string, AgentSession>();
+  for (const item of hostSessions) deduped.set(item.id, item);
+  const sessions = [...deduped.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  return { defaultAgentId: agentIds[0] ?? null, sessions, origins };
 }

@@ -4,7 +4,7 @@ from src.platform.billing.facts import BillingFactsService
 
 
 class _Organizations:
-    def count_billable_members(self, org_id: str) -> int:
+    def verified_billable_count(self, org_id: str) -> int:
         assert org_id == "org-1"
         return 4
 

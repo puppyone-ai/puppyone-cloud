@@ -15,11 +15,14 @@ from uuid import UUID, uuid4
 from fastapi import WebSocketDisconnect
 
 from src.infra.execution.runner import run_blocking
+from src.platform.workspace.desktop_access import personal_screen_entitled
+from src.platform.workspace.errors import WorkspaceError
 
 from .connection_auth import (
     CALLER_DEVICE_HEADER,
     CALLER_SIGNATURE_HEADER,
     CALLER_TIMESTAMP_HEADER,
+    caller_key,
     sign_in_session,
 )
 from .socket_auth import is_person, token_from
@@ -108,6 +111,9 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
             or (choice["control"] and caps.get("control") is not True)
         ):
             raise ValueError()
+        # A ticket is not a lease. Membership may change while choosing a display.
+        if not await run_blocking(authorized):
+            return
         ice = await resolve_ice_servers(user_id=owner)
         await send(
             {
@@ -165,10 +171,11 @@ async def serve_screen(gateway, ws, device, authenticate):
         if not is_person(user):
             raise ValueError()
         owner = str(user.user_id)
+        address = (ws.headers.get(CALLER_DEVICE_HEADER) or "").strip()
         caller = await run_blocking(
             gateway.authentication.verify_caller,
             owner,
-            ws.headers.get(CALLER_DEVICE_HEADER),
+            address,
             ws.headers.get(CALLER_TIMESTAMP_HEADER),
             ws.headers.get(CALLER_SIGNATURE_HEADER),
             scope="screen",
@@ -183,6 +190,20 @@ async def serve_screen(gateway, ws, device, authenticate):
     await ws.accept(subprotocol=protocol)
     conn = gateway.connections.get(device)
     if not conn or conn.closed or conn.owner != owner or len(conn.screens) >= 4:
+        await ws.close(code=4003)
+        return
+    # Before forwarding even a display probe, and before issuing TURN credentials.
+    try:
+        paid = await asyncio.wait_for(run_blocking(personal_screen_entitled, owner), LEASE)
+    except (WorkspaceError, TimeoutError):
+        await ws.send_json({"type": "error", "code": "desktop_entitlement_unavailable"})
+        await ws.close(code=1013)
+        return
+    if not paid:
+        await ws.send_json({"type": "error", "code": "desktop_plan_required"})
+        await ws.close(code=4402)
+        return
+    if gateway.connections.get(device) is not conn or conn.closed or len(conn.screens) >= 4:
         await ws.close(code=4003)
         return
     stream = str(uuid4())
@@ -201,13 +222,9 @@ async def serve_screen(gateway, ws, device, authenticate):
         person = authenticate(token)
         if not is_person(person) or str(person.user_id) != owner:
             return False
-        record = gateway.authentication.repository.command(
-            "host_caller_key",
-            p_owner=owner,
-            p_device=str(caller),
-            p_session=sign_in_session(getattr(person, "session_id", None)),
-        )
-        return bool(record) and _personal(owner, caller, device)
+        session_id = sign_in_session(getattr(person, "session_id", None))
+        record = caller_key(gateway.authentication.repository, owner, address, caller, session_id)
+        return bool(record) and _personal(owner, caller, device) and personal_screen_entitled(owner)
 
     relay = asyncio.create_task(_relay(ws, conn, stream, session, owner, current, authorized))
     stop = asyncio.create_task(session.ended.wait())
@@ -215,7 +232,15 @@ async def serve_screen(gateway, ws, device, authenticate):
         done, _ = await asyncio.wait([relay, stop], return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
-    except (ValueError, KeyError, TypeError, WebSocketDisconnect, TimeoutError, RuntimeError):
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        WebSocketDisconnect,
+        TimeoutError,
+        RuntimeError,
+        WorkspaceError,
+    ):
         pass
     finally:
         conn.screens.pop(stream, None)

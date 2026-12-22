@@ -86,7 +86,7 @@ jobs:
           tests/infra/data_migrations/release/unit -m "not native and not live"
       - name: Agent-worker mount, Git gate, merge and tunnel unit tests
         run: >-
-          node --test agent-worker/fly-egress.test.mjs agent-worker/fly-mount.test.mjs
+          node --test agent-worker/sprites-egress.test.mjs
           agent-worker/workbench-host-export.test.mjs agent-worker/git-gate.test.mjs agent-worker/git.test.mjs
           agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs
           agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs

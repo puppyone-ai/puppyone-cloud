@@ -18,16 +18,16 @@ SANDBOX_DIR = PLATFORM_DIR / "sandbox"
 PROVIDER_PATTERN = re.compile(
     r"is_sprites_v1_binding"
     r"|uses_sprites_v1_single_host"
-    r"|_is_fly_host_export"
+    r"|_is_host_export"
     r"|is_sprites_v1_deployment"
     r"|sprites_api_mode"
-    r'|provider"\)\s*==\s*"(?:fly|sprites|docker|e2b)"'
-    r'|provider"\)\s*!=\s*"(?:fly|sprites)"'
-    r'|==\s*"(?:fly|sprites|docker|e2b)"'
-    r'|!=\s*"(?:fly|sprites|docker|e2b)"'
+    r'|provider"\)\s*==\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
+    r'|provider"\)\s*!=\s*"(?:sprites(?:_v[12])?)"'
+    r'|==\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
+    r'|!=\s*"(?:sprites(?:_v[12])?|docker|e2b)"'
     r'|"fly_host_export"'
     r'|"sprites_internal"'
-    r"|fly_6pn"
+    r"|sprites_internal"
 )
 
 FORBIDDEN_PROVIDER_GETATTR_HOOKS = frozenset(
@@ -112,3 +112,28 @@ def test_in_machine_runtime_paths_live_only_in_platforms_and_providers():
         "In-machine runtime paths outside sandbox/platforms or sandbox/providers: "
         + ", ".join(f"{rel}:{lineno}" for rel, lineno in violations)
     )
+
+
+def test_sprites_adapters_and_shared_transport_are_independent():
+    adapters = {"sprites_v1", "sprites_v2"}
+    for folder in ("providers/sprites_v1", "providers/sprites_v2", "integrations/sprites"):
+        root = SANDBOX_DIR / folder
+        assert (root / "__init__.py").exists()
+        for path in root.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    modules = [alias.name for alias in node.names]
+                    if isinstance(node, ast.ImportFrom) and node.module:
+                        modules.append(node.module)
+                    for module in modules:
+                        assert not (set(module.split(".")) & (adapters - {root.name})), (
+                            path,
+                            node.lineno,
+                            module,
+                        )
+                if isinstance(node, ast.Attribute):
+                    assert node.attr not in {
+                        "CLOUD_AGENT_SPRITES_API_MODE",
+                        "CLOUD_AGENT_SPRITES_TOKEN",
+                    }, (path, node.lineno, node.attr)

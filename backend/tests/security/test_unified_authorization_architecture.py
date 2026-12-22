@@ -45,6 +45,12 @@ def test_git_credential_revocation_is_an_owner_operation_not_project_read():
     assert contract.action == "git_credential.owner"
 
 
+def test_mobile_notifications_belong_to_the_signed_in_installation_owner():
+    contract = PROJECT_ROUTE_AUTHORIZATION[("PUT", "/api/v1/hosts/mobile-push")]
+    assert contract.plane is AuthorizationPlane.HUMAN_RESOURCE_OWNER
+    assert contract.action == "host.installation_owner"
+
+
 def test_authorization_failure_logs_do_not_emit_raw_principal_or_project_ids():
     sensitive_fragments = {
         "authenticator.py": ("user={user_id}", "project={project_id}"),

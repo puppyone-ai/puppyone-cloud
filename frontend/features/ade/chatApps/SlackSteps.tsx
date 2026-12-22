@@ -2,7 +2,7 @@
 
 /**
  * Slack in "Add to chat": add it to a workspace once (in the browser), then
- * pick a channel here, say who may ask, and one press puts the Agent in —
+ * pick a channel for the computer and one press puts the Agent in —
  * no line to copy and no knock to answer (desktop `slack_channels.rs`).
  */
 import React, { useState } from 'react';
@@ -10,12 +10,10 @@ import { LockKeyhole, Search } from 'lucide-react';
 import { preopenedPage } from '../browserTab';
 import { useAdeI18n } from '../i18n';
 import { AdeSpinner } from '../loading/AdeLoadingMark';
-import type { SlackChannel, WhoCanAsk } from './api';
+import type { SlackChannel } from './api';
 import { matchingChannels, seat, type ChatAddFlow, type ChatAddState } from './addFlow';
 import { CopyLine, ErrorLine, Hint, LapsedRow, PlatformMark, Step, WaitingRow } from './chatParts';
 
-/** The order Slack offers them in. */
-const WHO_CHOICES: readonly WhoCanAsk[] = ['members', 'owner', 'anyone'];
 const ADD_WORKSPACE = '__add';
 
 function withPage(run: (open: (url: string) => void) => Promise<void>) {
@@ -189,37 +187,6 @@ function ChannelList({ flow, state, query }: { flow: ChatAddFlow; state: ChatAdd
   );
 }
 
-const WHO_KEYS = { members: 'chat.members', owner: 'chat.onlyMe', anyone: 'chat.anyone' } as const;
-
-function WhoRow({ flow, state, chatName }: { flow: ChatAddFlow; state: ChatAddState; chatName: string | null }) {
-  const { t } = useAdeI18n();
-  let hint: string | null = null;
-  if (chatName && state.who === 'members') hint = t('chat.membersHint', { chat: chatName });
-  else if (chatName && state.who === 'anyone') hint = t('chat.anyoneHint', { chat: chatName });
-  else if (chatName) hint = t('chat.ownerHint');
-  return (
-    <div className="ade-chat-who">
-      <div className="ade-chat-who-text">
-        <span>{t('chat.who')}</span>
-        {hint && <Hint>{hint}</Hint>}
-      </div>
-      <select
-        className="ade-chat-select"
-        aria-label={t('chat.who')}
-        value={state.who}
-        disabled={state.busy}
-        onChange={e => flow.pickWho(e.target.value as WhoCanAsk)}
-      >
-        {WHO_CHOICES.map(who => (
-          <option key={who} value={who}>
-            {t(WHO_KEYS[who])}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
 function SlackPicker({ flow, state }: { flow: ChatAddFlow; state: ChatAddState }) {
   const { t, lang } = useAdeI18n();
   const [query, setQuery] = useState('');
@@ -256,7 +223,6 @@ function SlackPicker({ flow, state }: { flow: ChatAddFlow; state: ChatAddState }
         </div>
       )}
       {state.channels && !state.channels.complete && <Hint>{t('chat.firstThousand')}</Hint>}
-      <WhoRow flow={flow} state={state} chatName={chatName} />
       {state.channels && state.error !== 'slackReconnect' && <ErrorLine error={state.error} mention={mention} />}
       <div className="ade-chat-put">
         <Hint>{t('chat.putInNote')}</Hint>

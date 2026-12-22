@@ -11,6 +11,7 @@ import {
 } from '@/features/ade/chatApps/api';
 import { ChatAddFlow, matchingChannels, seat, WAIT_MS } from '@/features/ade/chatApps/addFlow';
 import { AddToChatDialog } from '@/features/ade/chatApps/AddToChatDialog';
+import { SlackIntegration } from '@/features/ade/chatApps/SlackIntegration';
 import { AddToChatMenuItem } from '@/features/ade/chatApps/AddToChatMenuItem';
 import { forgetPlatformsForTest, rememberPlatforms } from '@/features/ade/chatApps/platformsCache';
 import { resetWorkspacePreferencesForTests, setAdeLanguage } from '@/lib/workspacePreferences';
@@ -58,6 +59,8 @@ const chat = (patch: Record<string, unknown> = {}) => ({
 function fakeApi(over: Partial<ChatsOverview> = {}) {
   return {
     chats: vi.fn(async () => overview(over)),
+    origins: vi.fn(),
+    remove: vi.fn(),
     start: vi.fn(),
     link: vi.fn(),
     connect: vi.fn(),
@@ -151,9 +154,8 @@ describe('Add to chat flow (desktop features/cloud/chat_apps.rs)', () => {
     expect(flow.getSnapshot().channels?.workspace_name).toBe('Acme');
 
     flow.selectChannel('C1');
-    flow.pickWho('anyone');
     await flow.bind('zh');
-    expect(fake.bind).toHaveBeenCalledWith('p1', 'w1', 'C1', 'anyone', 'zh');
+    expect(fake.bind).toHaveBeenCalledWith('p1', 'w1', 'C1', 'members', 'zh');
     expect(flow.getSnapshot().stage).toEqual({ kind: 'in', chat: chat() });
     flow.dispose();
   });
@@ -282,7 +284,7 @@ describe('Add to chat flow (desktop features/cloud/chat_apps.rs)', () => {
     const fake = fakeApi({ can_manage: false });
     const flow = new ChatAddFlow('p1', null, { api: asApi(fake) });
     await flow.load();
-    expect(flow.getSnapshot()).toMatchObject({ known: true, canManage: false, platform: 'slack' });
+    expect(flow.getSnapshot()).toMatchObject({ known: true, canManage: false, platform: 'telegram' });
     flow.dispose();
   });
 });
@@ -295,13 +297,32 @@ describe('Add to chat UI', () => {
   });
   afterEach(() => resetWorkspacePreferencesForTests());
 
+  it('scopes settings to the selected computer, ignores late responses and removes only its channel', async () => {
+    let delayed!: (value: ChatsOverview) => void;
+    api.raw.mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }))
+      .mockResolvedValueOnce(overview({ conversations: [chat()] }))
+      .mockResolvedValueOnce({}).mockResolvedValueOnce(overview());
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<SlackIntegration machines={[{ id: 'one', name: 'Alpha' }, { id: 'two', name: 'Beta' }]} />);
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'two' } });
+      expect(await screen.findByText('#design')).toBeTruthy();
+      await act(async () => delayed(overview({ conversations: [chat({ display_name: '#other' })] })));
+      expect(screen.queryByText('#other')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(screen.queryByText('#design')).toBeNull());
+      expect(api.raw).toHaveBeenCalledWith('/api/v1/projects/two/chat-apps/conversations/c1', { method: 'DELETE' });
+    } finally { confirmation.mockRestore(); }
+  });
+
   it('lists the apps this Cloud offers as a submenu', async () => {
     rememberPlatforms('p1', ['telegram', 'slack']);
     const onPick = vi.fn();
     render(<AddToChatMenuItem projectId="p1" onPick={onPick} />);
     fireEvent.click(screen.getByRole('menuitem', { name: /Add to chat/ }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Slack' }));
-    expect(onPick).toHaveBeenCalledWith('slack');
+    expect(screen.queryByRole('menuitem', { name: 'Slack' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Telegram' }));
+    expect(onPick).toHaveBeenCalledWith('telegram');
   });
 
   it('shows the Slack channels, filters them and puts the Agent in (in Chinese)', async () => {
@@ -317,7 +338,9 @@ describe('Add to chat UI', () => {
       />,
     );
     expect(await screen.findByText('design')).toBeTruthy();
-    expect(screen.getByRole('dialog', { name: '放进聊天' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '接入频道' })).toBeTruthy();
+    expect(screen.queryByLabelText('谁能提问')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.getByText('在另一个项目里')).toBeTruthy();
     expect(screen.getByText('已在这里')).toBeTruthy();
     expect(screen.getByText('8 人')).toBeTruthy();

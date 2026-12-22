@@ -652,6 +652,78 @@ def test_sse_uses_the_final_host_result_when_a_failed_reset_precedes_it():
         asyncio.run(ws.close())
 
 
+def test_live_read_routes_never_open_a_sleeping_computer():
+    wakes = []
+
+    def asleep(owner, _project, wake):
+        wakes.append(wake)
+        return {"state": "paused", "user_id": owner, "host_device_id": str(DEVICE)}
+
+    runner = HostAgentRunner(machine_resolver=asleep)
+    with TestClient(_make_app(runner)) as client:
+        base = f"/api/v1/projects/{PROJECT}/host"
+        for suffix in ("/sessions/s/runs?include_session=true", "/requests/req", "/runs/r?session_id=s", "/runs/r/events"):
+            assert client.get(base + suffix).status_code == 409
+        response = client.get(base + "/capabilities?catalog=detailed")
+        assert response.json()["online"] is False
+    assert wakes == [False] * 5
+
+
+def test_old_host_restore_matches_the_exact_session_listing_only_when_requested():
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner)) as client:
+            base = f"/api/v1/projects/{PROJECT}/host"
+            for provider in ("puppyone-agent", "codex"):
+                receipt = client.post(f"{base}/turns", json={
+                    "request_id": str(uuid4()), "prompt": "read", "provider_id": provider,
+                }).json()
+            path = f"{base}/sessions/{receipt['session_id']}/runs"
+            assert isinstance(client.get(path).json(), list)
+            assert state["requests"][-1]["op"] == "get_runs"
+            restored = client.get(path + "?include_session=true").json()
+            assert restored["session"]["provider_id"] == "codex"
+            assert state["requests"][-1] == {"op": "list_sessions", "limit": 0, "include_archived": True}
+    finally:
+        asyncio.run(ws.close())
+
+
+def test_capabilities_forward_catalog_and_scoped_refresh_without_combining_them():
+    runner, state, ws = _build_host_fixture()
+    try:
+        with TestClient(_make_app(runner)) as client:
+            path = f"/api/v1/projects/{PROJECT}/host/capabilities"
+            for query in ({"catalog": "detailed"}, {"runtime_id": "github-copilot", "refresh": True}):
+                assert client.get(path, params=query).json()["online"] is True
+                assert state["requests"][-1] == {"op": "capabilities", **query}
+            assert client.get(path + "?catalog=detailed&runtime_id=codex").status_code == 422
+            assert client.get(path + "?runtime_id=bad%20name").status_code == 422
+    finally:
+        asyncio.run(ws.close())
+
+
+def test_host_projection_keeps_reply_boundaries_offsets_questions_errors_and_artifact_revisions():
+    from src.platform.agent.host_runner import durable_run_to_web_run
+
+    run = {"id": "r", "sessionId": "s", "state": "running", "assistantText": "你😄", "replyPhase": "completed",
+           "tools": [{"callId": "t", "textOffset": 7}], "questions": [{"requestId": "old"}]}
+    artifact = {"id": "one", "source": {"type": "workspace_path", "relative_path": "report.html"}}
+    events = [
+        {"type": "questions_updated", "questions": []},
+        {"type": "artifact_published", "artifact": artifact},
+        {"type": "artifact_published", "artifact": {**artifact, "contentRevision": "new"}},
+        {"type": "state_changed", "state": "failed", "error_code": "auth", "error_message": "Please sign in"},
+    ]
+    result = durable_run_to_web_run(run, project_id=PROJECT, owner_user_id=OWNER, events=[
+        {"runId": "r", "seq": idx, "kind": kind} for idx, kind in enumerate(events, 1)
+    ])
+    assert result["snapshot"] == {"text": "你😄", "reply_phase": "completed", "code": "auth", "error_message": "Please sign in"}
+    assert result["tools"][0]["text_offset"] == 7
+    assert result["questions"] == []
+    assert result["artifacts"] == [{**artifact, "contentRevision": "new"}]
+    assert result["provider_id"] == ""
+
+
 def test_ade_browser_fixture_is_the_actual_host_proxy_stream():
     """Rust's pinned request stream -> real ASGI proxy -> Vitest's exact input bytes."""
     root = Path(__file__).resolve().parents[5]
@@ -667,6 +739,9 @@ def test_ade_browser_fixture_is_the_actual_host_proxy_stream():
             state['events'][run['id']] = replies['events_stream']['result']['events']
             response = client.get(f"{path}/events?after=0&session_id={run['sessionId']}")
             assert response.text == ''.join(fixture['sse'])
+            frames = {frame['id']: frame['data'] for frame in _parse_sse(response.text)}
+            assert frames[6]['questions'][0]['requestId'] == 'q-1'
+            assert frames[7]['artifacts'][0]['source']['relative_path'] == 'report.html'
     finally:
         asyncio.run(ws.close())
 

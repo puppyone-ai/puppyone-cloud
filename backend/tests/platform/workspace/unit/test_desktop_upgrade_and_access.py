@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,9 @@ import pytest
 
 from src.config import settings
 from src.platform.entitlements.models import EntitlementSnapshot
-from src.platform.workspace.desktop_access import check_desktop_entitled
+from src.platform.organization.repository import OrganizationRepository
+from src.platform.workspace import desktop_access
+from src.platform.workspace.desktop_access import check_desktop_entitled, personal_screen_entitled
 from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.service import WorkbenchService
 
@@ -17,152 +20,120 @@ DESKTOP_DIGEST = "registry.fly.io/puppyone-sandbox@sha256:" + "d" * 64
 BASE_DIGEST = "registry.fly.io/puppyone-sandbox@sha256:" + "b" * 64
 
 
-class FakeEntitlements:
-    def __init__(self, snapshot: EntitlementSnapshot | None, *, enabled: bool = True):
-        self.enabled = enabled
-        self._snapshot = snapshot
-
-    def get_snapshot(self, org_id: str) -> EntitlementSnapshot:
-        assert self._snapshot is not None
-        return self._snapshot
-
-
-class FakeGateway:
-    def __init__(self, responses: dict[str, dict]):
-        self._responses = responses
-        self.calls: list[tuple[str, str]] = []
-
-    async def request(self, method: str, path: str, **kwargs):
-        self.calls.append((method, path))
-        return self._responses.get(path, {})
+@pytest.fixture
+def seat(monkeypatch):
+    monkeypatch.setattr(settings, "ENTITLEMENTS_MODE", "db")
+    now = datetime.now(UTC)
+    snapshot = EntitlementSnapshot(
+        org_id="paid",
+        plan_id="team_v2",
+        status="active",
+        source="puppypay",
+        seat_quantity=1,
+        effective_at=now - timedelta(days=1),
+        current_period_end=now + timedelta(days=1),
+        entitlements={"features": {"sandbox.desktop": True}},
+    )
+    orgs, members, entitlements = Mock(), Mock(), Mock()
+    orgs.membership_ids.return_value = ["paid"]
+    orgs.verified_billable_count.return_value = 1
+    members.is_billable_organization_member.return_value = True
+    entitlements.fresh_snapshot.return_value = snapshot
+    monkeypatch.setattr(desktop_access, "OrganizationRepository", lambda: orgs)
+    monkeypatch.setattr(desktop_access, "ProjectMembershipRepository", lambda: members)
+    monkeypatch.setattr(desktop_access, "EntitlementService", lambda: entitlements)
+    return SimpleNamespace(**locals())
 
 
 @pytest.mark.asyncio
-async def test_desktop_entitlement_allows_paid_plan_and_rejects_unpaid_free_user(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
-    monkeypatch.setattr(settings, "PUPPYPAY_BASE_URL", "https://pay.example.test")
-
-    paid_snapshot = EntitlementSnapshot(org_id="org-1", plan_id="plus", status="active")
-    ok, reason = await check_desktop_entitled(
-        user_id="user-1",
-        org_id="org-1",
-        entitlements=FakeEntitlements(paid_snapshot),
-        gateway=FakeGateway({}),
-    )
-    assert (ok, reason) == (True, "paid_plan")
-
-    free_snapshot = EntitlementSnapshot(org_id="org-free", plan_id="free", status="free")
-    trial_only_gateway = FakeGateway(
-        {
-            "/api/v1/billing/organizations/org-free/usage": {
-                "runtime": {
-                    "postpaid_available_units": 0,
-                    "buckets": [{"source_type": "included", "available_units": 500}],
-                }
-            },
-            "/api/v1/ai/balance": {
-                "balance_micro_usd": 1_000_000,
-                "trial_granted_micro_usd": 1_000_000,
-            },
-        }
-    )
-    ok, reason = await check_desktop_entitled(
-        user_id="user-free",
-        org_id="org-free",
-        entitlements=FakeEntitlements(free_snapshot),
-        gateway=trial_only_gateway,
-    )
-    assert (ok, reason) == (False, "desktop_plan_required")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failed_source", ["snapshot", "usage", "balance"])
-async def test_desktop_lookup_failure_does_not_recommend_purchase(monkeypatch, failed_source):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
-    service = FakeEntitlements(EntitlementSnapshot(org_id="org", plan_id="free", status="free"))
-    if failed_source == "snapshot":
-        service.get_snapshot = Mock(side_effect=OSError("unavailable"))
-
-    async def request(method, path, **kwargs):
-        if path.endswith("/" + failed_source):
-            raise OSError("unavailable")
-        return {}
-
-    with pytest.raises(WorkspaceError) as exc:
-        await check_desktop_entitled(
-            user_id="user",
-            org_id="org",
-            entitlements=service,
-            gateway=SimpleNamespace(request=request),
+@pytest.mark.parametrize("status", ["active", "change_pending", "cancel_scheduled"])
+@pytest.mark.parametrize("plan_id", ["team_v2", "enterprise_v2"])
+async def test_personal_uses_any_paid_seat_but_cloud_requires_its_own_space(seat, status, plan_id):
+    seat.snapshot.plan_id = plan_id
+    seat.snapshot.status = status
+    seat.orgs.membership_ids.return_value = ["free", "paid"]
+    free = seat.snapshot.model_copy(update={"org_id": "free", "plan_id": "free"})
+    seat.entitlements.fresh_snapshot.side_effect = {"free": free, "paid": seat.snapshot}.__getitem__
+    assert personal_screen_entitled("user")
+    seat.members.is_billable_organization_member.assert_called_once_with("paid", "user")
+    assert await check_desktop_entitled(user_id="user", org_id="paid") == (True, "paid_plan")
+    for org in ("free", None):
+        assert await check_desktop_entitled(user_id="user", org_id=org) == (
+            False,
+            "desktop_plan_required",
         )
+    seat.members.is_billable_organization_member.return_value = False
+    assert not personal_screen_entitled("user")
+    assert not (await check_desktop_entitled(user_id="user", org_id="paid"))[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": state}
+        for state in (
+            "free",
+            "trialing",
+            "past_due",
+            "revoked",
+            "disputed",
+            "checkout_pending",
+            "unknown",
+        )
+    ]
+    + [
+        {"source": "local"},
+        {"plan_id": "free"},
+        {"plan_id": "unknown"},
+        {"seat_quantity": 0},
+        {"current_period_end": None},
+        {"current_period_end": datetime.now(UTC)},
+        {"effective_until": datetime.now(UTC)},
+        {"effective_at": datetime.now(UTC) + timedelta(days=1)},
+    ],
+)
+async def test_preview_or_credits_do_not_substitute_for_a_subscription(seat, fields):
+    seat.entitlements.fresh_snapshot.return_value = seat.snapshot.model_copy(update=fields)
+    assert not personal_screen_entitled("user")
+    assert not (await check_desktop_entitled(user_id="user", org_id="paid"))[0]
+
+
+def test_personal_seat_in_another_space_survives_one_unavailable_projection(seat):
+    seat.orgs.membership_ids.return_value = ["offline", "paid"]
+    seat.entitlements.fresh_snapshot.side_effect = [OSError("unavailable"), seat.snapshot]
+    assert personal_screen_entitled("user")
+
+
+def test_no_owner_only_fallback_when_editor_count_is_unavailable(monkeypatch, seat):
+    monkeypatch.setattr(settings, "SEAT_BILLING_MODE", "disabled")
+    client = Mock()
+    client.rpc.side_effect = OSError("unavailable")
+    seat.orgs.verified_billable_count = OrganizationRepository(client).verified_billable_count
+    with pytest.raises(WorkspaceError) as exc:
+        personal_screen_entitled("user")
+    assert exc.value.status_code == 503
+    client.table.assert_not_called()
+
+
+def test_one_seat_cannot_cover_unlimited_members(seat):
+    seat.orgs.verified_billable_count.return_value = 2
+    with pytest.raises(WorkspaceError) as exc:
+        personal_screen_entitled("user")
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["disabled", "local", "db"])
+async def test_no_projection_is_not_an_upgrade_prompt(monkeypatch, seat, mode):
+    monkeypatch.setattr(settings, "ENTITLEMENTS_MODE", mode)
+    seat.entitlements.fresh_snapshot.side_effect = OSError("unavailable")
+    with pytest.raises(WorkspaceError) as exc:
+        await check_desktop_entitled(user_id="user", org_id="paid")
     assert exc.value.status_code == 503
     assert exc.value.code == "desktop_entitlement_unavailable"
-    assert exc.value.detail["retryable"] is True
-
-
-@pytest.mark.asyncio
-async def test_confirmed_credit_grant_still_works_when_another_lookup_fails(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
-    service = FakeEntitlements(None)
-    service.get_snapshot = Mock(side_effect=OSError("unavailable"))
-    gateway = FakeGateway(
-        {"/api/v1/ai/balance": {"balance_micro_usd": 5, "trial_granted_micro_usd": 0}}
-    )
-    assert await check_desktop_entitled(
-        user_id="user", org_id="org", entitlements=service, gateway=gateway
-    ) == (True, "ai_top_up")
-
-
-@pytest.mark.asyncio
-async def test_desktop_entitlement_allows_topped_up_ai_or_runtime_credits(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
-    monkeypatch.setattr(settings, "PUPPYPAY_BASE_URL", "https://pay.example.test")
-    free_snapshot = EntitlementSnapshot(org_id="org-free", plan_id="free", status="free")
-
-    ai_topup = FakeGateway(
-        {
-            "/api/v1/billing/organizations/org-free/usage": {"runtime": {"buckets": []}},
-            "/api/v1/ai/balance": {
-                "balance_micro_usd": 6_000_000,
-                "trial_granted_micro_usd": 1_000_000,
-            },
-        }
-    )
-    assert await check_desktop_entitled(
-        user_id="user-1",
-        org_id="org-free",
-        entitlements=FakeEntitlements(free_snapshot),
-        gateway=ai_topup,
-    ) == (True, "ai_top_up")
-
-    runtime_topup = FakeGateway(
-        {
-            "/api/v1/billing/organizations/org-free/usage": {
-                "runtime": {
-                    "buckets": [{"source_type": "top_up", "available_units": 1000}],
-                }
-            },
-            "/api/v1/ai/balance": {"balance_micro_usd": 0, "trial_granted_micro_usd": 0},
-        }
-    )
-    assert await check_desktop_entitled(
-        user_id="user-1",
-        org_id="org-free",
-        entitlements=FakeEntitlements(free_snapshot),
-        gateway=runtime_topup,
-    ) == (True, "runtime_top_up")
-
-
-@pytest.mark.asyncio
-async def test_desktop_entitlement_stays_open_when_billing_disabled(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DESKTOP_REQUIRE_PAID", True)
-    monkeypatch.setattr(settings, "PUPPYPAY_BASE_URL", "")
-    ok, reason = await check_desktop_entitled(
-        user_id="local-user",
-        org_id="local-org",
-        entitlements=FakeEntitlements(None, enabled=False),
-    )
-    assert (ok, reason) == (True, "billing_disabled")
+    with pytest.raises(WorkspaceError):
+        personal_screen_entitled("user")
 
 
 def _make_service(row, *, busy=False, entitled=True):
@@ -194,7 +165,7 @@ def _make_service(row, *, busy=False, entitled=True):
     auth = SimpleNamespace(authorize_facts=Mock(return_value=SimpleNamespace(org_id="org-1")))
 
     class FakeProvider:
-        name = "fly"
+        name = "sprites_v2"
 
         def artifact(self, image):
             return DESKTOP_DIGEST
@@ -246,7 +217,7 @@ def _make_service(row, *, busy=False, entitled=True):
 
 @pytest.mark.asyncio
 async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -257,7 +228,7 @@ async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch)
         "agent_registration_id": None,
         "state": "running",
         "version": 1,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-1", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -271,8 +242,8 @@ async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -283,7 +254,7 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
         "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -294,13 +265,20 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
     from src.platform.sandbox import get_catalog
 
     assert updated["binding"] == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "personal_agent",
         "artifact": DESKTOP_DIGEST,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": get_catalog().catalog_version,
     }
     assert updated["resource"]["volume_id"] == "vol-keep"
@@ -342,8 +320,8 @@ async def test_apply_now_opens_unprovisioned_personal_agent_when_retired(monkeyp
 
 @pytest.mark.asyncio
 async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -354,7 +332,7 @@ async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
         "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }

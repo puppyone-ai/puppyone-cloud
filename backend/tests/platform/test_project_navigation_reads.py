@@ -78,3 +78,23 @@ def test_project_read_failure_is_not_a_successful_empty_list(navigation):
     response = client.get("/api/v1/projects/?include_access_counts=false")
     assert response.status_code == 503
     counts.assert_not_called()
+
+
+def test_computer_identity_comes_from_the_authorized_record(navigation):
+    client, _, _, _ = navigation
+    rows = client.get("/api/v1/projects/?include_access_counts=false").json()["data"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["computer"] == {"id": "visible", "organization_id": "org", "kind": "cloud"}
+    assert (row["id"], row["org_id"]) == ("visible", "org")
+
+
+@pytest.mark.parametrize("wrong_key", ["project_id", "org_id"])
+def test_cannot_present_a_computer_using_another_grant(wrong_key):
+    from src.platform.project.presenters import project_to_out
+
+    project = Project(id="pc", org_id="org", name="same name", created_at=datetime.now(UTC))
+    grant = Mock(project_id="pc", org_id="org")
+    setattr(grant, wrong_key, "different")
+    with pytest.raises(ValueError, match="identities disagree"):
+        project_to_out(project, grant)

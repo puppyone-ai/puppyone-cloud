@@ -165,6 +165,17 @@ async def _opening(stage, project_id):
         raise failure from exc
 
 
+class FileUploadChunk(BaseModel):
+    """Create a file without buffering the entire upload in the editor protocol."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=4096)
+    upload_id: UUID
+    total_bytes: int = Field(strict=True, gt=0, le=1_000_000_000)
+    offset: int = Field(strict=True, ge=0, lt=1_000_000_000)
+    content_base64: str = Field(min_length=4, max_length=5_592_408)  # 4 MiB encoded
+
+
 class FileOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str = Field(max_length=4096)
@@ -298,12 +309,18 @@ async def read_file(
 async def write_file(
     project_id: str,
     generation: UUID,
-    body: FileOperation,
+    body: FileOperation | FileUploadChunk,
     user=Depends(get_current_user),
     service=Depends(get_workbench_service),
 ):
     return await service.file_operation(
-        user.user_id, project_id, str(generation), {"action": "write", **body.model_dump()}
+        user.user_id,
+        project_id,
+        str(generation),
+        {
+            "action": "upload_chunk" if isinstance(body, FileUploadChunk) else "write",
+            **body.model_dump(mode="json"),
+        },
     )
 
 
@@ -463,7 +480,7 @@ def _client_geo_hints(headers) -> tuple[str | None, str | None]:
         or headers.get("x-vercel-ip-country")
         or headers.get("x-client-country")
     )
-    region = headers.get("x-puppyone-region") or headers.get("fly-region")
+    region = headers.get("x-puppyone-region")
     return country, region
 
 

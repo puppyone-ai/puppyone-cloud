@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import HTTPException
 
-from .connection_auth import DEVICE_REQUEST_SKEW_SECONDS, sign_in_session
+from .connection_auth import DEVICE_REQUEST_SKEW_SECONDS, caller_refusal, sign_in_session
 from .repository import HostRepository
 
 
@@ -43,6 +43,34 @@ class HostService:
                 raise HTTPException(409, {"code": "folder_changed"}) from exc
             raise HTTPException(503, "Host inventory unavailable") from exc
 
+    def register_client(self, owner: str, session_id: str | None, *, public_key: str, name: str,
+                        platform: str, timestamp: int, signature: str):
+        session = sign_in_session(session_id)
+        if not session:
+            raise HTTPException(401, {"code": "session_required"})
+        if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew"})
+        message = f"puppyone-client-v1\n{owner}\n{public_key}\n{platform}\n{timestamp}\n{name}".encode()
+        try:
+            key = base64.b64decode(public_key, validate=True)
+            Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(signature, validate=True), message)
+        except (ValueError, InvalidSignature, binascii.Error) as exc:
+            raise HTTPException(401, {"code": "device_proof_invalid"}) from exc
+        try:
+            return self.repository.command("host_client_register", p_owner=owner, p_key="\\x" + key.hex(),
+                                           p_name=name, p_platform=platform, p_session=session)
+        except Exception as exc:
+            if getattr(exc, "code", "") == "22023":
+                raise HTTPException(400, {"code": "invalid_client"}) from exc
+            raise caller_refusal(exc) from exc
+
+    def clients(self, owner: str):
+        return self._command(self.repository, "host_client_catalog", p_owner=owner)
+
+    def revoke_client(self, owner: str, client_id: UUID, session_id: str | None):
+        return self._command(self.repository, "host_client_revoke", p_owner=owner, p_client=str(client_id),
+                             p_session=sign_in_session(session_id))
+
     def register_device(self, owner: str, key: str, name: str, platform: str,
                         session_id: str | None = None):
         """Registers this computer. A sign-in session retired by removing a computer it acted
@@ -56,6 +84,26 @@ class HostService:
         return self._command(self.repository, "host_device_register_session", p_owner=owner,
                              p_key="\\x" + public_key.hex(), p_name=name, p_platform=platform,
                              p_session=sign_in_session(session_id))
+
+    def register_identity(self, owner: str, key: str, name: str, platform: str, *,
+                          session_id: str | None, device_id: UUID, identity_key: str,
+                          timestamp: int, signature: str, identity_signature: str):
+        """Bind the Host ID to a grant without making the ID a credential."""
+        if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
+            raise HTTPException(401, {"code": "device_clock_skew"})
+        message = (f"puppyone-device-id-v1\n{owner}\n{device_id}\n{key}\n{identity_key}\n"
+                   f"{platform}\n{timestamp}\n{name}").encode()
+        try:
+            current = base64.b64decode(key, validate=True)
+            continuity = base64.b64decode(identity_key, validate=True)
+            for raw, proof in ((current, signature), (continuity, identity_signature)):
+                Ed25519PublicKey.from_public_bytes(raw).verify(base64.b64decode(proof, validate=True), message)
+        except (ValueError, InvalidSignature, binascii.Error) as exc:
+            raise HTTPException(403, {"code": "invalid_device_identity"}) from exc
+        return self._command(self.repository, "host_device_register_identity", p_owner=owner,
+                             p_key="\\x" + current.hex(), p_name=name, p_platform=platform,
+                             p_session=sign_in_session(session_id), p_identity=str(device_id),
+                             p_identity_key="\\x" + continuity.hex())
 
     def refresh_device(self, owner: str, key: str, name: str, platform: str, *, session_id: str | None,
                        device_id: UUID, previous_key: str, signature: str, successor_signature: str,
@@ -99,8 +147,8 @@ class HostService:
                 # Provider metadata is optional. A failed lookup cannot grant
                 # new capabilities or hide the owner's personal computers.
                 logging.getLogger(__name__).warning("Cloud Host links unavailable")
-        machine_fields = ("id", "name", "platform", "state", "revision", "online",
-                          "last_seen_at", "protocol", "app_version")
+        machine_fields = ("id", "device_id", "registration_id", "name", "platform", "state", "revision", "online",
+                          "last_seen_at", "protocol", "app_version", "inbound_paused")
         folder_fields = ("id", "name", "state", "revision", "capabilities")
         return [
             {
@@ -152,6 +200,14 @@ class HostService:
         return self._command(self.repository, "host_folder_update", p_owner=owner,
                              p_device=str(device), p_folder=str(folder), p_name=name,
                              p_capabilities=capabilities, p_expected_revision=expected_revision)
+
+    def revoke_access(self, owner: str, device: UUID, caller: UUID, session_id: str | None):
+        return self._command(self.repository, "host_device_revoke_access", p_owner=owner,
+                             p_device=str(device), p_caller=str(caller), p_session=sign_in_session(session_id))
+
+    def set_paused(self, owner: str, device: UUID, paused: bool):
+        return self._command(self.repository, "host_device_set_paused", p_owner=owner,
+                             p_device=str(device), p_paused=paused)
 
     def revoke_device(self, owner: str, device: UUID):
         return self._command(self.repository, "host_device_revoke", p_owner=owner, p_device=str(device))

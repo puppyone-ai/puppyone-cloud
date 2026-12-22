@@ -19,5 +19,5 @@ export default function AdePage() {
     return null;
   }
 
-  return <AdeWorkspaceShell />;
+  return <AdeWorkspaceShell initialView="home" />;
 }

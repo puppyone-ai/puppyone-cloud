@@ -52,9 +52,15 @@ const defaultConfig = {
  * - 自动缓存，多个组件共享同一份数据
  * - 30秒内不重复请求
  */
-export function useProjects(orgId?: string | null) {
-  const isDisabled = orgId === null;
-  const key = isDisabled ? null : orgId ? ['projects', orgId] : 'projects';
+function projectListKey(orgId?: string | null, accountId?: string | null) {
+  if (orgId === null || accountId === null) return null;
+  if (accountId) return ['projects', orgId, accountId];
+  return orgId ? ['projects', orgId] : 'projects';
+}
+
+export function useProjects(orgId?: string | null, accountId?: string | null) {
+  const key = projectListKey(orgId, accountId);
+  const isDisabled = key === null;
   const {
     data,
     error,
@@ -162,15 +168,11 @@ export function useOrphanTables() {
  * 
  * @returns Promise that resolves when the data is actually fetched
  */
-export async function refreshProjects(orgId?: string | null) {
+export async function refreshProjects(orgId?: string | null, accountId?: string | null) {
   void mutate('orphan-tables').catch(() => {});
-  if (orgId === null) {
-    return undefined;
-  }
-  if (orgId) {
-    return mutate(['projects', orgId]);
-  }
-  return mutate('projects');
+  const key = projectListKey(orgId, accountId);
+  if (key) return mutate(key);
+  return undefined;
 }
 
 /**
@@ -179,8 +181,11 @@ export async function refreshProjects(orgId?: string | null) {
  * This keeps the Projects dashboard from rendering a synthetic pending card
  * and then waiting for a second list fetch before counts/previews settle.
  */
-export function upsertProjectCache(orgId: string | null | undefined, project: ProjectInfo) {
-  const key = orgId ? ['projects', orgId] : 'projects';
+export function upsertProjectCache(
+  orgId: string | null | undefined, project: ProjectInfo, accountId?: string | null,
+) {
+  const key = projectListKey(orgId, accountId);
+  if (!key) return Promise.resolve(undefined);
   return mutate<ProjectInfo[]>(
     key,
     (current = []) => {

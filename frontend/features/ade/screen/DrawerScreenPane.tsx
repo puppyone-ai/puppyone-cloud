@@ -1,43 +1,29 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useOptionalWorkspaceNavigation } from '@/features/workspace/navigation';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAdeRuntime } from '../store/adeRuntime';
-import { domButtonBit, mapPointer, ScreenInputState } from './keys';
+import { useOptionalWorkspaceNavigation } from '@/features/workspace/navigation';
+import { domButtonBit, mapPointer, type ScreenInputState } from './keys';
+import { ScreenActivateView, ScreenOverlayNotices, ScreenToolbar } from './ScreenChrome';
 import {
-  RfbWebSocketClient,
-  buildScreenWebSocketUrl,
-  requestScreenSession,
-  type RfbDiagnosticsStats,
-} from './rfbClient';
-import type { RfbFramebuffer } from './rfbDecoder';
-import { WebRtcScreenClient, offersWebRtc, type ScreenTransportClient, type WebRtcScreenTicket } from './webrtcClient';
-import {
-  ScreenActivateView,
-  ScreenOverlayNotices,
-  ScreenToolbar,
-  type StreamPhase,
-} from './ScreenChrome';
-import type { WorkbenchSandboxInfo } from '../types';
-import { getErrorCode } from '../store/machinePoolHelpers';
-import { useAdeI18n, adeT } from '../i18n';
+  AdeScreenRuntime,
+  deriveScreenGateFlags,
+} from './screenRuntime';
+import { useAdeI18n } from '../i18n';
 
 const WHEEL_STEP_PX = 24;
 const MAX_WHEEL_STEPS = 16;
-
-function resolveScreenFeature(sandbox: WorkbenchSandboxInfo | null) {
-  return sandbox?.features.find(f => f.id === 'screen_stream') ?? null;
-}
+const COMPACT_TOOLBAR_WIDTH = 380;
 
 function ScreenViewportStage({
   stageRef,
   canvasRef,
-  clientRef,
-  inputRef,
+  runtime,
+  input,
   frameDims,
   interactive,
   offGlass,
-  hasPicture,
+  showPicture,
   shutterActive,
   wakingGlow,
   onReleaseControl,
@@ -45,12 +31,12 @@ function ScreenViewportStage({
 }: {
   stageRef: React.RefObject<HTMLDivElement>;
   canvasRef: React.RefObject<HTMLCanvasElement>;
-  clientRef: React.MutableRefObject<ScreenTransportClient | null>;
-  inputRef: React.MutableRefObject<ScreenInputState>;
+  runtime: AdeScreenRuntime;
+  input: ScreenInputState;
   frameDims: [number, number];
   interactive: boolean;
   offGlass: boolean;
-  hasPicture: boolean;
+  showPicture: boolean;
   shutterActive: boolean;
   wakingGlow: boolean;
   onReleaseControl: () => void;
@@ -59,8 +45,29 @@ function ScreenViewportStage({
   const lastMoveAtRef = useRef<number>(0);
   const wheelAccRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const sendPointer = (clientX: number, clientY: number, maskOverride?: number) => {
-    if (!interactive || !stageRef.current || !clientRef.current) return;
+  // If the user presses a mouse button inside the remote picture and drags outside
+  // before releasing, release the remote button cleanly without edge-clamping (S08).
+  useEffect(() => {
+    if (!interactive) return;
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (input.buttons === 0) return;
+      const bit = domButtonBit(e.button);
+      if (bit === null || (input.buttons & bit) === 0) return;
+      const el = stageRef.current;
+      const mapped = el
+        ? mapPointer(el.getBoundingClientRect(), e.clientX, e.clientY, frameDims[0], frameDims[1])
+        : null;
+      input.buttons &= ~bit;
+      const pos = mapped ?? input.lastPos;
+      if (mapped) input.lastPos = mapped;
+      runtime.sendCommand({ kind: 'pointer', mask: input.buttons, x: pos[0], y: pos[1] });
+    };
+    window.addEventListener('mouseup', onWindowMouseUp);
+    return () => window.removeEventListener('mouseup', onWindowMouseUp);
+  }, [frameDims, input, interactive, runtime, stageRef]);
+
+  const sendPointer = (clientX: number, clientY: number, maskOverride?: number): boolean => {
+    if (!interactive || !stageRef.current) return false;
     const pos = mapPointer(
       stageRef.current.getBoundingClientRect(),
       clientX,
@@ -68,17 +75,17 @@ function ScreenViewportStage({
       frameDims[0],
       frameDims[1],
     );
-    if (!pos) return;
-    inputRef.current.lastPos = pos;
-    const mask = maskOverride ?? inputRef.current.buttons;
-    clientRef.current.sendCommand({ kind: 'pointer', mask, x: pos[0], y: pos[1] });
+    if (!pos) return false;
+    input.lastPos = pos;
+    const mask = maskOverride ?? input.buttons;
+    runtime.sendCommand({ kind: 'pointer', mask, x: pos[0], y: pos[1] });
+    return true;
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!interactive) return;
     const now = performance.now();
-    // 120Hz (8ms) while dragging a button, 60Hz (16ms) while hovering.
-    const interval = inputRef.current.buttons !== 0 ? 8 : 16;
+    const interval = input.buttons !== 0 ? 8 : 16;
     if (now - lastMoveAtRef.current < interval) return;
     lastMoveAtRef.current = now;
     sendPointer(e.clientX, e.clientY);
@@ -86,19 +93,43 @@ function ScreenViewportStage({
 
   const handleMouseButton = (e: React.MouseEvent, down: boolean) => {
     if (!interactive) return;
-    if (down) {
-      e.preventDefault();
-      stageRef.current?.focus();
-    }
     const bit = domButtonBit(e.button);
     if (bit === null) return;
-    inputRef.current.buttons = down ? inputRef.current.buttons | bit : inputRef.current.buttons & ~bit;
-    sendPointer(e.clientX, e.clientY);
+    const el = stageRef.current;
+    const mapped = el
+      ? mapPointer(el.getBoundingClientRect(), e.clientX, e.clientY, frameDims[0], frameDims[1])
+      : null;
+
+    if (down) {
+      // Strictly ignore mouse-down outside the actual aspect-fit picture rectangle (S08).
+      if (!mapped) return;
+      e.preventDefault();
+      el?.focus();
+      input.buttons |= bit;
+      input.lastPos = mapped;
+      runtime.sendCommand({ kind: 'pointer', mask: input.buttons, x: mapped[0], y: mapped[1] });
+      return;
+    }
+
+    if ((input.buttons & bit) === 0) return;
+    input.buttons &= ~bit;
+    const pos = mapped ?? input.lastPos;
+    if (mapped) input.lastPos = mapped;
+    runtime.sendCommand({ kind: 'pointer', mask: input.buttons, x: pos[0], y: pos[1] });
   };
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (!interactive) return;
+    if (!interactive || !stageRef.current) return;
+    const mapped = mapPointer(
+      stageRef.current.getBoundingClientRect(),
+      e.clientX,
+      e.clientY,
+      frameDims[0],
+      frameDims[1],
+    );
+    if (!mapped) return;
     e.preventDefault();
+    input.lastPos = mapped;
     let scale = 1;
     if (e.deltaMode === 1) scale = WHEEL_STEP_PX;
     else if (e.deltaMode === 2) scale = 240;
@@ -118,16 +149,16 @@ function ScreenViewportStage({
       wheelAccRef.current.y -= stepsY * WHEEL_STEP_PX;
       const bit = stepsY < 0 ? 1 << 3 : 1 << 4;
       for (let i = 0; i < Math.abs(stepsY); i += 1) {
-        sendPointer(e.clientX, e.clientY, inputRef.current.buttons | bit);
-        sendPointer(e.clientX, e.clientY, inputRef.current.buttons);
+        runtime.sendCommand({ kind: 'pointer', mask: input.buttons | bit, x: mapped[0], y: mapped[1] });
+        runtime.sendCommand({ kind: 'pointer', mask: input.buttons, x: mapped[0], y: mapped[1] });
       }
     }
     if (stepsX !== 0) {
       wheelAccRef.current.x -= stepsX * WHEEL_STEP_PX;
       const bit = stepsX < 0 ? 1 << 5 : 1 << 6;
       for (let i = 0; i < Math.abs(stepsX); i += 1) {
-        sendPointer(e.clientX, e.clientY, inputRef.current.buttons | bit);
-        sendPointer(e.clientX, e.clientY, inputRef.current.buttons);
+        runtime.sendCommand({ kind: 'pointer', mask: input.buttons | bit, x: mapped[0], y: mapped[1] });
+        runtime.sendCommand({ kind: 'pointer', mask: input.buttons, x: mapped[0], y: mapped[1] });
       }
     }
   };
@@ -137,12 +168,13 @@ function ScreenViewportStage({
     if (e.metaKey) return;
     if (down && e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       e.preventDefault();
+      e.stopPropagation();
       onReleaseControl();
       return;
     }
     e.preventDefault();
-    const cmds = down ? inputRef.current.keyDown(e) : inputRef.current.keyUp(e);
-    for (const cmd of cmds) clientRef.current?.sendCommand(cmd);
+    const cmds = down ? input.keyDown(e) : input.keyUp(e);
+    for (const cmd of cmds) runtime.sendCommand(cmd);
   };
 
   return (
@@ -168,7 +200,7 @@ function ScreenViewportStage({
         <canvas
           ref={canvasRef}
           className="ade-screen-canvas"
-          style={{ opacity: hasPicture && !offGlass ? 1 : 0 }}
+          style={{ opacity: showPicture && !offGlass ? 1 : 0 }}
         />
         {shutterActive && <div className="ade-screen-shutter" />}
         {wakingGlow && <div className="ade-screen-crt-wake" aria-hidden="true" />}
@@ -178,497 +210,266 @@ function ScreenViewportStage({
   );
 }
 
-/** WebRTC when the machine offers it and it hasn't just failed, else RFB. */
-function openScreenClient(opts: {
-  projectId: string;
-  ticket: WebRtcScreenTicket;
-  preferWebRtc: boolean;
-  onConnected: (width: number, height: number) => void;
-  paintFrame: (fb: RfbFramebuffer) => void;
-  paintVideo: (video: HTMLVideoElement) => void;
-  onStats: (stats: RfbDiagnosticsStats) => void;
-  onDisconnected: (end: { reason: string; webrtcNeverShowed: boolean }) => void;
-}): ScreenTransportClient {
-  if (opts.preferWebRtc && offersWebRtc(opts.ticket)) {
-    return new WebRtcScreenClient(opts.projectId, opts.ticket, {
-      onConnected: opts.onConnected,
-      onVideoFrame: opts.paintVideo,
-      onStats: opts.onStats,
-      onDisconnected: (reason, beforeFirstFrame) =>
-        opts.onDisconnected({ reason, webrtcNeverShowed: beforeFirstFrame }),
-    });
+/**
+ * Use the tab-scoped shared `AdeScreenRuntime` from context, falling back to a local
+ * instance only in isolated unit tests that mock `useAdeRuntime` without `screen`.
+ */
+function useResolvedScreenRuntime(): AdeScreenRuntime {
+  const runtime = useAdeRuntime();
+  const poolStateRef = useRef(runtime.poolState);
+  poolStateRef.current = runtime.poolState;
+  const fallbackRef = useRef<AdeScreenRuntime | null>(null);
+  if (!runtime.screen) {
+    if (!fallbackRef.current) {
+      fallbackRef.current = new AdeScreenRuntime(
+        runtime.pool,
+        runtime.userId ?? 'test',
+        () => poolStateRef.current,
+      );
+    }
   }
-  return new RfbWebSocketClient(buildScreenWebSocketUrl(opts.projectId), opts.ticket, {
-    onConnected: opts.onConnected,
-    onFrame: opts.paintFrame,
-    onStats: opts.onStats,
-    onDisconnected: reason =>
-      opts.onDisconnected({ reason: reason ?? adeT('dr.streamDisconnected'), webrtcNeverShowed: false }),
-  });
+  useEffect(() => {
+    const local = fallbackRef.current;
+    if (!local) return;
+    return () => {
+      local.dispose();
+      fallbackRef.current = null;
+    };
+  }, []);
+  const screen = runtime.screen ?? fallbackRef.current!;
+  // Ensure isolated tests reconcile whenever mocked poolState updates.
+  useEffect(() => {
+    if (!runtime.screen) screen.reconcileTarget();
+  }, [runtime.poolState, runtime.screen, screen]);
+  return screen;
 }
 
-function useScreenStreamConnection(opts: {
+function useScreenHostEffects(args: {
   projectId: string;
-  computeStatus: string;
-  disabled: boolean;
-  reconnectSeq: number;
-  clientRef: React.MutableRefObject<ScreenTransportClient | null>;
-  retryCountRef: React.MutableRefObject<number>;
-  paintFrame: (fb: RfbFramebuffer) => void;
-  paintVideo: (video: HTMLVideoElement) => void;
-  triggerWakePulse: () => void;
-  setFrameDims: (dims: [number, number]) => void;
-  setInteractive: (next: boolean) => void;
-  setPlanLocked: (next: boolean) => void;
-  setReconnectSeq: React.Dispatch<React.SetStateAction<number>>;
+  screen: AdeScreenRuntime;
+  screenState: ReturnType<AdeScreenRuntime['getSnapshot']>;
+  paneRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLCanvasElement>;
+  stageRef: React.RefObject<HTMLDivElement>;
+  onMeasureDisplay?: (rect: DOMRect) => void;
 }) {
-  const { t } = useAdeI18n();
-  const {
-    projectId,
-    computeStatus,
-    disabled,
-    reconnectSeq,
-    clientRef,
-    retryCountRef,
-    paintFrame,
-    paintVideo,
-    triggerWakePulse,
-    setFrameDims,
-    setInteractive,
-    setPlanLocked,
-    setReconnectSeq,
-  } = opts;
-  /** WebRTC first, like the desktop; off after it failed before a picture, back on after an RFB drop. */
-  const preferWebRtcRef = useRef(true);
-  const [phase, setPhase] = useState<StreamPhase>('idle');
-  const [statusError, setStatusError] = useState<string | null>(null);
-  const [stats, setStats] = useState<RfbDiagnosticsStats | null>(null);
+  const { projectId, screen, screenState, paneRef, canvasRef, stageRef, onMeasureDisplay } = args;
+  const [compactToolbar, setCompactToolbar] = useState(false);
+
+  useEffect(() => screen.bindHost(projectId), [projectId, screen]);
 
   useEffect(() => {
-    if (disabled) {
-      clientRef.current?.close();
-      clientRef.current = null;
-      setInteractive(false);
-      return;
-    }
-    if (computeStatus !== 'live') {
-      clientRef.current?.close();
-      clientRef.current = null;
-      setPhase(computeStatus === 'connecting' ? 'connecting' : 'asleep');
-      return;
-    }
+    const el = canvasRef.current;
+    if (!el || screenState.targetProjectId !== projectId) return;
+    return screen.attachCanvas(el);
+  }, [canvasRef, projectId, screen, screenState.targetProjectId, screenState.hasLiveFrame, screenState.hasRetainedPicture]);
 
-    const ctrl = new AbortController();
-    let retryTimer = 0;
-    setPhase('connecting');
-    setStatusError(null);
-
-    const scheduleRetry = (reason: string) => {
-      if (retryCountRef.current < 3) {
-        retryCountRef.current += 1;
-        retryTimer = window.setTimeout(() => {
-          if (!ctrl.signal.aborted) setReconnectSeq(n => n + 1);
-        }, retryCountRef.current * 800);
-        return;
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setCompactToolbar(w < COMPACT_TOOLBAR_WIDTH);
+      if (onMeasureDisplay && stageRef.current) {
+        onMeasureDisplay(stageRef.current.getBoundingClientRect());
       }
-      setPhase('failed');
-      setStatusError(reason);
     };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [onMeasureDisplay, paneRef, stageRef]);
 
-    const onConnected = (w: number, h: number) => {
-      retryCountRef.current = 0;
-      setFrameDims([w, h]);
-      setPhase('connected');
-      triggerWakePulse();
+  useEffect(() => {
+    if (!screenState.expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !screenState.interactive && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        screen.setExpanded(false);
+      }
     };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [screen, screenState.expanded, screenState.interactive]);
 
-    void requestScreenSession(projectId, ctrl.signal)
-      .then(ticket => {
-        if (ctrl.signal.aborted) return;
-        clientRef.current = openScreenClient({
-          projectId,
-          ticket,
-          preferWebRtc: preferWebRtcRef.current,
-          onConnected,
-          paintFrame,
-          paintVideo,
-          onStats: setStats,
-          onDisconnected: ({ reason, webrtcNeverShowed }) => {
-            setInteractive(false);
-            if (ctrl.signal.aborted) return;
-            if (webrtcNeverShowed) {
-              // No picture over WebRTC (old image, blocked UDP): straight to RFB with a fresh ticket.
-              preferWebRtcRef.current = false;
-              setReconnectSeq(n => n + 1);
-              return;
-            }
-            preferWebRtcRef.current = true;
-            scheduleRetry(reason);
-          },
-        });
-      })
-      .catch(err => {
-        if (ctrl.signal.aborted) return;
-        const code = getErrorCode(err);
-        if (code === 'desktop_plan_required') setPlanLocked(true);
-        else if (code === 'desktop_entitlement_unavailable') {
-          setPhase('failed');
-          setStatusError(adeT('dr.accessUnavailable'));
-        } else if (code === 'workbench_not_running' || code === 'workbench_not_found') setPhase('asleep');
-        else scheduleRetry(err instanceof Error ? err.message : adeT('dr.screenUnavailable'));
-      });
-
-    return () => {
-      ctrl.abort();
-      if (retryTimer) window.clearTimeout(retryTimer);
-      clientRef.current?.close();
-      clientRef.current = null;
-    };
-  }, [
-    clientRef,
-    computeStatus,
-    disabled,
-    paintFrame,
-    paintVideo,
-    projectId,
-    reconnectSeq,
-    retryCountRef,
-    setFrameDims,
-    setInteractive,
-    setPlanLocked,
-    setReconnectSeq,
-    triggerWakePulse,
-  ]);
-
-  return { phase, setPhase, statusError, stats };
+  return compactToolbar;
 }
 
-function deriveScreenGateFlags(
-  sandbox: WorkbenchSandboxInfo | null,
-  planLocked: boolean,
+function deriveSharedScreenView(
+  projectId: string,
+  runtime: ReturnType<typeof useAdeRuntime>,
+  screenState: ReturnType<AdeScreenRuntime['getSnapshot']>,
 ) {
-  const feature = resolveScreenFeature(sandbox);
-  const planRequired =
-    planLocked || sandbox?.desktop_entitled === false ||
-    sandbox?.features.some(f => (f.id === 'screen_stream' || f.id === 'desktop') && f.reason === 'not_entitled') === true;
-  const streamOff = feature?.reason === 'user_disabled';
-  const needsActivation =
-    feature !== null &&
-    !planRequired &&
-    !streamOff &&
-    (!feature.installed || feature.reason === 'not_installed');
-  return { planRequired, streamOff, needsActivation };
-}
-
-async function copyCanvasPngToClipboard(canvas: HTMLCanvasElement): Promise<void> {
-  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-  if (blob && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-  }
-}
-
-/** Exact port of Rust `features/cloud/screen/{mod.rs, stage.rs, motion.rs}` + Tight/Continuous/Fence + Lightbox. */
-export function DrawerScreenPane({ projectId }: { projectId: string }) {
-  const { t } = useAdeI18n();
-  const navigation = useOptionalWorkspaceNavigation();
-  const openBilling = () => {
-    if (navigation) navigation.navigate('/billing');
-    else window.location.assign('/billing');
+  const compute = runtime.poolState.agentCompute?.[projectId] ?? { status: 'cold' as const };
+  const sandbox = runtime.poolState.sandbox[projectId] ?? null;
+  const gates = deriveScreenGateFlags(
+    sandbox,
+    Boolean(screenState.planLocked[projectId]),
+    Boolean(screenState.entitlementUnavailable[projectId]),
+  );
+  const spaceAccess = runtime.getSpaceAccess
+    ? runtime.getSpaceAccess(projectId)
+    : { orgId: null, spaceName: null, isSpaceOwner: true };
+  const agentWorking = runtime.getMachineSummary(projectId).running > 0;
+  const isBound = screenState.targetProjectId === projectId;
+  const phase = isBound ? screenState.phase : 'connecting';
+  const hasLiveFrame = isBound && screenState.hasLiveFrame;
+  const hasRetainedPicture = isBound && screenState.hasRetainedPicture;
+  const displaySleeping = isBound && screenState.displaySleeping;
+  const interactive = isBound && screenState.interactive;
+  const expanded = isBound && screenState.expanded;
+  const offGlass = gates.streamOff || displaySleeping || phase === 'asleep' || phase === 'failed';
+  return {
+    gates,
+    spaceAccess,
+    agentWorking,
+    operatorName: agentWorking ? 'PuppyOne Agent' : null,
+    isBound,
+    phase,
+    hasLiveFrame,
+    hasRetainedPicture,
+    displaySleeping,
+    interactive,
+    expanded,
+    offGlass,
+    showPicture: hasLiveFrame || (hasRetainedPicture && phase === 'connecting'),
+    statusError: compute.status === 'failed' ? compute.message : screenState.statusError,
   };
-  const { pool, poolState, getMachineSummary } = useAdeRuntime();
+}
+
+/**
+ * Shared rounded, vertically centered ADE Cloud Screen monitor used by both
+ * Home's focused monitor stage and the single-computer ContextDrawer (M08–M10 / T02).
+ */
+export function SharedMachineScreen({
+  projectId,
+  hostKind = 'drawer',
+  onMeasureDisplay,
+}: {
+  projectId: string;
+  hostKind?: 'home' | 'drawer';
+  onMeasureDisplay?: (rect: DOMRect) => void;
+}) {
+  const navigation = useOptionalWorkspaceNavigation();
+  const runtime = useAdeRuntime();
+  const screen = useResolvedScreenRuntime();
+  const screenState = useSyncExternalStore(screen.subscribe, screen.getSnapshot, screen.getSnapshot);
+
+  const paneRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const clientRef = useRef<ScreenTransportClient | null>(null);
-  const inputRef = useRef(new ScreenInputState());
-  const retryCountRef = useRef(0);
-  const preExpandResRef = useRef<[number, number] | null>(null);
-
-  const compute = poolState.compute[projectId] ?? { status: 'cold' as const };
-  const agentWorking = getMachineSummary(projectId).running > 0;
-  const operatorName = agentWorking ? 'PuppyOne Agent' : null;
-
-  const [interactive, setInteractive] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [lightboxClosing, setLightboxClosing] = useState(false);
-  const [displaySleeping, setDisplaySleeping] = useState(false);
-  const [poweringOff, setPoweringOff] = useState(false);
-  const [wakingGlow, setWakingGlow] = useState(false);
-  const [activating, setActivating] = useState(false);
-  const [activateErr, setActivateErr] = useState<string | null>(null);
-  const [checkingAccess, setCheckingAccess] = useState(false);
-  const [planLocked, setPlanLocked] = useState(false);
-  const [frameDims, setFrameDims] = useState<[number, number]>([1024, 768]);
-  const [requestedRes, setRequestedRes] = useState<[number, number]>([1024, 768]);
-  const [hasPicture, setHasPicture] = useState(false);
-  const [screenshotCopied, setScreenshotCopied] = useState(false);
-  const [shutterActive, setShutterActive] = useState(false);
-  const [reconnectSeq, setReconnectSeq] = useState(0);
-
-  const { planRequired, streamOff, needsActivation } = deriveScreenGateFlags(
-    poolState.sandbox[projectId] ?? null,
-    planLocked,
-  );
-
-  useEffect(() => {
-    setPlanLocked(false);
-    void pool.peekWorkbench(projectId);
-  }, [pool, projectId]);
-
-  const restoreExpandedRes = useCallback(() => {
-    const restore = preExpandResRef.current;
-    preExpandResRef.current = null;
-    if (!restore) return;
-    setRequestedRes(restore);
-    clientRef.current?.sendCommand({ kind: 'resize', width: restore[0], height: restore[1] });
-  }, []);
-
-  const closeExpandedLightbox = useCallback(() => {
-    setLightboxClosing(true);
-    window.setTimeout(() => {
-      setLightboxClosing(false);
-      setExpanded(false);
-      restoreExpandedRes();
-    }, 240);
-  }, [restoreExpandedRes]);
-
-  useEffect(() => {
-    if (!expanded) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !interactive) {
-        closeExpandedLightbox();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeExpandedLightbox, expanded, interactive]);
-
-  const paintFrame = useCallback((fb: RfbFramebuffer) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (canvas.width !== fb.width || canvas.height !== fb.height) {
-      canvas.width = fb.width;
-      canvas.height = fb.height;
-      setFrameDims([fb.width, fb.height]);
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(fb.pixels), fb.width, fb.height), 0, 0);
-    setHasPicture(true);
-  }, []);
-
-  const paintVideo = useCallback((video: HTMLVideoElement) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      setFrameDims([video.videoWidth, video.videoHeight]);
-    }
-    canvas.getContext('2d')?.drawImage(video, 0, 0);
-    setHasPicture(true);
-  }, []);
-
-  const releaseControl = useCallback(() => {
-    setInteractive(false);
-    for (const cmd of inputRef.current.releaseAll()) clientRef.current?.sendCommand(cmd);
-  }, []);
-
-  const takeControl = useCallback(() => {
-    setInteractive(true);
-    stageRef.current?.focus();
-  }, []);
-
-  const triggerWakePulse = useCallback(() => {
-    setWakingGlow(true);
-    window.setTimeout(() => setWakingGlow(false), 260);
-  }, []);
-
-  const { phase, setPhase, statusError, stats } = useScreenStreamConnection({
+  const compactToolbar = useScreenHostEffects({
     projectId,
-    computeStatus: compute.status,
-    disabled: needsActivation || planRequired || streamOff || displaySleeping,
-    reconnectSeq,
-    clientRef,
-    retryCountRef,
-    paintFrame,
-    paintVideo,
-    triggerWakePulse,
-    setFrameDims,
-    setInteractive,
-    setPlanLocked,
-    setReconnectSeq,
+    screen,
+    screenState,
+    paneRef,
+    canvasRef,
+    stageRef,
+    onMeasureDisplay,
   });
 
-  const handleCheckAccess = async () => {
-    setCheckingAccess(true);
-    setActivateErr(null);
-    try {
-      const entitled = await pool.checkScreenAccess(projectId);
-      if (entitled === undefined) setActivateErr(t('dr.accessUnavailable'));
-      else setPlanLocked(!entitled);
-    } finally {
-      setCheckingAccess(false);
-    }
-  };
+  const openBilling = useCallback(() => {
+    if (navigation) navigation.navigate('/billing');
+    else window.location.assign('/billing');
+  }, [navigation]);
 
-  const handleActivate = async () => {
-    setActivating(true);
-    setActivateErr(null);
-    try {
-      await pool.updateSandboxSettings(projectId, {
-        desktop: true,
-        screen_stream: true,
-        apply_now: true,
-      });
-      await pool.ensureWorkbench(projectId);
-      retryCountRef.current = 0;
-      setReconnectSeq(n => n + 1);
-    } catch (err) {
-      const code = getErrorCode(err);
-      if (code === 'desktop_plan_required') setPlanLocked(true);
-      else if (code === 'desktop_entitlement_unavailable') setActivateErr(t('dr.accessUnavailable'));
-      else setActivateErr(err instanceof Error ? err.message : t('dr.activateCloudFailed'));
-    } finally {
-      setActivating(false);
-    }
-  };
+  const vm = useMemo(
+    () => deriveSharedScreenView(projectId, runtime, screenState),
+    [projectId, runtime, screenState],
+  );
 
-  const handleWake = () => {
-    retryCountRef.current = 0;
-    setDisplaySleeping(false);
-    setPhase('connecting');
-    triggerWakePulse();
-    void pool.ensureWorkbench(projectId).then(() => setReconnectSeq(n => n + 1));
-  };
+  const handleTakeControl = useCallback(() => {
+    if (screen.takeControl()) stageRef.current?.focus();
+  }, [screen]);
 
-  const handleSleepDisplay = () => {
-    releaseControl();
-    setPoweringOff(true);
-    window.setTimeout(() => {
-      setPoweringOff(false);
-      setDisplaySleeping(true);
-    }, 220);
-  };
-
-  const handleToggleExpand = () => {
-    if (!expanded) {
-      setLightboxClosing(false);
-      setExpanded(true);
-      if (frameDims[0] <= 1024 && frameDims[1] <= 768) {
-        preExpandResRef.current = [frameDims[0], frameDims[1]];
-        setRequestedRes([1440, 900]);
-        clientRef.current?.sendCommand({ kind: 'resize', width: 1440, height: 900 });
-      }
-      return;
-    }
-    closeExpandedLightbox();
-  };
-
-  const handleScreenshot = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas || !hasPicture) return;
-    setShutterActive(true);
-    window.setTimeout(() => setShutterActive(false), 140);
-    try {
-      await copyCanvasPngToClipboard(canvas);
-      setScreenshotCopied(true);
-      window.setTimeout(() => setScreenshotCopied(false), 1600);
-    } catch {
-      // Clipboard write may be denied on non-HTTPS; ignore cleanly.
-    }
-  };
-
-  const handleWakeDisplay = () => {
-    retryCountRef.current = 0;
-    setDisplaySleeping(false);
-    triggerWakePulse();
-  };
-
-  const handleReconnect = () => {
-    retryCountRef.current = 0;
-    setReconnectSeq(n => n + 1);
-  };
-
-  const handlePressPower = () => {
-    if (displaySleeping) handleWakeDisplay();
-    else if (phase === 'asleep' || phase === 'failed') handleWake();
-    else handleSleepDisplay();
-  };
-
-  if (needsActivation || planRequired) {
+  if (vm.gates.needsActivation || vm.gates.planRequired || vm.gates.entitlementUnavailable) {
     return (
-      <ScreenActivateView
-        activating={activating}
-        planRequired={planRequired}
-        error={activateErr}
-        onActivate={() => void handleActivate()}
-        onOpenBilling={openBilling}
-        checkingAccess={checkingAccess}
-        onCheckAccess={() => void handleCheckAccess()}
-      />
+      <div ref={paneRef} className="ade-screen-pane" data-host={hostKind}>
+        <ScreenActivateView
+          activating={Boolean(screenState.activating[projectId])}
+          planRequired={vm.gates.planRequired}
+          entitlementUnavailable={vm.gates.entitlementUnavailable}
+          isSpaceOwner={vm.spaceAccess.isSpaceOwner}
+          spaceName={vm.spaceAccess.spaceName}
+          error={screenState.activateError[projectId] ?? null}
+          onActivate={() => void screen.activateScreen(projectId)}
+          onOpenBilling={openBilling}
+          checkingAccess={Boolean(screenState.checkingAccess[projectId])}
+          onCheckAccess={() => void screen.checkAccess(projectId)}
+        />
+      </div>
     );
   }
 
-  const offGlass = streamOff || displaySleeping || phase === 'asleep' || phase === 'failed';
-
   return (
     <div
-      className={expanded ? 'ade-screen-pane ade-screen-lightbox' : 'ade-screen-pane'}
-      data-closing={lightboxClosing ? 'true' : 'false'}
+      ref={paneRef}
+      className={vm.expanded ? 'ade-screen-pane ade-screen-lightbox' : 'ade-screen-pane'}
+      data-host={hostKind}
+      data-project={projectId}
     >
-      <ScreenViewportStage
-        stageRef={stageRef}
-        canvasRef={canvasRef}
-        clientRef={clientRef}
-        inputRef={inputRef}
-        frameDims={frameDims}
-        interactive={interactive}
-        offGlass={offGlass}
-        hasPicture={hasPicture}
-        shutterActive={shutterActive}
-        wakingGlow={wakingGlow}
-        onReleaseControl={releaseControl}
-      >
-        {poweringOff && <div className="ade-screen-crt-off" aria-hidden="true" />}
-        <ScreenOverlayNotices
-          phase={phase}
-          streamOff={streamOff}
-          displaySleeping={displaySleeping}
-          interactive={interactive}
-          agentWorking={agentWorking}
-          operatorName={operatorName}
-          statusError={statusError}
-          activating={activating}
-          onTakeControl={takeControl}
-          onWakeDisplay={handleWakeDisplay}
-          onWakeComputer={handleWake}
-          onReconnect={handleReconnect}
-          onEnableStream={() => void handleActivate()}
-        />
-      </ScreenViewportStage>
+      <div className="ade-screen-monitor-unit">
+        <ScreenViewportStage
+          stageRef={stageRef}
+          canvasRef={canvasRef}
+          runtime={screen}
+          input={screen.input}
+          frameDims={screenState.frameDims}
+          interactive={vm.interactive}
+          offGlass={vm.offGlass}
+          showPicture={vm.showPicture}
+          shutterActive={vm.isBound && screenState.shutterActive}
+          wakingGlow={vm.isBound && screenState.wakingGlow}
+          onReleaseControl={screen.releaseControl}
+        >
+          {vm.isBound && screenState.poweringOff && <div className="ade-screen-crt-off" aria-hidden="true" />}
+          <ScreenOverlayNotices
+            phase={vm.phase}
+            streamOff={vm.gates.streamOff}
+            displaySleeping={vm.displaySleeping}
+            interactive={vm.interactive}
+            hasLiveFrame={vm.hasLiveFrame}
+            hasRetainedPicture={vm.hasRetainedPicture}
+            agentWorking={vm.agentWorking}
+            operatorName={vm.operatorName}
+            statusError={vm.statusError}
+            activating={Boolean(screenState.activating[projectId])}
+            onTakeControl={handleTakeControl}
+            onWakeDisplay={() => screen.wakeDisplay()}
+            onWakeComputer={() => void screen.wakeComputer(projectId)}
+            onReconnect={() => screen.reconnect()}
+            onEnableStream={() => void screen.activateScreen(projectId)}
+          />
+        </ScreenViewportStage>
 
-      <ScreenToolbar
-        phase={phase}
-        displaySleeping={displaySleeping || streamOff}
-        interactive={interactive}
-        hasPicture={hasPicture && !offGlass}
-        screenshotCopied={screenshotCopied}
-        expanded={expanded}
-        agentWorking={agentWorking}
-        operatorName={operatorName}
-        stats={stats}
-        frameDims={frameDims}
-        requestedRes={requestedRes}
-        onToggleControl={() => (interactive ? releaseControl() : takeControl())}
-        onScreenshot={() => void handleScreenshot()}
-        onToggleExpand={handleToggleExpand}
-        onSelectResolution={(w, h) => {
-          setRequestedRes([w, h]);
-          clientRef.current?.sendCommand({ kind: 'resize', width: w, height: h });
-        }}
-        onReconnect={handleReconnect}
-        onPressPower={handlePressPower}
-      />
+        <ScreenToolbar
+          phase={vm.phase}
+          displaySleeping={vm.displaySleeping || vm.gates.streamOff}
+          interactive={vm.interactive}
+          hasPicture={vm.hasLiveFrame && !vm.offGlass}
+          hasLiveFrame={vm.hasLiveFrame}
+          compact={compactToolbar && !vm.expanded}
+          screenshotCopied={vm.isBound && screenState.screenshotCopied}
+          expanded={vm.expanded}
+          agentWorking={vm.agentWorking}
+          operatorName={vm.operatorName}
+          stats={vm.isBound ? screenState.stats : null}
+          frameDims={screenState.frameDims}
+          requestedRes={screenState.requestedRes}
+          onToggleControl={() => (vm.interactive ? screen.releaseControl() : handleTakeControl())}
+          onScreenshot={() => void screen.copyScreenshot()}
+          onToggleExpand={() => screen.toggleExpanded()}
+          onSelectResolution={(w, h) => screen.setResolution(w, h)}
+          onReconnect={() => screen.reconnect()}
+          onPressPower={() => screen.pressPower()}
+        />
+      </div>
     </div>
   );
+}
+
+/** Single-computer right drawer wrapper around the shared monitor. */
+export function DrawerScreenPane({ projectId }: { projectId: string }) {
+  return <SharedMachineScreen projectId={projectId} hostKind="drawer" />;
 }

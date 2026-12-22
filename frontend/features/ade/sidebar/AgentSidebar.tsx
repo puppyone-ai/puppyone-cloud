@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, SquarePen, X } from 'lucide-react';
+import { LayoutGrid, Plus, Search, SquarePen, X } from 'lucide-react';
 import { useWorkspacePreferences } from '@/lib/workspacePreferences';
 import { isCardListed } from '../store/libraryStore';
 import { useAdeRuntime } from '../store/adeRuntime';
@@ -36,6 +36,24 @@ import { AddToChatDialog, type AddToChatTarget } from '../chatApps/AddToChatDial
 import { useAdeI18n } from '../i18n';
 import { isComposingKey } from '../keys';
 import { SidebarTopBar, newChatShortcut, useNewChat } from './SidebarChrome';
+
+function HistoryStatus() {
+  const { t } = useAdeI18n();
+  const { homeState, machines, poolState, pool } = useAdeRuntime();
+  if (homeState.view !== 'home') return null;
+  const failed = machines.filter(m => poolState.sessionsError?.[m.id]);
+  if (failed.length) {
+    return (
+      <button type="button" className="ade-menu-item" onClick={() => {
+        for (const machine of failed) void pool.syncMachineSessions(machine.id, true);
+      }}>
+        {t('sb.retryChats', { count: failed.length })}
+      </button>
+    );
+  }
+  if (!machines.some(m => !m.sessionsLoaded)) return null;
+  return <div role="status" className="ade-history-status">{t('sb.loadingChats')}</div>;
+}
 
 function computePinnedMachineHeader(
   el: HTMLDivElement,
@@ -362,6 +380,30 @@ function SidebarScrollBody({
   );
 }
 
+/** Home (All computers) navigation row for Default, Sections and Two-line layouts. */
+function HomeNavRow() {
+  const { t } = useAdeI18n();
+  const { homeState, goHome } = useAdeRuntime();
+  const isHome = homeState.view === 'home';
+  return (
+    <div className="ade-home-nav-wrap">
+      <button
+        type="button"
+        className="ade-home-nav-btn"
+        data-home-nav="true"
+        data-selected={isHome ? 'true' : 'false'}
+        aria-current={isHome ? 'page' : undefined}
+        onClick={goHome}
+      >
+        <span className="ade-machine-mark-box">
+          <LayoutGrid size={15} strokeWidth={1.8} />
+        </span>
+        <span className="ade-home-nav-label">{t('home.title')}</span>
+      </button>
+    </div>
+  );
+}
+
 /** Rust `render_new_chat_row`: the Default, Sections and Two-line layouts only. */
 function NewChatRow({ onNewChat }: { onNewChat: () => void }) {
   const { t } = useAdeI18n();
@@ -389,6 +431,7 @@ export function AgentSidebar() {
     activeMachine,
     searchRequestTick,
     deleteCloudMachine,
+    openChatCard,
     pushNotice,
   } = useAdeRuntime();
   const { leftSidebarCardMark, leftSidebarLayout } = useWorkspacePreferences();
@@ -557,7 +600,7 @@ export function AgentSidebar() {
       inputRef={searchInputRef}
       firstMatchCardId={matchingCardsAll[0]?.id ?? null}
       onQueryChange={setSearchQuery}
-      onSelectFirst={cardId => library.selectCard(cardId)}
+      onSelectFirst={cardId => openChatCard(cardId)}
       onClose={() => {
         setSearchOpen(false);
         setSearchQuery('');
@@ -577,6 +620,8 @@ export function AgentSidebar() {
         onSearch={openSearch}
         onCollapse={() => library.setSidebarCollapsed(true)}
       />
+
+      <HistoryStatus />
 
       {chosenLayout === 'computer_grid' && (
         <SidebarComputerGridLayout
@@ -600,6 +645,7 @@ export function AgentSidebar() {
 
       {chosenLayout === null && (
         <>
+          <HomeNavRow />
           {machines.length > 0 && <NewChatRow onNewChat={handleNewChat} />}
           {searchRow}
           <SidebarScrollBody

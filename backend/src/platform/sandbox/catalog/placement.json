@@ -1,8 +1,8 @@
 {
   "linux": {
     "providers": [
-      "sprites",
-      "fly",
+      "sprites_v2",
+      "sprites_v1",
       "docker",
       "e2b"
     ],

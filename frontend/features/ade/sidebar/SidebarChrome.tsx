@@ -30,13 +30,12 @@ export function newChatShortcut(): string {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌥N' : 'Alt+N';
 }
 
-/** New chat on the active computer (else the first); with none yet, make one. */
+/** New chat following L07: active/open chat computer, picker in pure Home grid, or create when empty. */
 export function useNewChat(): () => void {
-  const { library, activeMachine, setNewMachineOpen } = useAdeRuntime();
+  const { openNewChat } = useAdeRuntime();
   return useCallback(() => {
-    if (activeMachine) library.createBlankCard(activeMachine.id, null);
-    else setNewMachineOpen(true);
-  }, [activeMachine, library, setNewMachineOpen]);
+    openNewChat();
+  }, [openNewChat]);
 }
 
 /**
@@ -85,7 +84,7 @@ export function SidebarTopBar({
 }
 
 /** The hidden sidebar: mark (show control on hover), ✎, computer tiles, account. */
-export function CollapsedSidebarRail() {
+export function CollapsedSidebarRail({ onExpand }: { onExpand?: () => void } = {}) {
   const { t } = useAdeI18n();
   const { library, machines } = useAdeRuntime();
   const newChat = useNewChat();
@@ -99,7 +98,7 @@ export function CollapsedSidebarRail() {
           className="ade-collapsed-rail-logo"
           aria-label={t('shell.showSidebar')}
           title={t('sb.showShortcut')}
-          onClick={() => library.setSidebarCollapsed(false)}
+          onClick={onExpand ?? (() => library.setSidebarCollapsed(false))}
         >
           <PuppyOneMark />
           <span className="ade-collapsed-rail-logo-hover" aria-hidden="true">

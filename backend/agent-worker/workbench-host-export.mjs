@@ -3,13 +3,13 @@
  *
  * Security invariants:
  * - Only root (via backend-authenticated workbench-lifecycle.mjs) invokes these actions.
- * - On the Project Host VM, nfs-ganesha binds strictly to 127.0.0.1:2049 (never 6pn/public).
- * - Host sshd listens strictly on the Fly 6pn private IPv6 (fdaa::/16) and accepts ONLY
+ * - On the Project Host VM, nfs-ganesha binds strictly to 127.0.0.1:2049 (never public).
+ * - Host sshd listens strictly on the Sprites internal TCP service and accepts ONLY
  *   per-Agent Ed25519 keys restricted to `permitopen="127.0.0.1:2049"` + `ForceCommand /bin/false`
  *   (or `internal-sftp -d /workspace/repo` when protocol === 'sshfs').
  * - On the Agent VM, the client Ed25519 private key is generated in root-only 0700 storage and
  *   never leaves the VM; the Host VM's exact Ed25519 host key is pinned via StrictHostKeyChecking=yes.
- * - fly-egress.mjs blocks UID 1000 from reaching both fc00::/7 and 127.0.0.1:{2049,2222,2223}.
+ * - sprites-egress.mjs blocks UID 1000 from reaching both fc00::/7 and 127.0.0.1:{2049,2222,2223}.
  */
 
 import { execFile, spawn } from 'node:child_process';
@@ -26,7 +26,6 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { ROOT } from './git.mjs';
@@ -43,19 +42,12 @@ export const TUNNEL_SSH_USER = 'puppyone-export';
 export const SFTP_SSH_USER = 'node';
 export const EXPORT_PSEUDO = '/repo';
 export const SUPPORTED_PROTOCOLS = Object.freeze(['nfs_ganesha', 'sshfs']);
-export const SUPPORTED_TRANSPORTS = Object.freeze(['fly_6pn', 'sprites_internal']);
+export const SUPPORTED_TRANSPORTS = Object.freeze(['sprites_internal']);
 
 const ED25519_PUB_RE = /^ssh-ed25519 [A-Za-z0-9+/]{32,128}={0,2}(?: [^\r\n]{1,128})?$/;
 const SAFE_AGENT_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 const SPRITES_INTERNAL_HOST_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?--[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:--[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?\.sprite\.internal$/;
-
-export function isFlyPrivateIpv6(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim().toLowerCase();
-  if (!trimmed.startsWith('fdaa:')) return false;
-  return net.isIPv6(trimmed);
-}
 
 export function isSpritesInternalHost(value) {
   if (typeof value !== 'string') return false;
@@ -63,7 +55,7 @@ export function isSpritesInternalHost(value) {
 }
 
 export function validateTransport(transport) {
-  const value = (transport || 'fly_6pn').trim();
+  const value = (transport || 'sprites_internal').trim();
   if (!SUPPORTED_TRANSPORTS.includes(value)) {
     throw new Error(`Unsupported host export transport: ${value}`);
   }
@@ -73,7 +65,7 @@ export function validateTransport(transport) {
 export function validateProtocol(protocol) {
   const value = (protocol || 'nfs_ganesha').trim();
   if (!SUPPORTED_PROTOCOLS.includes(value)) {
-    throw new Error(`Unsupported fly_host_export protocol: ${value}`);
+    throw new Error(`Unsupported export protocol: ${value}`);
   }
   return value;
 }
@@ -92,17 +84,6 @@ export function validateAgentId(agentId) {
     throw new Error('Invalid agent_id');
   }
   return agentId;
-}
-
-export function detectFlyPrivateIpv6(interfaces = os.networkInterfaces()) {
-  for (const entries of Object.values(interfaces || {})) {
-    for (const entry of entries || []) {
-      if (entry.family === 'IPv6' && !entry.internal && isFlyPrivateIpv6(entry.address)) {
-        return entry.address;
-      }
-    }
-  }
-  return null;
 }
 
 export function renderGaneshaConfig({ exportPath = ROOT, pseudo = EXPORT_PSEUDO, port = NFS_PORT } = {}) {
@@ -138,7 +119,7 @@ EXPORT {
 
 export function renderSshdConfig({
   protocol,
-  transport = 'fly_6pn',
+  transport = 'sprites_internal',
   hostIp,
   port,
   hostKeyPath,
@@ -146,14 +127,8 @@ export function renderSshdConfig({
   pidFile,
   exportPath = ROOT,
 }) {
-  const mode = validateTransport(transport);
-  let listenDirective;
-  if (mode === 'sprites_internal') {
-    listenDirective = 'ListenAddress 0.0.0.0\nListenAddress ::';
-  } else {
-    if (!isFlyPrivateIpv6(hostIp)) throw new Error('Host export requires a Fly 6pn fdaa:: IPv6');
-    listenDirective = `ListenAddress [${hostIp}]`;
-  }
+  validateTransport(transport);
+  const listenDirective = 'ListenAddress 0.0.0.0\nListenAddress ::';
   const proto = validateProtocol(protocol);
   // nfs_ganesha uses a dedicated unprivileged system account (UID != 1000) so
   // egress firewall keeps loopback port 2049 sealed against untrusted UID 1000
@@ -192,7 +167,7 @@ ${matchBlock}
 `;
 }
 
-export function renderAuthorizedKeyLine({ agentId, publicKey, protocol = 'nfs_ganesha', agentIp = null }) {
+export function renderAuthorizedKeyLine({ agentId, publicKey, protocol = 'nfs_ganesha' }) {
   const safeId = validateAgentId(agentId);
   const key = validateEd25519PublicKey(publicKey);
   const proto = validateProtocol(protocol);
@@ -200,21 +175,17 @@ export function renderAuthorizedKeyLine({ agentId, publicKey, protocol = 'nfs_ga
     proto === 'sshfs'
       ? ['no-port-forwarding', 'no-pty', 'no-X11-forwarding', 'no-agent-forwarding']
       : [`permitopen="127.0.0.1:${NFS_PORT}"`, 'no-pty', 'no-X11-forwarding', 'no-agent-forwarding'];
-  if (agentIp !== null && agentIp !== undefined && agentIp !== '') {
-    if (!isFlyPrivateIpv6(agentIp)) throw new Error('agent_ip must be a Fly 6pn fdaa:: IPv6');
-    options.unshift(`from="${agentIp.trim()}"`);
-  }
   return `${options.join(',')} ${key} # agent:${safeId}`;
 }
 
-export function upsertAuthorizedKeys(existingContent, { agentId, publicKey, protocol, agentIp = null }) {
+export function upsertAuthorizedKeys(existingContent, { agentId, publicKey, protocol }) {
   const safeId = validateAgentId(agentId);
   const marker = `# agent:${safeId}`;
   const lines = (existingContent || '')
     .split('\n')
     .map(line => line.trim())
     .filter(line => line && !line.endsWith(marker));
-  lines.push(renderAuthorizedKeyLine({ agentId: safeId, publicKey, protocol, agentIp }));
+  lines.push(renderAuthorizedKeyLine({ agentId: safeId, publicKey, protocol }));
   return lines.join('\n') + '\n';
 }
 
@@ -228,14 +199,10 @@ export function removeAuthorizedKey(existingContent, agentId) {
   return lines.length ? lines.join('\n') + '\n' : '';
 }
 
-export function formatKnownHostsLine(hostIp, port, hostPublicKey, { transport = 'fly_6pn' } = {}) {
-  const mode = validateTransport(transport);
-  if (mode === 'sprites_internal') {
-    if (!isSpritesInternalHost(hostIp)) {
-      throw new Error('host_ip must be a Sprites internal service hostname (*.sprite.internal)');
-    }
-  } else if (!isFlyPrivateIpv6(hostIp)) {
-    throw new Error('host_ip must be a Fly 6pn fdaa:: IPv6');
+export function formatKnownHostsLine(hostIp, port, hostPublicKey, { transport = 'sprites_internal' } = {}) {
+  validateTransport(transport);
+  if (!isSpritesInternalHost(hostIp)) {
+    throw new Error('host_ip must be a Sprites internal service hostname (*.sprite.internal)');
   }
   const key = validateEd25519PublicKey(hostPublicKey);
   const numericPort = Number(port);
@@ -254,20 +221,6 @@ export function parseMountTable(mtabContent, targetPath = ROOT) {
     }
   }
   return matches;
-}
-
-export function parsePeerSshdPids(ssOutput, agentIp) {
-  if (!isFlyPrivateIpv6(agentIp)) return [];
-  const target = agentIp.trim().toLowerCase();
-  const pids = new Set();
-  for (const line of (ssOutput || '').split('\n')) {
-    if (!line.toLowerCase().includes(target)) continue;
-    for (const match of line.matchAll(/pid=(\d+)/g)) {
-      const pid = Number(match[1]);
-      if (Number.isInteger(pid) && pid > 1) pids.add(pid);
-    }
-  }
-  return [...pids];
 }
 
 function requireRoot() {
@@ -384,25 +337,19 @@ async function readLogTail(logPath, limit = 300) {
 }
 
 /**
- * Project Host VM: start/verify nfs-ganesha (127.0.0.1:2049) + per-Agent sshd ([6pn]:port).
+ * Project Host VM: start/verify nfs-ganesha (127.0.0.1:2049) + per-Agent sshd on the workspace service.
  */
-export async function startHostExport({ protocol = 'nfs_ganesha', transport = 'fly_6pn', port = null } = {}) {
+export async function startHostExport({ protocol = 'nfs_ganesha', transport = 'sprites_internal', port = null } = {}) {
   requireRoot();
   return withHostExportLock(() => _startHostExportUnlocked({ protocol, transport, port }));
 }
 
-async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 'fly_6pn', port: requestedPort = null } = {}) {
+async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 'sprites_internal', port: requestedPort = null } = {}) {
   const proto = validateProtocol(protocol);
   const mode = validateTransport(transport);
   await ensureMtab();
 
-  let hostIp = null;
-  if (mode === 'fly_6pn') {
-    hostIp = detectFlyPrivateIpv6();
-    if (!hostIp) throw new Error('Fly 6pn private IPv6 address not found on host machine');
-  } else {
-    hostIp = '127.0.0.1';
-  }
+  const hostIp = '127.0.0.1';
 
   await mkdir(ROOT, { recursive: true });
   await mkdir('/run/sshd', { recursive: true, mode: 0o755 });
@@ -442,15 +389,8 @@ async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 
     }
   }
 
-  // 2. Start dedicated sshd bound to [host_6pn_ip]:port (Fly) or internal service port (Sprites 2).
-  const port = Number(
-    requestedPort ||
-      (mode === 'sprites_internal'
-        ? SFTP_SSH_PORT
-        : proto === 'sshfs'
-          ? SFTP_SSH_PORT
-          : TUNNEL_SSH_PORT),
-  );
+  // 2. Start dedicated sshd on the Sprites internal service port.
+  const port = Number(requestedPort || SFTP_SSH_PORT);
   const sshdPidFile = `${EXPORT_ROOT}/sshd_${proto}.pid`;
   const sshdRunning = await readPid(sshdPidFile);
   if (!sshdRunning) {
@@ -471,7 +411,7 @@ async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 
     );
     await execFileAsync('/usr/sbin/sshd', ['-f', sshdConf]);
   }
-  await waitForTcp(mode === 'sprites_internal' ? '127.0.0.1' : hostIp, port, 10000);
+  await waitForTcp('127.0.0.1', port, 10000);
 
   return {
     protocol: proto,
@@ -490,7 +430,6 @@ export async function grantHostExport({
   agent_id: agentId,
   public_key: publicKey,
   protocol = 'nfs_ganesha',
-  agent_ip: agentIp = null,
 } = {}) {
   requireRoot();
   return withHostExportLock(async () => {
@@ -506,7 +445,6 @@ export async function grantHostExport({
       agentId,
       publicKey,
       protocol: proto,
-      agentIp,
     });
     await atomicWrite(authorizedKeysPath, updated, 0o644);
     return { granted: true, agent_id: validateAgentId(agentId), protocol: proto };
@@ -518,7 +456,6 @@ export async function grantHostExport({
  */
 export async function revokeHostExport({
   agent_id: agentId,
-  agent_ip: agentIp = null,
   protocol = null,
 } = {}) {
   requireRoot();
@@ -533,21 +470,6 @@ export async function revokeHostExport({
         await atomicWrite(authorizedKeysPath, updated, 0o644);
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
-      }
-      if (agentIp && isFlyPrivateIpv6(agentIp)) {
-        const port = proto === 'sshfs' ? SFTP_SSH_PORT : TUNNEL_SSH_PORT;
-        try {
-          const { stdout } = await execFileAsync('ss', ['-Htpn', `sport = :${port}`]);
-          for (const pid of parsePeerSshdPids(stdout, agentIp)) {
-            try {
-              process.kill(pid, 'SIGKILL');
-            } catch {
-              // Already exited.
-            }
-          }
-        } catch {
-          // Best-effort live socket termination; authorized_keys removal prevents reconnect.
-        }
       }
     }
     return { revoked: true, agent_id: safeId };
@@ -564,8 +486,7 @@ export async function ensureClientKey() {
     const publicKey = await ensureEd25519Keypair(keyPath, 'puppyone-agent-mount');
     return {
       public_key: publicKey,
-      agent_ip: detectFlyPrivateIpv6(),
-    };
+      };
   });
 }
 
@@ -631,7 +552,7 @@ async function _mountHostExportUnlocked({
   workbench,
   generation,
   protocol = 'nfs_ganesha',
-  transport = 'fly_6pn',
+  transport = 'sprites_internal',
   host_ip: hostIp,
   port,
   host_public_key: hostPublicKey,
@@ -642,16 +563,10 @@ async function _mountHostExportUnlocked({
   }
   const proto = validateProtocol(protocol);
   const mode = validateTransport(transport);
-  if (mode === 'sprites_internal') {
-    if (!isSpritesInternalHost(hostIp)) {
-      throw new Error('host_ip must be a Sprites internal service hostname (*.sprite.internal)');
-    }
-  } else if (!isFlyPrivateIpv6(hostIp)) {
-    throw new Error('host_ip must be a Fly 6pn fdaa:: IPv6');
+  if (!isSpritesInternalHost(hostIp)) {
+    throw new Error('host_ip must be a Sprites internal service hostname (*.sprite.internal)');
   }
-  const numericPort = Number(
-    port || (mode === 'sprites_internal' ? SFTP_SSH_PORT : proto === 'sshfs' ? SFTP_SSH_PORT : TUNNEL_SSH_PORT),
-  );
+  const numericPort = Number(port || SFTP_SSH_PORT);
   const verifiedHostKey = validateEd25519PublicKey(hostPublicKey);
 
   const spec = {
@@ -746,10 +661,7 @@ async function _mountHostExportUnlocked({
       { timeout: 25000 },
     );
   } else {
-    const remoteTarget =
-      mode === 'sprites_internal'
-        ? `${SFTP_SSH_USER}@${spec.host_ip}:${spec.export_path}`
-        : `${SFTP_SSH_USER}@[${spec.host_ip}]:${spec.export_path}`;
+    const remoteTarget = `${SFTP_SSH_USER}@${spec.host_ip}:${spec.export_path}`;
     await execFileAsync(
       'sshfs',
       [
@@ -794,7 +706,7 @@ async function _mountHostExportUnlocked({
 
 /**
  * Detached SSH tunnel supervisor (`--tunnel <config.json>`).
- * Keeps the root-owned loopback port-forward alive across transient 6pn blips.
+ * Keeps the root-owned loopback port-forward alive across transient service interruptions.
  */
 async function runTunnelSupervisor(configPath) {
   const cfg = JSON.parse(await readFile(configPath, 'utf8'));
