@@ -48,7 +48,7 @@ def test_every_registered_provider_declares_complete_capabilities():
         assert isinstance(cls().capabilities, RuntimeCapabilities)
         assert callable(getattr(cls, "capabilities_for", None))
         assert isinstance(cls.capabilities_for(), RuntimeCapabilities)
-        assert caps.platforms == frozenset({"linux"})
+        assert caps.platforms == {"windows" if name == "aliyun_ecs" else "linux"}
         assert caps.topology in {"single_host", "host_and_agents"}
         assert caps.host_export_transport in {
             HOST_EXPORT_TRANSPORT_NONE,

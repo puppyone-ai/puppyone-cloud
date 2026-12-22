@@ -445,6 +445,7 @@ class SandboxSettings(BaseModel):
     screen_stream: bool | None = None
     isolated_agent_sandboxes: bool | None = None
     apply_now: bool | None = None
+    platform: Literal["linux", "windows"] | None = None
 
 
 @router.put("/sandbox")

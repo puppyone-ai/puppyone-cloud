@@ -35,6 +35,8 @@ class OrganizationOut(BaseModel):
     role: str | None = None
     can_manage_space: bool = False
     can_create_projects: bool = True
+    # Operating systems a new Cloud Computer here can run.
+    computer_platforms: list[str] = ["linux"]
     name: str
     slug: str
     avatar_url: str | None = None
