@@ -175,7 +175,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: puppyone-ai/puppyone
-          ref: 285bf4c3df4cde38a58343934b266909fe6d482c
+          ref: 716b23a24ec3ec4dee26dcd7dbd92f47e0802e2f
           path: host-source
           persist-credentials: false
       - name: Build the pinned x64 Windows Host
