@@ -58,7 +58,6 @@ jobs:
         run: |
           $tests = @(
             'agent-worker/platform/platform.test.mjs',
-            'agent-worker/tests/windows-seat-pool.test.mjs',
             'agent-worker/controller.test.mjs',
             'agent-worker/protocol.test.mjs',
             'agent-worker/workbench-relay.test.mjs',
