@@ -211,7 +211,7 @@ async def test_hosted_ssh_admit_resume_and_open_attribution_in_shared_machine(mo
     )
     grants = SimpleNamespace(get=Mock(return_value=grant), consume=Mock())
     authority = SimpleNamespace(
-        authorize=AsyncMock(return_value=SimpleNamespace(capabilities=("workspace.wake",)))
+        authorize=AsyncMock(return_value=SimpleNamespace(allows=lambda action: action == "workspace.wake"))
     )
 
     @asynccontextmanager

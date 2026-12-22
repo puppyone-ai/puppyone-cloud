@@ -1,4 +1,4 @@
-"""Single policy decision point for human Project authorization."""
+"""Evaluate current Project membership and external grants at admission."""
 
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ from src.infra.dependency_diagnostics import dependency_failure
 from src.platform.authorization.failures import authorization_unavailable
 from src.shared_types.grants import (
     ROLE_CAPABILITIES,
+    AccessRequest,
+    HumanPrincipal,
+    ProjectResource,
     AccessCapability,
     AccessChannel,
     DelegatedAccess,
@@ -95,7 +98,9 @@ class AuthorizationService:
         self._repository = repository
 
     @classmethod
-    def authorize_delegated(cls, facts, channel, *, project=None, workbench=None):
+    def authorize_delegated(
+        cls, facts, channel, *, project=None, workbench=None, grant_id=None, action=None
+    ):
         """Evaluate the same snapshot used by atomic access admission."""
         try:
             g, registration = facts["grant"], facts["registration"]
@@ -105,6 +110,7 @@ class AuthorizationService:
             starts = datetime.fromisoformat(g["starts_at"].replace("Z", "+00:00"))
             expiry = datetime.fromisoformat(g["expires_at"].replace("Z", "+00:00")) if g.get("expires_at") else None
             if (checked.tzinfo is None or starts.tzinfo is None or g["state"] != "active"
+                or (grant_id is not None and g["id"] != str(grant_id))
                 or registration["state"] != "active" or registration["id"] != g["registration_id"]
                 or channel not in channels or starts > checked or (expiry is not None and expiry <= checked)
                 or (project is not None and g["project_id"] != project)
@@ -114,13 +120,16 @@ class AuthorizationService:
             authority = cls.authorize_facts(facts["authority"], g["project_id"], g["approved_by"], ProjectAction.CREDENTIAL_MANAGE)
             if authority.org_id != g["org_id"]:
                 raise ValueError("Access tenant mismatch")
-            return DelegatedAccess(
+            delegated = DelegatedAccess(
                 grant_id=g["id"], registration_id=registration["id"],
                 subject_user_id=registration["owner_user_id"], approved_by=g["approved_by"],
                 project_id=g["project_id"], org_id=g["org_id"], target_kind=g["target_kind"],
                 workbench_id=g.get("workbench_id"), capabilities=capabilities, channel=channel,
                 revision=int(g["revision"]),
             )
+            if action is not None and not delegated.allows(action):
+                raise ValueError("Action outside delegation")
+            return delegated
         except (KeyError, TypeError, ValueError) as exc:
             raise PermissionException("Access denied") from exc
 
@@ -138,7 +147,7 @@ class AuthorizationService:
             if facts and facts.project_id == project_id
             else None
         )
-        return cls._authorize_grant(grant, project_id, action, True)
+        return cls._authorize_grant(grant, project_id, user_id, action, True)
 
     @staticmethod
     def _grant_from_facts(facts: ProjectAuthorizationFacts, user_id: str) -> ProjectGrant | None:
@@ -225,11 +234,11 @@ class AuthorizationService:
         conceal_missing_grant: bool = True,
     ) -> ProjectGrant:
         grant = self.resolve_project_grant(project_id, user_id)
-        return self._authorize_grant(grant, project_id, action, conceal_missing_grant)
+        return self._authorize_grant(grant, project_id, user_id, action, conceal_missing_grant)
 
     @staticmethod
-    def _authorize_grant(grant, project_id, action, conceal_missing_grant):
-        if grant is None:
+    def _authorize_grant(grant, project_id, user_id, action, conceal_missing_grant):
+        if grant is None or grant.user_id != user_id or grant.project_id != project_id:
             _record_decision(
                 project_id=project_id,
                 action=action,
@@ -243,7 +252,8 @@ class AuthorizationService:
             raise PermissionException(
                 f"Action {action.value} is not permitted", code=ErrorCode.FORBIDDEN
             )
-        if not grant.allows(action):
+        request = AccessRequest(HumanPrincipal(user_id), ProjectResource(grant.org_id, project_id), action)
+        if not request.permitted_by(grant):
             _record_decision(
                 project_id=project_id,
                 action=action,
@@ -266,7 +276,7 @@ class AuthorizationService:
 
     def allows(self, project_id: str, user_id: str, action: ProjectAction) -> bool:
         grant = self.resolve_project_grant(project_id, user_id)
-        allowed = bool(grant and grant.allows(action))
+        allowed = bool(grant and grant.user_id == user_id and grant.project_id == project_id and grant.allows(action))
         _record_decision(
             project_id=project_id,
             action=action,

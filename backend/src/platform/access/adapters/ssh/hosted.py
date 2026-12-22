@@ -237,7 +237,7 @@ class HostedSshAccess:
                 project=grant["project_id"],
                 workbench=grant["workbench_id"],
             )
-            may_wake = AccessCapability.WORKSPACE_WAKE in getattr(delegated, "capabilities", ())
+            may_wake = delegated.allows(AccessCapability.WORKSPACE_WAKE)
         await self.connections.authorize(
             grant["user_id"],
             grant["project_id"],

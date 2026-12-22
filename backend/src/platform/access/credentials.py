@@ -12,8 +12,20 @@ from fastapi import HTTPException
 from src.infra.execution.runner import run_blocking
 from src.infra.supabase.client import SupabaseClient
 from src.platform.access.models import ResolvedScopeCredential
-from src.shared_types.grants import RuntimeGrant, RuntimeMode, RuntimePrincipal
+from src.shared_types.grants import HumanPrincipal, RuntimeGrant, RuntimeMode, RuntimePrincipal
 from src.shared_types.repository_target import ResolvedRepositoryView
+
+
+def represented_member(resolved: dict) -> HumanPrincipal | None:
+    """Only a current, user-bound credential can represent its member.
+
+    The credential RPC verifies current membership. The user attached to an
+    external registration is attribution only. Ignore client identity headers.
+    """
+    if resolved.get("access_grant_id") or resolved.get("registration_id"):
+        return None
+    owner = resolved.get("user_id")
+    return HumanPrincipal(str(owner)) if owner else None
 
 
 def resolve_access_point(access_key: str, *, channel: str = "git") -> tuple[str, dict]:
@@ -38,6 +50,7 @@ def resolve_access_point(access_key: str, *, channel: str = "git") -> tuple[str,
     project_id = resolved["project_id"]
     target = ProjectRootTarget(project_id=project_id)
     grant = RuntimeGrant(
+        on_behalf_of=represented_member(resolved),
         principal=RuntimePrincipal(
             principal_id=resolved.get("registration_id") or resolved["credential_id"],
             credential_kind="git_http_token",

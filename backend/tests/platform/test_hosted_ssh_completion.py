@@ -70,7 +70,7 @@ def service(*, state="paused", generation="g", delegated=None, resumed=None):
     )
     connections = SimpleNamespace(authorize=AsyncMock(), open=Mock(return_value=Opened()))
     authority = SimpleNamespace(
-        authorize=AsyncMock(return_value=SimpleNamespace(capabilities=delegated or set()))
+        authorize=AsyncMock(return_value=SimpleNamespace(allows=(delegated or set()).__contains__))
     )
     access = HostedSshAccess(
         workspace,
