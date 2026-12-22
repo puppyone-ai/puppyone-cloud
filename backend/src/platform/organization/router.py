@@ -96,6 +96,7 @@ def _org_to_out(org) -> OrganizationOut:
 
 @router.get("/", response_model=ApiResponse[list[OrganizationOut]])
 def list_organizations(
+    request: Request,
     org_service: OrganizationService = Depends(get_org_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
@@ -104,6 +105,8 @@ def list_organizations(
     plans = _published_plans([out.id for out in outs])
     for out in outs:
         out.billing_plan_id = plans.get(out.id)
+        # Set by the composition root: this layer knows no compute provider.
+        out.computer_platforms = getattr(request.app.state, "computer_platforms", ["linux"])
     return ApiResponse.success(data=outs)
 
 

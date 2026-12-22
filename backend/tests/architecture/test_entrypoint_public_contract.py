@@ -995,6 +995,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     project = app.openapi()["components"]["schemas"]["ProjectOut"]["properties"]
     assert {"id", "org_id", "computer"} <= project.keys()
     assert project["computer"]["readOnly"] is True
+    # Choosing a new computer's operating system adds one optional field to each side.
+    platforms = json.loads(
+        Path(__file__).with_name("computer_platform_contract_delta.json").read_text()
+    )
+    assert set(platforms["changed_schemas"]) == {"OrganizationOut", "SandboxSettings"}
+    for name, change in platforms["changed_schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()
