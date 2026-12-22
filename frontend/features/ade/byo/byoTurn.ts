@@ -32,16 +32,18 @@ export function startFailure(error: unknown) {
 }
 
 function checkOperation(project: string, vm: PersonalAgentWorkbench | null | undefined, initial: boolean) {
-  if (vm?.project_id && vm.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
-  const op = vm?.operation;
-  const blocked = vm && openingBlock(vm.state, op?.error, op?.pending);
+  if (!vm) return;
+  if (vm.project_id && vm.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
+  const { state, operation: op } = vm;
+  const blocked = openingBlock(state, op?.error, op?.pending);
   if (blocked) throw new StartFailure(blocked, false);
-  const failed = op?.error || (op?.phase === 'failed' ? 'workbench_start_failed' : null);
+  if (!op) return;
+  const failed = op.error || (op.phase === 'failed' ? 'workbench_start_failed' : null);
   if (!failed) return;
   // Only an explicit open can recheck a previous denial after the allowance resets.
-  const mayRecheck = (vm?.state === 'retired' || vm?.state === 'paused') && billingKey(failed);
-  if (initial && !op?.pending && (op?.retryable === true || mayRecheck)) return 'retry';
-  throw new StartFailure(failed, op?.retryable);
+  const mayRecheck = (state === 'retired' || state === 'paused') && billingKey(failed);
+  if (initial && !op.pending && (op.retryable === true || mayRecheck)) return 'retry';
+  throw new StartFailure(failed, op.retryable);
 }
 
 /** Shared admission loop. Only the caller selects the resource; there is no topology inference. */
