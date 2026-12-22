@@ -22,7 +22,7 @@ def trial():
 def test_trial_is_bounded_and_requires_explicit_purchase(trial, buy):
     call = Mock(
         side_effect=[
-            {"Permissions": {"Permission": []}},
+            {"InnerAccessPolicy": "Drop", "Permissions": {"Permission": []}},
             {"TotalCount": 0},
             {"validated": True},
             {"InstanceIdSets": {"InstanceIdSet": ["one"]}},
@@ -41,9 +41,9 @@ def test_trial_is_bounded_and_requires_explicit_purchase(trial, buy):
 @pytest.mark.parametrize(
     "responses",
     [
-        [{"Permissions": {"Permission": [{"Direction": "ingress"}]}}],
-        [{"Permissions": {"Permission": []}}, {"TotalCount": 1}],
-        [{"Permissions": {"Permission": []}}, {"TotalCount": 0}, RuntimeError("NotEnoughBalance")],
+        [{"InnerAccessPolicy": "Drop", "Permissions": {"Permission": [{"Direction": "ingress"}]}}],
+        [{"InnerAccessPolicy": "Drop", "Permissions": {"Permission": []}}, {"TotalCount": 1}],
+        [{"InnerAccessPolicy": "Drop", "Permissions": {"Permission": []}}, {"TotalCount": 0}, RuntimeError("NotEnoughBalance")],
     ],
 )
 def test_trial_refusal_does_not_purchase(trial, responses):

@@ -5,7 +5,13 @@ from types import SimpleNamespace
 import pytest
 
 from src.config import settings
-from src.platform.sandbox import offered_platforms, row_capabilities, validate_settings
+from src.platform.sandbox import (
+    ComputerRequest,
+    offered_platforms,
+    row_capabilities,
+    select_computer,
+    validate_settings,
+)
 from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost
 from src.platform.sandbox.providers.aliyun_ecs import AliyunEcsProvider
 from src.platform.sandbox.providers.aliyun_ecs.api import ecs_call, signed_params
@@ -141,6 +147,8 @@ async def test_a_network_that_lets_computers_reach_each_other_is_refused(ecs):
     with pytest.raises(ValueError, match="isolate"):
         await AliyunEcsProvider(ecs).preflight(IMAGE)
     await AliyunEcsProvider(Ecs()).preflight(IMAGE)
+    screen = {"IpProtocol": "UDP", "PortRange": "40000/40100", "Direction": "ingress"}
+    await AliyunEcsProvider(Ecs(rules=[screen])).preflight(IMAGE)
 
 
 async def test_enrollment_code_is_never_in_the_command_line():
@@ -168,6 +176,15 @@ def test_signature_matches_an_independent_calculation(monkeypatch):
     assert base64.b64decode(signature) == expected
 
 
+def test_the_streamer_and_the_firewall_use_the_same_ports():
+    from pathlib import Path
+
+    from src.platform.sandbox.platforms.windows_bootstrap import SCREEN_UDP_PORTS
+
+    source = Path("agent-worker/screen/stream/src/peer.rs").read_text()
+    assert "SCREEN_UDP_PORTS: (u16, u16) = ({}, {});".format(*SCREEN_UDP_PORTS) in source
+
+
 def test_credentials_fail_closed(monkeypatch):
     with pytest.raises(ValueError, match="credentials"):
         ecs_call()
@@ -189,3 +206,12 @@ def test_the_chosen_system_decides_before_the_first_start():
     assert validate_settings({"platform": "windows", "desktop": True})
     with pytest.raises(ValueError):
         validate_settings({"platform": "macos"})
+
+
+def test_a_windows_computer_comes_with_its_screen():
+    row = {"is_default": True, "sandbox_settings": {"platform": "windows"}}
+    decision = select_computer(
+        ComputerRequest(platform="windows", row=row), default_provider_name="sprites_v2"
+    )
+    assert decision.provider == "aliyun_ecs" and decision.profile.id == "desktop"
+    assert "screen_stream" in decision.profile.features

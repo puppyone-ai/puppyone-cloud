@@ -298,7 +298,7 @@ def _adapter_capabilities(
 
 
 def _is_single_host_desktop(caps: RuntimeCapabilities) -> bool:
-    return caps.topology == "single_host" and "screen" in caps.streams
+    return caps.topology == "single_host" and bool(caps.streams & {"screen", "screen_signal"})
 
 
 def _decision_from_offering(

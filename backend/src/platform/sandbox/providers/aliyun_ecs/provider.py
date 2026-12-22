@@ -25,7 +25,7 @@ from src.platform.sandbox.port import (
 )
 
 from .api import ecs_call
-from .client import EcsClient
+from .client import EcsClient, require_isolated_group
 from .evaluate import DATA, Remote, StageFailed, wait_for_agent, wait_for_state
 
 _IMAGE = re.compile(r"m-[a-z0-9]{8,40}")
@@ -110,9 +110,7 @@ class AliyunEcsProvider:
             SecurityGroupId=settings.CLOUD_AGENT_ALIYUN_ECS_SECURITY_GROUP,
             Direction="ingress",
         )
-        # The default inner policy lets every customer's computer reach the others.
-        if rules["Permissions"]["Permission"] or rules.get("InnerAccessPolicy") != "Drop":
-            raise ValueError("The ECS security group must isolate its members and allow no inbound")
+        require_isolated_group(rules)
 
     def initialize(self, host):
         return None

@@ -42,8 +42,9 @@ def provision(*, switch, group, image, operation: UUID, release: datetime, buy=F
     if not timedelta(minutes=35) <= remaining <= timedelta(hours=2):
         raise ValueError("Expected a fixed release time within two hours")
     rules = call("DescribeSecurityGroupAttribute", SecurityGroupId=group)
-    if any(rule.get("Direction") != "egress" for rule in rules["Permissions"]["Permission"]):
-        raise ValueError("Trial requires no inbound rules")
+    from .client import require_isolated_group  # client imports this module
+
+    require_isolated_group(rules)
     name = "win-eval-01"
     if call("DescribeInstances", InstanceName=name)["TotalCount"] != 0:
         raise RuntimeError("Trial already exists")

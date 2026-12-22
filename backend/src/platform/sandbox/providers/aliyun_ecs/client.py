@@ -7,12 +7,27 @@ local Alibaba Cloud CLI profile and never reach this process or a guest.
 import re
 from collections.abc import Callable
 
+from src.platform.sandbox.platforms.windows_bootstrap import SCREEN_UDP_PORTS
+
 from . import trial
 
 _INSTANCE = re.compile(r"i-[a-z0-9]{8,40}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,127}")
 # Alibaba reports Pending, Running, Starting, Stopping and Stopped.
 _STATES = {"Pending", "Running", "Starting", "Stopping", "Stopped"}
+
+
+def require_isolated_group(rules: dict) -> None:
+    """Members never reach each other, and the only way in is the screen's UDP ports."""
+    screen = "{}/{}".format(*SCREEN_UDP_PORTS)
+    inbound = [r for r in rules["Permissions"]["Permission"] if r.get("Direction") != "egress"]
+    if rules.get("InnerAccessPolicy") != "Drop" or any(
+        (rule.get("IpProtocol", "").lower(), rule.get("PortRange")) != ("udp", screen)
+        for rule in inbound
+    ):
+        raise ValueError(
+            f"The ECS security group must isolate its members and allow only UDP {screen} in"
+        )
 
 
 def _instance(value: str) -> str:
