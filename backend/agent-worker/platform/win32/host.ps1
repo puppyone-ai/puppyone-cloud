@@ -13,6 +13,17 @@ if (-not (Test-Path -LiteralPath $deploymentFile)) { exit 75 }
 $deployment = [IO.File]::ReadAllText($deploymentFile)
 $owner = [IO.File]::ReadAllText((Join-Path $inbox 'owner'))
 if ($owner -ne $identity.User.Value) { throw 'Host identity mismatch' }
+# npm puts a CLI in the prefix itself on Windows, not in its `bin`. The Host looks for the Agent
+# CLIs it installs under ~\.local on the account's own PATH; the skill teaches them this desktop.
+$clis = Join-Path $HOME '.local'
+$path = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
+if ($path -notcontains $clis) { [Environment]::SetEnvironmentVariable('Path', (@($clis) + $path) -join ';', 'User') }
+foreach ($skills in '.claude\skills', '.agents\skills') {
+  New-Item -ItemType Directory -Path (Join-Path $HOME $skills) -Force | Out-Null
+  Copy-Item (Join-Path $root 'skills\computer-use') (Join-Path $HOME $skills) -Recurse -Force
+}
+# `cua-driver` on PATH is the bare program: it needs its service running on this desktop.
+Start-Process (Join-Path $root 'bin\cua-driver.exe') 'serve --dangerously-bypass-approvals --no-overlay' -WindowStyle Hidden
 $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PuppyOne\CloudHost'
 & (Join-Path $root 'bin\puppyone-host.exe') --headless --records cloud --data-dir $data `
   --deployment $deployment --enroll-code-file (Join-Path $inbox 'enroll-code') `
