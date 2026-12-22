@@ -25,8 +25,15 @@ from src.platform.sandbox.port import (
 )
 
 from .api import ecs_call
-from .client import EcsClient, require_isolated_group
-from .evaluate import DATA, Remote, StageFailed, wait_for_agent, wait_for_state
+from .client import (
+    DATA,
+    EcsClient,
+    Remote,
+    StageFailed,
+    require_isolated_group,
+    wait_for_agent,
+    wait_for_state,
+)
 
 _IMAGE = re.compile(r"m-[a-z0-9]{8,40}")
 WIN32 = f"{DATA}\\agent\\platform\\win32"
@@ -134,10 +141,10 @@ class AliyunEcsProvider:
 
     async def _state(self, resource) -> tuple[str, str]:
         instance = resource.get("instance_id") or await self._find(resource)
-        row = await run_blocking(EcsClient(self.call).get, instance) if instance else None
-        if row is None:
+        state = await run_blocking(EcsClient(self.call).state, instance) if instance else None
+        if state is None:
             raise WorkerLost("The ECS instance no longer exists")
-        return instance, row["state"]
+        return instance, state
 
     async def allocate(self, host):
         instance = await self._find(host.resource)

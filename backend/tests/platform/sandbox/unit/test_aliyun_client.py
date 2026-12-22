@@ -7,16 +7,14 @@ from src.platform.sandbox.providers.aliyun_ecs.client import EcsClient
 ID = "i-abcdefgh12345678"
 
 
-def test_get_reports_absence_and_known_states_only():
+def test_state_reports_absence_and_known_states_only():
     call = Mock(side_effect=[{"Instances": {"Instance": []}}])
-    assert EcsClient(call).get(ID) is None
-    call = Mock(
-        return_value={"Instances": {"Instance": [{"Status": "Running", "AutoReleaseTime": "t"}]}}
-    )
-    assert EcsClient(call).get(ID) == {"id": ID, "state": "Running", "release_time": "t"}
+    assert EcsClient(call).state(ID) is None
+    call = Mock(return_value={"Instances": {"Instance": [{"Status": "Running"}]}})
+    assert EcsClient(call).state(ID) == "Running"
     call = Mock(return_value={"Instances": {"Instance": [{"Status": "Mystery"}]}})
     with pytest.raises(RuntimeError):
-        EcsClient(call).get(ID)
+        EcsClient(call).state(ID)
 
 
 def test_stop_ends_compute_billing_unless_the_caller_keeps_it():
@@ -38,7 +36,7 @@ def test_delete_is_forced_and_names_are_looked_up_before_any_repurchase():
 @pytest.mark.parametrize("bad", ["", "i-1", "i-abc; rm -rf", None, 5])
 def test_only_well_formed_instance_ids_reach_the_cli(bad):
     call = Mock()
-    for action in (EcsClient(call).get, EcsClient(call).start, EcsClient(call).delete):
+    for action in (EcsClient(call).state, EcsClient(call).start, EcsClient(call).delete):
         with pytest.raises(ValueError):
             action(bad)
     call.assert_not_called()
