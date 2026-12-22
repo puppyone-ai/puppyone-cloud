@@ -1,6 +1,6 @@
 {
   "id": "windows-host",
-  "version": 1,
+  "version": 2,
   "needs": ["windows-system-base"],
   "feature": "puppyone_host",
   "when": "background",

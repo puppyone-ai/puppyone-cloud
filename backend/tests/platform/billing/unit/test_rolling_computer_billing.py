@@ -227,7 +227,7 @@ def test_usage_groups_meter_rows_by_computer():
 
 
 @pytest.mark.asyncio
-async def test_preflight_checks_live_catalog_with_no_reservation(rolling):
+async def test_preflight_checks_live_catalog_with_no_reservation(rolling, monkeypatch):
     import httpx
 
     from src.platform.billing.gateway import PuppyPayGateway
@@ -253,6 +253,13 @@ async def test_preflight_checks_live_catalog_with_no_reservation(rolling):
     response["kinds"].append("computer.project")
     response["profiles"].append("linux-2c2g")
     await check_computer_meters(gateway)
+    # A deployment that starts Windows computers has to be able to meter them too.
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "aliyun_ecs")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_ALIYUN_ECS_IMAGE", "m-j6c0000000000000")
+    with pytest.raises(ValueError, match="windows-2c2g"):
+        await check_computer_meters(gateway)
 
 
 @pytest.mark.asyncio
