@@ -1,3 +1,4 @@
+import { providerMark } from '@/lib/providerMarks';
 import { numberToHex } from '../computer/computerShapes';
 import type { AdeCard, SessionGroup, SidebarStatusPriority } from '../types';
 import type { AdeMessageKey, AdeParams } from '../i18n';
@@ -75,11 +76,11 @@ export function cardProviders(card: AdeCard): CardProvider[] {
   return card.sessions.map(session => providerOf(session.agentId));
 }
 
-export type CardProvider = 'hosted' | 'codex' | 'claude' | 'copilot';
+export type CardProvider = string;
 
-/** A chat's provider: one of the member's CLIs, or PuppyOne's hosted Agent. */
+/** Hosted chat ids can also be opaque server ids. Known icon aliases take priority. */
 export function providerOf(agentId: string | null): CardProvider {
-  return agentId === 'codex' || agentId === 'claude' || agentId === 'copilot' ? agentId : 'hosted';
+  return agentId && providerMark(agentId) ? agentId : 'hosted';
 }
 
 /**

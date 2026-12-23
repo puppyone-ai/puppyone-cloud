@@ -1,6 +1,8 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { providerMark } from '@/lib/providerMarks';
+import { providerOf } from '@/features/ade/sidebar/sidebarHelpers';
 import { AgentLauncherIcon, AgentMonoMark, AgentTileGlyph } from '@/features/ade/agentMarks';
 import { EmptyFolderOnboardingCard } from '@/features/ade/drawer/DrawerFilesExtras';
 
@@ -19,13 +21,10 @@ describe('Agent marks follow the desktop brand specs', () => {
     expect(maskOf(launcher.querySelector('.ade-agent-mask'))).toContain('chatgpt-mark.svg');
   });
 
-  it('the Built-in Agent is its colour smiley in rows and the composer, one colour in the chat header', () => {
+  it('uses one ink for navigation and the color artwork in the launcher', () => {
     const { container: tile } = render(<AgentTileGlyph brand="hosted" dark size={16} />);
-    const picture = tile.querySelector('img');
-    expect(picture?.getAttribute('src')).toBe('/icons/agents/built-in-agent-dark.svg');
-    // tile_optical_scale 1.19 on a 16px row slot.
-    expect(picture?.style.width).toBe(`${16 * 1.19}px`);
-
+    expect(maskOf(tile.querySelector('.ade-agent-mask'))).toContain('/icons/agents/built-in-agent.svg');
+    expect(tile.querySelector('img')).toBeNull();
     const { container: launcher } = render(<AgentLauncherIcon brand="hosted" dark={false} compact />);
     expect(launcher.querySelector('img')?.getAttribute('src')).toBe('/icons/agents/built-in-agent.svg');
     expect((launcher.firstElementChild as HTMLElement).style.opacity).toBe('1');
@@ -33,6 +32,17 @@ describe('Agent marks follow the desktop brand specs', () => {
     const { container: header } = render(<AgentMonoMark brand="hosted" />);
     expect(header.querySelector('img')).toBeNull();
     expect(maskOf(header.querySelector('.ade-agent-mask'))).toContain('built-in-agent.svg');
+  });
+  it('resolves aliases and ACP marks independently of supported chat runtimes', () => {
+    expect(providerMark('cloud_pi')).toBe(providerMark('hosted'));
+    expect(providerMark('claude-code')).toBe(providerMark('claude'));
+    expect(providerMark('google-antigravity')?.launcher.light).toContain('/acp/antigravity/icon.svg');
+    expect(providerMark('workbuddy-international')?.name).toBe('WorkBuddy');
+    expect(providerMark(' Gemini-CLI ')?.name).toBe('Gemini');
+    expect(providerMark('constructor')).toBeUndefined();
+    expect(providerOf('agent-123')).toBe('hosted');
+    const { container } = render(<AgentTileGlyph brand={providerOf('cursor-cli')} dark size={16} />);
+    expect(maskOf(container.querySelector('.ade-agent-mask'))).toContain('cursor-monochrome.svg');
   });
 });
 
