@@ -48,7 +48,7 @@ def test_device_sockets_tunnels_and_revocation_cross_the_api_to_the_gateway(depl
                 "owner": owner, "challenge_id": challenge["challenge_id"], "epoch": challenge["epoch"],
                 "nonce": challenge["nonce"], "signature": base64.b64encode(proof).decode(),
                 "protocol": 1, "boot_id": str(uuid4()), "app_version": "1.4.0"}))
-            assert __import__("json").loads(await host.recv()) == {"type": "ready", "epoch": challenge["epoch"]}
+            assert __import__("json").loads(await host.recv()) == {"type": "ready", "epoch": challenge["epoch"], "device_exec": 1}
 
             # No plaintext file route: content crosses only as tunnel bytes.
             missing = await asyncio.to_thread(http.get, f"/hosts/folders/{folder}/file", params={"path": "note.md"})

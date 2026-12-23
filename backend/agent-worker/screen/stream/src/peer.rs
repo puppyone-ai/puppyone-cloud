@@ -159,11 +159,32 @@ pub async fn run_peer_session(
 
 pub async fn run_with_policy(
     opts: StreamOptions,
-    mut signal_rx: mpsc::Receiver<IncomingSignal>,
+    signal_rx: mpsc::Receiver<IncomingSignal>,
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     access: crate::Access,
 ) -> Result<()> {
-    // Wait for optional initial `config` and mandatory `offer` from viewer.
+    session(opts, signal_rx, signal_tx, access, false).await
+}
+
+/// Only the in-process Windows diagnostics harness creates both loopback
+/// peers. Neither signaling nor a missing TURN configuration can select it.
+#[cfg(any(test, target_os = "windows"))]
+pub async fn verify_loopback(
+    opts: StreamOptions,
+    signal_rx: mpsc::Receiver<IncomingSignal>,
+    signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
+) -> Result<()> {
+    session(opts, signal_rx, signal_tx, crate::Access::VirtualDesktop, true).await
+}
+
+async fn session(
+    opts: StreamOptions,
+    mut signal_rx: mpsc::Receiver<IncomingSignal>,
+    signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
+    access: crate::Access,
+    loopback: bool,
+) -> Result<()> {
+    // The signaling bridge supplies TURN configuration before the offer.
     let mut ice_servers = Vec::new();
     let mut early_ice: Vec<RTCIceCandidateInit> = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -178,20 +199,14 @@ pub async fn run_with_policy(
                 ice_servers: servers,
                 ..
             }) => {
-                // Keep STUN and UDP TURN URLs supported by webrtc-ice 0.17 to avoid
+                // Keep only UDP TURN URLs supported by webrtc-ice 0.17 to avoid
                 // unnecessary gather warnings/delays on TCP/TLS entries.
                 ice_servers = servers
                     .into_iter()
                     .filter_map(|mut s| {
-                        s.urls.retain(|u| {
-                            u.starts_with("stun:")
-                                || (u.starts_with("turn:") && !u.contains("transport=tcp"))
-                        });
-                        if s.urls.is_empty() {
-                            None
-                        } else {
-                            Some(s)
-                        }
+                        s.urls
+                            .retain(|u| u.starts_with("turn:") && !u.contains("transport=tcp"));
+                        if s.urls.is_empty() { None } else { Some(s) }
                     })
                     .collect();
             }
@@ -219,6 +234,9 @@ pub async fn run_with_policy(
     registry = register_default_interceptors(registry, &mut media_engine)?;
     let mut setting = SettingEngine::default();
     setting.set_include_loopback_candidate(true);
+    if loopback {
+        setting.set_ip_filter(Box::new(|ip| ip.is_loopback()));
+    }
 
     let api = APIBuilder::new()
         .with_media_engine(media_engine)
@@ -226,9 +244,16 @@ pub async fn run_with_policy(
         .with_setting_engine(setting)
         .build();
 
-    let config = RTCConfiguration {
-        ice_servers: ice_servers.into_iter().map(Into::into).collect(),
-        ..Default::default()
+    let config = if loopback {
+        RTCConfiguration::default()
+    } else {
+        anyhow::ensure!(!ice_servers.is_empty(), "No supported TURN relay");
+        RTCConfiguration {
+            ice_transport_policy:
+                webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay,
+            ice_servers: ice_servers.into_iter().map(Into::into).collect(),
+            ..Default::default()
+        }
     };
     let pc = Arc::new(api.new_peer_connection(config).await?);
 
@@ -736,12 +761,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn webrtc_loopback_streams_h264_rtp_and_accepts_input_datachannel() {
+    async fn webrtc_refuses_to_gather_without_a_relay() {
+        let (tx, rx) = mpsc::channel(4);
+        let (out, _) = mpsc::unbounded_channel();
+        tx.send(IncomingSignal::Offer { sdp: "v=0".into() })
+            .await
+            .unwrap();
+        let result = run_peer_session(
+            StreamOptions {
+                display: ":1".into(),
+                fps: 15,
+                bitrate_kbps: 1000,
+                test_pattern: true,
+            },
+            rx,
+            out,
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("TURN relay"));
+    }
+
+    #[tokio::test]
+    async fn webrtc_local_diagnostics_use_only_loopback() {
         receive_frame(RTCConfiguration::default()).await
     }
 
-    /// No external service, credentials or non-loopback listener. Force relay-only
-    /// on the viewer so a successful direct candidate cannot hide a broken TURN path.
+    // Both peers must use relay candidates even on the same machine.
     #[tokio::test]
     async fn webrtc_udp_turn_relay_receives_h264() {
         use webrtc::{
@@ -800,10 +845,20 @@ mod tests {
         server.close().await.unwrap();
     }
     async fn receive_frame(config: RTCConfiguration) {
+        let ice_servers = config
+            .ice_servers
+            .iter()
+            .map(|server| crate::signaling::IceServerConfig {
+                urls: server.urls.clone(),
+                username: Some(server.username.clone()),
+                credential: Some(server.credential.clone()),
+            })
+            .collect();
         let (in_tx, in_rx) = mpsc::channel::<IncomingSignal>(64);
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
 
-        let server_task = tokio::spawn(run_peer_session(
+        let loopback = config.ice_servers.is_empty();
+        let server_task = tokio::spawn(session(
             StreamOptions {
                 display: ":1".into(),
                 fps: 15,
@@ -812,6 +867,8 @@ mod tests {
             },
             in_rx,
             out_tx,
+            crate::Access::VirtualDesktop,
+            loopback,
         ));
 
         let mut m = MediaEngine::default();
@@ -820,6 +877,7 @@ mod tests {
         registry = register_default_interceptors(registry, &mut m).unwrap();
         let mut setting = SettingEngine::default();
         setting.set_include_loopback_candidate(true);
+        if loopback { setting.set_ip_filter(Box::new(|ip| ip.is_loopback())); }
         let api = APIBuilder::new()
             .with_media_engine(m)
             .with_interceptor_registry(registry)
@@ -874,7 +932,7 @@ mod tests {
 
         in_tx
             .send(IncomingSignal::Config {
-                ice_servers: Vec::new(),
+                ice_servers,
                 region: Some("local".into()),
             })
             .await

@@ -39,6 +39,9 @@ class LocalRoute:
     def __init__(self, gateway: HostGateway):
         self.gateway = gateway
 
+    def exec_grants(self, owner: str, devices: list[UUID]) -> dict[str, str]:
+        return self.gateway.exec_grants(owner, devices)
+
     async def revoked(self, device: UUID):
         await self.gateway.disconnect(device)
         await publish_revocation(device)
@@ -51,6 +54,21 @@ class ForwardingRoute:
         self.base = base_url.rstrip("/")
         self.headers = {SECRET_HEADER: secret}
         self.client = client or httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(35, connect=5))
+
+        # Catalog and certificate handlers run in FastAPI's worker threads.
+        self.inventory = httpx.Client(trust_env=False, timeout=1.5)
+
+    def exec_grants(self, owner: str, devices: list[UUID]) -> dict[str, str]:
+        try:
+            response = self.inventory.post(f"{self.base}/internal/hosts/exec-grants/{UUID(owner)}",
+                                           json=[str(device) for device in devices], headers=self.headers)
+            response.raise_for_status()
+            result = response.json()
+            if isinstance(result, dict):
+                return {key: str(UUID(value)) for key, value in result.items() if isinstance(value, str)}
+        except (httpx.HTTPError, ValueError, TypeError):
+            logger.warning("host_device_exec_lookup_unavailable")
+        return {}  # Keep Files usable during a rolling Gateway upgrade.
 
     async def revoked(self, device: UUID):
         try:

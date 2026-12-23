@@ -105,3 +105,24 @@ def test_file_read_is_folder_bound_and_cannot_be_combined_with_exec():
     assert b"permit-pty" not in base64.b64decode(issued["certificate"].split()[1])
     with pytest.raises(HTTPException):
         authority.issue(OWNER, DEVICE, public, now=NOW, exec_folder_id=folder, read_folder_id=folder)
+
+
+def test_device_exec_grant_is_signed_separately_and_excludes_all_other_scopes():
+    from uuid import UUID, uuid4
+
+    from src.platform.hosts.router import HostSshCertificateRequest
+
+    authority = HostSshAuthority(client_key().export_private_key().decode())
+    key = client_key().export_public_key("openssh").decode().strip()
+    grant = uuid4()
+    request = HostSshCertificateRequest(public_key=key, exec_grant=grant)
+    assert request.proof_target(UUID(DEVICE)) == f"device-exec-v1:{DEVICE}:{grant}:{key}"
+    certificate = asyncssh.import_certificate(authority.issue(OWNER, DEVICE, key, exec_grant=grant)["certificate"])
+    assert certificate._key_id == f"device-exec-v1:{OWNER}:{grant}"
+    assert certificate.principals == [DEVICE]
+    assert not certificate.options
+    for field in ("exec_folder_id", "read_folder_id"):
+        with pytest.raises(ValueError):
+            HostSshCertificateRequest(public_key=key, exec_grant=grant, **{field: uuid4()})
+        with pytest.raises(HTTPException):
+            authority.issue(OWNER, DEVICE, key, exec_grant=grant, **{field: uuid4()})

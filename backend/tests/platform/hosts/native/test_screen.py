@@ -53,7 +53,7 @@ async def test_no_path_screen_relay_and_revocation(
             now() + interval '1 day',repeat('a',64));
     """)
     monkeypatch.setattr(
-        ice, "resolve_ice_servers", AsyncMock(return_value=[{"urls": ["stun:localhost:3478"]}])
+        ice, "resolve_ice_servers", AsyncMock(return_value=[{"urls": ["turn:localhost:3478"]}])
     )
 
     def sign(key, data):
