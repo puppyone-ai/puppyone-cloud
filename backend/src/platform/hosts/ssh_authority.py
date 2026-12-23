@@ -43,8 +43,9 @@ class HostSshAuthority:
         return self._key.export_public_key("openssh").decode().strip()
 
     def issue(self, owner: str, device: UUID, client_public_key: str, now: float | None = None,
-              *, exec_folder_id: UUID | None = None, read_folder_id: UUID | None = None) -> dict:
-        if read_folder_id and exec_folder_id:
+              *, exec_folder_id: UUID | None = None, read_folder_id: UUID | None = None,
+              exec_grant: UUID | None = None) -> dict:
+        if sum(map(bool, (exec_folder_id, read_folder_id, exec_grant))) > 1:
             raise HTTPException(422, {"code": "invalid_scope"})
         try:
             user_key = asyncssh.import_public_key(client_public_key)
@@ -56,7 +57,9 @@ class HostSshAuthority:
         valid_before = current + CERTIFICATE_SECONDS
         # Older Hosts require an exact user:<owner> match and reject this ID.
         key_id = f"user:{owner}"
-        if exec_folder_id:
+        if exec_grant:
+            key_id = f"device-exec-v1:{owner}:{exec_grant}"
+        elif exec_folder_id:
             key_id = f"exec-v1:{owner}:{exec_folder_id}"
         elif read_folder_id:
             key_id = f"read-v1:{owner}:{read_folder_id}"
@@ -64,7 +67,7 @@ class HostSshAuthority:
             user_key, key_id, principals=[str(device)],
             valid_after=current - CLOCK_SLACK_SECONDS, valid_before=valid_before,
             permit_x11_forwarding=False, permit_agent_forwarding=False, permit_port_forwarding=False,
-            permit_user_rc=False, permit_pty=exec_folder_id is None and read_folder_id is None)
+            permit_user_rc=False, permit_pty=key_id.startswith("user:"))
         return {"certificate": certificate.export_certificate("openssh").decode().strip(),
                 "valid_before": valid_before}
 

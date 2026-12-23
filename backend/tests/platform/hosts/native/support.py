@@ -107,7 +107,7 @@ def connect(client, sockets, owner, device, key, protocol=1):
                       "protocol": protocol, "boot_id": BOOT, "app_version": "1.4.0"})
     if protocol != 1:
         return socket, body
-    assert socket.receive_json() == {"type": "ready", "epoch": body["epoch"]}
+    assert socket.receive_json() == {"type": "ready", "epoch": body["epoch"], "device_exec": 1}
     return socket
 
 

@@ -111,7 +111,7 @@ const TICKET: WebRtcScreenTicket = {
   expires_at: 0,
   transports: ['webrtc', 'vnc'],
   signal_protocol: 'puppyone.screen.signal.v1',
-  ice_servers: [{ urls: ['turn:turn.example:3478?transport=udp'], username: 'u', credential: 'c' }],
+  ice_servers: [{ urls: ['stun:stun.example', 'turn:turn.example:3478?transport=udp'], username: 'u', credential: 'c' }],
 };
 
 function connect() {
@@ -152,6 +152,7 @@ describe('Cloud Screen over WebRTC (desktop screen/transport/webrtc)', () => {
     const { client, socket, peer, video, callbacks } = connect();
     expect(socket.url).toContain('/api/v1/projects/p1/workbench/screen/signal');
     expect(socket.protocols).toEqual(['puppyone.screen.signal.v1', 'puppyone.screen.ticket.T1']);
+    expect(peer.config.iceTransportPolicy).toBe(`relay`);
     expect(peer.config.iceServers).toEqual([{ urls: ['turn:turn.example:3478?transport=udp'], username: 'u', credential: 'c' }]);
     expect(peer.transceivers).toEqual([{ kind: 'video', init: { direction: 'recvonly' } }]);
 

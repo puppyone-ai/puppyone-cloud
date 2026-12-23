@@ -2,7 +2,7 @@
 
 The one-shot selection ticket lives on one authenticated WebSocket and the
 current DeviceConnection, so it cannot cross workers, owners or reconnects.
-Closing either side stops renewal even if the media path is peer-to-peer.
+Closing either side stops renewal. Media requires a TURN relay.
 """
 
 import asyncio
@@ -17,6 +17,7 @@ from fastapi import WebSocketDisconnect
 from src.infra.execution.runner import run_blocking
 from src.platform.workspace.desktop_access import personal_screen_entitled
 from src.platform.workspace.errors import WorkspaceError
+from src.platform.workspace.screen.relay import relay_signal, turn_servers
 
 from .connection_auth import (
     CALLER_DEVICE_HEADER,
@@ -25,7 +26,7 @@ from .connection_auth import (
     caller_key,
     sign_in_session,
 )
-from .socket_auth import is_person, token_from
+from .socket_auth import is_person, token_from, personal_pair as _personal
 
 MAX_SIGNAL = 65536
 LEASE = 8
@@ -65,12 +66,6 @@ async def _read(ws):
     if not isinstance(data, dict):
         raise ValueError()
     return data
-
-
-def _personal(owner, caller, target):
-    from src.platform.workspace.repository import WorkbenchRepository
-
-    return not WorkbenchRepository().linked_host_devices(owner, [str(caller), str(target)])
 
 
 async def _relay(ws, conn, stream, session, owner, current, authorized):
@@ -114,7 +109,10 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
         # A ticket is not a lease. Membership may change while choosing a display.
         if not await run_blocking(authorized):
             return
-        ice = await resolve_ice_servers(user_id=owner)
+        ice = turn_servers(await resolve_ice_servers(user_id=owner))
+        if not ice:
+            await ws.send_json({"type": "error", "code": "relay_unavailable"})
+            return
         await send(
             {
                 "type": "open",
@@ -137,14 +135,16 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
                 offered = True
             elif data.get("type") != "ice" or not isinstance(data.get("candidate"), str):
                 return
-            await send(data)
+            if (filtered := relay_signal(data)) is not None:
+                await send(filtered)
 
     async def downstream():
         for _ in range(128):
             data = await session.queue.get()
             if data.get("type") not in ("ready", "answer", "ice", "error"):
                 return
-            await ws.send_json(data)
+            if (filtered := relay_signal(data)) is not None:
+                await ws.send_json(filtered)
             if data["type"] == "error":
                 return
 

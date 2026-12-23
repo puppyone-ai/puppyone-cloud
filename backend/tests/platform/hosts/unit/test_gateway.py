@@ -74,7 +74,7 @@ async def test_a_device_that_sends_plaintext_relay_frames_is_closed(frame):
     socket = DeviceSocket([PROOF, {"type": "heartbeat"}, frame])
     gateway = HostGateway(repository=Repository(), authentication=Authentication())
     await gateway.connected(DEVICE, socket)
-    assert socket.sent[0] == {"type": "ready", "epoch": str(EPOCH)}
+    assert socket.sent[0] == {"type": "ready", "epoch": str(EPOCH), "device_exec": 1}
     assert {"type": "heartbeat_ack"} in socket.sent
     assert socket.closed == CLOSE_INVALID
     assert DEVICE not in gateway.connections
