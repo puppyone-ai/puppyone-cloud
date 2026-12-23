@@ -895,3 +895,72 @@ def test_breaking_release_stops_the_gateway_with_the_other_entry_points(monkeypa
     # Non-ingress gateways stop with the workers, after the API.
     assert "device_gateway" in stopped[1]
     assert "chat_gateway" in stopped[1]
+
+
+def test_qubits_uses_web_commit_and_preserves_backend_image():
+    import json
+
+    web_sha = "b" * 40
+    repo = "puppyone-ai/puppyone"
+    api = {"image": BACKEND, "imageDigest": BACKEND.split("@")[1]}
+    frontend = {"repo": repo, "commitHash": web_sha, "rootDirectory": "/web"}
+    commits = []
+
+    def handler(request):
+        call = json.loads(request.content)
+        query, variables = call["query"], call["variables"]
+        if "serviceInstanceDeployV2" in query:
+            commits.append(variables)
+            data = {"serviceInstanceDeployV2": "web"}
+        elif "deployment(id:" in query:
+            key = variables["id"]
+            data = {"deployment": {
+                "id": key, "status": "SUCCESS", "meta": api if key == "api" else frontend,
+            }}
+        else:
+            assert "serviceInstanceUpdate" not in query
+            is_web = variables["s"] == "web"
+            data = {
+                "serviceInstanceAutoDeployStatus": {"enabled": False},
+                "serviceInstance": {
+                    "rootDirectory": "/web" if is_web else "/backend",
+                    "source": {"repo": repo} if is_web else {"image": BACKEND},
+                    "latestDeployment": None if is_web else {
+                        "id": "api", "status": "SUCCESS", "meta": api,
+                    },
+                },
+            }
+        return httpx.Response(200, json={"data": data})
+
+    provider = railway(handler)
+    provider.web_revision = web_sha
+    provider.config["services"] = {"api": {"id": "api"}, "frontend": {"id": "web"}}
+    images = {"api": BACKEND, "frontend": FRONTEND}
+    provider.preflight(images)
+    assert provider.deploy(SOURCE, images) == {"api": "api", "frontend": "web"}
+    assert commits == [{"s": "web", "e": "e", "sha": web_sha}]
+    frontend["repo"] = "wrong/repository"
+    with pytest.raises(RuntimeError, match="differs"):
+        provider.deploy(SOURCE, images)
+
+
+@pytest.mark.parametrize(
+    ("repo", "root", "revision"),
+    [
+        ("puppyone-ai/puppyone-cloud", "/web", SOURCE),
+        ("puppyone-ai/puppyone", "/frontend", SOURCE),
+        ("puppyone-ai/puppyone", "/web", None),  # Production image mode
+    ],
+)
+def test_web_repository_exception_is_scoped_to_qubits_and_web_directory(repo, root, revision):
+    def handler(_):
+        return httpx.Response(200, json={"data": {
+            "serviceInstanceAutoDeployStatus": {"enabled": False},
+            "serviceInstance": {"source": {"repo": repo}, "rootDirectory": root, "latestDeployment": None},
+        }})
+
+    provider = railway(handler)
+    provider.web_revision = revision
+    provider.config["services"] = {"frontend": {"id": "web"}}
+    with pytest.raises(ValueError):
+        provider.preflight({"frontend": FRONTEND})
