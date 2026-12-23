@@ -60,7 +60,7 @@ async def exec_grants(owner: UUID, devices: list[UUID]):
     return gateway().exec_grants(str(owner), devices)
 
 
-@app.websocket("/api/v1/hosts/devices/{device_id}/exec")
+@app.websocket("/api/v1/hosts/devices/{device_id}/tunnel")
 async def device_exec(websocket: WebSocket, device_id: UUID):
     if not settings.HOST_DEVICES_ENABLED:
         await websocket.close(code=4003)

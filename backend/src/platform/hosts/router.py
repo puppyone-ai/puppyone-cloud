@@ -266,13 +266,13 @@ async def device_screen(websocket: WebSocket, device_id: UUID):
     await serve_screen(get_gateway(), websocket, device_id, get_auth_service().get_current_user)
 
 
-@router.websocket("/devices/{device_id}/exec")
+@router.websocket("/devices/{device_id}/tunnel")
 async def device_exec(websocket: WebSocket, device_id: UUID):
     if not settings.HOST_DEVICES_ENABLED:
         await websocket.close(code=4003)
         return
     if forwarding():
-        await forward_websocket(websocket, f"/api/v1/hosts/devices/{device_id}/exec")
+        await forward_websocket(websocket, f"/api/v1/hosts/devices/{device_id}/tunnel")
         return
     from src.platform.auth.dependencies import get_auth_service
     await serve_tunnel(get_gateway(), websocket, device_id, get_auth_service().get_current_user, device_exec=True)
