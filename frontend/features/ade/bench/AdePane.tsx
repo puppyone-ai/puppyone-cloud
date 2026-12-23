@@ -247,7 +247,7 @@ function paneBrandOf(
   transcript: ReturnType<ReturnType<typeof useAdeRuntime>['pool']['getTranscript']>,
 ): CardProvider {
   const cli = transcript.providerKind === 'byo' ? parseCliAgentId(transcript.personalAgentId) : null;
-  return cli ?? providerOf(session.agentId);
+  return cli ?? providerOf(session.agentId, session.providerId);
 }
 
 function derivePaneSessionFlags(

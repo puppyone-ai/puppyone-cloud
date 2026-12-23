@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { providerMark } from '@/lib/providerMarks';
+import { resolveSessionAgentKey } from '@/features/ade/store/machineActivity';
 import { providerOf } from '@/features/ade/sidebar/sidebarHelpers';
 import { AgentLauncherIcon, AgentMonoMark, AgentTileGlyph } from '@/features/ade/agentMarks';
 import { EmptyFolderOnboardingCard } from '@/features/ade/drawer/DrawerFilesExtras';
@@ -9,6 +10,14 @@ import { EmptyFolderOnboardingCard } from '@/features/ade/drawer/DrawerFilesExtr
 const maskOf = (el: Element | null) => (el as HTMLElement | null)?.style.maskImage ?? '';
 
 describe('Agent marks follow the desktop brand specs', () => {
+  it('uses explicit provider ids and exact aliases for activity badges', () => {
+    expect(providerOf('agent-123', 'cursor-cli')).toBe('cursor-cli');
+    expect(resolveSessionAgentKey({ providerId: 'cloud-byo-codex', agentId: 'agent-123' })).toBe('codex');
+    expect(resolveSessionAgentKey({ providerId: 'custom-codex-agent', agentId: null })).toBe('custom-codex-agent');
+    expect(resolveSessionAgentKey({ providerId: 'puppyone_agent', agentId: null }))
+      .toBe(resolveSessionAgentKey({ agentId: null }));
+  });
+
   it('Codex is the one-colour OpenAI knot everywhere, never the colour picture', () => {
     const { container: tile } = render(<AgentTileGlyph brand="codex" dark size={16} />);
     expect(tile.querySelector('img')).toBeNull();

@@ -73,13 +73,15 @@ export function machineNameSoftColor(color: number, dark: boolean): string {
 
 /** The provider of each of a card's chats, in pane order (one logo per chat). */
 export function cardProviders(card: AdeCard): CardProvider[] {
-  return card.sessions.map(session => providerOf(session.agentId));
+  return card.sessions.map(session => providerOf(session.agentId, session.providerId));
 }
 
 export type CardProvider = string;
 
 /** Hosted chat ids can also be opaque server ids. Known icon aliases take priority. */
-export function providerOf(agentId: string | null): CardProvider {
+export function providerOf(agentId: string | null, providerId?: string | null): CardProvider {
+  const explicit = providerId?.trim();
+  if (explicit && explicit !== 'default') return explicit;
   return agentId && providerMark(agentId) ? agentId : 'hosted';
 }
 

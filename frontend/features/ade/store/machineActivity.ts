@@ -1,3 +1,4 @@
+import { providerMarkId } from '@/lib/providerMarks';
 import { pendingQuestion, runActive } from '@/features/agent/runtime/types';
 import type {
   AdeCard,
@@ -74,14 +75,9 @@ export function deriveSessionStatus(
 
 /** Resolve canonical agent badge key for activity deduplication and icons. */
 export function resolveSessionAgentKey(session: Pick<AdeSessionRef, 'providerId' | 'agentId'>): string {
-  const raw = (session.providerId || session.agentId || 'puppyone').trim().toLowerCase();
-  if (!raw || raw === 'puppyone' || raw === 'puppyone-agent' || raw === 'puppyone_agent' || raw === 'default') {
-    return 'puppyone';
-  }
-  if (raw.includes('claude')) return 'claude';
-  if (raw.includes('codex') || raw.includes('openai')) return 'codex';
-  if (raw.includes('copilot')) return 'github-copilot';
-  return raw;
+  const raw = (session.providerId || session.agentId || '').trim().toLowerCase();
+  const key = !raw || raw === 'default' ? 'hosted' : raw;
+  return providerMarkId(key) ?? key;
 }
 
 export function deriveCardMark(
