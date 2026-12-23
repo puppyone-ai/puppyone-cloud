@@ -1,9 +1,8 @@
 {
   "public/icons/agents/acp/antigravity/icon.svg": "a407bd965b3ebf72a818296cb8de82a9efd96bf28e2bac459615cc870f5e8bc0",
   "public/icons/agents/claude-code.svg": "26dacd2bd8c15e2314cb0bd6633d1e41ebff3fdf5afa1813536155be56ea73ec",
-  "public/icons/agents/codex-light.png": "14ab9f48944eec240772a69d1ec0fccab49da2dbe597200c89a999aaac59b136",
-  "public/icons/agents/codex-dark.png": "b9909ed924f14224ebbcf4f8db6454d10f2da2cc83ddf8348190f0b5b4d61697",
-  "public/icons/agents/chatgpt.png": "fae4220540e4dea6c5759ce60f623bac99c8e75d6e5cde6af027eebf1673adbc",
+  "public/icons/agents/chatgpt-light.png": "eac76ef8a1fb7f2c2b5984a370b1069461bc0eb6c42365c0d24700850135e14f",
+  "public/icons/agents/chatgpt-dark.png": "76d079dfd7a0bfd1e9ae5631b4aab653b6829759ab49e4b2074301a01ba323c0",
   "public/icons/agents/chatgpt-mark.svg": "47a69159f22c5406c528155f51d19eb02b86ae3c74215a31825d12e63f8063f3",
   "public/icons/agents/cursor.svg": "03f2d5e843750cfe12e43ead6d44b5714277baa1b8b6c642020941ac271007af",
   "public/icons/agents/cursor-dark.svg": "cd420a6a39b1a5fcbcc16ed17548d1ed09a95653cd8985d33752634370853bc1",
@@ -25,8 +24,8 @@
   "public/icons/agents/lobe-icons-license.txt": "add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a",
   "public/assets/icons/agents/chatgpt.png": "fae4220540e4dea6c5759ce60f623bac99c8e75d6e5cde6af027eebf1673adbc",
   "public/assets/icons/agents/claude-code.svg": "26dacd2bd8c15e2314cb0bd6633d1e41ebff3fdf5afa1813536155be56ea73ec",
-  "public/assets/icons/agents/codex-light.png": "14ab9f48944eec240772a69d1ec0fccab49da2dbe597200c89a999aaac59b136",
-  "public/assets/icons/agents/codex-dark.png": "b9909ed924f14224ebbcf4f8db6454d10f2da2cc83ddf8348190f0b5b4d61697",
+  "public/assets/icons/agents/chatgpt-light.png": "eac76ef8a1fb7f2c2b5984a370b1069461bc0eb6c42365c0d24700850135e14f",
+  "public/assets/icons/agents/chatgpt-dark.png": "76d079dfd7a0bfd1e9ae5631b4aab653b6829759ab49e4b2074301a01ba323c0",
   "public/assets/icons/agents/cursor.svg": "03f2d5e843750cfe12e43ead6d44b5714277baa1b8b6c642020941ac271007af",
   "public/assets/icons/agents/cursor-dark.svg": "cd420a6a39b1a5fcbcc16ed17548d1ed09a95653cd8985d33752634370853bc1",
   "public/assets/icons/agents/hermes.png": "0cad9cd8f57639ffd60fe1ff2e6cb722bca4fc1bf8e9137068dba4b2f3abc989",
@@ -47,5 +46,5 @@
   "public/assets/icons/agents/copilot-studio.svg": "c614fa6b9b7d33048c6c4efcdd508e5b7818d296cbd1cd7d8848bb2dd1be4fd0",
   "public/assets/icons/agents/jules.svg": "d8c1f1d40fadd3d9a07702000a3a9724a7d1f69311014680cfa6123480b5e728",
   "public/assets/icons/agents/lobe-icons-license.txt": "add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a",
-  "generated/provider-marks.json": "77eab295a09f7cd639590c0340cdb4e869ef819db19b16b6a027dca0307a1b68"
+  "generated/provider-marks.json": "c146177f4f0fbe3d603cb406c9d79d32259682cce838998c31e48d0518abb6e9"
 }

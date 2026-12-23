@@ -47,8 +47,8 @@
     "codex": {
       "name": "Codex",
       "brand": {
-        "light": "/icons/agents/chatgpt.png",
-        "dark": "/icons/agents/chatgpt.png"
+        "light": "/icons/agents/chatgpt-light.png",
+        "dark": "/icons/agents/chatgpt-dark.png"
       },
       "navigation": {
         "light": "/icons/agents/chatgpt-mark.svg",

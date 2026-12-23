@@ -19,6 +19,15 @@ describe('Agent marks follow the desktop brand specs', () => {
   });
 
   it('Codex is the one-colour OpenAI knot everywhere, never the colour picture', () => {
+    const mark = providerMark('codex');
+    expect(mark?.name).toBe('Codex');
+    expect(mark?.brand).toEqual({
+      light: '/icons/agents/chatgpt-light.png',
+      dark: '/icons/agents/chatgpt-dark.png',
+    });
+    expect(providerMark('openai')).toBe(mark);
+    expect(providerMark('cloud-byo-codex')).toBe(mark);
+
     const { container: tile } = render(<AgentTileGlyph brand="codex" dark size={16} />);
     expect(tile.querySelector('img')).toBeNull();
     expect(maskOf(tile.querySelector('.ade-agent-mask'))).toContain('/icons/agents/chatgpt-mark.svg');

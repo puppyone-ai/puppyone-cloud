@@ -2,7 +2,8 @@
   "source": "puppyone-ai/puppyone (PuppyOne Desktop, Electron renderer)",
   "commit": "2f8e08677a525a4cfd991ecf212ef032e8a0f512",
   "patches": [
-    "0001-react19-boolean-inert.patch"
+    "0001-react19-boolean-inert.patch",
+    "0002-codex-chatgpt-knot.patch"
   ],
   "packagePaths": [
     "src/shared-ui/",
@@ -117,7 +118,7 @@
     "src/shared-ui/brand/AgentBrandImage.tsx": "6e8fcdc2f0c7ed0703a1eabbe46955e3b2d3e7731f20099240527ad8c588996d",
     "src/shared-ui/brand/AgentMonochromeBrandImage.tsx": "d29dfafdab298ad3549996013e1cd0bc5e675ec3033616b234b77b5b9bc0d9f6",
     "src/shared-ui/brand/agent-brand-image.css": "fbd10b7574c144d17710f6c37ad0ad4e5cf018a67ccfd593d2b89c68c7d8a216",
-    "src/shared-ui/core/agentBrandCatalog.ts": "6637e3c4a3664e5f52ce10a8cd43d8fdc3cd9d819d26c1d68e6e4ec259a322c7",
+    "src/shared-ui/core/agentBrandCatalog.ts": "3806d5e60e5d3e43abcb2dcc7da51440c68278b6e241191998fc76a1c572eb2a",
     "src/shared-ui/core/appearance/EditorAppearanceContext.tsx": "d2a15d96a6da34dd6f75ec9bc477880361874d35b247072a4a1245da421f98c0",
     "src/shared-ui/core/appearance/textSelectionAppearance.ts": "e331dbd6c7f0af3f6876d1a0438815fc412ec27842ec0b7af194c3544303d893",
     "src/shared-ui/core/controlGeometry.ts": "bf3685a4d92dac2a0ebcfc0b6285e234dd15941a6f783c8d899e40eb538c5cae",
@@ -125,7 +126,7 @@
     "src/shared-ui/core/fileFormats.ts": "fa6b9b498d468fd22fa1c0129fc815154a28543ee82efaca52cf56179084d915",
     "src/shared-ui/core/index.ts": "a73aa7e2391b51c66c3328cb556e3c1d98e2bcb75d291f641a7a4bc6fce48e9d",
     "src/shared-ui/core/ipcErrorMessage.ts": "427c4a0130f1402357791f4dfb36da192a3a2b40192016487d518fa9e1ed6ed9",
-    "src/shared-ui/core/rendererAssetCatalog.ts": "1604c74b1979187e44a06356f70eaf3954a59f5d2a96ac82219313a1974215c8",
+    "src/shared-ui/core/rendererAssetCatalog.ts": "ef6d5502290906ac5f28c7202d1f09887b9d5228921e3efc869101c5d96f7cbd",
     "src/shared-ui/core/rendererPublicAsset.ts": "77d13bab023762862f15b3d4d5adcdb6069a72939e652c19b3f0f9ef3004297d",
     "src/shared-ui/core/resourcePath.ts": "d25dc64fe07471bd736bb98f5798929d530b74222813e5fb9a8c587f2de7d118",
     "src/shared-ui/core/resourceUri.ts": "168b6997c30e39a348d7c8540fb2fdf88fe8e6b43aff491ff221121f99fe43e4",

@@ -48,7 +48,7 @@ export const AGENT_BRAND_CATALOG: Readonly<Record<AgentBrandId, AgentBrandDefini
   chatgpt: defineBrand("chatgpt", "ChatGPT", ["chatgpt"], agentAssets.chatgpt),
   claude: defineBrand("claude", "Claude Code", ["claude", "anthropic"], agentAssets.claude, 0.84),
   // Codex keeps its own semantic identity and name while using the ChatGPT mark.
-  codex: defineBrand("codex", "Codex", ["codex", "openai"], agentAssets.chatgpt),
+  codex: defineBrand("codex", "Codex", ["codex", "openai"], agentAssets.codex),
   cursor: defineBrand("cursor", "Cursor", ["cursor"], agentAssets.cursor, 0.84),
   hermes: defineBrand("hermes", "Hermes Agent", ["hermes"], agentAssets.hermes, 0.82),
   manus: defineBrand("manus", "Manus", ["manus"], agentAssets.manus),
