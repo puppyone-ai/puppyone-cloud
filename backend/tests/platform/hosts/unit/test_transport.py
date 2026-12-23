@@ -46,6 +46,8 @@ class Proof:
         assert (owner, device, epoch, gateway) == (OWNER, DEVICE, EPOCH, GATEWAY_INSTANCE)
 
     def verify_caller(self, owner, device_header, timestamp_header, signature_header, *, scope, target, **_kw):
+        if target == f"device-exec-v1:{DEVICE}" and owner == OWNER and scope == "tunnel":
+            return UUID(BOOT)
         assert owner == OWNER and scope == "tunnel" and target == str(FOLDER)
         return DEVICE
 
@@ -72,7 +74,31 @@ def test_device_socket_carries_tunnel_bytes_and_owner_revocation_ends_access(mon
         socket.send_json({"owner": OWNER, "challenge_id": str(FOLDER), "epoch": str(EPOCH),
                           "nonce": "proof", "signature": "signature",
                           "protocol": 1, "boot_id": BOOT, "app_version": "1.4.0"})
-        assert socket.receive_json() == {"type": "ready", "epoch": str(EPOCH)}
+        assert socket.receive_json() == {"type": "ready", "epoch": str(EPOCH), "device_exec": 1}
+        monkeypatch.setattr("src.platform.hosts.tunnel.personal_pair", lambda *args: True)
+        route = f"/api/v1/hosts/devices/{DEVICE}/exec"
+        protocols = ["version.bearer.owner-token"]
+        with client.websocket_connect(route, subprotocols=protocols) as denied:
+            assert denied.receive_json()["code"] == "not_allowed"
+        socket.send_json({"type": "exec_grant", "grant": str(EPOCH)})
+        socket.send_json({"type": "heartbeat"})
+        assert socket.receive_json()["type"] == "heartbeat_ack"
+        assert gateway.exec_grants(OWNER, [DEVICE]) == {str(DEVICE): str(EPOCH)}
+        assert not gateway.exec_grants(BOOT, [DEVICE])
+        with client.websocket_connect(route, subprotocols=protocols) as command:
+            frame = socket.receive_json()
+            assert frame == {"type": "tunnel_open", "exec_grant": str(EPOCH), "stream": frame["stream"]}
+            socket.send_json({"type": "tunnel_opened", "stream": frame["stream"]})
+            assert command.receive_json() == {"type": "ready"}
+            command.send_bytes(b"encrypted")
+            assert base64.b64decode(socket.receive_json()["data"]) == b"encrypted"
+            socket.send_json({"type": "tunnel_close", "stream": frame["stream"]})
+            assert command.receive()["type"] == "websocket.close"
+        socket.send_json({"type": "exec_grant", "grant": None})
+        socket.send_json({"type": "heartbeat"})
+        assert socket.receive_json()["type"] == "heartbeat_ack"
+        with client.websocket_connect(route, subprotocols=protocols) as denied:
+            assert denied.receive_json()["code"] == "not_allowed"
         # No plaintext file route exists for a computer's folder.
         assert client.get(f"/api/v1/hosts/folders/{FOLDER}/file?path=note.md").status_code == 404
         with ThreadPoolExecutor(max_workers=1) as pool:

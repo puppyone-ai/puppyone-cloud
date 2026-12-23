@@ -55,6 +55,20 @@ app = FastAPI(title="PuppyOne device gateway", docs_url=None, redoc_url=None, op
               lifespan=lifespan)
 
 
+@app.post("/internal/hosts/exec-grants/{owner}", dependencies=[Depends(internal)])
+async def exec_grants(owner: UUID, devices: list[UUID]):
+    return gateway().exec_grants(str(owner), devices)
+
+
+@app.websocket("/api/v1/hosts/devices/{device_id}/exec")
+async def device_exec(websocket: WebSocket, device_id: UUID):
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    from src.platform.auth.dependencies import get_auth_service
+    await serve_tunnel(gateway(), websocket, device_id, get_auth_service().get_current_user, device_exec=True)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "role": "device_gateway", "devices": len(gateway().connections)}

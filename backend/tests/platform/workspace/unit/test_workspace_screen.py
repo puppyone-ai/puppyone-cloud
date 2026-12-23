@@ -338,7 +338,9 @@ def test_regional_ice_servers_and_ephemeral_turn_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_negotiates_webrtc_when_provider_supports_signaling(streaming_provider):
+async def test_session_negotiates_webrtc_when_provider_supports_signaling(streaming_provider, monkeypatch):
+    monkeypatch.setattr("src.platform.workspace.screen.session.resolve_ice_servers",
+                        AsyncMock(return_value=[{"urls": ["stun:example.test", "turn:example.test"]}]))
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     service = service_for(workspace())
     screen = WorkspaceScreen(service, ScreenTickets("secret"))
@@ -347,11 +349,18 @@ async def test_session_negotiates_webrtc_when_provider_supports_signaling(stream
     assert session["transports"] == ["webrtc", "vnc"]
     assert session["signal_protocol"] == "puppyone.screen.signal.v1"
     assert session["region"] == "hkg"
-    assert isinstance(session["ice_servers"], list) and session["ice_servers"]
+    assert session["ice_servers"] == [{"urls": ["turn:example.test"]}]
+    monkeypatch.setattr("src.platform.workspace.screen.session.resolve_ice_servers",
+                        AsyncMock(return_value=[{"urls": ["stun:example.test"]}]))
+    limited = await screen.session("u1", "p1")
+    assert limited["transports"] == ["vnc"]
+    assert "ice_servers" not in limited
 
 
 @pytest.mark.asyncio
-async def test_signal_relays_ndjson_sdp_and_injects_initial_ice_config(streaming_provider):
+async def test_signal_relays_ndjson_sdp_and_injects_initial_ice_config(streaming_provider, monkeypatch):
+    monkeypatch.setattr("src.platform.workspace.screen.session.resolve_ice_servers",
+                        AsyncMock(return_value=[{"urls": ["stun:example.test", "turn:example.test"]}]))
     import json
 
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
@@ -451,7 +460,9 @@ async def test_cloudflare_turn_mints_caches_and_falls_back(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_screen_session_never_replaces_running_compute_synchronously(streaming_provider):
+async def test_screen_session_never_replaces_running_compute_synchronously(streaming_provider, monkeypatch):
+    monkeypatch.setattr("src.platform.workspace.screen.session.resolve_ice_servers",
+                        AsyncMock(return_value=[{"urls": ["turn:example.test"]}]))
     streaming_provider.capabilities.streams = frozenset({"screen", "screen_signal"})
     stale_row = workspace(
         binding={**DESKTOP, "provider": "sprites_v2", "artifact": "registry.fly.io/app@sha256:old"},
