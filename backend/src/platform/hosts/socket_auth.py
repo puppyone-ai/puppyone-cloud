@@ -20,3 +20,9 @@ def token_from(websocket: WebSocket) -> tuple[str, str | None]:
             # and the token itself is never echoed back.
             return protocol[len("version.bearer."):], "version.v1" if "version.v1" in offered else None
     return "", None
+
+
+def personal_pair(owner, caller, target):
+    from src.platform.workspace.repository import WorkbenchRepository
+
+    return not WorkbenchRepository().linked_host_devices(owner, [str(caller), str(target)])

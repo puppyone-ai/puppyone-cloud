@@ -25,7 +25,6 @@ RESOURCE_POOLS = frozenset({"runtime", "legacy_scope"})
 REGISTERED_PROVIDERS: dict[str, tuple[str, str]] = {
     "docker": (".providers.docker", "DockerRuntimeProvider"),
     "e2b": (".providers.e2b", "E2BRuntimeProvider"),
-    "fly": (".providers.fly", "FlyRuntimeProvider"),
     "sprites_v1": (".providers.sprites_v1", "SpritesV1Provider"),
     "sprites_v2": (".providers.sprites_v2", "SpritesV2Provider"),
 }
@@ -36,7 +35,7 @@ REGISTERED_PROVIDERS: dict[str, tuple[str, str]] = {
 HOST_EXPORT_COLLABORATION_MODE = "fly_host_export"
 SINGLE_HOST_COLLAB_ERROR_CODE = "agent_collaboration_mode_requires_sprites_v2"
 
-HostExportTransportKind = Literal["none", "private_network", "provider_service"]
+HostExportTransportKind = Literal["none", "provider_service"]
 
 # How control frames and byte streams reach a running computer (see ``sandbox/transport``).
 # ``provider_exec`` rides the provider's own exec/SSH/WebSocket channel; ``reverse_tunnel``
@@ -45,15 +44,12 @@ TransportKind = Literal["provider_exec", "reverse_tunnel"]
 TRANSPORT_PROVIDER_EXEC: TransportKind = "provider_exec"
 TRANSPORT_REVERSE_TUNNEL: TransportKind = "reverse_tunnel"
 HOST_EXPORT_TRANSPORT_NONE: HostExportTransportKind = "none"
-HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK: HostExportTransportKind = "private_network"
 HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE: HostExportTransportKind = "provider_service"
 
 _HOST_EXPORT_WIRE_BY_KIND: Mapping[str, str] = {
-    HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK: "fly_6pn",
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE: "sprites_internal",
 }
 _HOST_EXPORT_KIND_BY_WIRE: Mapping[str, HostExportTransportKind] = {
-    "fly_6pn": HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
     "sprites_internal": HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
 }
 
@@ -356,8 +352,6 @@ def provider_capabilities(
     )
     if callable(getattr(provider, "ensure_host_export_grant", None)):
         export_transport: HostExportTransportKind = HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
-    elif callable(getattr(provider, "host_export_endpoint", None)):
-        export_transport = HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK
     else:
         export_transport = HOST_EXPORT_TRANSPORT_NONE
     return RuntimeCapabilities(

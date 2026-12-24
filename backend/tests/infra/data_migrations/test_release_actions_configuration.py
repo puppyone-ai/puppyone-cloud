@@ -143,20 +143,15 @@ def test_sandbox_image_job_uses_only_image_credentials_after_ci():
     assert all("continue-on-error" not in step for step in steps)
     assert "PUPPYONE_RELEASE_CONFIG" not in str(image)
     assert not any(step.get("uses", "").startswith("actions/upload-artifact@") for step in steps)
-    # Every step after detection is disabled for environments without a Fly sandbox.
+    # Every step after detection is disabled for environments without a Sprites image repository.
     assert steps[0]["id"] == "config"
     assert all(step.get("if") == "steps.config.outputs.enabled == 'true'" for step in steps[1:])
-    base = next(s for s in steps if s.get("name") == "Publish, verify the runtime contract and pin")
-    assert base["env"]["SYNC_SHARED_SPRITES_IMAGE"] == (
-        "${{ inputs.environment == 'staging' && vars.CLOUD_AGENT_SPRITES_IMAGE_REPO == '' }}"
-    )
     publish = steps[-1]
-    assert set(publish["env"]) == {
-        "FLY_API_TOKEN", "FLY_APP", "RAILWAY_TOKEN", "RAILWAY_PROJECT_ID",
-        "RAILWAY_ENVIRONMENT_ID", "RAILWAY_SANDBOX_IMAGE_SERVICES",
-    }
+    assert "sprites_image_release.py" in publish["run"]
     assert "--password-stdin" in publish["run"] and "docker logout" in publish["run"]
-    assert "sandbox_image_release.py" in publish["run"]
+    assert "CLOUD_AGENT_SPRITES_V2_TOKEN" in publish["env"]
+    assert "SPRITES_IMAGE_REPO" in publish["env"]
+    assert "--prepull" in publish["run"]
 
 
 BACKEND = "ghcr.io/puppyone-ai/puppyone-cloud-backend@sha256:" + "1" * 64

@@ -75,9 +75,8 @@ def _git_audit_detail(
     scope_id = repository_target_scope_id(repository_target_from_auth(auth)) or ""
     runtime_grant = auth.get("_runtime_grant")
     runtime_principal = getattr(runtime_grant, "principal", None)
-    runtime_principal_id = auth.get("_credential_id") or getattr(
-        runtime_principal, "principal_id", ""
-    )
+    runtime_principal_id = getattr(runtime_principal, "principal_id", "") or auth.get("_credential_id")
+    represented = getattr(runtime_grant, "on_behalf_of", None)
     runtime_credential_kind = getattr(runtime_principal, "credential_kind", "")
     return {
         "source_channel": "access_git",
@@ -95,6 +94,9 @@ def _git_audit_detail(
         # principal that actually authorized the request.
         "actor": actor,
         "runtime_principal_id": runtime_principal_id,
+        "runtime_credential_id": getattr(runtime_principal, "credential_id", None),
+        "access_grant_id": getattr(runtime_principal, "access_grant_id", None),
+        "on_behalf_of": represented.user_id if represented else None,
         "runtime_credential_kind": runtime_credential_kind,
         "access_surface_id": auth.get("_access_surface_id", ""),
         "credential_user_id": auth.get("_credential_user_id"),

@@ -64,8 +64,7 @@ def uses_sprites_v1_single_host(host_row: dict[str, Any] | None) -> bool:
     """True when a Project routes Files, Agent Chat, BYO CLIs, and Screen onto one v1 Host Sprite.
 
     Already-bound Projects follow their Host's persisted provider & api_version
-    (so legacy Fly Projects stay on Fly and future Sprites 2 Projects use dual-VM
-    isolation, while existing Sprites 1 Projects stay cleanly on single-host).
+    to prevent cross-provider mounts.
     Unbound/retired Projects follow the active deployment router.
     """
     if isinstance(host_row, dict):
@@ -93,8 +92,7 @@ def project_provider(host_row: dict | None = None, default: str | None = None) -
 
     New Project Hosts select the deployment default. Non-Host
     workbenches (Personal Agent, External Agent) inherit their Project Host's
-    persisted provider so legacy Fly Projects remain cleanly on ``fly`` with
-    zero cross-provider mounts or unintended Fly mutations.
+    persisted provider to prevent cross-provider mounts.
     """
     return resolve_project_provider(host_row, default)
 
@@ -202,7 +200,7 @@ def workbench_mount_env(
     binding_map = binding if isinstance(binding, Mapping) else {}
     resource_map = resource if isinstance(resource, Mapping) else {}
     name = binding_map.get("provider") or resource_map.get("provider")
-    effective_protocol = protocol or settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL
+    effective_protocol = protocol or settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
     if name:
         name = bound_provider(binding_map, resource_map)
     if name in PROVIDERS:
@@ -231,12 +229,7 @@ def resolve_host_export_endpoint(storage_row: Mapping[str, Any]) -> dict[str, An
     resource = (
         storage_row.get("resource") if isinstance(storage_row.get("resource"), Mapping) else {}
     )
-    # Pre-provider-binding legacy rows default to the private-network host-export provider.
-    name = (
-        bound_provider(binding, resource)
-        if binding.get("provider") or resource.get("provider")
-        else "fly"
-    )
+    name = bound_provider(binding, resource)
     if name not in PROVIDERS:
         raise ValueError(f"Unsupported Agent sandbox provider: {name}")
     cls = provider_class(name)

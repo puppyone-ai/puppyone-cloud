@@ -1,87 +1,23 @@
 """Unit tests for Level 2-1 project-host provider affinity and dual-layer host-export."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from src.config import settings
 from src.platform.sandbox import project_provider
-from src.platform.workspace.lifecycle import WorkbenchLifecycle, new_binding
+from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
 
 def test_project_provider_follows_project_host_and_defaults_for_new_projects(monkeypatch):
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
     assert project_provider(None) == "sprites_v2"
-    assert project_provider({"binding": {"provider": "fly"}}) == "fly"
-    assert project_provider({"resource": {"provider": "fly"}}) == "fly"
+    assert project_provider({"binding": {"provider": "sprites_v1"}}) == "sprites_v1"
+    assert project_provider({"resource": {"provider": "sprites_v1"}}) == "sprites_v1"
     with pytest.raises(ValueError, match="identity"):
         project_provider({"binding": {"provider": "sprites"}})
-
-
-def test_new_binding_keeps_legacy_fly_project_members_on_fly_while_new_projects_use_sprites(
-    monkeypatch,
-):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
-    monkeypatch.setattr(settings, "CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS", "fly")
-
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", "fixture@sha256:" + "a" * 64)
-    sprites_prov = SimpleNamespace(
-        name="sprites",
-        artifact=Mock(return_value="ghcr.io/puppyone-ai/puppyone-sandbox@sha256:" + "a" * 64),
-    )
-    fly_prov = SimpleNamespace(
-        name="fly",
-        artifact=Mock(return_value="registry.fly.io/app@sha256:" + "b" * 64),
-    )
-
-    def providers(name):
-        return {"sprites": sprites_prov, "fly": fly_prov}[name]
-
-    # New Project Host -> sprites.
-    host_binding = new_binding(
-        sprites_prov,
-        {"is_default": True, "workbench_kind": "project_host"},
-        providers=providers,
-    )
-    assert host_binding["provider"] == "sprites_v2"
-    assert host_binding["profile"] == "base"
-
-    # New Personal Agent on a Sprites Project -> sprites.
-    sprites_host_row = {
-        "id": "host-sp",
-        "binding": host_binding,
-        "resource": {"provider": "sprites"},
-    }
-    pa_sprites = new_binding(
-        sprites_prov,
-        {"is_default": False, "workbench_kind": "personal_agent", "host_workbench_id": "host-sp"},
-        host_row=sprites_host_row,
-        providers=providers,
-    )
-    assert pa_sprites["provider"] == "sprites_v2"
-    assert pa_sprites["profile"] == "personal_agent"
-
-    # New Personal Agent on a legacy Fly Project -> stays on fly (never crosses providers).
-    fly_host_row = {
-        "id": "host-fly",
-        "binding": {
-            "provider": "fly",
-            "profile": "base",
-            "artifact": "registry.fly.io/app@sha256:" + "b" * 64,
-        },
-        "resource": {"provider": "fly"},
-    }
-    pa_fly = new_binding(
-        sprites_prov,
-        {"is_default": False, "workbench_kind": "personal_agent", "host_workbench_id": "host-fly"},
-        host_row=fly_host_row,
-        providers=providers,
-    )
-    assert pa_fly["provider"] == "fly"
-    assert pa_fly["profile"] == "personal_agent"
-    assert pa_fly["artifact"] == "registry.fly.io/app@sha256:" + "b" * 64
 
 
 @pytest.mark.asyncio

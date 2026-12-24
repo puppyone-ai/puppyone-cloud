@@ -50,7 +50,7 @@ class WorkbenchChannel(ControlChannel):
             binding,
             resource,
             host_workbench_id=self.host_workbench_id,
-            protocol=settings.CLOUD_AGENT_FLY_HOST_EXPORT_PROTOCOL,
+            protocol=settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL,
         )
         self.internet_access = row.get("internet_access") is True
         self.workbench_kind = row.get("workbench_kind") or (

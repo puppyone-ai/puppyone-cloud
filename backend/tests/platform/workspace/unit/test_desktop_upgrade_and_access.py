@@ -165,7 +165,7 @@ def _make_service(row, *, busy=False, entitled=True):
     auth = SimpleNamespace(authorize_facts=Mock(return_value=SimpleNamespace(org_id="org-1")))
 
     class FakeProvider:
-        name = "fly"
+        name = "sprites_v2"
 
         def artifact(self, image):
             return DESKTOP_DIGEST
@@ -217,7 +217,7 @@ def _make_service(row, *, busy=False, entitled=True):
 
 @pytest.mark.asyncio
 async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -228,7 +228,7 @@ async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch)
         "agent_registration_id": None,
         "state": "running",
         "version": 1,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-1", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -242,8 +242,8 @@ async def test_set_sandbox_settings_rejects_unpaid_desktop_with_402(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -254,7 +254,7 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
         "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }
@@ -265,13 +265,20 @@ async def test_apply_now_upgrades_idle_running_personal_agent_preserving_volume(
     from src.platform.sandbox import get_catalog
 
     assert updated["binding"] == {
-        "provider": "fly",
+        "provider": "sprites_v2",
         "profile": "personal_agent",
         "artifact": DESKTOP_DIGEST,
         "platform": "linux",
         "os_version": "debian-12",
         "arch": "x86_64",
-        "offering": "fly/debian-12/x86_64",
+        "binding_version": 2,
+        "target_id": "sprites-v2",
+        "topology": "host_and_agents",
+        "workspace_link": "provider_service",
+        "transport": "provider_exec",
+        "artifact_kind": "oci",
+        "api_version": "v2",
+        "offering": "sprites_v2/debian-12/x86_64",
         "catalog_version": get_catalog().catalog_version,
     }
     assert updated["resource"]["volume_id"] == "vol-keep"
@@ -313,8 +320,8 @@ async def test_apply_now_opens_unprovisioned_personal_agent_when_retired(monkeyp
 
 @pytest.mark.asyncio
 async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
-    monkeypatch.setattr(settings, "CLOUD_AGENT_FLY_DESKTOP_IMAGE", DESKTOP_DIGEST)
-    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "fly")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_IMAGE", DESKTOP_DIGEST)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites_v2")
     row = {
         "id": "wb-personal-1",
         "generation": "gen-1",
@@ -325,7 +332,7 @@ async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
         "agent_registration_id": None,
         "state": "running",
         "version": 3,
-        "binding": {"provider": "fly", "profile": "personal_agent", "artifact": BASE_DIGEST},
+        "binding": {"provider": "sprites_v2", "profile": "personal_agent", "artifact": BASE_DIGEST},
         "resource": {"resource_id": "m-old", "volume_id": "vol-keep", "image_id": BASE_DIGEST},
         "sandbox_settings": {},
     }

@@ -31,6 +31,7 @@ from src.platform.sandbox import WorkerDisconnected, WorkerLost, WorkspaceDiskLo
 from src.platform.workspace.errors import WorkspaceError, opening_failure
 from src.platform.workspace.execution.runtime_contract import WorkspaceUnavailable
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
+from src.platform.workspace.screen import WorkspaceScreen
 from src.utils.logging_setup import InterceptHandler
 
 
@@ -50,6 +51,14 @@ INTERRUPTIONS = [
     (TimeoutError(), 503, "workbench_connection_timeout", True),
     (WorkerLost("compute is gone"), 503, "workbench_preparing", True),
     (WorkspaceDiskLost("disk is gone"), 503, "workbench_disk_lost", True),
+    (WorkspaceUnavailable("workbench_hours_exhausted"), 402, "workbench_hours_exhausted", False),
+    (WorkspaceUnavailable("workbench_plan_required"), 402, "workbench_plan_required", False),
+    (
+        WorkspaceUnavailable("workbench_requires_recovery"),
+        409,
+        "workbench_requires_recovery",
+        False,
+    ),
     (
         WorkspaceUnavailable("workbench_protocol_mismatch"),
         503,
@@ -193,6 +202,86 @@ def lifecycle_with(request_open):
     return WorkbenchLifecycle(service), service, row
 
 
+@pytest.mark.parametrize("state", ["allocating", "resuming", "retained", "cleanup_pending"])
+@pytest.mark.parametrize("code", ["workbench_hours_exhausted", "workbench_plan_required"])
+@pytest.mark.asyncio
+async def test_failed_meter_is_not_masked_by_reconciliation(state, code):
+    owner, service, row = lifecycle_with(Mock())
+    row.update(state=state, operation_error=code, operation_phase="failed")
+    owner.preflight = AsyncMock()
+    with pytest.raises(WorkspaceUnavailable) as refused:
+        await owner.request("user", "project")
+    assert refused.value.code == code
+    assert not refused.value.retryable
+    owner.preflight.assert_not_awaited()
+    service.repository.request_open.assert_not_called()
+    with pytest.raises(WorkspaceError) as screen:
+        WorkspaceScreen._require_stream(row)
+    assert screen.value.status_code == 402
+    assert screen.value.detail == {"code": code, "retryable": False}
+
+
+@pytest.mark.asyncio
+async def test_billing_refusal_during_preflight_beats_generic_recovery():
+    refused = {"state": "retained", "operation_error": "workbench_hours_exhausted"}
+    owner, _, _ = lifecycle_with(Mock(return_value=refused))
+    with pytest.raises(WorkspaceUnavailable, match="workbench_hours_exhausted"):
+        await owner.request("user", "project")
+
+
+@pytest.mark.asyncio
+async def test_recovery_without_billing_error_stays_blocked():
+    owner, service, row = lifecycle_with(Mock())
+    row.update(state="retained", operation_error="workbench_connection_timeout")
+    with pytest.raises(WorkspaceUnavailable, match="workbench_requires_recovery"):
+        await owner.request("user", "project")
+    service.repository.request_open.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["retired", "paused"])
+@pytest.mark.asyncio
+async def test_previous_denial_does_not_prevent_a_new_explicit_start(state):
+    request = Mock(return_value={"state": state, "open_requested": True})
+    owner, _, row = lifecycle_with(request)
+    owner.preflight = AsyncMock(return_value=row["binding"])
+    row.update(state=state, operation_error="workbench_hours_exhausted")
+    assert (await owner.request("user", "project"))["open_requested"]
+    request.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_unallocated_denial_retires_in_one_claim_using_the_returned_version():
+    owner, service, row = lifecycle_with(Mock())
+    row.update(state="allocating", operation_error="workbench_hours_exhausted", version=3)
+    retained = {**row, "state": "retained", "version": 4}
+    service.repository.transition.side_effect = [retained, {**retained, "state": "retired"}]
+    service.channel_factory.return_value.runtime.aclose = AsyncMock()
+    owner._seal_cancel_billing = AsyncMock()
+    owner._try_cancel_billing = AsyncMock()
+    owner._revoke_tunnel = AsyncMock()
+    await owner._preserve_failed_start(row)
+    assert [call.args for call in service.repository.transition.call_args_list] == [
+        (row, "retained"),
+        (retained, "retired"),
+    ]
+    service.channel_factory.return_value.runtime.resolve.assert_not_called()
+    owner._seal_cancel_billing.assert_awaited_once()
+    owner._try_cancel_billing.assert_awaited_once()
+
+
+@pytest.mark.parametrize("resource", [{"allocation_pending": True}, {"volume_id": "original"}])
+@pytest.mark.asyncio
+async def test_a_refusal_cannot_discard_an_unconfirmed_allocation_or_disk(resource):
+    owner, service, row = lifecycle_with(Mock())
+    row.update(state="allocating", operation_error="workbench_hours_exhausted", resource=resource)
+    runtime = service.channel_factory.return_value.runtime
+    runtime.aclose = AsyncMock()
+    runtime.resolve = AsyncMock(return_value=[])
+    with pytest.raises(WorkerDisconnected):
+        await owner._preserve_failed_start(row)
+    service.repository.transition.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_a_revision_change_during_preflight_is_decided_again_on_fresh_facts():
     request_open = Mock(
@@ -238,7 +327,7 @@ def handoff_service():
         generation="one",
         compute_epoch=1,
         state="resuming",
-        binding={"provider": "fly"},
+        binding={"provider": "sprites_v2"},
         resource={"id": "machine"},
         open_requested=True,
         operation_phase="checking_files",

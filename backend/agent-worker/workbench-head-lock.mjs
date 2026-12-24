@@ -1,7 +1,7 @@
 /**
  * Root's half of "one Workspace, one branch": the file user cannot move HEAD.
  *
- * On ext4 (Fly Machines, Docker volumes), root sets the immutable attribute via
+ * On ext4 (Docker volumes), root sets the immutable attribute via
  * ``chattr +i`` so UID 1000 cannot overwrite or rename over ``.git/HEAD``.
  * On filesystems that reject ``FS_IOC_SETFLAGS`` (such as FlyFS / overlayfs on
  * Fly Sprites, or containers without ``CAP_LINUX_IMMUTABLE``), root falls back

@@ -62,6 +62,10 @@ def test_the_plaintext_relay_and_execution_frames_are_retired():
     }
     assert not {path for path in relayed if path.endswith(("/files", "/file", "/events", "/git", "/exec"))}
     assert "/api/v1/hosts/folders/{folder_id}/tunnel" in paths
+    device_path = "/api/v1/hosts/devices/{device_id}/tunnel"
+    assert device_path in paths
+    assert CONTRACT["transport"]["device_tunnel"].startswith(f"WSS {device_path} ")
+    assert not any(getattr(route, "methods", None) for route in router.router.routes if route.path == device_path)
 
 
 def test_certificates_match_the_transport_contract():

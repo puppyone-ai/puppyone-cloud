@@ -24,9 +24,10 @@ from src.platform.sandbox import (
 )
 from src.shared_types.grants import ProjectAction
 
-from ..errors import WorkspaceError
+from ..errors import BILLING_REFUSALS, WorkspaceError
 from ..execution.worker_port import WorkerLost
 from .ice import resolve_ice_servers, resolve_region
+from .relay import turn_servers
 from .tickets import SIGNAL_SUBPROTOCOL, SUBPROTOCOL, TICKET_PREFIX, ScreenTickets
 from .vnc_bridge import bridge_vnc
 from .webrtc_signaling import bridge_signal
@@ -322,6 +323,8 @@ class WorkspaceScreen:
     @staticmethod
     def _require_stream(row: dict, *, service_name: str = "screen") -> None:
         if row["state"] != "running":
+            if row.get("operation_error") in BILLING_REFUSALS:
+                raise WorkspaceError(402, {"code": row["operation_error"], "retryable": False})
             raise WorkspaceError(409, {"code": "workbench_not_running", "state": row["state"]})
         feature = _screen_feature(row)
         if not feature["enabled"] or feature["preview"]:
@@ -396,8 +399,17 @@ class WorkspaceScreen:
             "expires_at": expires,
         }
         if "webrtc" in transports:
-            payload["signal_protocol"] = SIGNAL_SUBPROTOCOL
-            payload["ice_servers"] = await resolve_ice_servers(user_id=user, region=region)
+            servers = turn_servers(await resolve_ice_servers(user_id=user, region=region))
+            if servers:
+                payload["signal_protocol"] = SIGNAL_SUBPROTOCOL
+                payload["ice_servers"] = servers
+            else:
+                # VNC, where supported, is also Cloud-relayed.
+                transports.remove("webrtc")
+                if not transports:
+                    raise WorkspaceError(503, {"code": "relay_unavailable"})
+                if payload["transport"] == "webrtc":
+                    payload["transport"] = transports[0]
         return payload
 
     async def admit(
@@ -463,10 +475,13 @@ class WorkspaceScreen:
             client_country=client_country,
             client_region=client_region,
         )
+        servers = turn_servers(await resolve_ice_servers(user_id=viewer, region=region))
+        if not servers:
+            raise WorkspaceError(503, {"code": "relay_unavailable"})
         initial_config = {
             "type": "config",
             "region": region,
-            "ice_servers": await resolve_ice_servers(user_id=viewer, region=region),
+            "ice_servers": servers,
         }
         await bridge_signal(
             self.service,

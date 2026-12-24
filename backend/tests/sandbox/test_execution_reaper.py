@@ -51,7 +51,7 @@ async def test_idle_unretained_resources_are_cleaned_through_their_provider(monk
     store.put(_session("e2b-idle", "e2b", idle_s=1800, resource_id="sbx-1"))
     store.put(_session("docker-idle", "docker", idle_s=600, resource_id="ctr-1"))
     store.put(_session("e2b-active", "e2b", idle_s=60))
-    store.put(_session("fly-idle", "fly", idle_s=86_400))
+    store.put(_session("sprite-idle", "sprites_v2", idle_s=86_400))
     calls = []
     names = _use_provider(monkeypatch, calls)
 
@@ -73,7 +73,7 @@ async def test_idle_unretained_resources_are_cleaned_through_their_provider(monk
     assert store.get("e2b-idle") is None and store.get("docker-idle") is None
     # Active sessions and providers without a bounded lifetime are untouched.
     assert store.get("e2b-active") is not None
-    assert store.get("fly-idle") is not None
+    assert store.get("sprite-idle") is not None
 
 
 async def test_claimed_session_without_resource_is_forgotten_without_provider_call(monkeypatch):

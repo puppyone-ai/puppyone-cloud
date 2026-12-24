@@ -2,13 +2,9 @@
 
 `sprites` implements `RuntimeProvider` (`backend/src/platform/sandbox/port.py`) for
 both **Fly Sprites 1.0** (`api/v1.py`, GA today) and **Fly Sprites 2.0** (`api/v2.py`,
-`Sprites-Api-Beta: 2026-12-01`). All legacy Fly Machine Projects remain frozen and
-operable through `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS=fly` without moving or
-deleting any Fly resources.
-
-Each Sprite pins its generation (`api_version: "v1" | "v2"`) in its persisted binding
-and resource metadata so all three generations (`fly`, `sprites v1`, `sprites v2`)
-coexist cleanly with zero DB migrations and zero breaking client API changes.
+`Sprites-Api-Version: 2026-12-01`). New hosted workspaces use Sprites 2.
+Retained Sprites 1 bindings require their own token. A missing or retired
+provider must never be rebound to another generation by name.
 
 ## Generation Router (`CLOUD_AGENT_SPRITES_API_MODE`)
 
@@ -60,7 +56,7 @@ coexist cleanly with zero DB migrations and zero breaking client API changes.
 ### Mode `v2` — Sprites 2.0 (Dual-VM Isolated + Unified OCI Image)
 Flipping `CLOUD_AGENT_SPRITES_API_MODE=v2` + `CLOUD_AGENT_SPRITES_IMAGE=ghcr.io/...@sha256:...`
 routes all newly created Projects to the full Sprites 2.0 stack without affecting
-existing `fly` or `sprites v1` Projects:
+existing Sprites 1 projects:
 - **Single Unified OCI Image**: Pre-baked Debian 12 + Node 22 + TigerVNC + XFCE4 +
   Chromium CDP (`127.0.0.1:9222`) + `puppyone-stream` + `cua-driver` + `nfs-ganesha`
   (0s desktop startup, native `USER root` with no `sudo`).
@@ -80,10 +76,10 @@ existing `fly` or `sprites v1` Projects:
 
 | Variable | Mode | Description |
 |---|---|---|
-| `CLOUD_AGENT_SANDBOX_PROVIDER` | both | `sprites` for all new Projects |
-| `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` | both | `fly` to keep legacy Fly Projects running untouched |
+| `CLOUD_AGENT_SANDBOX_PROVIDER` | both | `sprites_v2` for all new Projects |
+| `CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS` | both | `sprites_v1` only for existing single-host workspaces |
 | `CLOUD_AGENT_SPRITES_API_MODE` | both | `v1` (Sprites 1.0 single-host) or `v2` (Sprites 2.0 dual-VM, default `v2`) |
-| `CLOUD_AGENT_SPRITES_TOKEN` | both | Fly Sprites organization token (backend only; never enters Sprites) |
+| `CLOUD_AGENT_SPRITES_V2_TOKEN` | v2 | Fly Sprites organization token (backend only; never enters Sprites) |
 | `CLOUD_AGENT_SPRITES_BUNDLE` | `v1` | Optional path override (defaults to image-baked `/opt/runtime/worker.tar.gz`) |
 | `CLOUD_AGENT_SPRITES_SHA256` | `v1` | Optional 64-hex digest override (defaults to `/opt/runtime/worker.sha256`) |
 | `CLOUD_AGENT_SPRITES_API_VERSION` | `v2` | Beta header value (default `2026-12-01`; never sent on `v1`) |

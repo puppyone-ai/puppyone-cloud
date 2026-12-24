@@ -1,4 +1,4 @@
-"""Actual SSH, PTY, PostgreSQL/PostgREST and disposable Docker or opted-in Fly."""
+"""Actual SSH, PTY, PostgreSQL/PostgREST and disposable Docker."""
 
 import asyncio
 import base64
@@ -39,41 +39,16 @@ pytestmark = pytest.mark.integration
 IMAGE = "puppyone-workspace-ssh-acceptance:local"
 PROVIDER = os.environ.get("CLOUD_AGENT_TEST_SSH_PROVIDER", "docker")
 # A first connection waits for a new machine, which takes over a minute on a VM.
-FIRST_CONNECTION_S = 240 if PROVIDER == "fly" else 60
+FIRST_CONNECTION_S = 60
 
 
 @pytest.fixture
 async def live(postgres, submitted, control_api, tmp_path, monkeypatch):
     args, _ = submitted
-    if PROVIDER not in {"docker", "fly"}:
+    if PROVIDER != "docker":
         pytest.fail("Unsupported acceptance provider")
-    if PROVIDER == "fly" and os.environ.get("CLOUD_AGENT_TEST_FLY") != "1":
-        pytest.fail("Fly acceptance requires explicit opt-in")
-    from src.config import settings
 
-    # Preserve bounded transport diagnostics for a failed live acceptance. No
-    # protocol behavior is mocked; only the normally discarded CLI stderr is read.
-    diagnostics = []
-    if PROVIDER == "fly":
-        from src.platform.sandbox.providers.fly import provider as fly
-
-        read_process = fly.read_process
-
-        def record_transport(host):
-            read_process(host)
-            host.stderr_reader.cancel()
-
-            async def stderr():
-                tail = b""
-                while chunk := await host.process.stderr.read(4096):
-                    tail = (tail + chunk)[-8192:]
-                diagnostics.append(tail.decode(errors="replace"))
-
-            host.stderr_reader = asyncio.create_task(stderr())
-
-        monkeypatch.setattr(fly, "read_process", record_transport)
-
-    artifact = settings.CLOUD_AGENT_FLY_IMAGE if PROVIDER == "fly" else IMAGE
+    artifact = IMAGE
     row = default(postgres, args)
     row = rpc(
         postgres,
@@ -164,22 +139,13 @@ async def live(postgres, submitted, control_api, tmp_path, monkeypatch):
         if workspace:
             await workspace.close()
         await owner.close()
-        for diagnostic in diagnostics:
-            print(diagnostic.replace(settings.CLOUD_AGENT_FLY_TOKEN, "[redacted]"))
-        if PROVIDER == "fly":
-            from tests.agent.workbench_acceptance.accept_fly import cleanup_owned
-
-            case = SimpleNamespace(client=control_api, project=args["project"])
-            await cleanup_owned(case, owner.runtime, {})
-            await owner.runtime.aclose()
-        else:
+        with suppress(Exception):
+            await owner.runtime._docker("rm", "-f", owner.resource["resource_id"])
+        for volume in ("files", "control"):
             with suppress(Exception):
-                await owner.runtime._docker("rm", "-f", owner.resource["resource_id"])
-            for volume in ("files", "control"):
-                with suppress(Exception):
-                    await owner.runtime._docker(
-                        "volume", "rm", "puppyone-workbench-" + volume + "-" + row["generation"]
-                    )
+                await owner.runtime._docker(
+                    "volume", "rm", "puppyone-workbench-" + volume + "-" + row["generation"]
+                )
 
 
 async def issue(live):
@@ -465,7 +431,6 @@ async def agent_machines(live, transport=None):
     finally:
         stop.set()
         await asyncio.wait_for(lifecycle, 15)
-        # Fly machines leave with the Project in cleanup_owned.
         if PROVIDER == "docker":
             machines = await asyncio.to_thread(
                 live.db.sql,

@@ -14,6 +14,7 @@ from contextlib import suppress
 
 from src.platform.sandbox import host_transport
 
+from .relay import relay_signal, turn_servers
 from .vnc_bridge import ENDINGS, HEARTBEAT_SECONDS
 
 MAX_SIGNAL_BYTES = 64 * 1024
@@ -30,6 +31,11 @@ async def pump_signal_stream(
 ) -> None:
     """Relay NDJSON WebRTC signaling messages in both directions."""
     if initial_config is not None:
+        if "ice_servers" in initial_config:
+            servers = turn_servers(initial_config["ice_servers"])
+            if not servers:
+                return
+            initial_config = {**initial_config, "ice_servers": servers}
         encoded = (json.dumps(initial_config, separators=(",", ":")) + "\n").encode("utf-8")
         await stream.write(encoded)
 
@@ -55,6 +61,9 @@ async def pump_signal_stream(
                 continue
             if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
                 continue
+            payload = relay_signal(payload)
+            if payload is None:
+                continue
             line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
             await stream.write(line)
 
@@ -75,6 +84,9 @@ async def pump_signal_stream(
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(parsed, dict) and isinstance(parsed.get("type"), str):
+                    parsed = relay_signal(parsed)
+                    if parsed is None:
+                        continue
                     await websocket.send_text(json.dumps(parsed, separators=(",", ":")))
 
     async def heartbeat():

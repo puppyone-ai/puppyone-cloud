@@ -98,12 +98,32 @@ def move(parent, name, target, destination):
     # Linux no-clobber rename is atomic even if another tool creates the target.
     import ctypes
     library = ctypes.CDLL(None, use_errno=True)
-    rename = library.renameat2
+    rename = library.renameatx_np if sys.platform == "darwin" else library.renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
-    if rename(parent, os.fsencode(name), target, os.fsencode(destination), 1) != 0:
+    exclusive = 4 if sys.platform == "darwin" else 1  # RENAME_EXCL / RENAME_NOREPLACE
+    if rename(parent, os.fsencode(name), target, os.fsencode(destination), exclusive) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
+
+
+def remove_if_revision(parent, name, expected):
+    data, original = read(parent, name)
+    if original.st_nlink != 1 or version(data) != expected:
+        raise Conflict('Source changed')
+    # Claim the entry, then recheck the inode and bytes. Never unlink a
+    # replacement at the original path or overwrite it during recovery.
+    claimed = '.puppy-move-' + uuid.uuid4().hex
+    move(parent, name, parent, claimed)
+    try:
+        data, current = read(parent, claimed)
+        if not os.path.samestat(original, current) or current.st_nlink != 1 or version(data) != expected:
+            raise Conflict('Source changed')
+        os.unlink(claimed, dir_fd=parent)
+    except BaseException:
+        move(parent, claimed, parent, name)
+        raise
+    return {'removed_revision': expected}
 
 
 # One serial file helper owns these open, anonymous staging files. A
@@ -196,17 +216,20 @@ def execute(root, request):
         fd = directory(root, names)
         try:
             result = []
+            incomplete = False
             with os.scandir(fd) as entries:
                 for item in entries:
                     if item.name == '.git':
+                        incomplete = True
                         continue
                     if len(result) >= MAX_ENTRIES:
                         raise ValueError('Directory exceeds live listing limit')
                     try:
                         result.append(entry(item.name, item.stat(follow_symlinks=False)))
                     except FileNotFoundError:
-                        continue
-            return {'entries': sorted(result, key=lambda e: (e['kind'] != 'directory', e['name']))}
+                        incomplete = True
+            return {'remove_if_revision': True, 'remove_empty_dir': True, 'incomplete': incomplete,
+                    'entries': sorted(result, key=lambda e: (e['kind'] != 'directory', e['name']))}
         finally:
             os.close(fd)
     if not names:
@@ -269,6 +292,11 @@ def execute(root, request):
             finally:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=parent)
+        if action == 'remove_if_revision':
+            return remove_if_revision(parent, name, request.get('expected_revision'))
+        if action == 'remove_empty_dir':
+            os.rmdir(name, dir_fd=parent)
+            return {'removed_empty_dir': True}
         if action == 'remove':
             remove(parent, name, [MAX_ENTRIES])
             return {}

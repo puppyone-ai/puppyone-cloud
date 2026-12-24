@@ -3,6 +3,7 @@ import * as published from '@/lib/contentTreeApi';
 import { resolveFormat } from '@/lib/fileFormats';
 
 export interface LiveWorkspace {
+  operation?: { error?: string | null; pending?: boolean } | null;
   id: string; generation: string; project_id: string; state: string; target_ref: string;
 }
 interface NativeEntry { name: string; kind: string; size: number; modified_ns: string }

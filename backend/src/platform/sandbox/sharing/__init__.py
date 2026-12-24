@@ -7,12 +7,10 @@ from typing import Any
 
 from ..identity import bound_provider
 from ..port import (
-    HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
     ensure_host_export_grant_for,
     host_export_endpoint_for,
     host_export_transport_kind,
-    host_export_transport_wire,
     revoke_host_export_grant_for,
 )
 
@@ -30,7 +28,7 @@ def require_link_affinity(host: dict, member: dict) -> None:
 
 @dataclass(frozen=True)
 class WorkspaceLink:
-    """A single workspace export over a private network or a provider service."""
+    """A single workspace export over an authorized provider service."""
 
     runtime: Any
     host: dict
@@ -42,34 +40,18 @@ class WorkspaceLink:
         endpoint = (
             host_export_endpoint_for(runtime, host["resource"], binding=host.get("binding")) or {}
         )
-        wire = endpoint.get("transport") or host_export_transport_wire(
-            HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK
-        )
-        if host_export_transport_kind(wire) not in {
-            HOST_EXPORT_TRANSPORT_PRIVATE_NETWORK,
-            HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
-        }:
+        wire = endpoint.get("transport")
+        if host_export_transport_kind(wire) != HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE:
             raise ValueError("Unsupported workspace link")
         return cls(runtime, host, wire, endpoint)
 
-    @property
-    def managed(self) -> bool:
-        return host_export_transport_kind(self.transport) == HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE
-
     def start_params(self, protocol: str) -> dict:
-        params = {"protocol": protocol}
-        if self.managed:
-            params.update(transport=self.transport, port=self.endpoint["port"])
-        return params
+        return {"protocol": protocol, "transport": self.transport, "port": self.endpoint["port"]}
 
-    def address(self, export: dict) -> tuple[str, int]:
-        if self.managed:
-            return self.endpoint["host_target"], self.endpoint["port"]
-        return export["host_ip"], export["port"]
+    def address(self) -> tuple[str, int]:
+        return self.endpoint["host_target"], self.endpoint["port"]
 
-    async def grant(self, member_id: str, resource: dict) -> str | None:
-        if not self.managed:
-            return None
+    async def grant(self, member_id: str, resource: dict) -> str:
         grant = await ensure_host_export_grant_for(
             self.runtime,
             member_id,

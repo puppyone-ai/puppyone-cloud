@@ -78,7 +78,7 @@ every provider for that OS family reuses it.
      - **Linux persistent control directory requirement (S8):** Any Linux
        `reverse_tunnel` adapter MUST back `/run/puppyone-workbench` with
        persistent storage (for example bind-mounting a persistent volume such as
-       Fly's `/data/control` onto `/run/puppyone-workbench`, or attaching a
+       a persistent control directory onto `/run/puppyone-workbench`, or attaching a
        persistent Docker volume). Mounting `/run/puppyone-workbench` on a
        RAM-only tmpfs `/run` would discard `/run/puppyone-workbench/tunnel/reconnect.cred`
        across VM reboots.

@@ -1,6 +1,6 @@
 //! Local WebRTC loopback verification harness for Windows F2 acceptance.
 //!
-//! Spins up a real `run_peer_session` (capturing the real Windows desktop via
+//! Spins up a real `verify_loopback` (capturing the real Windows desktop via
 //! DXGI/GDI + OpenH264 H.264 over SRTP) paired against a real local receiver
 //! `webrtc::PeerConnection`, depacketizes RFC 6184 H.264 RTP packets, decodes
 //! an actual video frame with OpenH264, writes a valid PNG to disk, sends a
@@ -13,7 +13,7 @@ use crate::capture::FrameSource;
 #[cfg(target_os = "windows")]
 use crate::input::get_cursor_pos;
 #[cfg(target_os = "windows")]
-use crate::peer::{run_peer_session, StreamOptions};
+use crate::peer::{verify_loopback, StreamOptions};
 #[cfg(target_os = "windows")]
 use crate::signaling::{IncomingSignal, OutgoingSignal};
 #[cfg(target_os = "windows")]
@@ -253,7 +253,7 @@ pub async fn run_windows_loopback_verify(display: &str, out_png: &str) -> Result
     let (in_tx, in_rx) = mpsc::channel::<IncomingSignal>(64);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
 
-    let server_task = tokio::spawn(run_peer_session(
+    let server_task = tokio::spawn(verify_loopback(
         StreamOptions {
             display: display.to_owned(),
             fps: 15,
@@ -270,6 +270,7 @@ pub async fn run_windows_loopback_verify(display: &str, out_png: &str) -> Result
     registry = register_default_interceptors(registry, &mut m)?;
     let mut setting = SettingEngine::default();
     setting.set_include_loopback_candidate(true);
+    setting.set_ip_filter(Box::new(|ip| ip.is_loopback()));
     let api = APIBuilder::new()
         .with_media_engine(m)
         .with_interceptor_registry(registry)

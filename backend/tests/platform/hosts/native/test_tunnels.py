@@ -62,6 +62,43 @@ def scene(database, api, monkeypatch):
             "stranger_device": stranger_device, "stranger_key": stranger_key}
 
 
+def test_exec_proof_cannot_be_replayed_as_desktop_or_for_another_target(scene):
+    device, folder = scene["device"], scene["folder"]
+    public = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode().strip()
+    headers = caller_headers(scene["owner"], scene["caller_device"], scene["caller_key"],
+                             "ssh-certificate", f"exec-v1:{device}:{folder}:{public}")
+    url = f"/api/v1/hosts/devices/{device}/ssh-certificate"
+    post = scene["client"].post
+    body = {"public_key": public, "exec_folder_id": folder}
+    response = post(url, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    cert = asyncssh.import_certificate(response.json()["certificate"])
+    assert cert._key_id == f"exec-v1:{scene['owner']}:{folder}"
+    assert post(url, json={"public_key": public}, headers=headers).status_code == 401
+    assert post(url, json={**body, "exec_folder_id": str(uuid4())}, headers=headers).status_code == 401
+    assert post(url, json={**body, "public_key": public + "x"}, headers=headers).status_code == 401
+
+
+def test_read_proof_cannot_be_replayed_as_desktop_or_for_another_target(scene):
+    device, folder = scene["device"], scene["folder"]
+    public = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode().strip()
+    headers = caller_headers(scene["owner"], scene["caller_device"], scene["caller_key"],
+                             "ssh-certificate", f"read-v1:{device}:{folder}:{public}")
+    url = f"/api/v1/hosts/devices/{device}/ssh-certificate"
+    post = scene["client"].post
+    body = {"public_key": public, "read_folder_id": folder}
+    response = post(url, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    cert = asyncssh.import_certificate(response.json()["certificate"])
+    assert cert._key_id == f"read-v1:{scene['owner']}:{folder}"
+    assert post(url, json={"public_key": public}, headers=headers).status_code == 401
+    assert post(url, json={**body, "read_folder_id": str(uuid4())}, headers=headers).status_code == 401
+    assert post(url, json={**body, "public_key": public + "x"}, headers=headers).status_code == 401
+    assert post(url, json={"public_key": public, "exec_folder_id": folder}, headers=headers).status_code == 401
+    assert post(url, json={**body, "exec_folder_id": folder}, headers=headers).status_code == 422
+
+
+
 def test_certificates_are_short_lived_and_only_for_the_owners_own_device(scene):
     client, actor, device = scene["client"], scene["actor"], scene["device"]
     owner, caller_device, caller_key = scene["owner"], scene["caller_device"], scene["caller_key"]
