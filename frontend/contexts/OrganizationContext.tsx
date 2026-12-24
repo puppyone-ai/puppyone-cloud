@@ -53,8 +53,9 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
   } catch { /* Storage can be disabled; selection remains usable. */ }
   const preferredId = selection?.userId === userId ? selection.orgId : stored;
   const defaults = orgs.filter(o => o.is_default);
+  const fallback = orgs.length === 1 ? orgs : defaults;
   const currentOrg = orgs.find(o => o.id === preferredId)
-    ?? (orgs.length === 1 ? orgs[0] : defaults.length === 1 ? defaults[0] : null) ?? null;
+    ?? (fallback.length === 1 ? fallback[0] : null) ?? null;
   const currentOrgId = currentOrg?.id;
 
   const refreshOrgs = useCallback(async () => {
