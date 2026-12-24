@@ -7,6 +7,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,11 +33,9 @@ import { useCloudAppearanceSync } from './appearanceSync';
 import { refreshProjects, upsertProjectCache, useProjects } from '@/lib/hooks/useData';
 import {
   deleteProject,
-  getProjects,
   type ProjectInfo,
 } from '@/lib/projectsApi';
-import { useWorkspacePreferences } from '@/lib/workspacePreferences';
-import { getMembers, type OrgMember, type OrganizationInfo } from '@/lib/organizationsApi';
+import type { OrgMember, OrganizationInfo } from '@/lib/organizationsApi';
 import { AdeLibraryStore, type AdeLibraryState } from './libraryStore';
 import { AdeMachinePool, type MachinePoolSnapshot } from './machinePool';
 import type {
@@ -190,98 +189,20 @@ function buildFallbackPresence(params: {
   };
 }
 
-function useMultiOrgProjects(args: {
-  hasSession: boolean;
-  userId: string | null;
-  orgs: readonly OrganizationInfo[];
-  currentOrgId: string | null;
-}) {
-  const { hasSession, userId, orgs, currentOrgId } = args;
-  const {
-    projects: currentOrgProjects,
-    isLoading: currentLoading,
-    error: currentError,
-    refresh: refreshCurrentProjects,
-  } = useProjects(hasSession ? currentOrgId : null, userId);
-  const [extra, setExtra] = useState<{ scope: string; projects: ProjectInfo[] } | null>(null);
-  const [extraTick, setExtraTick] = useState(0);
-  const publishExtra = useRef<((project: ProjectInfo) => void) | null>(null);
-  /** The other-organization set whose projects have arrived (or failed). */
-  const [extraSettledKey, setExtraSettledKey] = useState<string | null>(null);
-
-  const otherOrgIds = useMemo(
-    () => orgs.map(o => o.id).filter(id => id !== currentOrgId),
-    [currentOrgId, orgs],
+function useOrganizationProjects(org: OrganizationInfo | null, accountId: string | null) {
+  const { projects, isLoading, error, refresh } = useProjects(org?.id ?? null, accountId);
+  const visible = useMemo(
+    () => org && accountId ? authorizedComputers(projects, [org]) : [],
+    [accountId, org, projects],
   );
-  const otherOrgKey = otherOrgIds.join(',');
-  const settledToken = `${userId ?? 'anon'}:${otherOrgKey}`;
-
-  useEffect(() => {
-    const ids = otherOrgKey ? otherOrgKey.split(',').filter(Boolean) : [];
-    setExtra(null);
-    if (!hasSession || ids.length === 0) {
-      setExtraSettledKey(settledToken);
-      return;
-    }
-    // A creation can finish after an org switch or during an older list read.
-    // Route it to the current org set, and merge it into that read if still pending.
-    let cancelled = false;
-    let additions: ProjectInfo[] | null = [];
-    publishExtra.current = project => {
-      if (!project.org_id || !ids.includes(project.org_id)) return;
-      additions?.push(project);
-      setExtra(prev => ({
-        scope: settledToken,
-        projects: [project, ...(prev?.scope === settledToken ? prev.projects.filter(p => p.id !== project.id) : [])],
-      }));
-    };
-    void Promise.allSettled(ids.map(id => getProjects(id))).then(results => {
-      if (cancelled) return;
-      const merged: ProjectInfo[] = [];
-      results.forEach((r, index) => {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-          merged.push(...r.value.filter(row => row.org_id === ids[index]));
-        }
-      });
-      setExtra({ scope: settledToken, projects: [...merged, ...(additions ?? [])] });
-      additions = null;
-      setExtraSettledKey(settledToken);
-    });
-    return () => {
-      cancelled = true;
-      publishExtra.current = null;
-    };
-  }, [extraTick, hasSession, otherOrgKey, settledToken, userId]);
-
-  const allProjects = useMemo(() => {
-    // Preserve duplicates until the directory has checked owner and grant parity.
-    if (!hasSession || !userId) return [];
-    const current = currentOrgProjects.filter(row => row.org_id === currentOrgId);
-    const others = extra?.scope === settledToken ? extra.projects : [];
-    return authorizedComputers([...current, ...others], orgs);
-  }, [currentOrgProjects, currentOrgId, extra, hasSession, orgs, settledToken, userId]);
-
-  // Publish the server response instead of waiting for two list revalidations.
-  // Non-current organizations have their own list outside SWR.
+  // The response belongs to the original account and organization even if the
+  // user switched while the computer was booting.
   const publishProject = useCallback((project: ProjectInfo) => {
-    void upsertProjectCache(project.org_id, project, userId).catch(() => {});
-    publishExtra.current?.(project);
-  }, [userId]);
+    if (!accountId || !org || project.org_id !== org.id) return;
+    void upsertProjectCache(org.id, project, accountId).catch(() => {});
+  }, [accountId, org]);
 
-  const refreshAll = useCallback(async () => {
-    await refreshCurrentProjects();
-    setExtraTick(t => t + 1);
-  }, [refreshCurrentProjects]);
-
-  return {
-    projects: allProjects,
-    publishProject,
-    isLoading: currentLoading,
-    /** Every organization's computers have arrived, not only the current one's. */
-    complete: !currentLoading && (!hasSession || extraSettledKey === settledToken),
-    error: currentError,
-    refreshAll,
-  };
+  return { projects: visible, publishProject, isLoading, error, refresh };
 }
 
 function usePresenceHeartbeat(args: {
@@ -376,12 +297,12 @@ function useScopedAdeStores(scopeKey: string, userId: string | null, initialView
     key: string;
     library: AdeLibraryStore;
     pool: AdeMachinePool;
-    creation: MachineCreationController;
+    creations: Map<string | null, MachineCreationController>;
     home: AdeHomeStore;
     screen: AdeScreenRuntime;
   } | null>(null);
   if (!storesRef.current || storesRef.current.key !== scopeKey) {
-    storesRef.current?.creation.dispose();
+    storesRef.current?.creations.forEach(controller => controller.dispose());
     storesRef.current?.screen.dispose();
     storesRef.current?.pool.dispose();
     const library = new AdeLibraryStore(scopeKey);
@@ -392,7 +313,7 @@ function useScopedAdeStores(scopeKey: string, userId: string | null, initialView
       key: scopeKey,
       library,
       pool,
-      creation: new MachineCreationController(library, pool),
+      creations: new Map(),
       home,
       screen,
     };
@@ -407,48 +328,13 @@ function useScopedAdeStores(scopeKey: string, userId: string | null, initialView
       mounted.current = false;
       queueMicrotask(() => {
         if (mounted.current) return;
-        storesRef.current?.creation.dispose();
+        storesRef.current?.creations.forEach(controller => controller.dispose());
         storesRef.current?.screen.dispose();
         storesRef.current?.pool.dispose();
       });
     };
   }, []);
   return storesRef.current;
-}
-
-function useTeamOrgMembersCache(args: {
-  authToken: string | null;
-  activeMachine: CloudMachineCatalogItem | null;
-  focusedScreenMachine: CloudMachineCatalogItem | null;
-}) {
-  const { authToken, activeMachine, focusedScreenMachine } = args;
-  const [orgMembersCache, setOrgMembersCache] = useState<Record<string, OrgMember[]>>({});
-  const memberOrgIds = useMemo(() => {
-    const ids: string[] = [];
-    if (activeMachine?.isTeamSpace && activeMachine.orgId) ids.push(activeMachine.orgId);
-    if (focusedScreenMachine?.isTeamSpace && focusedScreenMachine.orgId && !ids.includes(focusedScreenMachine.orgId)) {
-      ids.push(focusedScreenMachine.orgId);
-    }
-    return ids;
-  }, [activeMachine?.isTeamSpace, activeMachine?.orgId, focusedScreenMachine?.isTeamSpace, focusedScreenMachine?.orgId]);
-
-  useEffect(() => {
-    if (!authToken || memberOrgIds.length === 0) return;
-    let cancelled = false;
-    for (const orgId of memberOrgIds) {
-      if (orgMembersCache[orgId]) continue;
-      void getMembers(orgId)
-        .then(list => {
-          if (!cancelled) setOrgMembersCache(prev => ({ ...prev, [orgId]: list }));
-        })
-        .catch(() => {});
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [authToken, memberOrgIds, orgMembersCache]);
-
-  return orgMembersCache;
 }
 
 function resolveVisiblePreviewPath(
@@ -491,33 +377,21 @@ export function resolveSpaceAccess(
 }
 
 function useVisibleCatalog({
-  projects, orgs, currentOrg, poolState, creation, inHome,
+  projects, orgs, poolState, creation,
 }: {
   projects: readonly ProjectInfo[];
   orgs: readonly OrganizationInfo[];
-  currentOrg: OrganizationInfo | null;
   poolState: MachinePoolSnapshot;
   creation: AdeCreatingMachine | null;
-  inHome: boolean;
 }) {
-  const { adeAllSpaces } = useWorkspacePreferences();
   const personalLabel = useAdeI18n().t('sb.personal');
-  const orgId = currentOrg?.id;
   const { sessionsLoaded, sessionsLoading } = poolState;
-  const catalog = useMemo(
+  return useMemo(
     () => buildMachineCatalog({
       projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation,
     }),
     [projects, orgs, personalLabel, sessionsLoaded, sessionsLoading, creation],
   );
-  return useMemo(() => {
-    // A named computer URL always resolves against all authorized projects.
-    if (adeAllSpaces || !orgId || !inHome) return catalog;
-    return {
-      machines: catalog.machines.filter(machine => machine.orgId === orgId),
-      machineRows: catalog.machineRows.filter(row => row.kind === 'creation' || row.machine.orgId === orgId),
-    };
-  }, [adeAllSpaces, catalog, inHome, orgId]);
 }
 
 function useAdeNotices() {
@@ -560,24 +434,28 @@ export function AdeRuntimeProvider({
   const {
     projects,
     isLoading: projectsLoading,
-    complete: projectsComplete,
     error: projectsError,
-    refreshAll: refreshProjectList,
+    refresh: refreshProjectList,
     publishProject,
-  } = useMultiOrgProjects({
-    hasSession: Boolean(session),
-    userId,
-    orgs,
-    currentOrgId: currentOrg?.id ?? null,
-  });
+  } = useOrganizationProjects(currentOrg, session ? userId : null);
 
   // Scope stores by userId only so switching orgs/machines never wipes open streams/splits.
   const scopeKey = userId ?? 'anon';
-  const { library, pool, creation, home, screen } = useScopedAdeStores(scopeKey, userId, resolvedInitialView);
+  const { library, pool, creations, home, screen } = useScopedAdeStores(scopeKey, userId, resolvedInitialView);
+  const orgId = currentOrg?.id ?? null;
+  // Retain per-org operations (including retry checkpoints) while the shared
+  // pool keeps the account's existing terminals and conversations alive.
+  const creation = useMemo(() => {
+    const existing = creations.get(orgId);
+    if (existing) return existing;
+    const controller = new MachineCreationController(library, pool);
+    creations.set(orgId, controller);
+    return controller;
+  }, [creations, library, orgId, pool]);
   const catalog = useMemo(() => new ByoStore(project => pool.ensureAgentCompute(project)), [pool]);
   useCloudAppearanceSync(library, projects);
 
-  const libraryState = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
+  const accountLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot, library.getSnapshot);
   const poolState = useSyncExternalStore(pool.subscribe, pool.getSnapshot, pool.getSnapshot);
   const homeState = useSyncExternalStore(home.subscribe, home.getSnapshot, home.getSnapshot);
   const screenState = useSyncExternalStore(screen.subscribe, screen.getSnapshot, screen.getSnapshot);
@@ -598,10 +476,25 @@ export function AdeRuntimeProvider({
   }, [library]);
 
   const { machines, machineRows } = useVisibleCatalog({
-    projects, orgs, currentOrg, poolState, creation: creatingMachine,
-    inHome: homeState.view === 'home' && resolvedInitialView === 'home',
+    projects, orgs, poolState, creation: creatingMachine,
   });
-  const catalogSettled = projectsComplete && !orgsLoading;
+  const catalogSettled = !projectsLoading && !orgsLoading;
+  const visibleIds = useMemo(() => new Set(machines.map(m => m.id)), [machines]);
+  const libraryState = useMemo(() => ({
+    ...accountLibrary,
+    cards: accountLibrary.cards.filter(card => visibleIds.has(card.projectId)),
+  }), [accountLibrary, visibleIds]);
+  const scope = useRef({ orgId, creation, home });
+  useLayoutEffect(() => {
+    const previous = scope.current;
+    scope.current = { orgId, creation, home };
+    if (previous.home === home && previous.orgId && previous.orgId !== orgId) {
+      previous.creation.setOpen(false);
+      setNewChatPickerOpen(false);
+      screen.onReturnToGrid();
+      home.reset();
+    }
+  }, [creation, home, orgId, screen]);
   useHomeDiscovery(pool, machines, Boolean(userId && homeState.view === 'home'));
 
   const {
@@ -634,12 +527,16 @@ export function AdeRuntimeProvider({
   });
 
   const createMachine = useCallback((input: MachineCreateInput) => {
-    creation.start(input, projects, {
+    if (!currentOrg || scope.current.creation !== creation || currentOrg.id !== input.targetOrg.id
+        || currentOrg.role === 'viewer' || currentOrg.can_create_projects === false) return;
+    creation.start({ ...input, targetOrg: currentOrg }, projects, {
       publishProject,
-      notifyReady: name => pushNotice(adeT('nm.ready', { name }), 'success'),
+      notifyReady: name => {
+        if (scope.current.creation === creation) pushNotice(adeT('nm.ready', { name }), 'success');
+      },
       onForegroundArrived: enterCreatedComputer,
     });
-  }, [creation, enterCreatedComputer, projects, publishProject, pushNotice]);
+  }, [creation, currentOrg, enterCreatedComputer, projects, publishProject, pushNotice]);
 
   // Reconcile the single screen runtime whenever pool compute/sandbox state changes.
   useEffect(() => {
@@ -650,10 +547,10 @@ export function AdeRuntimeProvider({
 
   // Determine the active chat context strictly without falling back to machines[0] in Home.
   const activeProjectId = useMemo(() => {
-    if (homeState.view === 'home') return homeState.chat?.projectId ?? null;
-    if (homeState.routeError) return null;
-    return libraryState.active.projectId;
-  }, [homeState.chat?.projectId, homeState.routeError, homeState.view, libraryState.active.projectId]);
+    const id = homeState.view === 'home' ? homeState.chat?.projectId
+      : homeState.routeError ? null : libraryState.active.projectId;
+    return id && visibleIds.has(id) ? id : null;
+  }, [homeState.chat?.projectId, homeState.routeError, homeState.view, libraryState.active.projectId, visibleIds]);
 
   useEffect(() => {
     if (!authToken || !activeProjectId) return;
@@ -673,7 +570,13 @@ export function AdeRuntimeProvider({
     () => (homeState.focusedProjectId ? machines.find(m => m.id === homeState.focusedProjectId) ?? null : null),
     [homeState.focusedProjectId, machines],
   );
-  const orgMembersCache = useTeamOrgMembersCache({ authToken, activeMachine, focusedScreenMachine });
+  // Reuse the account + organization keyed directory used by member settings.
+  const includeMembers = Boolean(authToken && (activeMachine?.isTeamSpace || focusedScreenMachine?.isTeamSpace));
+  const { members } = useOrganization({ includeMembers });
+  const orgMembersCache = useMemo<Record<string, OrgMember[]>>(
+    () => includeMembers && orgId && members ? { [orgId]: members } : {},
+    [includeMembers, members, orgId],
+  );
   const visiblePreviewPath = useMemo(
     () => resolveVisiblePreviewPath(activeProjectId, homeState, libraryState.drawer),
     [activeProjectId, homeState, libraryState.drawer],
@@ -770,7 +673,7 @@ export function AdeRuntimeProvider({
   const deleteCloudMachine = useCallback(
     async (projectId: string) => {
       const targetOrgId = machines.find(m => m.id === projectId)?.orgId;
-      if (!targetOrgId) throw new Error(adeT('sb.loadFailed'));
+      if (!targetOrgId || scope.current.orgId !== targetOrgId) throw new Error(adeT('sb.loadFailed'));
       await deleteProject(projectId);
       const leaving = home.getSnapshot().view === 'computer' && library.getSnapshot().active.projectId === projectId;
       library.removeMachine(projectId);
@@ -828,7 +731,10 @@ export function AdeRuntimeProvider({
       setNewMachineOpen: creation.setOpen,
       creatingMachine,
       createMachine,
-      retryMachineCreation: creation.retry,
+      retryMachineCreation: () => {
+        if (scope.current.creation === creation && currentOrg && currentOrg.role !== 'viewer'
+            && currentOrg.can_create_projects !== false) creation.retry();
+      },
       dismissMachineError: creation.dismissError,
       notices,
       pushNotice,

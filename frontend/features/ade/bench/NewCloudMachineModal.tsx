@@ -403,20 +403,15 @@ function MachineOwnerOptions({
 }
 
 function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
-  const { newMachineOpen, creatingMachine, orgs, currentOrg, machines, libraryState, userId } = runtime;
+  const { newMachineOpen, creatingMachine, currentOrg, machines, libraryState, userId } = runtime;
   const existingNames = useMemo(() => machines.map(m => m.name), [machines]);
-  const destinations = useMemo(
-    () => orgs.filter(o => o.can_create_projects !== false && o.role !== 'viewer'),
-    [orgs],
-  );
-
   const [shape, setShape] = useState<ComputerShape>('imacg3');
   const [color, setColor] = useState<number>(COMPUTER_COLORS[1].value);
   const [name, setName] = useState(() => uniqueDefaultComputerName('imacg3', existingNames));
   const [nameEdited, setNameEdited] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [ownerChoice, setOwnerChoice] = useState<OwnerChoice>('personal');
-  const [selectedOrgId, setSelectedOrgId] = useState<string>(currentOrg?.id ?? (destinations.length === 1 ? destinations[0]!.id : ''));
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(currentOrg?.id ?? '');
   const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -434,15 +429,17 @@ function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
       setInviteEmail('');
       setInviteList([]);
       setSelectedMemberIds([]);
+      setOrgMembers([]);
       // Pin the destination when the form opens. Never redirect a draft
       // or retry to a different organization after a membership change.
       setOwnerChoice('personal');
-      setSelectedOrgId(currentOrg?.id ?? (destinations.length === 1 ? destinations[0]!.id : ''));
+      setSelectedOrgId(currentOrg?.id ?? '');
     }
     wasOpenRef.current = newMachineOpen;
-  }, [creatingMachine, currentOrg, existingNames, libraryState.identities, newMachineOpen, destinations]);
+  }, [creatingMachine, currentOrg, existingNames, libraryState.identities, newMachineOpen]);
 
-  const targetOrg = destinations.find(o => o.id === selectedOrgId);
+  const targetOrg = currentOrg?.id === selectedOrgId && currentOrg.can_create_projects !== false
+    && currentOrg.role !== 'viewer' ? currentOrg : null;
   const effectiveTeamOrgId = targetOrg?.id ?? '';
 
   useEffect(() => {
@@ -462,9 +459,8 @@ function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
 
   return {
     existingNames,
-    destinations,
+    currentOrg,
     targetOrg,
-    effectiveTeamOrgId,
     shape,
     setShape,
     color,
@@ -477,9 +473,7 @@ function useNewMachineForm(runtime: ReturnType<typeof useAdeRuntime>) {
     setAppearanceOpen,
     ownerChoice,
     setOwnerChoice,
-    setSelectedOrgId,
     orgMembers,
-    setOrgMembers,
     selectedMemberIds,
     setSelectedMemberIds,
     inviteEmail,
@@ -520,26 +514,15 @@ function NewMachineFormBody({
       )}
 
       <div className="ade-new-machine-divider" />
-      <label className="ade-collab-heading">
+      <div className="ade-collab-heading">
         {t('nm.organization')}
-        <select
-          className="ade-collab-select"
-          value={form.effectiveTeamOrgId}
-          onChange={e => {
-            form.setSelectedOrgId(e.target.value);
-            form.setSelectedMemberIds([]);
-            form.setOrgMembers([]);
-            form.setInviteList([]);
-            form.setInviteEmail('');
-          }}
-        >
-          {!form.targetOrg && <option value="" disabled>{t('nm.chooseOrganization')}</option>}
-          {form.destinations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
-        </select>
-      </label>
-      <MachineOwnerOptions ownerChoice={form.ownerChoice} onChange={form.setOwnerChoice} />
+        <span>{form.currentOrg?.name}</span>
+      </div>
+      {form.targetOrg
+        ? <MachineOwnerOptions ownerChoice={form.ownerChoice} onChange={form.setOwnerChoice} />
+        : <p role="status">{t('nm.organizationUnavailable')}</p>}
 
-      {form.ownerChoice === 'team' && (
+      {form.targetOrg && form.ownerChoice === 'team' && (
         <MachineTeamCollaborators
           orgMembers={form.orgMembers}
           selectedMemberIds={form.selectedMemberIds}

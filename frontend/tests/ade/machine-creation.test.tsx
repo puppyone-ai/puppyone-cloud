@@ -180,22 +180,39 @@ it('replays the same idempotency key only when project creation itself is uncert
   expect(wake).toHaveBeenCalledTimes(1);
 });
 
-it('does not lose a background creation to a stale secondary-org read after switching orgs', async () => {
-  updateWorkspacePreferences({ adeAllSpaces: true });
+it('keeps a background creation in its original organization without changing focus', async () => {
   const boot = deferred<string>();
-  const lateList = deferred<ProjectInfo[]>();
   const wake = vi.spyOn(AdeMachinePool.prototype, 'ensureWorkbench').mockReturnValue(boot.promise);
-  const view = await create();
+  orgs = [org, team];
+  const view = await create([existing]);
   await waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+  expect(api.create.mock.calls[0]![0].orgId).toBe(org.id);
+  expect(api.list).not.toHaveBeenCalledWith(team.id);
   orgs = [team, org];
-  api.list.mockImplementation(id => id === org.id ? lateList.promise : Promise.resolve([]));
+  api.list.mockResolvedValue([]);
   view.rerender(<AdeWorkspaceShell />);
-  expect(api.list).toHaveBeenCalledWith(org.id);
   await act(async () => boot.resolve('wb'));
-  expect(within(sidebar()).getAllByText('Bondi')).toHaveLength(1);
-  await act(async () => lateList.resolve([existing]));
+  expect(progress()).toBeNull();
+  expect(within(sidebar()).queryByText('Bondi')).toBeNull();
+  expect(within(sidebar()).queryByText('Alpha')).toBeNull();
+  orgs = [org, team];
+  view.rerender(<AdeWorkspaceShell />);
   expect(within(sidebar()).getAllByText('Bondi')).toHaveLength(1);
   expect(within(sidebar()).getByText('Alpha')).toBeTruthy();
+  expect(wake).toHaveBeenCalledTimes(1);
+});
+
+it('never offers another organization when the current membership cannot create', async () => {
+  orgs = [Object.assign({}, team, { role: 'viewer', can_create_projects: false }), org];
+  api.list.mockResolvedValue([]);
+  render(<AdeWorkspaceShell initialView="home" />);
+  fireEvent.click(within(sidebar()).getByText(/New cloud machine/));
+  const modal = within(screen.getByRole('dialog'));
+  expect(modal.queryByRole('combobox')).toBeNull();
+  expect(modal.getByText(/can’t create a computer/)).toBeTruthy();
+  expect(modal.queryByText('Personal')).toBeNull();
+  fireEvent.click(modal.getByText(/Turn on /));
+  expect(api.create).not.toHaveBeenCalled();
 });
 
 it('retries private setup on the bound ID rather than creating or waking a second project', async () => {

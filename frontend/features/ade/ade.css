@@ -1215,6 +1215,8 @@
 }
 
 .ade-account-popover {
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
   position: absolute;
   left: 12px;
   right: 12px;
@@ -5257,7 +5259,6 @@
   height: 28px;
 }
 
-.ade-collab-select,
 .ade-collab-email-input {
   height: 28px;
   padding: 0 8px;

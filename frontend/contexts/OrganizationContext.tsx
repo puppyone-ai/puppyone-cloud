@@ -43,13 +43,18 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
 
   // Select in the render that receives the list, not one effect/render later.
   // Stored preferences are hints only and must belong to the authorized list.
-  const storageKey = `puppyone_current_org:${userId}`;
+  // localStorage is partitioned by web origin. Also separate API environments
+  // when a single local frontend is pointed at different backends.
+  const environment = process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
+  const storageKey = `puppyone_current_org:${environment ? environment + ':' : ''}${userId}`;
   let stored: string | null = null;
   try {
     stored = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
   } catch { /* Storage can be disabled; selection remains usable. */ }
   const preferredId = selection?.userId === userId ? selection.orgId : stored;
-  const currentOrg = orgs.find(o => o.id === preferredId) ?? orgs[0] ?? null;
+  const defaults = orgs.filter(o => o.is_default);
+  const currentOrg = orgs.find(o => o.id === preferredId)
+    ?? (orgs.length === 1 ? orgs[0] : defaults.length === 1 ? defaults[0] : null) ?? null;
   const currentOrgId = currentOrg?.id;
 
   const refreshOrgs = useCallback(async () => {
@@ -57,13 +62,17 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
   }, [mutateOrgs]);
 
   useEffect(() => {
-    if (!currentOrgId || !userId) return;
-    try { localStorage.setItem(storageKey, currentOrgId); } catch { /* optional */ }
-  }, [currentOrgId, storageKey, userId]);
+    if (!userId || !session || isOrgsLoading || orgsError) return;
+    if (selection?.userId === userId && selection.orgId !== currentOrgId) setSelection(null);
+    try {
+      if (currentOrgId) localStorage.setItem(storageKey, currentOrgId);
+      else localStorage.removeItem(storageKey);
+    } catch { /* optional */ }
+  }, [currentOrgId, storageKey, userId, selection, session, isOrgsLoading, orgsError]);
 
   const switchOrg = useCallback((orgId: string) => {
-    if (userId) setSelection({ userId, orgId });
-  }, [userId]);
+    if (userId && orgId && orgs.some(org => org.id === orgId)) setSelection({ userId, orgId });
+  }, [orgs, userId]);
 
   return (
     <OrganizationContext.Provider
