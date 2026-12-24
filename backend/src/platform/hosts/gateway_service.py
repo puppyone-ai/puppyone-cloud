@@ -56,7 +56,7 @@ app = FastAPI(title="PuppyOne device gateway", docs_url=None, redoc_url=None, op
 
 
 @app.post("/internal/hosts/exec-grants/{owner}", dependencies=[Depends(internal)])
-async def exec_grants(owner: UUID, devices: list[UUID]):
+def exec_grants(owner: UUID, devices: list[UUID]):
     return gateway().exec_grants(str(owner), devices)
 
 

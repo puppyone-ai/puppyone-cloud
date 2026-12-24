@@ -1,6 +1,7 @@
 """API workers reach the single device gateway; nothing else can reach its internals."""
 
-from uuid import UUID
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 import src.platform.hosts.gateway_service as gateway_service
 from src.config import Settings, settings
+from src.platform.hosts.gateway import DeviceConnection, HostGateway
 from src.platform.hosts.routing import SECRET_HEADER, ForwardingRoute, gateway_secret_matches
 
 OWNER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -100,3 +102,26 @@ def test_gateway_internals_require_the_shared_secret(monkeypatch):
     assert client.get("/internal/hosts/events", headers={SECRET_HEADER: SECRET}).status_code == 404
     assert client.get("/health").json()["role"] == "device_gateway"
     assert client.get("/openapi.json").status_code == 404
+
+
+def test_exec_grants_only_returns_live_grants_for_requested_owner(monkeypatch):
+    monkeypatch.setattr(settings, "HOST_GATEWAY_INTERNAL_SECRET", SECRET)
+    gateway = HostGateway()
+    monkeypatch.setattr(gateway_service, "_gateway", gateway)
+    device, other, grant = uuid4(), uuid4(), uuid4()
+    connection = DeviceConnection(device, uuid4(), AsyncMock(), owner=OWNER, exec_grant=grant)
+    gateway.connections[device] = connection
+    gateway.connections[other] = DeviceConnection(
+        other, uuid4(), AsyncMock(), owner=str(uuid4()), exec_grant=uuid4()
+    )
+    client = TestClient(gateway_service.app)
+    path = f"/internal/hosts/exec-grants/{OWNER}"
+    body = [str(device), str(other), str(uuid4())]
+    assert client.post(path, json=body).status_code == 404
+    headers = {SECRET_HEADER: SECRET}
+    assert client.post(path, json=body, headers=headers).json() == {str(device): str(grant)}
+    connection.exec_grant = None
+    assert client.post(path, json=body, headers=headers).json() == {}
+    connection.exec_grant = grant
+    connection.closed = True
+    assert client.post(path, json=body, headers=headers).json() == {}
