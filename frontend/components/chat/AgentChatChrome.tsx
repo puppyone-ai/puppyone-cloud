@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, Check, History, MoreHorizontal, Pencil, Plus, Settings2, X } from 'lucide-react';
+import { hostedArtwork } from '@/lib/providerMarks';
 import type { ChatSession } from './types';
 import styles from './AgentChatSurface.module.css';
 
 export function AgentChatBrand() {
   return <span className={styles.brand} aria-hidden='true'>
-    <img className={styles.brandLight} src='/icons/agents/built-in-agent.svg' alt='' draggable={false} />
-    <img className={styles.brandDark} src='/icons/agents/built-in-agent-dark.svg' alt='' draggable={false} />
+    <img className={styles.brandLight} src={hostedArtwork.light} alt='' draggable={false} />
+    <img className={styles.brandDark} src={hostedArtwork.dark} alt='' draggable={false} />
   </span>;
 }
 

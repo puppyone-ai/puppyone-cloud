@@ -84,16 +84,14 @@ describe('ADE UI Components Parity', () => {
     const { container: singleLight } = render(
       <CardMark card={singleCard} styleMode="minimap" dark={false} selected={false} />,
     );
-    expect(singleLight.querySelector('img')?.getAttribute('src')).toBe(
-      '/icons/agents/built-in-agent.svg',
-    );
+    expect(singleLight.querySelector<HTMLElement>('.ade-agent-mask')?.style.maskImage)
+      .toContain('/icons/agents/built-in-agent.svg');
 
     const { container: singleDark } = render(
       <CardMark card={singleCard} styleMode="minimap" dark selected={false} />,
     );
-    expect(singleDark.querySelector('img')?.getAttribute('src')).toBe(
-      '/icons/agents/built-in-agent-dark.svg',
-    );
+    expect(singleDark.querySelector<HTMLElement>('.ade-agent-mask')?.style.maskImage)
+      .toContain('/icons/agents/built-in-agent.svg');
 
     const multiCard = makeTestCard(2);
     const { container: mini } = render(

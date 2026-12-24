@@ -21,8 +21,8 @@ export const RENDERER_ASSET_PATHS = {
         light: "assets/icons/agents/claude-code.svg",
       },
       codex: {
-        light: "assets/icons/agents/codex-light.png",
-        dark: "assets/icons/agents/codex-dark.png",
+        light: "assets/icons/agents/chatgpt-light.png",
+        dark: "assets/icons/agents/chatgpt-dark.png",
       },
       cursor: {
         light: "assets/icons/agents/cursor.svg",

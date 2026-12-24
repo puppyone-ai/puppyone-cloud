@@ -2,7 +2,8 @@
   "source": "puppyone-ai/puppyone (PuppyOne Desktop, Electron renderer)",
   "commit": "2f8e08677a525a4cfd991ecf212ef032e8a0f512",
   "patches": [
-    "0001-react19-boolean-inert.patch"
+    "0001-react19-boolean-inert.patch",
+    "0002-codex-chatgpt-knot.patch"
   ],
   "packagePaths": [
     "src/shared-ui/",
@@ -54,7 +55,8 @@
   ],
   "publicPaths": [
     "public/fonts/",
-    "public/assets/icons/",
+    "public/assets/icons/integrations/",
+    "public/assets/icons/ui/",
     "public/assets/brand/puppy/"
   ],
   "files": {
@@ -116,7 +118,7 @@
     "src/shared-ui/brand/AgentBrandImage.tsx": "6e8fcdc2f0c7ed0703a1eabbe46955e3b2d3e7731f20099240527ad8c588996d",
     "src/shared-ui/brand/AgentMonochromeBrandImage.tsx": "d29dfafdab298ad3549996013e1cd0bc5e675ec3033616b234b77b5b9bc0d9f6",
     "src/shared-ui/brand/agent-brand-image.css": "fbd10b7574c144d17710f6c37ad0ad4e5cf018a67ccfd593d2b89c68c7d8a216",
-    "src/shared-ui/core/agentBrandCatalog.ts": "6637e3c4a3664e5f52ce10a8cd43d8fdc3cd9d819d26c1d68e6e4ec259a322c7",
+    "src/shared-ui/core/agentBrandCatalog.ts": "3806d5e60e5d3e43abcb2dcc7da51440c68278b6e241191998fc76a1c572eb2a",
     "src/shared-ui/core/appearance/EditorAppearanceContext.tsx": "d2a15d96a6da34dd6f75ec9bc477880361874d35b247072a4a1245da421f98c0",
     "src/shared-ui/core/appearance/textSelectionAppearance.ts": "e331dbd6c7f0af3f6876d1a0438815fc412ec27842ec0b7af194c3544303d893",
     "src/shared-ui/core/controlGeometry.ts": "bf3685a4d92dac2a0ebcfc0b6285e234dd15941a6f783c8d899e40eb538c5cae",
@@ -124,7 +126,7 @@
     "src/shared-ui/core/fileFormats.ts": "fa6b9b498d468fd22fa1c0129fc815154a28543ee82efaca52cf56179084d915",
     "src/shared-ui/core/index.ts": "a73aa7e2391b51c66c3328cb556e3c1d98e2bcb75d291f641a7a4bc6fce48e9d",
     "src/shared-ui/core/ipcErrorMessage.ts": "427c4a0130f1402357791f4dfb36da192a3a2b40192016487d518fa9e1ed6ed9",
-    "src/shared-ui/core/rendererAssetCatalog.ts": "1604c74b1979187e44a06356f70eaf3954a59f5d2a96ac82219313a1974215c8",
+    "src/shared-ui/core/rendererAssetCatalog.ts": "ef6d5502290906ac5f28c7202d1f09887b9d5228921e3efc869101c5d96f7cbd",
     "src/shared-ui/core/rendererPublicAsset.ts": "77d13bab023762862f15b3d4d5adcdb6069a72939e652c19b3f0f9ef3004297d",
     "src/shared-ui/core/resourcePath.ts": "d25dc64fe07471bd736bb98f5798929d530b74222813e5fb9a8c587f2de7d118",
     "src/shared-ui/core/resourceUri.ts": "168b6997c30e39a348d7c8540fb2fdf88fe8e6b43aff491ff221121f99fe43e4",
@@ -636,30 +638,6 @@
   "publicFiles": {
     "public/assets/brand/puppy/puppy-dark.svg": "31e6f52bf47079adbd61851239bc03b350d2dc29edf2032f8bf4961e94f886ff",
     "public/assets/brand/puppy/puppy-lite.svg": "95454118d4bf2c1e5d95ee7da911a44b96eb780186ea8cad850e4e1de2778b92",
-    "public/assets/icons/agents/built-in-agent-dark.svg": "c66fcb478f919246df7e0b89e8eef277caaaf6941f1c4ecaa5881f614b7ccebe",
-    "public/assets/icons/agents/built-in-agent.svg": "0834ab621b5a670df7031280e2af5b60065e7be1db1a99e71c8f8a868ba34ed1",
-    "public/assets/icons/agents/chatgpt.png": "fae4220540e4dea6c5759ce60f623bac99c8e75d6e5cde6af027eebf1673adbc",
-    "public/assets/icons/agents/claude-code.svg": "26dacd2bd8c15e2314cb0bd6633d1e41ebff3fdf5afa1813536155be56ea73ec",
-    "public/assets/icons/agents/codex-dark.png": "b9909ed924f14224ebbcf4f8db6454d10f2da2cc83ddf8348190f0b5b4d61697",
-    "public/assets/icons/agents/codex-light.png": "14ab9f48944eec240772a69d1ec0fccab49da2dbe597200c89a999aaac59b136",
-    "public/assets/icons/agents/copilot-studio.svg": "c614fa6b9b7d33048c6c4efcdd508e5b7818d296cbd1cd7d8848bb2dd1be4fd0",
-    "public/assets/icons/agents/cursor-dark.svg": "cd420a6a39b1a5fcbcc16ed17548d1ed09a95653cd8985d33752634370853bc1",
-    "public/assets/icons/agents/cursor.svg": "03f2d5e843750cfe12e43ead6d44b5714277baa1b8b6c642020941ac271007af",
-    "public/assets/icons/agents/devin.svg": "8b4993f06153b673149ec31d6ab62a74efa235e4ba255b1175c29bff66e55615",
-    "public/assets/icons/agents/gemini.svg": "0e873f52c2d732d7a795d8be69cb3955e8f8be491a2ad245b80c826c11663cb0",
-    "public/assets/icons/agents/github-copilot-dark.svg": "10dd5a138f921a4eeaac845087ed9781cecd15026098d956d89d5d9184bc6447",
-    "public/assets/icons/agents/github-copilot.svg": "bdcd8fa2f36f4f77c86ee9c949d4145665487fba1600fea782553fa216632099",
-    "public/assets/icons/agents/grok-bot.webp": "076be384996a2a91880d97d776ee92c712f7998eb7b46e466158dbd1af12c93f",
-    "public/assets/icons/agents/hermes.png": "0cad9cd8f57639ffd60fe1ff2e6cb722bca4fc1bf8e9137068dba4b2f3abc989",
-    "public/assets/icons/agents/jules.svg": "d8c1f1d40fadd3d9a07702000a3a9724a7d1f69311014680cfa6123480b5e728",
-    "public/assets/icons/agents/lobe-icons-license.txt": "add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a",
-    "public/assets/icons/agents/manus.svg": "6b9f1efe5b6f16087672e11d227270b808dbc4ce70c0a238811d4fbbef66cdbf",
-    "public/assets/icons/agents/opencode.svg": "ec396c5bfd30d3c32a6b94095ed7a5d8f89ec833fe5c982168a7ef6d3329eaba",
-    "public/assets/icons/agents/pi-dark.svg": "f180096a791238081ec3ee89e44645683b599b48213bd0fd6a9158b1c1f30bff",
-    "public/assets/icons/agents/pi.svg": "4e3edc97a1e04db9b7ac1592c6ff335d52f5d138137dc623829718977733a26e",
-    "public/assets/icons/agents/replit.svg": "b39aa8fdedc1e03d7329c2197384ceb6ed53e87e1c44c0798bfe8b7a317983d6",
-    "public/assets/icons/agents/viktor.png": "877dcf867a19cdd1a399bd9421d5cc3bf8ff448bf1bfe801411b980c73f98211",
-    "public/assets/icons/agents/workbuddy.png": "01da538882df599bd5bf8fc1baaf48678d6388f2c6ad9161ff36d12ec1b7e3ad",
     "public/assets/icons/integrations/airtable.png": "906dea85826c3899b07a7da7d89c93de82c0f199a1ad45bdc6e01b8c521602b0",
     "public/assets/icons/integrations/git-inverse.svg": "49469a15a91659cda72ef629b8090cae7cf7b7cdba45b4ec659b08ac450a38cd",
     "public/assets/icons/integrations/github.svg": "9a70094bf6f3694f061e86f6e1913f97476f1996d06f1573a9dd6381c5357f6b",
