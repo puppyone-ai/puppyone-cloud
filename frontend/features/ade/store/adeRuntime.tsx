@@ -411,6 +411,47 @@ function useAdeNotices() {
   return { notices, pushNotice, dismissNotice };
 }
 
+function useActiveComputer(
+  { homeState, libraryState, machines, pool }: Pick<AdeRuntimeContextValue, 'homeState' | 'libraryState' | 'machines' | 'pool'>,
+  visibleIds: ReadonlySet<string>,
+  authToken: string | null,
+  orgId: string | null,
+) {
+  // Determine the active chat context strictly without falling back to machines[0] in Home.
+  const activeProjectId = useMemo(() => {
+    const selected = homeState.routeError ? null : libraryState.active.projectId;
+    const id = homeState.view === 'home' ? homeState.chat?.projectId : selected;
+    return id && visibleIds.has(id) ? id : null;
+  }, [homeState.chat?.projectId, homeState.routeError, homeState.view, libraryState.active.projectId, visibleIds]);
+
+  useEffect(() => {
+    if (!authToken || !activeProjectId) return;
+    void pool.syncMachineSessions(activeProjectId);
+    // Only peek workbench passively when in single-computer mode (or when active chat exists);
+    // Home pure grid never pokes workbench automatically (S01 / P01).
+    if (homeState.view === 'computer') {
+      void pool.peekWorkbench(activeProjectId);
+    }
+  }, [activeProjectId, authToken, homeState.view, pool]);
+
+  const activeMachine = useMemo(
+    () => (activeProjectId ? machines.find(m => m.id === activeProjectId) ?? null : null),
+    [activeProjectId, machines],
+  );
+  const focusedScreenMachine = useMemo(
+    () => (homeState.focusedProjectId ? machines.find(m => m.id === homeState.focusedProjectId) ?? null : null),
+    [homeState.focusedProjectId, machines],
+  );
+  // Reuse the account + organization keyed directory used by member settings.
+  const includeMembers = Boolean(authToken && (activeMachine?.isTeamSpace || focusedScreenMachine?.isTeamSpace));
+  const { members } = useOrganization({ includeMembers });
+  const orgMembersCache = useMemo<Record<string, OrgMember[]>>(
+    () => includeMembers && orgId && members ? { [orgId]: members } : {},
+    [includeMembers, members, orgId],
+  );
+  return { activeProjectId, activeMachine, orgMembersCache };
+}
+
 export function AdeRuntimeProvider({
   initialView,
   initialProjectId,
@@ -545,37 +586,8 @@ export function AdeRuntimeProvider({
 
   const authToken = session?.access_token ?? null;
 
-  // Determine the active chat context strictly without falling back to machines[0] in Home.
-  const activeProjectId = useMemo(() => {
-    const id = homeState.view === 'home' ? homeState.chat?.projectId
-      : homeState.routeError ? null : libraryState.active.projectId;
-    return id && visibleIds.has(id) ? id : null;
-  }, [homeState.chat?.projectId, homeState.routeError, homeState.view, libraryState.active.projectId, visibleIds]);
-
-  useEffect(() => {
-    if (!authToken || !activeProjectId) return;
-    void pool.syncMachineSessions(activeProjectId);
-    // Only peek workbench passively when in single-computer mode (or when active chat exists);
-    // Home pure grid never pokes workbench automatically (S01 / P01).
-    if (homeState.view === 'computer') {
-      void pool.peekWorkbench(activeProjectId);
-    }
-  }, [activeProjectId, authToken, homeState.view, pool]);
-
-  const activeMachine = useMemo(
-    () => (activeProjectId ? machines.find(m => m.id === activeProjectId) ?? null : null),
-    [activeProjectId, machines],
-  );
-  const focusedScreenMachine = useMemo(
-    () => (homeState.focusedProjectId ? machines.find(m => m.id === homeState.focusedProjectId) ?? null : null),
-    [homeState.focusedProjectId, machines],
-  );
-  // Reuse the account + organization keyed directory used by member settings.
-  const includeMembers = Boolean(authToken && (activeMachine?.isTeamSpace || focusedScreenMachine?.isTeamSpace));
-  const { members } = useOrganization({ includeMembers });
-  const orgMembersCache = useMemo<Record<string, OrgMember[]>>(
-    () => includeMembers && orgId && members ? { [orgId]: members } : {},
-    [includeMembers, members, orgId],
+  const { activeProjectId, activeMachine, orgMembersCache } = useActiveComputer(
+    { homeState, libraryState, machines, pool }, visibleIds, authToken, orgId,
   );
   const visiblePreviewPath = useMemo(
     () => resolveVisiblePreviewPath(activeProjectId, homeState, libraryState.drawer),

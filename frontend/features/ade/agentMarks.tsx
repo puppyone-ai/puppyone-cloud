@@ -14,6 +14,11 @@ type MarkProps = {
   color?: string;
 };
 
+function markScale(mark: NonNullable<ReturnType<typeof providerMark>>, variant: MarkProps['variant'], compact: boolean) {
+  if (variant === 'launcher') return compact ? mark.launcher.compactScale : mark.launcher.scale;
+  return variant === 'navigation' ? mark.navigation.scale : 1;
+}
+
 export function ProviderLogo({
   brand, dark = false, size, variant, compact = false, lit = false, color = 'currentColor',
 }: MarkProps) {
@@ -22,9 +27,7 @@ export function ProviderLogo({
   const launcher = mark.launcher;
   const launch = variant === 'launcher';
   const src = mark[variant][dark ? 'dark' : 'light'];
-  const scale = launch ? (compact ? launcher.compactScale : launcher.scale)
-    : variant === 'navigation' ? mark.navigation.scale : 1;
-  const pixels = size * scale;
+  const pixels = size * markScale(mark, variant, compact);
   const masked = variant === 'navigation' || (launch && launcher.template);
   const mask = `url("${src}")`;
   const style = launch ? {
