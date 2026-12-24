@@ -16,6 +16,7 @@
     "test:unit": "vitest run",
     "test:bff-contract": "node scripts/test-bff-contract-forwarding.mjs",
     "test:hydration-contract": "node scripts/test-hydration-safe-environment-label.mjs",
+    "check:providers": "node scripts/check-provider-marks.mjs",
     "test:deployment-contract": "node scripts/test-deployment-package-boundaries.mjs",
     "theme:audit": "node scripts/check-theme-colors.mjs",
     "font:audit": "node scripts/check-font-families.mjs",

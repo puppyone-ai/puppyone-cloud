@@ -8786,12 +8786,6 @@ body.ade-pane-resizing {
   background: var(--po-ade-tab-hover);
 }
 
-.ade-home-agent-glyph {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-}
-
 .ade-home-activity-dot {
   position: absolute;
   top: -2px;
