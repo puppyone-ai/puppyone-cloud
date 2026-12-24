@@ -177,9 +177,11 @@ class HostGateway:
                         await get_status_broadcaster().publish_device(connection.owner, str(device), online=False)
 
     def exec_grants(self, owner: str, devices: list[UUID]) -> dict[str, str]:
-        return {str(device): str(conn.exec_grant) for device in devices
+        # The socket loop may revoke a grant while an API worker reads it.
+        # Serialize the same UUID we checked, never a second read of the field.
+        return {str(device): str(grant) for device in devices
                 if (conn := self.connections.get(device)) and not conn.closed
-                and conn.owner == owner and conn.exec_grant}
+                and conn.owner == owner and (grant := conn.exec_grant) is not None}
 
     async def disconnect(self, device: UUID):
         """Close this process's host socket AND every outbound client tunnel of a revoked device."""
