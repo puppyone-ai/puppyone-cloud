@@ -8,23 +8,60 @@ use std::time::Duration;
 pub struct CapturedFrame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Vec<u8>,
-    pub hash: u64,
+    pub(crate) pixels: Pixels,
 }
 
-/// Fast sampled FNV-1a hash across the framebuffer to detect identical frames
-/// when XDamage is unavailable or coalesces no-op repaints.
-pub fn frame_fingerprint(bgra: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let step = (bgra.len() / 2048).max(4) & !3;
-    let mut idx = 0;
-    while idx + 4 <= bgra.len() {
-        let word = u32::from_le_bytes([bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]);
-        hash ^= u64::from(word);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        idx += step;
+pub(crate) enum Pixels {
+    Bgra(Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Screen(crate::apple::ScreenFrame),
+}
+
+impl CapturedFrame {
+    pub(crate) fn bgra(width: u32, height: u32, buf: &mut Vec<u8>) -> Self {
+        buf.truncate(width as usize * height as usize * 4);
+        Self {
+            width,
+            height,
+            pixels: Pixels::Bgra(std::mem::take(buf)),
+        }
     }
-    hash ^ (bgra.len() as u64)
+}
+
+/// Compare against the last frame actually sent. Sampling pixels misses small
+/// cursor moves, text carets and single-character edits on an idle desktop.
+#[derive(Default)]
+pub(crate) struct SentFrame {
+    bgra: Vec<u8>,
+    #[cfg(target_os = "macos")]
+    sequence: u64,
+}
+
+impl SentFrame {
+    pub fn changed(&self, pixels: &Pixels) -> bool {
+        match pixels {
+            Pixels::Bgra(buf) => self.bgra != *buf,
+            #[cfg(target_os = "macos")]
+            Pixels::Screen(frame) => self.sequence != frame.sequence,
+        }
+    }
+
+    /// Alternate two reusable CPU buffers. Never pin a ScreenCaptureKit
+    /// surface while waiting for the network or the next screen update.
+    pub fn recycle(&mut self, pixels: Pixels, sent: bool, scratch: &mut Vec<u8>) {
+        match pixels {
+            Pixels::Bgra(mut buf) => {
+                if sent {
+                    std::mem::swap(&mut self.bgra, &mut buf);
+                }
+                *scratch = buf;
+            }
+            #[cfg(target_os = "macos")]
+            Pixels::Screen(frame) if sent => self.sequence = frame.sequence,
+            #[cfg(target_os = "macos")]
+            Pixels::Screen(_) => {}
+        }
+    }
 }
 
 pub enum FrameSource {
@@ -127,7 +164,7 @@ impl FrameSource {
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
         match self {
             #[cfg(target_os = "macos")]
-            Self::Mac(cap) => cap.grab(buf),
+            Self::Mac(cap) => cap.grab(),
             #[cfg(target_os = "linux")]
             Self::X11(cap) => cap.grab(buf),
             #[cfg(target_os = "linux")]
@@ -156,14 +193,7 @@ impl FrameSource {
                         row[o + 3] = 0xff;
                     }
                 }
-                let bgra = buf.clone();
-                let hash = frame_fingerprint(&bgra);
-                Ok(CapturedFrame {
-                    width: w,
-                    height: h,
-                    bgra,
-                    hash,
-                })
+                Ok(CapturedFrame::bgra(w, h, buf))
             }
         }
     }
@@ -224,15 +254,7 @@ impl LinuxX11Capture {
             if status == 1 {
                 let width = w as u32;
                 let height = h as u32;
-                let used = (width as usize) * (height as usize) * 4;
-                let bgra = buf[..used].to_vec();
-                let hash = frame_fingerprint(&bgra);
-                return Ok(CapturedFrame {
-                    width,
-                    height,
-                    bgra,
-                    hash,
-                });
+                return Ok(CapturedFrame::bgra(width, height, buf));
             }
             if status == 0 && w > 0 && h > 0 {
                 buf.resize((w as usize) * (h as usize) * 4, 0);
@@ -328,15 +350,7 @@ impl WindowsCapture {
             if status == 1 {
                 let width = w as u32;
                 let height = h as u32;
-                let used = (width as usize) * (height as usize) * 4;
-                let bgra = buf[..used].to_vec();
-                let hash = frame_fingerprint(&bgra);
-                return Ok(CapturedFrame {
-                    width,
-                    height,
-                    bgra,
-                    hash,
-                });
+                return Ok(CapturedFrame::bgra(width, height, buf));
             }
             if status == 0 && w > 0 && h > 0 {
                 buf.resize((w as usize) * (h as usize) * 4, 0);
@@ -363,12 +377,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_pattern_produces_changing_fingerprints() {
+    fn test_pattern_produces_changing_frames() {
         let mut src = FrameSource::open(":1", true).unwrap();
         let mut scratch = Vec::new();
         let f1 = src.grab(&mut scratch).unwrap();
         let f2 = src.grab(&mut scratch).unwrap();
         assert_eq!((f1.width, f1.height), (1024, 768));
-        assert_ne!(f1.hash, f2.hash);
+        let mut previous = SentFrame::default();
+        previous.recycle(f1.pixels, true, &mut scratch);
+        assert!(previous.changed(&f2.pixels));
+    }
+
+    #[test]
+    fn tiny_updates_are_sent_even_between_the_old_sampling_points() {
+        let mut previous = SentFrame::default();
+        let mut scratch = Vec::new();
+        let bgra = vec![0; 1920 * 1080 * 4];
+        previous.recycle(Pixels::Bgra(bgra.clone()), true, &mut scratch);
+        let mut current = Pixels::Bgra(bgra);
+        assert!(!previous.changed(&current));
+        let toggle = |pixels: &mut Pixels| {
+            let data = match pixels {
+                Pixels::Bgra(data) => data,
+                #[cfg(target_os = "macos")]
+                Pixels::Screen(_) => unreachable!(),
+            };
+            data[(540 * 1920 + 113) * 4] ^= 255;
+        };
+        toggle(&mut current);
+        assert!(previous.changed(&current));
+        previous.recycle(current, false, &mut scratch);
+        let mut retry = Pixels::Bgra(std::mem::take(&mut scratch));
+        assert!(previous.changed(&retry));
+        toggle(&mut retry);
+        assert!(!previous.changed(&retry));
     }
 }

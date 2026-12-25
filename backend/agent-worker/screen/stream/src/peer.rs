@@ -1,7 +1,7 @@
 //! WebRTC PeerConnection managing the H.264 RTP video track, RTCP AIMD adaptive
 //! bitrate control (ReceiverReport + NACK + PLI), event-driven XDamage capture
 //! with still-frame text refinement, and `"input"` DataChannel + live stats.
-use crate::capture::FrameSource;
+use crate::capture::{FrameSource, SentFrame};
 use crate::encoder::H264Encoder;
 use crate::input::{parse_input_message, InputMessage};
 use crate::signaling::{IncomingSignal, OutgoingSignal};
@@ -569,6 +569,14 @@ fn capture_and_encode_loop(
         height: first.height,
     });
 
+    // A pull from a pipe (Wayland) may block until the desktop changes.
+    // Keep its first frame, but never pin a macOS surface during negotiation.
+    let mut pending_first = Some(first);
+    #[cfg(target_os = "macos")]
+    if matches!(source, FrameSource::Mac(_)) {
+        drop(pending_first.take());
+    }
+
     // Gate initial encoding until ICE+DTLS connects so the very first IDR keyframe
     // is never discarded before transport readiness (saves ~1-2s on cold/TURN TTFF).
     while running.load(Ordering::Acquire)
@@ -586,11 +594,10 @@ fn capture_and_encode_loop(
     let mut active_interval = Duration::from_secs_f64(1. / fps as f64);
     let idle_keepalive = Duration::from_millis(500); // ~2fps refresh while desktop is static
     let refine_delay = Duration::from_millis(250); // Crisp low-QP text pass after motion settles
-    let mut last_hash: u64 = 0;
     let mut last_sent = Instant::now() - idle_keepalive;
     let mut last_motion = Instant::now();
     let mut needs_refinement = false;
-    let mut pending_first = Some(first);
+    let mut previous = SentFrame::default();
     let mut stats_window_start = Instant::now();
     let mut stats_frames: u32 = 0;
 
@@ -653,7 +660,7 @@ fn capture_and_encode_loop(
             }
 
             let idr = force_idr.swap(false, Ordering::AcqRel) || resized;
-            let changed = frame.hash != last_hash || resized;
+            let changed = resized || previous.changed(&frame.pixels);
             let now = Instant::now();
             let do_refine = !changed
                 && !idr
@@ -662,8 +669,8 @@ fn capture_and_encode_loop(
             let do_keepalive = now.saturating_duration_since(last_sent) >= idle_keepalive;
 
             if idr || changed || do_refine || do_keepalive {
-                let annex_b =
-                    encoder.encode_bgra(&frame.bgra, frame.width, frame.height, idr, do_refine)?;
+                let annex_b = encoder.encode_frame(&frame, idr, do_refine)?;
+                previous.recycle(frame.pixels, !annex_b.is_empty(), &mut scratch);
                 if !annex_b.is_empty() {
                     let sample_duration = now
                         .saturating_duration_since(last_sent)
@@ -676,7 +683,6 @@ fn capture_and_encode_loop(
                     if rt.block_on(video_track.write_sample(&sample)).is_err() {
                         return Err(anyhow!("video track closed"));
                     }
-                    last_hash = frame.hash;
                     last_sent = now;
                     stats_frames += 1;
                     if changed {
@@ -686,6 +692,8 @@ fn capture_and_encode_loop(
                         needs_refinement = false;
                     }
                 }
+            } else {
+                previous.recycle(frame.pixels, false, &mut scratch);
             }
         }
 

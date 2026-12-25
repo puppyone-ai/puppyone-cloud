@@ -1,4 +1,4 @@
-use crate::capture::{frame_fingerprint, CapturedFrame};
+use crate::capture::{CapturedFrame, Pixels};
 use anyhow::{ensure, Result};
 use std::ffi::c_void;
 
@@ -8,11 +8,13 @@ extern "C" {
     fn po_capture(display: u32, w: *mut u32, h: *mut u32) -> *mut c_void;
     fn po_capture_end(ptr: *mut c_void);
     fn po_changed(ptr: *mut c_void, ms: i32) -> bool;
-    fn po_frame(ptr: *mut c_void, out: *mut u8, size: usize) -> i32;
+    fn po_frame(ptr: *mut c_void, out: *mut *mut c_void, sequence: *mut u64) -> i32;
+    fn po_frame_release(pixel: *mut c_void);
     fn po_encoder(w: i32, h: i32, fps: i32, kbps: i32) -> *mut c_void;
     fn po_bitrate(ptr: *mut c_void, kbps: i32);
     fn po_encode(
         ptr: *mut c_void,
+        screen: *mut c_void,
         pixels: *const u8,
         w: i32,
         h: i32,
@@ -35,6 +37,18 @@ pub fn displays() -> Vec<String> {
     let n = unsafe { po_displays(ids.as_mut_ptr()) };
     ids[..n as usize].iter().map(u32::to_string).collect()
 }
+pub(crate) struct ScreenFrame {
+    pixel: *mut c_void,
+    pub sequence: u64,
+}
+
+impl Drop for ScreenFrame {
+    fn drop(&mut self) {
+        // po_frame transfers one retain independently of the capture callback.
+        unsafe { po_frame_release(self.pixel) }
+    }
+}
+
 pub struct Capture {
     handle: *mut c_void,
     width: u32,
@@ -60,18 +74,17 @@ impl Capture {
             )
         }
     }
-    pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
-        let (width, height) = (self.width, self.height);
-        buf.resize(width as usize * height as usize * 4, 0);
+    pub fn grab(&mut self) -> Result<CapturedFrame> {
         for _ in 0..200 {
-            let rc = unsafe { po_frame(self.handle, buf.as_mut_ptr(), buf.len()) };
+            let mut pixel = std::ptr::null_mut();
+            let mut sequence = 0;
+            let rc = unsafe { po_frame(self.handle, &mut pixel, &mut sequence) };
             ensure!(rc >= 0, "screen unavailable");
             if rc == 1 {
                 return Ok(CapturedFrame {
-                    width,
-                    height,
-                    hash: frame_fingerprint(buf),
-                    bgra: std::mem::take(buf),
+                    width: self.width,
+                    height: self.height,
+                    pixels: Pixels::Screen(ScreenFrame { pixel, sequence }),
                 });
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -111,11 +124,20 @@ impl Encoder {
             bgra.len() >= self.w as usize * self.h as usize * 4,
             "incomplete BGRA frame"
         );
-        let mut encoded = Vec::<u8>::with_capacity(bgra.len() + 65536);
+        self.encode_pixel(std::ptr::null_mut(), bgra.as_ptr(), key)
+    }
+
+    pub fn encode_screen(&mut self, frame: &ScreenFrame, key: bool) -> Result<Vec<u8>> {
+        self.encode_pixel(frame.pixel, std::ptr::null(), key)
+    }
+
+    fn encode_pixel(&mut self, pixel: *mut c_void, bytes: *const u8, key: bool) -> Result<Vec<u8>> {
+        let mut encoded = Vec::<u8>::with_capacity(self.w as usize * self.h as usize * 4 + 65536);
         let size = unsafe {
             po_encode(
                 self.handle,
-                bgra.as_ptr(),
+                pixel,
+                bytes,
                 self.w as _,
                 self.h as _,
                 self.fps as _,

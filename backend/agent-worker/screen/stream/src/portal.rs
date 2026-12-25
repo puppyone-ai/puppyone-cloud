@@ -1,9 +1,6 @@
 //! A personal Wayland session never falls through to XWayland or /dev/uinput.
 //! Each screen helper owns one portal process and one compositor grant.
-use crate::{
-    capture::{frame_fingerprint, CapturedFrame},
-    input::InputMessage,
-};
+use crate::{capture::CapturedFrame, input::InputMessage};
 use anyhow::{ensure, Result};
 use std::{
     io::{Read, Write},
@@ -82,13 +79,7 @@ impl Portal {
                 );
             }
         }
-        let bgra = buf[..(width * height * 4) as usize].to_vec();
-        Ok(CapturedFrame {
-            width,
-            height,
-            hash: frame_fingerprint(&bgra),
-            bgra,
-        })
+        Ok(CapturedFrame::bgra(width, height, buf))
     }
 }
 impl Drop for Portal {
