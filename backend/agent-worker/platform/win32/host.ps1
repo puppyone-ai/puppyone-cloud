@@ -18,6 +18,8 @@ if ($owner -ne $identity.User.Value) { throw 'Host identity mismatch' }
 $clis = Join-Path $HOME '.local'
 $path = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
 if ($path -notcontains $clis) { [Environment]::SetEnvironmentVariable('Path', (@($clis) + $path) -join ';', 'User') }
+# That reaches the next sign-in to Windows; this Host starts before it.
+$env:Path = "$clis;$env:Path"
 foreach ($skills in '.claude\skills', '.agents\skills') {
   New-Item -ItemType Directory -Path (Join-Path $HOME $skills) -Force | Out-Null
   Copy-Item (Join-Path $root 'skills\computer-use') (Join-Path $HOME $skills) -Recurse -Force
