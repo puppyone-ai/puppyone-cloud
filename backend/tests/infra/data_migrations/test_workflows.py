@@ -517,12 +517,19 @@ def test_application_and_full_rehearsal_workflows_remain_manual_for_qubits():
         "native-inventory-migration-tests.yml", "release-upgrade-rehearsal.yml",
         "organization-workspace-acceptance.yml", "frontend-resource-regression.yml",
         "self-hosted-install.yml", "prepare-baseline.yml", "repository-hosting-tests.yml",
-        "frontend-readability.yml",
     ):
         trigger = yaml.load((WORKFLOWS / name).read_text(), Loader=yaml.BaseLoader)["on"]
         assert trigger["pull_request"]["branches"] == ["main"], name
         assert "qubits" not in trigger.get("push", {}).get("branches", []), name
         assert "workflow_dispatch" in trigger, name
+
+
+def test_web_source_checks_belong_to_the_upstream_web_client():
+    # The baseline and its parent commit must belong to the same repository.
+    assert not (WORKFLOWS / "frontend-readability.yml").exists()
+    build = yaml.safe_load((WORKFLOWS / "frontend-build.yml").read_text())
+    commands = [step.get("run") for step in build["jobs"]["build"]["steps"]]
+    assert commands.index("bash scripts/checkout-web.sh") < commands.index("npm run build")
 
 
 def test_database_workflow_third_party_actions_are_sha_pinned() -> None:
