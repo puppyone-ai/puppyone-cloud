@@ -52,6 +52,11 @@ WINDOWS_CUA_URL = (
 WINDOWS_CUA_SHA256 = "7a8ce0f05b86f4af8d5e13daa266acd7da3f7a926c88541187fe8937e1428ad9"
 
 
+# The screen streamer answers viewers here (``SCREEN_UDP_PORTS`` in the streamer's
+# ``peer.rs``). ICE and DTLS authenticate every peer before any media or input.
+SCREEN_UDP_PORTS = (40000, 40100)
+
+
 def pinned_toolchain() -> dict[str, dict[str, str]]:
     """Return checksum-pinned Windows guest toolchain specs."""
     return {

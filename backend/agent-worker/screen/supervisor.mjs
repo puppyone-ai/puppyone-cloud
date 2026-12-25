@@ -55,6 +55,7 @@ const LINUX_COMPUTER_USE_PROMPT = [
   '- Discover & observe: `cua-driver call list_windows \'{}\'`, `cua-driver call get_window_state \'{"pid":<pid>,"window_id":<id>}\'`, `cua-driver call get_desktop_state \'{}\' --screenshot-out-file /tmp/puppyone-screen.png`.',
   '- Chromium web pages (CDP on 127.0.0.1:9222): `browser_prepare` (`strategy:{"kind":"existing_profile"}`) -> `get_browser_state` (bind with `pid`+`window_id`, then snapshot with `target_id`+`tab_id`+`snapshot_format:"semantic_v2"`) -> `browser_click` (`delivery_mode:"foreground"`).',
   '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
+  '- Pass the same `"session":"agent"` in every call: an `element_token` works only in the session that read it.',
   'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `click`, `type`, `key`, `scroll`, `drag`, `status`).',
 ].join('\n');
 
@@ -64,6 +65,7 @@ export const WINDOWS_COMPUTER_USE_PROMPT = [
   '- Discover & observe: `cua-driver call list_windows \'{}\'`, `cua-driver call get_window_state \'{"pid":<pid>,"window_id":<id>}\'`, `cua-driver call get_desktop_state \'{}\' --screenshot-out-file "$env:TEMP\\puppyone-screen.png"`.',
   '- Chrome/Edge web pages (CDP on 127.0.0.1:9222): `browser_prepare` (`strategy:{"kind":"existing_profile"}`) -> `get_browser_state` (bind with `pid`+`window_id`, then snapshot with `target_id`+`tab_id`+`snapshot_format:"semantic_v2"`) -> `browser_click` (`delivery_mode:"foreground"`).',
   '- Act & verify: `cua-driver call click \'{"pid":<pid>,"element_token":"..."}\'`, `cua-driver call run_steps ...`, `cua-driver call verify_state ...`, `cua-driver describe <tool>`.',
+  '- Pass the same `"session":"agent"` in every call: an `element_token` works only in the session that read it.',
   'Fallback lightweight CLI: `puppyone-desktop` (`open <url>`, `screenshot`, `status`).',
 ].join('\n');
 

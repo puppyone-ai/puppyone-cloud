@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY screen/stream/Cargo.toml screen/stream/Cargo.lock screen/stream/build.rs ./
 COPY screen/stream/src/ ./src/
+COPY screen/stream/vendor/ ./vendor/
 RUN cargo build --release --locked
 
 # Pinned MIT-licensed Cua Driver binary fetcher (multi-stage: curl never enters

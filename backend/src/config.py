@@ -459,8 +459,10 @@ class Settings(BaseSettings):
                 for name in self.CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS.split(",")
                 if name.strip()
             }
-            if not existing <= {"sprites", "sprites_v1", "sprites_v2"}:
-                raise ValueError("Hosted existing sandbox providers must be Sprites")
+            if not existing <= {"sprites", "sprites_v1", "sprites_v2", "aliyun_ecs"}:
+                raise ValueError("Hosted existing sandbox providers must be Sprites or aliyun_ecs")
+            if self.CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE:
+                raise ValueError("The Alibaba CLI profile is for local development only")
             if self.CLOUD_AGENT_SANDBOX_PROVIDER == "docker":
                 raise ValueError(
                     "Hosted Cloud Agent requires Sprites (no Docker fallback)"
@@ -711,6 +713,20 @@ class Settings(BaseSettings):
     CLOUD_SCREEN_CF_TURN_API_TOKEN: str = ""
     # Optional JSON map of ISO country/continent -> TURN region, e.g. {"CN":"hkg","JP":"nrt","US":"sjc"}.
     CLOUD_SCREEN_REGION_MAP: str = ""
+    # Windows computers on Alibaba Cloud ECS. The image is baked by
+    # ``providers/aliyun_ecs/bake.py``; the security group isolates its members and lets in
+    # only the two UDP ports of the screen.
+    CLOUD_AGENT_ALIYUN_ECS_REGION: str = "cn-hongkong"
+    CLOUD_AGENT_ALIYUN_ECS_IMAGE: str = ""
+    CLOUD_AGENT_ALIYUN_ECS_VSWITCH: str = ""
+    CLOUD_AGENT_ALIYUN_ECS_SECURITY_GROUP: str = ""
+    CLOUD_AGENT_ALIYUN_ECS_INSTANCE_TYPE: str = "ecs.g7.xlarge"
+    CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_ID: str = ""
+    CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_SECRET: str = ""
+    # Local development only: use this Alibaba Cloud CLI profile instead of an access key.
+    CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE: str = ""
+    # Hard lifetime for test computers (Alibaba deletes them itself); 0 keeps them.
+    CLOUD_AGENT_ALIYUN_ECS_MAX_MINUTES: int = Field(default=0, ge=0, le=1440)
     CLOUD_AGENT_SPRITES_TOKEN: str = ""
     CLOUD_AGENT_SPRITES_LEGACY_API_MODE: Literal["v1", "v2"] | None = None
     CLOUD_AGENT_SPRITES_V1_TOKEN: str = ""

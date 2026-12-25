@@ -23,6 +23,7 @@ RESOURCE_POOLS = frozenset({"runtime", "legacy_scope"})
 
 # Registered compute provider adapters (single source of truth shared by catalog & registry).
 REGISTERED_PROVIDERS: dict[str, tuple[str, str]] = {
+    "aliyun_ecs": (".providers.aliyun_ecs", "AliyunEcsProvider"),
     "docker": (".providers.docker", "DockerRuntimeProvider"),
     "e2b": (".providers.e2b", "E2BRuntimeProvider"),
     "sprites_v1": (".providers.sprites_v1", "SpritesV1Provider"),

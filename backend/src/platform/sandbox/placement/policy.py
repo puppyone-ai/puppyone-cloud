@@ -298,13 +298,15 @@ def _adapter_capabilities(
 
 
 def _is_single_host_desktop(caps: RuntimeCapabilities) -> bool:
-    return caps.topology == "single_host" and "screen" in caps.streams
+    return caps.topology == "single_host" and bool(caps.streams & {"screen", "screen_signal"})
 
 
 def _decision_from_offering(
     catalog: ComputerCatalog,
     offering: Offering,
     profile: SandboxProfile,
+    *,
+    region: str | None = None,
 ) -> PlacementDecision:
     version = catalog.os_versions[offering.os_version]
     _validate_version_for_profile(catalog, offering.os_version, profile)
@@ -324,6 +326,8 @@ def _decision_from_offering(
             "transport": caps.transport,
             "artifact_kind": offering.image.kind,
         }
+    if region:
+        extras["region"] = region
     return PlacementDecision(
         provider=offering.provider,
         profile=profile,
@@ -456,6 +460,14 @@ def _select_by_catalog_rules(
         # Retained providers are only eligible for their own existing projects.
         allowed_providers &= {default}
     candidates = [item for item in candidates if item.provider in allowed_providers]
+    # Explicit non-Linux residency is a constraint, never a price preference.
+    # Keep existing Linux requests and old bindings byte-for-byte compatible.
+    region = None
+    if family != LEGACY_PLATFORM and req.region is not None:
+        region = req.region.strip().lower()
+        if not region or region == "auto":
+            raise ValueError("An explicit deployment region is required")
+        candidates = [item for item in candidates if region in item.regions]
     if not candidates:
         raise ValueError(
             f"No enabled offering matches platform={family!r}, os_version={req.os_version!r}, "
@@ -476,4 +488,4 @@ def _select_by_catalog_rules(
         and not req.row.get("agent_registration_id")
     ):
         selected_profile = cat.profiles["desktop"]
-    return _decision_from_offering(cat, chosen, selected_profile)
+    return _decision_from_offering(cat, chosen, selected_profile, region=region)

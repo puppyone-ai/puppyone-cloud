@@ -7,6 +7,7 @@ from typing import Any
 
 from src.config import settings
 
+from .catalog import get_catalog, resolve_offering_image
 from .identity import SPRITES, bound_provider, configured_provider
 from .placement import (
     resolve_default_provider,
@@ -148,7 +149,26 @@ def row_capabilities(row: Mapping[str, Any] | None) -> RuntimeCapabilities:
             isinstance(resource, Mapping) and resource.get("provider")
         ):
             return binding_capabilities(binding, resource)
+        # Not started yet: the operating system chosen at creation decides.
+        platform = (row.get("sandbox_settings") or {}).get("platform")
+        if platform not in (None, "linux"):
+            return provider_class(get_catalog().placement[platform].providers[0]).capabilities
     return default_capabilities()
+
+
+def offered_platforms() -> list[str]:
+    """Operating systems this deployment can start a new Cloud Computer with."""
+    catalog, configured = get_catalog(), workspace_providers()
+    offered = ["linux"]
+    for platform, rule in catalog.placement.items():
+        if platform != "linux" and any(
+            name in configured and resolve_offering_image(offering)
+            for name in rule.providers
+            for offering in catalog.offerings_by_provider.get(name, ())
+            if offering.status == "enabled"
+        ):
+            offered.append(platform)
+    return offered
 
 
 def provider_capabilities_for_name(

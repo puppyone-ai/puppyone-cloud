@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from src.platform.billing.gateway import PuppyPayGateway, get_billing_gateway
+from src.platform.sandbox import offered_platforms
 from src.platform.sandbox.catalog import get_catalog
 
 
@@ -16,11 +17,8 @@ def compute_profile_id(family: str, cpus: int, memory_mb: int) -> str:
 async def check_computer_meters(gateway: PuppyPayGateway) -> None:
     """Validate all enabled shapes without access to prices or payment identifiers."""
     catalog = get_catalog()
-    families = {
-        catalog.os_versions[item.os_version].family
-        for item in catalog.offerings.values()
-        if item.status == "enabled"
-    }
+    # Only what this deployment can start: a catalog entry alone sells nothing.
+    families = offered_platforms()
     required = {
         compute_profile_id(family, profile.guest.cpus, profile.guest.memory_mb)
         for profile in catalog.profiles.values()

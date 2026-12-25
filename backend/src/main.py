@@ -112,6 +112,7 @@ content_router_duration = time.time() - content_router_start
 
 profile_router_start = time.time()
 from src.platform.profile.router import router as profile_router
+from src.platform.sandbox import offered_platforms
 
 profile_router_duration = time.time() - profile_router_start
 
@@ -711,6 +712,7 @@ def create_app() -> FastAPI:
     app.include_router(activity_public_router, prefix="/api/v1", tags=["activity"])
     app.include_router(import_database_sources_router, prefix="/api/v1")
     app.include_router(organization_router, prefix="/api/v1", tags=["organizations"])
+    app.state.computer_platforms = offered_platforms()
     from src.platform.billing.router import router as billing_router
 
     app.include_router(billing_router, prefix="/api/v1", tags=["billing"])

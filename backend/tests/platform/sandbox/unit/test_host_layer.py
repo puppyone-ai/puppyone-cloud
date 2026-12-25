@@ -70,13 +70,15 @@ def test_every_new_linux_computer_installs_the_host_once_it_is_ready():
     assert "host" in load_layers()
     for name, profile in catalog.PROFILES.items():
         planned = plan(profile, entitled=lambda _: True, platform="linux")["layers"]["host"]
-        assert planned == {"version": 1, "allowed": True, "reason": None}, name
+        assert planned == {"version": 2, "allowed": True, "reason": None}, name
         # Not a plan entitlement decides: a free account's computer carries it too.
         assert plan(profile, entitled=lambda _: False, platform="linux")["layers"]["host"]["allowed"], name
     # Allocation never waits for it.
     created = initial_plan_for_features(catalog.PROFILES["base"].features, platform="linux")
-    assert created["layers"]["host"] == {"version": 1, "allowed": False, "reason": "pending"}
-    # A Windows computer has no Host layer.
+    assert created["layers"]["host"] == {"version": 2, "allowed": False, "reason": "pending"}
+    # Windows uses its own dependency tree.
+    windows = plan(catalog.PROFILES["base"], entitled=lambda _: False, platform="windows")
+    assert windows["layers"]["windows-host"]["allowed"]
     assert "host" not in plan(catalog.PROFILES["base"], entitled=None, platform="windows")["layers"]
 
 
@@ -85,7 +87,7 @@ def test_a_deployment_can_hold_the_host_back(monkeypatch):
 
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_DISABLED_FEATURES", "puppyone_host")
     planned = plan(catalog.PROFILES["base"], entitled=lambda _: True, platform="linux")["layers"]["host"]
-    assert planned == {"version": 1, "allowed": False, "reason": "disabled"}
+    assert planned == {"version": 2, "allowed": False, "reason": "disabled"}
 
 
 def test_the_scripts_parse():

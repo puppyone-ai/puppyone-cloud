@@ -105,6 +105,7 @@ class ProjectOut(BaseModel):
     appearance: dict[str, Any] | None = None
     updated_at: str | None = None
     access_point_count: int | None = 0
+    computer_platform: Literal["linux", "windows"] = "linux"
     effective_role: Literal["admin", "editor", "viewer"]
     grant_source: Literal["org_owner", "project_member", "org_visibility"]
     capabilities: list[str]

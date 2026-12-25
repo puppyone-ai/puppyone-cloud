@@ -326,11 +326,12 @@ def test_catalog_refuses_enabled_offering_on_a_reserved_platform(tmp_path):
 def test_shipped_catalog_still_loads():
     catalog = load_catalog()
     assert {catalog.os_versions[o.os_version].family for o in catalog.offerings.values()} == {
-        "linux"
+        "linux",
+        "windows",
     }
     enabled_windows = [
-        o
+        o.provider
         for o in catalog.offerings.values()
         if catalog.os_versions[o.os_version].family == "windows" and o.status == "enabled"
     ]
-    assert enabled_windows == []
+    assert enabled_windows == ["aliyun_ecs"]

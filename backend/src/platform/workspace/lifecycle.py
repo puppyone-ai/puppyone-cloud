@@ -130,7 +130,8 @@ async def _hand_host_enrollment(service, row: dict, plan_payload: dict, channel_
     """ADR-025 decision A: a new cloud computer carries a PuppyOne Host, which
     enrolls itself. Until it has, each time the computer is ready it is handed
     a fresh one-time code; once it has, the Cloud has none to give."""
-    host_layer = (plan_payload.get("layers") or {}).get("host") or {}
+    layers = plan_payload.get("layers") or {}
+    host_layer = layers.get("host") or layers.get("windows-host") or {}
     issue = getattr(service, "host_enrollment", None)
     if row.get("host_device_id") or not host_layer.get("allowed") or not callable(issue):
         return
@@ -309,6 +310,12 @@ def failure(exc):
     return "workbench_connection_unavailable", True
 
 
+def requested_platform(row) -> str | None:
+    """The operating system chosen when the computer was created; absent means Linux."""
+    chosen = ((row or {}).get("sandbox_settings") or {}).get("platform")
+    return None if chosen in (None, "linux") else chosen
+
+
 def new_binding(provider, row=None, *, host_row=None, providers=None):
     """A new computer pins provider, Profile, catalog offering, and image metadata.
 
@@ -323,6 +330,7 @@ def new_binding(provider, row=None, *, host_row=None, providers=None):
         host_row = row
     decision = select_computer(
         ComputerRequest(
+            platform=requested_platform(row),
             project_id=(row or {}).get("project_id") if isinstance(row, dict) else None,
             user_id=(row or {}).get("user_id") if isinstance(row, dict) else None,
             host_row=host_row,

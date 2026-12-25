@@ -12,6 +12,7 @@ from src.platform.entitlements.dependencies import get_entitlement_service
 from src.platform.sandbox import (
     HOST_EXPORT_COLLABORATION_MODE,
     SINGLE_HOST_COLLAB_ERROR_CODE,
+    offered_platforms,
     row_capabilities,
     runtime_provider,
     validate_settings,
@@ -283,6 +284,24 @@ class WorkbenchService(WorkbenchAdmission):
             "sandbox_settings": {},
         }
 
+    async def _choose_platform(self, user, project, context, host_row, platform):
+        """Record the operating system on the shared computer, before it first starts."""
+        row = host_row or await run_blocking(
+            self.repository.default, user, project, context["revision"]
+        )
+        chosen = (row.get("sandbox_settings") or {}).get("platform", "linux")
+        if chosen == platform:
+            return row
+        if row.get("binding") and row.get("state") != "retired":
+            raise WorkspaceError(409, {"code": "computer_platform_fixed"})
+        return await run_blocking(
+            self.repository.set_sandbox_settings,
+            row,
+            {**(row.get("sandbox_settings") or {}), "platform": platform},
+            context["revision"],
+            **_user_override(row, user),
+        )
+
     async def set_sandbox_settings(self, user, project, value, *, apply_now: bool = False):
         """Merge the caller's Cloud Computer Screen choices on their own Personal Agent VM.
 
@@ -300,6 +319,9 @@ class WorkbenchService(WorkbenchAdmission):
                 raise WorkspaceError(422, {"code": "sandbox_settings_invalid"}) from exc
         else:
             value = dict(value)
+        platform = value.get("platform")
+        if platform is not None and platform not in offered_platforms():
+            raise WorkspaceError(422, {"code": "computer_platform_not_offered"})
         has_isolated = "isolated_agent_sandboxes" in value
         isolated = value.pop("isolated_agent_sandboxes", None)
         if has_isolated and not isinstance(isolated, bool):
@@ -323,6 +345,9 @@ class WorkbenchService(WorkbenchAdmission):
                     },
                 )
         host_row = context.get("workbench") if isinstance(context, dict) else None
+        if platform is not None:
+            host_row = await self._choose_platform(user, project, context, host_row, platform)
+            workbench_choices.pop("platform")
         single_host = row_capabilities(host_row).topology == "single_host"
         if has_isolated:
             await run_blocking(

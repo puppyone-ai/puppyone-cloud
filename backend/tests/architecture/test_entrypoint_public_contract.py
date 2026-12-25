@@ -1017,6 +1017,18 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     project = app.openapi()["components"]["schemas"]["ProjectOut"]["properties"]
     assert {"id", "org_id", "computer"} <= project.keys()
     assert project["computer"]["readOnly"] is True
+    # A computer's operating system: offered, chosen and shown. One additive field each.
+    platforms = json.loads(
+        Path(__file__).with_name("computer_platform_contract_delta.json").read_text()
+    )
+    assert set(platforms["changed_schemas"]) == {
+        "OrganizationOut",
+        "SandboxSettings",
+        "ProjectOut",
+    }
+    for name, change in platforms["changed_schemas"].items():
+        assert expected["contract"]["schemas"][name] == change["before"]
+        expected["contract"]["schemas"][name] = change["after"]
     # Transfers add guarded file removal and non-recursive directory removal.
     transfers = json.loads(
         Path(__file__).with_name("guarded_workspace_transfer_contract_delta.json").read_text()

@@ -24,12 +24,15 @@ class _Organizations:
         return [_org("me", personal=True), _org("acme", personal=False)]
 
 
-def _list(plans):
+def _list(plans, state=None):
     with patch.object(organization_router, "_published_plans", plans):
         response = organization_router.list_organizations(
+            request=SimpleNamespace(app=SimpleNamespace(state=state or SimpleNamespace())),
             org_service=_Organizations(),  # type: ignore[arg-type]
             current_user=CurrentUser(user_id="user-1", email="a@example.com", role="authenticated"),
         )
+    if state:
+        return [out.computer_platforms for out in response.data]
     return {out.id: (out.kind, out.billing_plan_id) for out in response.data}
 
 
@@ -42,3 +45,8 @@ def test_each_space_carries_the_plan_billing_published() -> None:
 
 def test_a_space_without_a_published_plan_is_unlabelled_not_missing() -> None:
     assert _list(lambda ids: {}) == {"me": ("space", None), "acme": ("space", None)}
+
+
+def test_each_space_lists_the_systems_a_new_computer_can_run() -> None:
+    state = SimpleNamespace(computer_platforms=["linux", "windows"])
+    assert _list(lambda ids: {}, state) == [["linux", "windows"]] * 2

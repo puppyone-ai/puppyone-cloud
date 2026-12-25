@@ -66,6 +66,7 @@ export const pathDelimiter = ';';
 
 export const WORKSPACE_FILE_ACCOUNT = 'po_ws_file';
 export const WORKSPACE_FILE_TASK_KEY = 'workspace-file';
+export const SCREEN_ACCOUNT = 'po_ws_screen';
 export const LEGACY_WORKER_ACCOUNT = 'po_ws_worker';
 export const LEGACY_WORKER_TASK_KEY = 'legacy-worker';
 
@@ -562,6 +563,30 @@ export async function ensureWorkspaceFileAccount() {
     sharedHome: false,
   });
   return { username: WORKSPACE_FILE_ACCOUNT, homeDir };
+}
+
+/** The streamer captures and controls the signed-in desktop, so it must run in that
+ * session; the relay that starts it is SYSTEM in session 0, where there is no screen. */
+export async function spawnScreenStreamer(executable, args) {
+  const homeDir = path.win32.join(controlRoot, 'homes', 'screen');
+  // One job per viewer: closing a screen must not end another viewer's stream.
+  const taskKey = `workspace-screen-${process.pid}`;
+  await helperRequest({
+    op: 'create_account',
+    taskKey,
+    username: SCREEN_ACCOUNT,
+    homeDir,
+    sharedHome: false,
+  });
+  return spawnViaHelper({
+    taskKey,
+    username: SCREEN_ACCOUNT,
+    executable,
+    args,
+    cwd: homeDir,
+    env: windowsEssentialEnv(homeDir, SCREEN_ACCOUNT),
+    desktopSession: true,
+  });
 }
 
 export function shellHomeDir() {

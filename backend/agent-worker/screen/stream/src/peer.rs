@@ -21,6 +21,7 @@ use webrtc::{
         APIBuilder,
     },
     data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
+    ice::udp_network::{EphemeralUDP, UDPNetwork},
     ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
     media::Sample,
@@ -36,6 +37,10 @@ use webrtc::{
     rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
     track::track_local::{track_local_static_sample::TrackLocalStaticSample, TrackLocal},
 };
+
+/// Below Windows' own dynamic range (49152+), so no other program answers there.
+/// `SCREEN_UDP_PORTS` in `sandbox/platforms/windows_bootstrap.py` is the same range.
+pub const SCREEN_UDP_PORTS: (u16, u16) = (40000, 40100);
 
 #[derive(Clone, Debug)]
 pub struct StreamOptions {
@@ -234,6 +239,14 @@ async fn session(
     registry = register_default_interceptors(registry, &mut media_engine)?;
     let mut setting = SettingEngine::default();
     setting.set_include_loopback_candidate(true);
+    // A router may give the viewer another public port than the one it announced, so
+    // the cloud firewall has to let these in; a fixed range keeps that rule narrow.
+    if cfg!(windows) {
+        setting.set_udp_network(UDPNetwork::Ephemeral(EphemeralUDP::new(
+            SCREEN_UDP_PORTS.0,
+            SCREEN_UDP_PORTS.1,
+        )?));
+    }
     if loopback {
         setting.set_ip_filter(Box::new(|ip| ip.is_loopback()));
     }
