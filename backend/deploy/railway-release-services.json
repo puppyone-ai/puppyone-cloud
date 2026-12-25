@@ -18,7 +18,8 @@
       "root_directory": "backend"
     },
     "frontend": {
-      "root_directory": "frontend"
+      "repository": "puppyone-ai/puppyone",
+      "root_directory": "web"
     },
     "agent_worker": {
       "root_directory": "backend"

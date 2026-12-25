@@ -24,18 +24,16 @@ GATEWAY_BINDINGS = {
 def release_images(source: dict[str, str]) -> dict[str, str] | None:
     """Digest-pinned images the `images` job published for this exact commit."""
     backend = source.get("RELEASE_BACKEND_IMAGE", "")
-    frontend = source.get("RELEASE_FRONTEND_IMAGE", "")
-    if not backend and not frontend:
+    if source.get("RELEASE_FRONTEND_IMAGE"):
+        raise ValueError("Web must use a PuppyOne commit")
+    if not backend and not source.get("RELEASE_IMAGES_SOURCE"):
         return None
     commit = source.get("GITHUB_SHA")
     if not commit or source.get("RELEASE_IMAGES_SOURCE") != commit:
         raise ValueError("Release images were not built from this source")
-    for value, name in ((backend, "backend"), (frontend, "frontend")):
-        if not re.fullmatch(
-            rf"ghcr\.io/puppyone-ai/puppyone-cloud-{name}@sha256:[0-9a-f]{{64}}", value
-        ):
-            raise ValueError("Release images must be digest-pinned published images")
-    return {"backend": backend, "frontend": frontend}
+    if not re.fullmatch(r"ghcr\.io/puppyone-ai/puppyone-cloud-backend@sha256:[0-9a-f]{64}", backend):
+        raise ValueError("Backend image must be digest-pinned")
+    return {"backend": backend}
 
 
 def bind_gateway(railway: dict, role: str, label: str, service: str) -> None:
@@ -104,11 +102,15 @@ def prepare(source: dict[str, str]) -> Path:
         ROLES <= roles <= ROLES | OPTIONAL_ROLES
     ):
         raise ValueError("Release configuration needs the complete Railway inventory")
+    revision = source.get("RELEASE_WEB_REVISION", "")
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("Missing verified PuppyOne Web commit")
+    config["web_revision"] = revision
     images = release_images(source)
     if images:
         config["images"] = images
     required = ("migration_environment", "acceptance")
-    for key in required + (() if images else ("frontend_build_args",)):
+    for key in required:
         if not isinstance(config.get(key), dict):
             raise TypeError("Release configuration is missing " + key)
     for key in ("api_url", "org_id", "email", "password"):

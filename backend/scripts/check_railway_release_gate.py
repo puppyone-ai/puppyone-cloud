@@ -33,6 +33,10 @@ def validate_contract(repo_root: Path) -> list[str]:
         errors.append("Invalid release inventory identity")
     if set(manifest.get("services", {})) != REQUIRED_ROLES | {"frontend"}:
         errors.append("Release inventory must include every worker, API, MCP and frontend")
+    if manifest.get("services", {}).get("frontend") != {
+        "repository": "puppyone-ai/puppyone", "root_directory": "web"
+    }:
+        errors.append("Web must use puppyone-ai/puppyone /web")
     if set(manifest.get("optional_services", {})) != OPTIONAL_ROLES:
         errors.append("Release inventory must declare the optional SSH, device and chat gateways")
     if (
