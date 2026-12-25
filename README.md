@@ -18,7 +18,7 @@
 
 Every cloud project is a real Git repository, so each change is recorded and can be rolled back. People and agents reach it through the web app, Git, MCP, the CLI or the REST API.
 
-This repository contains that infrastructure: the API, the Cloud web app, the version engine and the database migrations.
+This repository contains that infrastructure: the API, the version engine and the database migrations. The [Web client](https://github.com/puppyone-ai/puppyone/tree/main/web) lives in PuppyOne.
 
 | You want to | Go to |
 | --- | --- |
@@ -54,7 +54,7 @@ Git owns the version facts. puppyone owns the collaboration rules around them. P
 | Path | Contents |
 | --- | --- |
 | [`backend/`](backend) | Python 3.12 and FastAPI: API, version engine, workers, MCP service |
-| [`frontend/`](frontend) | Next.js web app |
+| [`puppyone/web`](https://github.com/puppyone-ai/puppyone/tree/main/web) | Next.js app built by Compose from a fixed upstream revision. Set `PUPPYONE_WEB_CONTEXT` to a local Web checkout for offline source builds. |
 | [`supabase/`](supabase) | Schema and data migrations |
 | [`docker/`](docker) | Self-hosted stack |
 | [`e2e/`](e2e/README.md) | Tests that need several parts running together |

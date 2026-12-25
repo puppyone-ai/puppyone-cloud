@@ -30,12 +30,9 @@
   },
   "backup_bucket": "OPTIONAL_PRIVATE_VERSIONED_BACKUP_BUCKET_FOR_BREAKING_RELEASES",
   "private_artifacts": "/var/lib/puppyone-release/private",
-  "frontend_build_args": {
-    "NEXT_PUBLIC_API_URL": "https://REPLACE_API",
-    "NEXT_PUBLIC_SUPABASE_URL": "https://PROJECT_REF.supabase.co",
-    "NEXT_PUBLIC_SUPABASE_ANON_KEY": "REPLACE_PUBLIC_ANON_KEY"
-  },
+  "web_revision": "REPLACE_VERIFIED_PUPPYONE_COMMIT",
   "acceptance": {
+    "web_url": "https://REPLACE_WEB",
     "api_url": "https://REPLACE_API",
     "email": "release-acceptance@example.invalid",
     "password": "REPLACE",

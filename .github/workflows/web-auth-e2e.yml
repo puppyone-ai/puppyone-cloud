@@ -9,15 +9,7 @@ on:
     branches: [qubits, main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'frontend/app/login/**'
-      - 'frontend/features/auth/**'
-      - 'frontend/app/auth/**'
-      - 'frontend/app/reset-password/**'
-      - 'frontend/app/invite/**'
-      - 'frontend/contexts/SupabaseAuthProvider.tsx'
-      - 'frontend/lib/apiClient.ts'
-      - 'frontend/lib/auth-urls.ts'
-      - 'frontend/middleware.ts'
+      - 'scripts/checkout-web.sh'
       - 'backend/src/**/auth*'
       - 'e2e/auth/**'
       - 'e2e/package*.json'
@@ -43,6 +35,9 @@ jobs:
       STUB_API_PORT: "3499"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Load the paired PuppyOne Web fixture
+        working-directory: .
+        run: bash scripts/checkout-web.sh
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -170,6 +165,9 @@ jobs:
       SHORT_JWT_EXPIRY_SECONDS: "5"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Load the paired PuppyOne Web fixture
+        working-directory: .
+        run: bash scripts/checkout-web.sh
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

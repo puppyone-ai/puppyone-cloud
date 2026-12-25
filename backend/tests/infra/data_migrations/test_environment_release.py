@@ -750,8 +750,8 @@ FRONTEND = "ghcr.io/puppyone-ai/puppyone-cloud-frontend@sha256:" + "2" * 64
 
 
 def test_release_images_map_every_backend_role_to_one_digest():
-    images = release_images({"backend": BACKEND, "frontend": FRONTEND})
-    assert images["frontend"] == FRONTEND
+    images = release_images({"backend": BACKEND})
+    assert "frontend" not in images
     assert {images[role] for role in ROLES - {"frontend"}} == {BACKEND}
     assert release_images(None) is None
 
@@ -759,9 +759,9 @@ def test_release_images_map_every_backend_role_to_one_digest():
 @pytest.mark.parametrize(
     "images",
     [
-        {"backend": BACKEND},
-        {"backend": "ghcr.io/puppyone-ai/puppyone-cloud-backend:latest", "frontend": FRONTEND},
-        {"backend": "docker.io/other/backend@sha256:" + "1" * 64, "frontend": FRONTEND},
+        {"backend": BACKEND, "frontend": FRONTEND},
+        {"backend": "ghcr.io/puppyone-ai/puppyone-cloud-backend:latest"},
+        {"backend": "docker.io/other/backend@sha256:" + "1" * 64},
     ],
 )
 def test_mutable_or_foreign_release_images_are_rejected(images):
@@ -874,8 +874,8 @@ from src.infra.data_migrations.release.hosted import OPTIONAL_ROLES  # noqa: E40
 
 
 def test_optional_gateway_receives_the_backend_digest():
-    images = release_images({"backend": BACKEND, "frontend": FRONTEND}, ROLES | OPTIONAL_ROLES)
-    assert images["ssh_gateway"] == BACKEND and images["frontend"] == FRONTEND
+    images = release_images({"backend": BACKEND}, ROLES | OPTIONAL_ROLES)
+    assert images["ssh_gateway"] == BACKEND and "frontend" not in images
     assert images["device_gateway"] == BACKEND
     assert images["chat_gateway"] == BACKEND
 
@@ -949,10 +949,10 @@ def test_qubits_uses_web_commit_and_preserves_backend_image():
     [
         ("puppyone-ai/puppyone-cloud", "/web", SOURCE),
         ("puppyone-ai/puppyone", "/frontend", SOURCE),
-        ("puppyone-ai/puppyone", "/web", None),  # Production image mode
+        ("puppyone-ai/puppyone", "/web", None),  # no implicit Cloud fallback
     ],
 )
-def test_web_repository_exception_is_scoped_to_qubits_and_web_directory(repo, root, revision):
+def test_web_always_requires_puppyone_web_and_a_verified_commit(repo, root, revision):
     def handler(_):
         return httpx.Response(200, json={"data": {
             "serviceInstanceAutoDeployStatus": {"enabled": False},

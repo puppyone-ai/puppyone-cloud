@@ -106,13 +106,9 @@ It aggregates information scattered across various sources into a unified Contex
 ## Active Development Directories
 
 - **`backend/`** — Python (FastAPI) backend service
-- **`frontend/`** — Next.js frontend application
-
-`frontend/shared-ui/` is maintained here. `frontend/packages/desktop-ui/`
-is a pinned upstream snapshot. Its nested README and AGENTS describe the
-upstream project, not this repository. Do not edit the copied files by hand;
-see `frontend/packages/desktop-ui/scripts/sync-from-desktop.mjs` and run
-`npm run desktop-ui:check` from `frontend/`.
+- **Web** is maintained in `puppyone-ai/puppyone` under `web/`. The ignored
+  `frontend/` directory is a temporary fixture from `scripts/checkout-web.sh`
+  for cross-repository tests. Make Web changes in the upstream repository.
 
 ---
 
@@ -297,6 +293,8 @@ Railway multi-service deployment (shared codebase, differentiated by `SERVICE_RO
 ---
 
 ## Frontend
+
+These conventions now apply in `puppyone/web`. Paths below use the test fixture layout.
 
 Workspace navigation and lifetime ownership are documented in
 `puppy-docs:puppyone/architecture-new/cloud/web-frontend.md`.
