@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   check:
@@ -21,6 +22,8 @@ jobs:
           sparse-checkout: backend/src/infra/data_migrations/release
       - id: plan
         working-directory: backend/src/infra/data_migrations/release
+        env:
+          WEB_GITHUB_TOKEN: ${{ github.token }}
         run: python3 web.py plan
   sync:
     needs: check
@@ -46,6 +49,7 @@ jobs:
       - name: Deploy and verify only the Web service
         working-directory: backend
         env:
+          WEB_GITHUB_TOKEN: ${{ github.token }}
           RELEASE_CONFIG_JSON: ${{ secrets.PUPPYONE_RELEASE_CONFIG }}
           RELEASE_WEB_REVISION: ${{ matrix.revision }}
           TARGET: ${{ matrix.environment }}
