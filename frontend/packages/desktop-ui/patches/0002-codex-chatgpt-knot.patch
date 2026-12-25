@@ -1,0 +1,24 @@
+--- a/src/shared-ui/core/rendererAssetCatalog.ts
++++ b/src/shared-ui/core/rendererAssetCatalog.ts
+@@ -21,8 +21,8 @@
+         light: "assets/icons/agents/claude-code.svg",
+       },
+       codex: {
+-        light: "assets/icons/agents/codex-light.png",
+-        dark: "assets/icons/agents/codex-dark.png",
++        light: "assets/icons/agents/chatgpt-light.png",
++        dark: "assets/icons/agents/chatgpt-dark.png",
+       },
+       cursor: {
+         light: "assets/icons/agents/cursor.svg",
+--- a/src/shared-ui/core/agentBrandCatalog.ts
++++ b/src/shared-ui/core/agentBrandCatalog.ts
+@@ -48,7 +48,7 @@
+   chatgpt: defineBrand("chatgpt", "ChatGPT", ["chatgpt"], agentAssets.chatgpt),
+   claude: defineBrand("claude", "Claude Code", ["claude", "anthropic"], agentAssets.claude, 0.84),
+   // Codex keeps its own semantic identity and name while using the ChatGPT mark.
+-  codex: defineBrand("codex", "Codex", ["codex", "openai"], agentAssets.chatgpt),
++  codex: defineBrand("codex", "Codex", ["codex", "openai"], agentAssets.codex),
+   cursor: defineBrand("cursor", "Cursor", ["cursor"], agentAssets.cursor, 0.84),
+   hermes: defineBrand("hermes", "Hermes Agent", ["hermes"], agentAssets.hermes, 0.82),
+   manus: defineBrand("manus", "Manus", ["manus"], agentAssets.manus),

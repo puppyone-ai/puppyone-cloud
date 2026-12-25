@@ -15,7 +15,7 @@ function wrapper() {
     return <SWRConfig value={{ provider: () => cache, shouldRetryOnError: false }}><OrganizationProvider>{children}</OrganizationProvider></SWRConfig>;
   };
 }
-beforeEach(() => { auth.userId = 'alice'; vi.mocked(getOrganizations).mockReset(); vi.mocked(getMembers).mockReset().mockResolvedValue([]); });
+beforeEach(() => { localStorage.clear(); auth.userId = 'alice'; vi.mocked(getOrganizations).mockReset(); vi.mocked(getMembers).mockReset().mockResolvedValue([]); });
 
 it('keeps identity loading explicit and selects a valid org without loading its members', async () => {
   let resolve!: (orgs: OrganizationInfo[]) => void;
@@ -47,4 +47,24 @@ it('does not reuse another signed-in user’s organization snapshot', async () =
   hook.rerender();
   expect(hook.result.current.currentOrg).toBeNull();
   expect(hook.result.current.isLoading).toBe(true);
+});
+
+it('restores an empty read-only membership and forgets it after revocation', async () => {
+  const a = { id: 'a', is_default: true } as OrganizationInfo;
+  const b = { id: 'b', role: 'viewer', can_create_projects: false } as OrganizationInfo;
+  vi.mocked(getOrganizations).mockResolvedValue([b, a]);
+  const first = renderHook(() => useOrganization(), { wrapper: wrapper() });
+  await waitFor(() => expect(first.result.current.currentOrg?.id).toBe('a'));
+  act(() => first.result.current.switchOrg('b'));
+  act(() => first.result.current.switchOrg('not-a-member'));
+  expect(first.result.current.currentOrg?.id).toBe('b');
+  first.unmount();
+  const next = renderHook(() => useOrganization(), { wrapper: wrapper() });
+  await waitFor(() => expect(next.result.current.currentOrg?.id).toBe('b'));
+  vi.mocked(getOrganizations).mockResolvedValue([a]);
+  await act(() => next.result.current.refreshOrgs());
+  expect(next.result.current.currentOrg?.id).toBe('a');
+  vi.mocked(getOrganizations).mockResolvedValue([b, a]);
+  await act(() => next.result.current.refreshOrgs());
+  expect(next.result.current.currentOrg?.id).toBe('a');
 });

@@ -1,6 +1,7 @@
 """The Cloud's SSH certificate authority: what it signs for a person, and what it refuses."""
 
 import base64
+from uuid import uuid4
 
 import asyncssh
 import pytest
@@ -43,6 +44,17 @@ def test_a_certificate_is_for_one_owner_and_one_device_for_five_minutes_and_allo
     assert b"permit-pty" in blob and b"force-command" not in blob
 
 
+def test_exec_certificate_binds_owner_device_and_folder_without_pty():
+    authority = HostSshAuthority(asyncssh.generate_private_key("ssh-ed25519").export_private_key().decode())
+    folder = uuid4()
+    public = client_key().export_public_key("openssh").decode()
+    issued = authority.issue(OWNER, DEVICE, public, now=NOW, exec_folder_id=folder)
+    certificate = asyncssh.import_certificate(issued["certificate"])
+    assert certificate._key_id == f"exec-v1:{OWNER}:{folder}"
+    assert certificate.principals == [DEVICE]
+    assert b"permit-pty" not in base64.b64decode(issued["certificate"].split()[1])
+
+
 @pytest.mark.parametrize("public_key", [
     "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ",
     "not a key",
@@ -80,3 +92,37 @@ def test_the_device_key_becomes_its_ssh_host_key_and_nothing_else_does():
     assert line.startswith("ssh-ed25519 ")
     with pytest.raises(ValueError):
         device_host_key(bytes(31).hex())
+
+
+def test_file_read_is_folder_bound_and_cannot_be_combined_with_exec():
+    authority = HostSshAuthority(client_key().export_private_key().decode())
+    folder = uuid4()
+    public = client_key().export_public_key("openssh").decode()
+    issued = authority.issue(OWNER, DEVICE, public, now=NOW, read_folder_id=folder)
+    cert = asyncssh.import_certificate(issued["certificate"])
+    assert cert._key_id == f"read-v1:{OWNER}:{folder}"
+    assert cert.principals == [DEVICE]
+    assert b"permit-pty" not in base64.b64decode(issued["certificate"].split()[1])
+    with pytest.raises(HTTPException):
+        authority.issue(OWNER, DEVICE, public, now=NOW, exec_folder_id=folder, read_folder_id=folder)
+
+
+def test_device_exec_grant_is_signed_separately_and_excludes_all_other_scopes():
+    from uuid import UUID, uuid4
+
+    from src.platform.hosts.router import HostSshCertificateRequest
+
+    authority = HostSshAuthority(client_key().export_private_key().decode())
+    key = client_key().export_public_key("openssh").decode().strip()
+    grant = uuid4()
+    request = HostSshCertificateRequest(public_key=key, exec_grant=grant)
+    assert request.proof_target(UUID(DEVICE)) == f"device-exec-v1:{DEVICE}:{grant}:{key}"
+    certificate = asyncssh.import_certificate(authority.issue(OWNER, DEVICE, key, exec_grant=grant)["certificate"])
+    assert certificate._key_id == f"device-exec-v1:{OWNER}:{grant}"
+    assert certificate.principals == [DEVICE]
+    assert not certificate.options
+    for field in ("exec_folder_id", "read_folder_id"):
+        with pytest.raises(ValueError):
+            HostSshCertificateRequest(public_key=key, exec_grant=grant, **{field: uuid4()})
+        with pytest.raises(HTTPException):
+            authority.issue(OWNER, DEVICE, key, exec_grant=grant, **{field: uuid4()})

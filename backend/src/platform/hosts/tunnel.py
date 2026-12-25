@@ -30,7 +30,7 @@ from .connection_auth import (
     CALLER_SIGNATURE_HEADER,
     CALLER_TIMESTAMP_HEADER,
 )
-from .socket_auth import is_person, token_from
+from .socket_auth import is_person, personal_pair, token_from
 
 logger = logging.getLogger(__name__)
 
@@ -136,14 +136,25 @@ class TunnelRelay:
     async def run(
         self,
         owner: str,
-        folder: UUID,
+        target: UUID,
         websocket: WebSocket,
         *,
         client_device: UUID | None = None,
+        device_exec: bool = False,
     ) -> int | None:
         try:
-            admitted = await self.gateway._admit(owner, folder, "read")
-            connection = self.gateway._connection(admitted)
+            if device_exec:
+                if not client_device or client_device == target or not await run_blocking(
+                        personal_pair, owner, client_device, target):
+                    raise HTTPException(403, {"code": "not_allowed"})
+                connection = self.gateway.connections.get(target)
+                if not connection or connection.closed or connection.owner != owner or not connection.exec_grant:
+                    raise HTTPException(403, {"code": "not_allowed"})
+                folder = connection.exec_grant
+            else:
+                folder = target
+                admitted = await self.gateway._admit(owner, folder, "read")
+                connection = self.gateway._connection(admitted)
         except HTTPException as refused:
             code = refused.detail.get("code") if isinstance(refused.detail, dict) else "tunnel_unavailable"
             await websocket.send_json({"type": "error", "code": code})
@@ -161,8 +172,12 @@ class TunnelRelay:
         connection.tunnels[tunnel.id] = tunnel
         outcome = "failed"
         try:
-            await self.gateway._audit(owner, device, folder, "tunnel", "intended")
-            await connection.send({"type": "tunnel_open", "stream": tunnel.id, "folder_id": str(folder)})
+            if device_exec:
+                logger.info("host_device_exec_open", extra={"device": str(device), "caller": str(client_device)})
+            else:
+                await self.gateway._audit(owner, device, folder, "tunnel", "intended")
+            field = "exec_grant" if device_exec else "folder_id"
+            await connection.send({"type": "tunnel_open", "stream": tunnel.id, field: str(folder)})
             refused = await asyncio.wait_for(tunnel.opened, OPEN_TIMEOUT)
             if refused:
                 await websocket.send_json({"type": "error", "code": refused})
@@ -182,8 +197,9 @@ class TunnelRelay:
                 if not connection.closed and not tunnel.ended_by_device:
                     with suppress(Exception):
                         await connection.send({"type": "tunnel_close", "stream": tunnel.id})
-                with suppress(Exception):
-                    await self.gateway._audit(owner, device, folder, "tunnel", outcome)
+                if not device_exec:
+                    with suppress(Exception):
+                        await self.gateway._audit(owner, device, folder, "tunnel", outcome)
                 logger.info("host_tunnel_closed", extra={"device": str(device), "outcome": outcome})
 
             # The host must learn the tunnel ended even if this handler is being cancelled.
@@ -299,7 +315,7 @@ class TunnelStream:
             )
 
 
-async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate):
+async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate, *, device_exec: bool = False):
     """One client tunnel: authenticate person + active calling device, admit, relay bytes."""
     token, subprotocol = token_from(websocket)
     try:
@@ -317,7 +333,7 @@ async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate
             websocket.headers.get(CALLER_TIMESTAMP_HEADER),
             websocket.headers.get(CALLER_SIGNATURE_HEADER),
             scope="tunnel",
-            target=str(folder),
+            target=f"device-exec-v1:{folder}" if device_exec else str(folder),
             session_id=getattr(user, "session_id", None),
         )
     except HTTPException as exc:
@@ -332,6 +348,7 @@ async def serve_tunnel(gateway, websocket: WebSocket, folder: UUID, authenticate
             folder,
             websocket,
             client_device=caller_device,
+            **({"device_exec": True} if device_exec else {}),
         )
     except (WebSocketDisconnect, ValueError):
         pass

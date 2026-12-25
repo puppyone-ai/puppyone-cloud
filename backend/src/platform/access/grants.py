@@ -4,7 +4,7 @@
 from src.infra.execution.runner import run_blocking
 from src.platform.authorization.factory import build_authorization_service
 from src.platform.workspace.collaboration import is_host_export_row
-from src.shared_types.grants import ProjectAction
+from src.shared_types.grants import AccessCapability, AccessChannel, ProjectAction
 
 from .credential_repository import access_token_hash, access_token_hash_candidates
 from .grant_repository import GrantRepository
@@ -67,5 +67,6 @@ class GrantService:
     async def authorize(self, grant, channel, *, session=None, project=None, workbench=None):
         facts = await run_blocking(self.repository.context, grant, channel, session)
         return self.authorization.authorize_delegated(
-            facts, channel, project=project, workbench=workbench
+            facts, channel, grant_id=grant, project=project, workbench=workbench,
+            action=AccessCapability.WORKSPACE_SHELL if channel == AccessChannel.SSH else None,
         )

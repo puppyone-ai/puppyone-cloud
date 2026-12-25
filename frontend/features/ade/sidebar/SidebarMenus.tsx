@@ -1,9 +1,10 @@
 'use client';
 
-import { setLeftSidebarLayout, updateWorkspacePreferences, useWorkspacePreferences } from '@/lib/workspacePreferences';
+import { setLeftSidebarLayout } from '@/lib/workspacePreferences';
 import { ADE_DRAWER_WIDTH, GRID_SIDEBAR_WIDTH } from '../store/libraryPersistence';
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createOrganization } from '@/lib/organizationsApi';
 import {
   ArrowLeft,
   Check,
@@ -60,30 +61,56 @@ function AccountAvatar() {
   );
 }
 
-function useAccountSpaces(onClose: () => void) {
+function planName(plan: string | undefined) {
+  if (['plus', 'personal', 'team_v2'].includes(plan ?? '')) return 'Pro';
+  if (['business', 'pro', 'team', 'enterprise_v2', 'enterprise'].includes(plan ?? '')) return 'Team';
+  return plan === 'free' ? 'Free' : null;
+}
+
+function NewOrganization({ select }: { select: (id: string) => void }) {
   const { t } = useAdeI18n();
-  const { orgs, currentOrg, switchOrg, goHome, homeState, activeMachine } = useAdeRuntime();
-  const { adeAllSpaces } = useWorkspacePreferences();
-  const personal = t('sb.personal');
-  const inComputer = homeState.view === 'computer';
-  const homeSpace = orgs.length > 1 && adeAllSpaces ? null : currentOrg?.id;
-  const selectedId = inComputer ? activeMachine?.orgId ?? currentOrg?.id : homeSpace;
-  const spaces: { id: string | null; label: string }[] = orgs.map(org => ({
-    id: org.id,
-    label: spaceDisplayName(org, personal),
-  }));
-  if (orgs.length > 1) spaces.push({ id: null, label: t('sb.allSpaces') });
+  const { orgs, refreshOrgs } = useAdeRuntime();
+  const [name, setName] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [created, setCreated] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  function selectSpace(id: string | null) {
-    onClose();
-    if (id === selectedId && !inComputer) return;
-    // A file with unsaved changes can block navigation. Keep its space selected.
-    if (!goHome()) return;
-    if (id !== null && id !== currentOrg?.id) switchOrg(id);
-    updateWorkspacePreferences({ adeAllSpaces: id === null });
-  }
+  // Re-read membership before activating the new organization. Closing the
+  // menu while this is in flight must not change the user's selection later.
+  useEffect(() => {
+    if (created && orgs.some(org => org.id === created)) select(created);
+  }, [created, orgs, select]);
 
-  return { spaces, selectedId, selectSpace };
+  if (name === null) return (
+    <button type="button" role="menuitem" className="ade-menu-item" onClick={() => setName('')}>
+      <Plus size={14} /><span className="ade-menu-item-label">{t('sb.newOrg')}</span>
+    </button>
+  );
+  return (
+    <form className="ade-account-menu-header" onSubmit={async event => {
+      event.preventDefault();
+      if (!name.trim() || pending) return;
+      setPending(true);
+      setFailed(false);
+      try {
+        if (!created) setCreated((await createOrganization(name.trim())).id);
+        await refreshOrgs();
+      } catch {
+        setFailed(true);
+      } finally {
+        setPending(false);
+      }
+    }}>
+      <div className="ade-collab-input-row">
+        <input autoFocus className="ade-collab-email-input" value={name} disabled={pending || !!created}
+          aria-label={t('sb.orgName')} placeholder={t('sb.orgName')} onChange={e => setName(e.target.value)} />
+        <button type="submit" className="ade-btn ade-btn-secondary" disabled={!name.trim() || pending}>
+          {created ? t('sb.refreshOrg') : t('dr.create')}
+        </button>
+      </div>
+      {failed && <span role="alert">{t('sb.orgFailed')}</span>}
+    </form>
+  );
 }
 
 export function SidebarAccountFooter({
@@ -108,8 +135,13 @@ export function SidebarAccountFooter({
   } = useAdeRuntime();
   const footerRef = useRef<HTMLDivElement>(null);
   useAdeMenuDismiss({ rootRef: footerRef, open: accountMenuOpen, onDismiss: onCloseMenu });
-  const { spaces, selectedId, selectSpace } = useAccountSpaces(onCloseMenu);
-  const accountLabel = spaces.find(space => space.id === selectedId)?.label ?? t('sb.account');
+  const { orgs, currentOrg, switchOrg, goHome, userId } = useAdeRuntime();
+  const selectedId = currentOrg?.id;
+  const accountLabel = currentOrg ? spaceDisplayName(currentOrg, t('sb.personal')) : t('sb.account');
+  const selectOrganization = (id: string) => {
+    onCloseMenu();
+    if (id !== selectedId && orgs.some(org => org.id === id) && goHome()) switchOrg(id);
+  };
 
   return (
     <div ref={footerRef} className="ade-sidebar-footer" data-compact={compact ? 'true' : undefined}>
@@ -151,26 +183,25 @@ export function SidebarAccountFooter({
               <div className="ade-menu-divider" />
             </>
           )}
-          {spaces.length > 0 && (
-            <>
-              <div className="ade-menu-section-title">{t('sb.spaces')}</div>
-              {spaces.map(({ id, label }) => (
-                <button
-                  key={id ?? 'all-spaces'}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selectedId === id}
-                  className="ade-menu-item"
-                  onClick={() => selectSpace(id)}
-                >
-                  {id === null ? <Layers size={14} strokeWidth={1.7} /> : <Users size={14} strokeWidth={1.7} />}
-                  <span className="ade-menu-item-label">{label}</span>
-                  {selectedId === id && <Check size={13} strokeWidth={2} />}
-                </button>
-              ))}
-              <div className="ade-menu-divider" />
-            </>
-          )}
+          <div className="ade-menu-section-title">{t('sb.spaces')}</div>
+          {orgs.map(org => (
+            <button
+              key={org.id}
+              type="button"
+              role="menuitemradio"
+              aria-label={spaceDisplayName(org, t('sb.personal'))}
+              aria-checked={selectedId === org.id}
+              className="ade-menu-item"
+              onClick={() => selectOrganization(org.id)}
+            >
+              <Users size={14} strokeWidth={1.7} />
+              <span className="ade-menu-item-label">{spaceDisplayName(org, t('sb.personal'))}</span>
+              <span className="ade-account-menu-email">{planName(org.billing_plan_id ?? undefined)}</span>
+              {selectedId === org.id && <Check size={13} strokeWidth={2} />}
+            </button>
+          ))}
+          <NewOrganization key={userId} select={selectOrganization} />
+          <div className="ade-menu-divider" />
           <button
             type="button"
             role="menuitem"

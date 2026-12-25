@@ -98,7 +98,16 @@ class Hosted:
         # Reject a malformed recovery policy before any release phase starts.
         object_recovery_mode(config)
         self.images = release_images(config.get("images"), roles)
-        self.railway = Railway(config["railway"], config["railway_token"])
+        # Web and Cloud have independent commit histories. Only the protected
+        # Qubits checkout selects the Web revision, never a mutable branch tip.
+        web_revision = None
+        if config["environment"] == "staging":
+            web_revision = (root / "backend/deploy/qubits-web.sha").read_text().strip()
+            if not re.fullmatch(r"[a-f0-9]{40}", web_revision):
+                raise ValueError("Expected a full PuppyOne Web revision")
+        self.railway = Railway(
+            config["railway"], config["railway_token"], web_revision=web_revision
+        )
         self.redis = redis.Redis.from_url(
             config["redis_url"], socket_timeout=10, socket_connect_timeout=10
         )

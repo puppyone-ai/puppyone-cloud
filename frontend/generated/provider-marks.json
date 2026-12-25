@@ -1,0 +1,283 @@
+{
+  "marks": {
+    "antigravity": {
+      "name": "Antigravity",
+      "brand": {
+        "light": "/icons/agents/acp/antigravity/icon.svg",
+        "dark": "/icons/agents/acp/antigravity/icon.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/acp/antigravity/monochrome.svg",
+        "dark": "/icons/agents/acp/antigravity/monochrome.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/acp/antigravity/icon.svg",
+        "dark": "/icons/agents/acp/antigravity/icon.svg",
+        "template": false,
+        "scale": 1,
+        "compactScale": 1,
+        "radius": null,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "claude": {
+      "name": "Claude Code",
+      "brand": {
+        "light": "/icons/agents/claude-code.svg",
+        "dark": "/icons/agents/claude-code.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/claude-code.svg",
+        "dark": "/icons/agents/claude-code.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/claude-code.svg",
+        "dark": "/icons/agents/claude-code.svg",
+        "template": false,
+        "scale": 0.84,
+        "compactScale": 0.84,
+        "radius": null,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "codex": {
+      "name": "Codex",
+      "brand": {
+        "light": "/icons/agents/chatgpt-light.png",
+        "dark": "/icons/agents/chatgpt-dark.png"
+      },
+      "navigation": {
+        "light": "/icons/agents/chatgpt-mark.svg",
+        "dark": "/icons/agents/chatgpt-mark.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/chatgpt-mark.svg",
+        "dark": "/icons/agents/chatgpt-mark.svg",
+        "template": true,
+        "scale": 1,
+        "compactScale": 1,
+        "radius": 4,
+        "opacity": 0.9,
+        "backing": null
+      }
+    },
+    "cursor": {
+      "name": "Cursor",
+      "brand": {
+        "light": "/icons/agents/cursor.svg",
+        "dark": "/icons/agents/cursor-dark.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/cursor-monochrome.svg",
+        "dark": "/icons/agents/cursor-monochrome.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/cursor.svg",
+        "dark": "/icons/agents/cursor-dark.svg",
+        "template": false,
+        "scale": 0.84,
+        "compactScale": 0.84,
+        "radius": null,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "gemini": {
+      "name": "Gemini",
+      "brand": {
+        "light": "/icons/agents/gemini.svg",
+        "dark": "/icons/agents/gemini.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/gemini.svg",
+        "dark": "/icons/agents/gemini.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/gemini.svg",
+        "dark": "/icons/agents/gemini.svg",
+        "template": false,
+        "scale": 1,
+        "compactScale": 1,
+        "radius": null,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "github-copilot": {
+      "name": "GitHub Copilot",
+      "brand": {
+        "light": "/icons/agents/github-copilot.svg",
+        "dark": "/icons/agents/github-copilot-dark.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/github-copilot.svg",
+        "dark": "/icons/agents/github-copilot.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/github-copilot.svg",
+        "dark": "/icons/agents/github-copilot.svg",
+        "template": true,
+        "scale": 0.92,
+        "compactScale": 0.92,
+        "radius": null,
+        "opacity": 0.9,
+        "backing": null
+      }
+    },
+    "hermes": {
+      "name": "Hermes",
+      "brand": {
+        "light": "/icons/agents/hermes.png",
+        "dark": "/icons/agents/hermes.png"
+      },
+      "navigation": {
+        "light": "/icons/agents/hermes-navigation.png",
+        "dark": "/icons/agents/hermes-navigation.png",
+        "scale": 0.82
+      },
+      "launcher": {
+        "light": "/icons/agents/hermes.png",
+        "dark": "/icons/agents/hermes.png",
+        "template": false,
+        "scale": 0.82,
+        "compactScale": 0.94,
+        "radius": 4,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "opencode": {
+      "name": "OpenCode",
+      "brand": {
+        "light": "/icons/agents/opencode.svg",
+        "dark": "/icons/agents/opencode.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/opencode-navigation.png",
+        "dark": "/icons/agents/opencode-navigation.png",
+        "scale": 1.3
+      },
+      "launcher": {
+        "light": "/icons/agents/opencode.svg",
+        "dark": "/icons/agents/opencode.svg",
+        "template": false,
+        "scale": 1.3,
+        "compactScale": 1.3,
+        "radius": null,
+        "opacity": null,
+        "backing": "#111418"
+      }
+    },
+    "pi": {
+      "name": "Pi",
+      "brand": {
+        "light": "/icons/agents/pi.svg",
+        "dark": "/icons/agents/pi-dark.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/pi-monochrome.svg",
+        "dark": "/icons/agents/pi-monochrome.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/pi.svg",
+        "dark": "/icons/agents/pi-dark.svg",
+        "template": false,
+        "scale": 1.28,
+        "compactScale": 1.28,
+        "radius": 3,
+        "opacity": null,
+        "backing": null
+      }
+    },
+    "puppyone-agent": {
+      "name": "PuppyOne Agent",
+      "brand": {
+        "light": "/icons/agents/built-in-agent.svg",
+        "dark": "/icons/agents/built-in-agent-dark.svg"
+      },
+      "navigation": {
+        "light": "/icons/agents/built-in-agent.svg",
+        "dark": "/icons/agents/built-in-agent.svg",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/built-in-agent.svg",
+        "dark": "/icons/agents/built-in-agent-dark.svg",
+        "template": false,
+        "scale": 1,
+        "compactScale": 1,
+        "radius": 5,
+        "opacity": 1,
+        "backing": null
+      }
+    },
+    "workbuddy": {
+      "name": "WorkBuddy",
+      "brand": {
+        "light": "/icons/agents/workbuddy.png",
+        "dark": "/icons/agents/workbuddy.png"
+      },
+      "navigation": {
+        "light": "/icons/agents/workbuddy-navigation.png",
+        "dark": "/icons/agents/workbuddy-navigation.png",
+        "scale": 1
+      },
+      "launcher": {
+        "light": "/icons/agents/workbuddy.png",
+        "dark": "/icons/agents/workbuddy.png",
+        "template": false,
+        "scale": 1,
+        "compactScale": 1,
+        "radius": null,
+        "opacity": null,
+        "backing": null
+      }
+    }
+  },
+  "keys": {
+    "agy": "antigravity",
+    "anthropic": "claude",
+    "antigravity": "antigravity",
+    "built-in": "puppyone-agent",
+    "built-in-agent": "puppyone-agent",
+    "claude": "claude",
+    "claude-code": "claude",
+    "cloud-byo-claude": "claude",
+    "cloud-byo-codex": "codex",
+    "cloud-byo-copilot": "github-copilot",
+    "cloud-pi": "puppyone-agent",
+    "cloud_pi": "puppyone-agent",
+    "codebuddy": "workbuddy",
+    "codex": "codex",
+    "copilot": "github-copilot",
+    "cursor": "cursor",
+    "cursor-cli": "cursor",
+    "gemini": "gemini",
+    "gemini-cli": "gemini",
+    "github-copilot": "github-copilot",
+    "google-antigravity": "antigravity",
+    "hermes": "hermes",
+    "hosted": "puppyone-agent",
+    "openai": "codex",
+    "opencode": "opencode",
+    "opencode-native": "opencode",
+    "pi": "pi",
+    "puppy": "puppyone-agent",
+    "puppyone": "puppyone-agent",
+    "puppyone-agent": "puppyone-agent",
+    "puppyone_agent": "puppyone-agent",
+    "workbuddy": "workbuddy",
+    "workbuddy-china": "workbuddy",
+    "workbuddy-international": "workbuddy",
+    "workspace-agent": "puppyone-agent"
+  }
+}

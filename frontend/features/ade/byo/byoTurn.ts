@@ -1,12 +1,13 @@
 import { AgentProtocolError } from '@/features/agent/runtime/types';
+import { billingKey, openingBlock } from '@/features/cloud-files/openingFailure';
 import { adeT } from '../i18n';
 import { delay, formatError, getErrorCode, getErrorStatus } from '../store/machinePoolHelpers';
 import { getAgentComputeStatus, openAgentCompute, vmIsRunning, vmIsWaking, type PersonalAgentWorkbench } from './api';
 
 export const WAKE_TIMEOUT_MS = 180_000;
 const guidance = {
-  outcome_unknown: 'tr.outcomeUnknown', runtime_credit_unavailable: 'run.hours', workbench_hours_exhausted: 'run.hours',
-  workbench_plan_required: 'run.plan', workbench_billing_pending: 'run.billingPending',
+  outcome_unknown: 'tr.outcomeUnknown', runtime_credit_unavailable: 'run.hours',
+  workbench_billing_pending: 'run.billingPending',
   workbench_billing_conflict: 'run.billingConflict', workbench_billing_unavailable: 'run.billingUnavailable',
   workbench_access_denied: 'run.denied', personal_agent_ownership_mismatch: 'run.denied',
   workbench_busy: 'run.busy', workbench_requires_recovery: 'run.needsRecovery',
@@ -16,7 +17,7 @@ const guidance = {
 
 export class StartFailure extends Error {
   constructor(readonly code: string, readonly retryable?: boolean, fallback?: string) {
-    const key = Object.hasOwn(guidance, code) ? guidance[code as keyof typeof guidance] : null;
+    const key = billingKey(code) ?? (Object.hasOwn(guidance, code) ? guidance[code as keyof typeof guidance] : null);
     super(key ? adeT(key) : fallback || adeT('run.wakeFailed'));
   }
 }
@@ -25,20 +26,24 @@ export function startFailure(error: unknown) {
   if (error instanceof StartFailure) return error;
   const detail = (error as { detail?: { retryable?: boolean; data?: { retryable?: boolean } } })?.detail;
   const code = getErrorCode(error) ?? (getErrorStatus(error) === 403 ? 'workbench_access_denied' : '');
-  const permanent = ['personal_agent_ownership_mismatch', 'runtime_credit_unavailable', 'workbench_access_denied', 'workbench_plan_required',
-    'workbench_hours_exhausted', 'workbench_requires_recovery', 'workbench_billing_conflict'].includes(code);
+  const permanent = billingKey(code) || ['personal_agent_ownership_mismatch', 'runtime_credit_unavailable',
+    'workbench_access_denied', 'workbench_requires_recovery', 'workbench_billing_conflict'].includes(code);
   return new StartFailure(code, detail?.data?.retryable ?? detail?.retryable ?? (permanent ? false : undefined), formatError(error));
 }
 
 function checkOperation(project: string, vm: PersonalAgentWorkbench | null | undefined, initial: boolean) {
-  if (vm?.project_id && vm.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
-  if (vm?.state === 'retained' || vm?.state === 'cleanup_pending') throw new StartFailure('workbench_requires_recovery', false);
-  const op = vm?.operation;
-  const failed = op?.error || (op?.phase === 'failed' ? 'workbench_start_failed' : null);
+  if (!vm) return;
+  if (vm.project_id && vm.project_id !== project) throw new AgentProtocolError('Cloud computer identity changed.');
+  const { state, operation: op } = vm;
+  const blocked = openingBlock(state, op?.error, op?.pending);
+  if (blocked) throw new StartFailure(blocked, false);
+  if (!op) return;
+  const failed = op.error || (op.phase === 'failed' ? 'workbench_start_failed' : null);
   if (!failed) return;
-  // A new, explicit attempt can replace a previous retryable operation, never a failed poll.
-  if (initial && op?.retryable === true && !op.pending) return 'retry';
-  throw new StartFailure(failed, op?.retryable);
+  // Only an explicit open can recheck a previous denial after the allowance resets.
+  const mayRecheck = (state === 'retired' || state === 'paused') && billingKey(failed);
+  if (initial && !op.pending && (op.retryable === true || mayRecheck)) return 'retry';
+  throw new StartFailure(failed, op.retryable);
 }
 
 /** Shared admission loop. Only the caller selects the resource; there is no topology inference. */

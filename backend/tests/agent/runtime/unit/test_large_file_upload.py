@@ -81,3 +81,39 @@ def test_strict_decimal_ceiling_and_exact_chunk_size(worker):
         execute(chunk(1_000_000_001, CHUNK))
     with pytest.raises(ValueError):
         execute(chunk(CHUNK * 2, 17))
+
+
+def test_transfer_guards_are_distinct_from_recursive_remove(worker, tmp_path):
+    from src.platform.access.adapters.api.workbench_router import DirectoryOperation
+    from src.platform.workspace.service import MUTATIONS
+
+    execute, conflict = worker
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    original = folder / "file"
+    original.write_bytes(b"old")
+    listing = execute(dict(action="list", path="folder"))
+    assert listing["remove_if_revision"] and listing["remove_empty_dir"]
+    assert not listing["incomplete"]
+    (folder / ".git").mkdir()
+    assert execute(dict(action="list", path="folder"))["incomplete"]
+    (folder / ".git").rmdir()
+    rev = hashlib.sha256(b"old").hexdigest()
+    remove = dict(action="remove_if_revision", path="folder/file", expected_revision=rev)
+    empty = dict(action="remove_empty_dir", path="folder")
+    for op in [remove, empty]:
+        assert DirectoryOperation(**op).action in MUTATIONS
+    with pytest.raises(ValueError):
+        DirectoryOperation(action="remove_if_revision", path="folder/file")
+    with pytest.raises(ValueError):
+        DirectoryOperation(action="remove", path="folder/file", expected_revision=rev)
+    with pytest.raises(OSError):
+        execute(empty)
+    original.write_bytes(b"new")
+    with pytest.raises(conflict):
+        execute(remove)
+    assert original.read_bytes() == b"new"
+    original.write_bytes(b"old")
+    assert execute(remove) == {"removed_revision": rev}
+    assert execute(empty) == {"removed_empty_dir": True}
+    assert not folder.exists()

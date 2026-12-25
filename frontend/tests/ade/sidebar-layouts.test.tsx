@@ -78,8 +78,9 @@ it('uses desktop grid widths for a fresh profile and keeps saved tree layouts an
   expect(getWorkspacePreferences().leftSidebarLayout).toBe('computer_grid');
   expect(hydrateLibraryState('fresh-layout')).toMatchObject({ sidebarWidth: 290, drawer: { width: 360 } });
   resetWorkspacePreferencesForTests();
-  localStorage.setItem('puppyone_workspace_preferences_v1', JSON.stringify({ leftSidebarLayout: 'default' }));
-  expect(getWorkspacePreferences()).toMatchObject({ leftSidebarLayout: 'default', adeAllSpaces: true });
+  localStorage.setItem('puppyone_workspace_preferences_v1', JSON.stringify({ leftSidebarLayout: 'default', adeAllSpaces: true }));
+  expect(getWorkspacePreferences()).toMatchObject({ leftSidebarLayout: 'default' });
+  expect(getWorkspacePreferences()).not.toHaveProperty('adeAllSpaces');
   localStorage.setItem('custom-layout', JSON.stringify({ sidebarWidth: 330, drawerWidth: 560 }));
   expect(hydrateLibraryState('custom-layout')).toMatchObject({ sidebarWidth: 330, drawer: { width: 560 } });
   localStorage.removeItem('custom-layout');

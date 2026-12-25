@@ -4,6 +4,8 @@
  * Ported from Desktop `cloudWorkspaceSession.ts`; the web authenticates through
  * `apiRawRequest` (Supabase session + `/api/backend` proxy) instead of Main.
  */
+import { getErrorCode } from '@/features/agent/runtime/errors';
+import { billingMessage, openingBlock } from './openingFailure';
 import { apiRawRequest } from '@/lib/apiClient';
 import {
   workspaceFailure as failure,
@@ -49,13 +51,16 @@ function isReady(row: CloudWorkbench, projectId: string): boolean {
   if (!row || row.project_id !== projectId || !row.id || !row.generation) {
     throw failure('Cloud returned a different workspace.');
   }
+  const code = openingBlock(row.state, row.operation?.error, row.operation?.pending) ?? row.operation?.error;
+  const message = billingMessage(code);
+  if (message && code) throw failure(message, 402, code, false);
+  if (code === 'workbench_requires_recovery') {
+    throw failure('This workspace needs recovery.', 409, code, false);
+  }
   if (row.operation?.error) {
     throw failure('This workspace could not be opened.', 503, row.operation.error, row.operation.retryable);
   }
   if (row.state === 'running' && !row.operation?.pending) return true;
-  if (['retained', 'cleanup_pending'].includes(row.state)) {
-    throw failure('This workspace needs recovery.', 409, 'workbench_requires_recovery', false);
-  }
   return false;
 }
 
@@ -88,6 +93,9 @@ export function createCloudWorkspaceSession({ userId, projectId, assertCurrent, 
       return value;
     } catch (error) {
       onRequestFailed();
+      const code = getErrorCode(error);
+      const message = billingMessage(code);
+      if (!suffix && message) throw failure(message, 402, code, false);
       throw error;
     }
   };
@@ -151,8 +159,9 @@ export function createCloudWorkspaceSession({ userId, projectId, assertCurrent, 
       const result = (async () => {
         const status = await request<WorkspaceStatusReply>('');
         assertCurrent();
-        if (status.workspace && ['retained', 'cleanup_pending'].includes(status.workspace.state)) {
-          throw failure('This workspace needs recovery.', 409, 'workbench_requires_recovery', false);
+        const current = status.workspace;
+        if (current && openingBlock(current.state, current.operation?.error, current.operation?.pending)) {
+          isReady(current, projectId);
         }
         // Opening a file is a user request, so it may wake the computer.
         // Status polling alone never creates or resumes compute.

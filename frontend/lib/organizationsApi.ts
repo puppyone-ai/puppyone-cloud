@@ -13,6 +13,7 @@ export type OrganizationInfo = {
   avatar_url?: string | null;
   type?: string;
   plan: string;
+  billing_plan_id?: string | null;
   seat_limit: number;
   created_at: string;
   member_count?: number;

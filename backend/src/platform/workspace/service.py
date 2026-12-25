@@ -32,7 +32,9 @@ from .repository import WorkbenchRepository
 from .sync import WorkspaceGit
 
 logger = logging.getLogger(__name__)
-MUTATIONS = frozenset({"write", "upload_chunk", "mkdir", "move", "remove"})
+MUTATIONS = frozenset(
+    {"write", "upload_chunk", "mkdir", "move", "remove", "remove_if_revision", "remove_empty_dir"}
+)
 
 
 def host_enrollment_deployment() -> str | None:

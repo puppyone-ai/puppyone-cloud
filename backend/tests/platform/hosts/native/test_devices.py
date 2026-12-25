@@ -157,7 +157,7 @@ def test_a_host_comes_online_with_its_device_key_and_no_one_signed_in(database, 
         socket.send_json({"owner": owner, "challenge_id": body["challenge_id"], "epoch": body["epoch"],
                           "nonce": body["nonce"], "signature": base64.b64encode(proof).decode(),
                           "protocol": 1, "boot_id": BOOT, "app_version": "1.4.0"})
-        assert socket.receive_json() == {"type": "ready", "epoch": body["epoch"]}
+        assert socket.receive_json() == {"type": "ready", "epoch": body["epoch"], "device_exec": 1}
         assert database.sql(f"SELECT epoch FROM public.host_connections WHERE device_id='{device}';") == body["epoch"]
 
     # Another key, another owner's claim or a stale clock never issue a challenge, and never

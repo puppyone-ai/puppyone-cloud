@@ -19,6 +19,7 @@ from src.platform.access.filesystem.policy import resolve_mcp_fs_allowed_tools
 from src.platform.access.surface_repository import AccessSurfaceRepository
 from src.platform.repository_policy import WriteChannel, is_write_allowed
 from src.shared_types.grants import (
+    HumanPrincipal,
     ProjectAction,
     RuntimeGrant,
     RuntimeMode,
@@ -168,6 +169,7 @@ def resolve_mcp_runtime(api_key: str) -> ResolvedMcpRuntime:
     )
     target = ProjectRootTarget(project_id=project_id)
     grant = RuntimeGrant(
+        on_behalf_of=HumanPrincipal(owner),
         principal=RuntimePrincipal(
             principal_id=surface["id"],
             credential_kind="bearer_token",

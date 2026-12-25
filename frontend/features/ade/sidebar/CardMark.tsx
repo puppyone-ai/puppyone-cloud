@@ -62,7 +62,7 @@ function renderEqualLayoutNode(
 /** Exact port of Rust `agent_sidebar/card_mark.rs` (16px brand mark, Scheme D Minimap & Scheme A Badge). */
 export function CardMark({ card, styleMode, dark, selected }: CardMarkProps) {
   const focused = card.sessions.find(s => s.id === card.focusedSessionId) ?? card.sessions[0];
-  const provider = providerOf(focused?.agentId ?? null);
+  const provider = providerOf(focused?.agentId ?? null, focused?.providerId);
   if (card.sessions.length <= 1) {
     // Every row names its provider: the chat's own Agent logo leads.
     return (

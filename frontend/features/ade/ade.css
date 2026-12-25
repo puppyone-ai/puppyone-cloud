@@ -1215,6 +1215,8 @@
 }
 
 .ade-account-popover {
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
   position: absolute;
   left: 12px;
   right: 12px;
@@ -5257,7 +5259,6 @@
   height: 28px;
 }
 
-.ade-collab-select,
 .ade-collab-email-input {
   height: 28px;
   padding: 0 8px;
@@ -8783,12 +8784,6 @@ body.ade-pane-resizing {
 
 .ade-home-activity-btn:hover {
   background: var(--po-ade-tab-hover);
-}
-
-.ade-home-agent-glyph {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
 }
 
 .ade-home-activity-dot {
