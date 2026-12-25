@@ -13,7 +13,7 @@ from src.platform.sandbox import (
     validate_settings,
 )
 from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost
-from src.platform.sandbox.providers.aliyun_ecs import AliyunEcsProvider
+from src.platform.sandbox.providers.aliyun_ecs import AliyunEcsProvider, api
 from src.platform.sandbox.providers.aliyun_ecs.api import ecs_call, signed_params
 from src.platform.workspace.lifecycle import requested_platform
 
@@ -188,6 +188,23 @@ def test_the_streamer_and_the_firewall_use_the_same_ports():
 def test_credentials_fail_closed(monkeypatch):
     with pytest.raises(ValueError, match="credentials"):
         ecs_call()
+
+
+def test_only_reads_are_repeated_after_a_dropped_connection(monkeypatch):
+    asked = []
+
+    def dropped(args, **_):
+        asked.append(args[2])
+        return SimpleNamespace(returncode=1, stdout="", stderr="connection reset")
+
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE", "test")
+    monkeypatch.setattr(api.subprocess, "run", dropped)
+    monkeypatch.setattr(api.time, "sleep", lambda _: None)
+    for action in ("DescribeInstances", "RunInstances"):
+        with pytest.raises(RuntimeError, match=action):
+            ecs_call()(action)
+    assert asked == ["DescribeInstances"] * 3 + ["RunInstances"]
 
 
 def test_windows_is_offered_only_where_it_is_configured(monkeypatch):

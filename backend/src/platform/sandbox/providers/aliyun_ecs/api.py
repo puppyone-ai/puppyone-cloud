@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import subprocess
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -40,6 +41,10 @@ def signed_params(action: str, fields: dict, *, key_id: str, secret: str, region
     return {**params, "Signature": base64.b64encode(digest).decode()}
 
 
+class Unanswered(RuntimeError):
+    """Alibaba gave no answer, so the call may or may not have happened."""
+
+
 def _https(action: str, **fields) -> dict:
     region = settings.CLOUD_AGENT_ALIYUN_ECS_REGION
     params = signed_params(
@@ -53,7 +58,7 @@ def _https(action: str, **fields) -> dict:
         reply = httpx.post(f"https://ecs.{region}.aliyuncs.com/", data=params, timeout=30)
         body = reply.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise RuntimeError(f"{action}: {type(exc).__name__}") from None
+        raise Unanswered(f"{action}: {type(exc).__name__}") from None
     if reply.is_error:
         # Alibaba's message can quote request fields, so only its code is reported.
         raise RuntimeError(f"{action}: {body.get('Code', reply.status_code)}")
@@ -70,19 +75,33 @@ def _cli(action: str, **fields) -> dict:
         try:
             code = json.loads(done.stderr or done.stdout)["error_code"]
         except (ValueError, KeyError, TypeError):
-            code = "CliError"
+            raise Unanswered(f"{action}: CliError") from None
         raise RuntimeError(f"{action}: {code}")
     return json.loads(done.stdout)
+
+
+def _retry_reads(call: Callable[..., dict]) -> Callable[..., dict]:
+    """A dropped connection must not fail a whole start. Only reads are safe to repeat."""
+
+    def run(action: str, **fields) -> dict:
+        for wait in (2, 5) if action.startswith("Describe") else ():
+            try:
+                return call(action, **fields)
+            except Unanswered:
+                time.sleep(wait)
+        return call(action, **fields)
+
+    return run
 
 
 def ecs_call() -> Callable[..., dict]:
     if settings.CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE:
         if settings.APP_ENV in {"staging", "production"}:
             raise ValueError("The Alibaba CLI profile is for local development only")
-        return _cli
+        return _retry_reads(_cli)
     if not (
         settings.CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_ID
         and settings.CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_SECRET
     ):
         raise ValueError("Alibaba ECS credentials are not configured")
-    return _https
+    return _retry_reads(_https)
