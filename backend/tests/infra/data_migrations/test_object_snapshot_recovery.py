@@ -154,6 +154,7 @@ def test_github_configuration_rejects_unapproved_snapshot(tmp_path):
     }
     source = {
         "TARGET_ENVIRONMENT": "staging",
+        "RELEASE_WEB_REVISION": "a" * 40,
         "GITHUB_REPOSITORY": "puppyone-ai/puppyone-cloud",
         "GITHUB_REF": "refs/heads/qubits",
         "GITHUB_EVENT_NAME": "push",

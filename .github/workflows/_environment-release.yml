@@ -17,8 +17,6 @@ jobs:
     name: Check protected release source
     runs-on: ubuntu-24.04
     timeout-minutes: 100
-    outputs:
-      web_revision: ${{ steps.web.outputs.revision }}
     steps:
       - name: Require the protected environment branch
         env:
@@ -58,12 +56,6 @@ jobs:
               await new Promise(resolve => setTimeout(resolve, 30000));
             }
             throw new Error('Candidate CI did not complete');
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          persist-credentials: false
-      - name: Resolve the verified PuppyOne Web commit
-        id: web
-        run: python3 backend/src/infra/data_migrations/release/web.py resolve "${{ inputs.environment }}"
   database:
     name: Migrate and verify Supabase
     needs: admission
@@ -287,7 +279,7 @@ jobs:
     name: Upgrade and accept ${{ inputs.environment }}
     # Release credentials belong to the protected environment. PR workflows
     # never invoke this job; GitHub supplies a fresh VM for each release.
-    needs: [admission, database, sandbox_image, images]
+    needs: [database, sandbox_image, images]
     if: >-
       needs.database.outputs.schema_state == 'coordinated_release_required' ||
       needs.database.outputs.application_configured == 'true'
@@ -302,6 +294,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Resolve the verified PuppyOne Web commit
+        id: web
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: python3 backend/src/infra/data_migrations/release/web.py resolve "$TARGET"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
@@ -344,7 +341,7 @@ jobs:
           SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RELEASE_CONFIG_JSON: ${{ secrets.PUPPYONE_RELEASE_CONFIG }}
-          RELEASE_WEB_REVISION: ${{ needs.admission.outputs.web_revision }}
+          RELEASE_WEB_REVISION: ${{ steps.web.outputs.revision }}
           RELEASE_BACKEND_IMAGE: ${{ needs.images.outputs.backend }}
           RELEASE_IMAGES_SOURCE: ${{ needs.images.outputs.enabled == 'true' && github.sha || '' }}
           RAILWAY_SSH_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}

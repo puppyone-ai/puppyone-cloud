@@ -115,7 +115,7 @@ def test_workflow_keeps_credentials_after_ci_and_out_of_public_artifacts():
     release = jobs["release"]
     # Application deployment waits for the database stage, the pinned sandbox
     # image and the application images built once for this commit.
-    assert release["needs"] == ["admission", "database", "sandbox_image", "images"]
+    assert release["needs"] == ["database", "sandbox_image", "images"]
     assert release["runs-on"] == "ubuntu-24.04"
     assert release["environment"] == "${{ inputs.environment }}"
     steps = release["steps"]

@@ -322,6 +322,7 @@ def test_release_actions_wires_web_url_and_openapi_contracts(tmp_path: Path) -> 
     prepared_path = module.prepare(
         {
             "TARGET_ENVIRONMENT": "staging",
+            "RELEASE_WEB_REVISION": "a" * 40,
             "GITHUB_REPOSITORY": "puppyone-ai/puppyone-cloud",
             "GITHUB_REF": "refs/heads/qubits",
             "GITHUB_EVENT_NAME": "push",
