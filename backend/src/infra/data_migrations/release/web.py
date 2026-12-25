@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 REPO = "puppyone-ai/puppyone"
@@ -14,16 +15,36 @@ BRANCHES = {"staging": "qubits", "production": "main"}
 ORIGINS = {"staging": "https://qubits-try.puppyone.ai", "production": "https://try.puppyone.ai"}
 
 
-def get_json(url):
+def get_json(url, *, token=None):
     request = Request(
         url, headers={"User-Agent": "PuppyOne-Web-release", "Cache-Control": "no-cache"}
     )
-    with urlopen(request, timeout=20) as response:
-        return json.load(response)
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    for attempt in range(4):
+        try:
+            with urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if error.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+                raise
+        except OSError:
+            if attempt == 3:
+                raise
+        time.sleep(2**attempt)
 
 
 def github(path):
-    return get_json(f"https://api.github.com/repos/{REPO}/{path}")
+    url = f"https://api.github.com/repos/{REPO}/{path}"
+    token = os.environ.get("WEB_GITHUB_TOKEN")
+    try:
+        return get_json(url, token=token)
+    except HTTPError as error:
+        # The Actions installation may have no cross-repository access.
+        # Only the same public PuppyOne resource may be retried anonymously.
+        if not token or error.code not in (401, 403, 404):
+            raise
+        return get_json(url)
 
 
 def web_tree(sha):
