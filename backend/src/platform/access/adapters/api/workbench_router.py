@@ -503,12 +503,13 @@ async def screen_session(
     """A one-time ticket for the screen WebSocket; it is never a session token."""
     response.headers["Cache-Control"] = "no-store"
     country, region = _client_geo_hints(request.headers)
-    return await _screen(request.app, service).session(
-        user.user_id,
-        project_id,
-        client_country=country,
-        client_region=region,
-    )
+    async with _opening("screen", project_id):
+        return await _screen(request.app, service).session(
+            user.user_id,
+            project_id,
+            client_country=country,
+            client_region=region,
+        )
 
 
 @router.websocket("/screen/stream")

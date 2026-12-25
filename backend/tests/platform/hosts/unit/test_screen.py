@@ -31,7 +31,7 @@ def pair(monkeypatch):
     paid = Mock(return_value=True)
     monkeypatch.setattr(screen, "personal_screen_entitled", paid)
     monkeypatch.setattr(screen, "_personal", lambda *args: True)
-    monkeypatch.setattr(ice, "resolve_ice_servers", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ice, "resolve_ice_servers", AsyncMock(return_value=[{"urls":["stun:example.test","turn:example.test"]}]))
     return SimpleNamespace(**locals())
 
 
@@ -124,7 +124,7 @@ async def test_signaling_lease_ends_without_affecting_tunnels(pair, monkeypatch,
         "type": "open",
         "display": "1",
         "control": False,
-        "ice_servers": [],
+        "ice_servers": [{"urls":["turn:example.test"]}],
     }
     p.conn.tunnels["keep"] = object()
     host({"type": "opened"})
@@ -157,3 +157,16 @@ async def test_signaling_lease_ends_without_affecting_tunnels(pair, monkeypatch,
     await asyncio.wait_for(task, 2)
     assert (await get(p.requests))["data"]["type"] == "close"
     assert not p.conn.screens and "keep" in p.conn.tunnels
+
+
+def test_only_relay_candidates_survive():
+    from src.platform.workspace.screen.relay import relay_signal, turn_servers
+    direct = "candidate:1 1 udp 1 192.0.2.1 1000 typ host"
+    relay = "candidate:2 1 udp 1 192.0.2.2 1000 typ relay"
+    assert relay_signal({"type": "config"}) is None
+    assert relay_signal({"type": "ice", "candidate": direct}) is None
+    assert relay_signal({"type": "ice", "candidate": relay})["candidate"] == relay
+    assert turn_servers([{"urls": "stun:only.test"}]) == []
+    for kind in ("offer", "answer"):
+        data = {"type": kind, "sdp": f"v=0\r\na={direct}\r\na={relay}\r\n"}
+        assert relay_signal(data)["sdp"] == f"v=0\r\na={relay}\r\n"

@@ -516,15 +516,28 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         expected["contract"][category].update(hosts[category])
     # Keep the original published inventory pinned before adding signed operations.
     schemas = expected["contract"]["schemas"]
-    # Computer CLI adds only an optional folder UUID. Desktop requests keep
+    # Computer CLI adds mutually exclusive optional folder UUIDs. Desktop requests keep
     # the original public-key-only contract.
     cert = normalize(app.openapi()["components"]["schemas"]["HostSshCertificateRequest"])
+    # The device SSH tunnel accepts a separate, optional grant version. Removing
+    # that field must reproduce the entire previous certificate request.
+    assert "exec_grant" not in cert["required"]
+    assert cert["properties"].pop("exec_grant") == {
+        "anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}],
+        "title": "Exec Grant",
+    }
+    assert fingerprint(cert) == "c7c97e750b98f13a078da6e4553b2439b20557b912856a00d2c5248dd29c0c3f"
+    assert "read_folder_id" not in cert["required"]
+    assert cert["properties"].pop("read_folder_id")["anyOf"] == [
+        {"type": "string", "format": "uuid"}, {"type": "null"}
+    ]
+    assert fingerprint(cert) == "735cbb5359ca0d8b70100c50193e07f563c41a305969f4cf2bd1986996385058"
     assert "exec_folder_id" not in cert["required"]
     assert cert["properties"].pop("exec_folder_id")["anyOf"] == [
         {"type": "string", "format": "uuid"}, {"type": "null"}
     ]
     assert fingerprint(cert) == schemas["HostSshCertificateRequest"]
-    schemas["HostSshCertificateRequest"] = "735cbb5359ca0d8b70100c50193e07f563c41a305969f4cf2bd1986996385058"
+    schemas["HostSshCertificateRequest"] = "f7ebbcbb37e3a8b90b98f7ca1293327d21b0965e298bdbba2431855ec32ddaca"
     assert schemas["FolderRegistration"] == "8613dd10c9ba5809e3678642d6aa2ca2144059197fa43332f6fc4780dff99317"
     schemas["FolderRegistration"] = "b06574c0ca813565aa02a4d04b4443097d1e69dd9f25c6708b3e79bfb7059a5c"
     assert schemas["DeviceRegistration"] == "269b5c3bf9fb882f6e29c3946b0c24194b3036b40c88e217a2e14d10cadfd41d"

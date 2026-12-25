@@ -3,10 +3,10 @@ name: Frontend Resource Regression
 on:
   pull_request:
     branches: [main]
-    paths: ['frontend/**', '.github/workflows/frontend-resource-regression.yml']
+    paths: ['scripts/checkout-web.sh', '.github/workflows/frontend-resource-regression.yml']
   push:
     branches: [main]
-    paths: ['frontend/**', '.github/workflows/frontend-resource-regression.yml']
+    paths: ['scripts/checkout-web.sh', '.github/workflows/frontend-resource-regression.yml']
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,9 @@ jobs:
       NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Load the paired PuppyOne Web fixture
+        working-directory: .
+        run: bash scripts/checkout-web.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'

@@ -23,6 +23,7 @@ from .acceptance import accept
 from .backup import create_backup
 from .object_snapshot import snapshot as snapshot_objects
 from .railway import Railway
+from .web import verify as verify_web
 
 ROLES = {
     "api",
@@ -46,7 +47,6 @@ INGRESS_ROLES = ("api", "mcp_server", "frontend", "ssh_gateway")
 OBJECT_RECOVERY_MODES = {"versioning", "snapshot"}
 IMAGE_REPOSITORIES = {
     "backend": "ghcr.io/puppyone-ai/puppyone-cloud-backend",
-    "frontend": "ghcr.io/puppyone-ai/puppyone-cloud-frontend",
 }
 
 
@@ -66,15 +66,15 @@ def object_recovery_mode(config: dict) -> str:
 
 
 def release_images(images: dict | None, roles=ROLES) -> dict[str, str] | None:
-    """Map every role to its digest-pinned image, or None for commit builds."""
+    """Map every backend role to its digest-pinned image, or None for commit builds."""
     if images is None:
         return None
     if not isinstance(images, dict) or set(images) != set(IMAGE_REPOSITORIES):
-        raise ValueError("Release images need the backend and frontend digests")
+        raise ValueError("Only the backend digest is accepted")
     for component, repository in IMAGE_REPOSITORIES.items():
         if not re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", images[component]):
             raise ValueError("Release images must be digest-pinned published images")
-    return {role: images["frontend" if role == "frontend" else "backend"] for role in sorted(roles)}
+    return {role: images["backend"] for role in sorted(roles) if role != "frontend"}
 
 
 class Hosted:
@@ -98,7 +98,10 @@ class Hosted:
         # Reject a malformed recovery policy before any release phase starts.
         object_recovery_mode(config)
         self.images = release_images(config.get("images"), roles)
-        self.railway = Railway(config["railway"], config["railway_token"])
+        revision = config["web_revision"]
+        if not re.fullmatch("[a-f0-9]{40}", revision) or not config["acceptance"].get("web_url"):
+            raise ValueError("Expected a verified Web commit and public URL")
+        self.railway = Railway(config["railway"], config["railway_token"], web_revision=revision)
         self.redis = redis.Redis.from_url(
             config["redis_url"], socket_timeout=10, socket_connect_timeout=10
         )
@@ -216,26 +219,21 @@ class Hosted:
             return
         # Build before touching the database. Railway deploys the same pinned
         # source through its configured builder, then its SHA is checked again.
-        for component in ("backend", "frontend"):
-            command = [
+        backend = self.root / "backend"
+        subprocess.run(
+            [
                 "docker",
                 "build",
                 "--file",
-                str(self.root / component / "Dockerfile.local"),
+                str(backend / "Dockerfile.local"),
                 "--tag",
-                f"puppyone-release-{component}:{source}",
-            ]
-            if component == "frontend":
-                for name, value in self.config["frontend_build_args"].items():
-                    if not name.startswith("NEXT_PUBLIC_"):
-                        raise ValueError("Only public frontend build arguments are allowed")
-                    command += ["--build-arg", name + "=" + value]
-            subprocess.run(
-                [*command, str(self.root / component)],
-                check=True,
-                timeout=1800,
-                capture_output=True,
-            )
+                f"puppyone-release-backend:{source}",
+                str(backend),
+            ],
+            check=True,
+            timeout=1800,
+            capture_output=True,
+        )
 
     def quiesce(self):
         # Stop incoming requests and periodic producers first; let finite queued
@@ -349,6 +347,7 @@ class Hosted:
 
     def deploy(self, source):
         self.railway.deploy(source, images=self.images)
+        verify_web(self.config["acceptance"]["web_url"], self.config["web_revision"])
 
     def accept(self):
         return accept(self.config["acceptance"])

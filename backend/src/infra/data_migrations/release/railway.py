@@ -5,16 +5,19 @@ The coordinator owns deployment in one of two source modes:
 
 - commit: services stay connected to the repository with autodeploy disabled;
   Railway builds the exact candidate commit for each service.
-- image: services run published images; the coordinator points every service
-  at the digest built once for the candidate and verifies the running digest.
+- image: services run published images at verified digests.
+Web always uses the verified PuppyOne commit in both environments.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
 import httpx
+
+from .web import REPO as WEB_REPO
 
 
 class Railway:
@@ -23,8 +26,10 @@ class Railway:
     @classmethod
     def live(cls, deployment: dict | None) -> bool:
         """Railway keeps a stopped deployment at SUCCESS and only sets deploymentStopped."""
-        return bool(deployment) and deployment["status"] not in cls.STOPPED and not deployment.get(
-            "deploymentStopped"
+        return (
+            bool(deployment)
+            and deployment["status"] not in cls.STOPPED
+            and not deployment.get("deploymentStopped")
         )
 
     def __init__(
@@ -33,9 +38,11 @@ class Railway:
         token: str,
         *,
         client=None,
+        web_revision: str | None = None,
         sleep: Callable = time.sleep,
         clock: Callable = time.monotonic,
     ):
+        self.web_revision = web_revision
         self.config, self.sleep, self.clock = config, sleep, clock
         self.client = client or httpx.Client(
             base_url="https://backboard.railway.com/graphql/v2",
@@ -58,7 +65,7 @@ class Railway:
             data = self.query(
                 "query($p:String!,$e:String!,$s:String!){"
                 "serviceInstanceAutoDeployStatus(projectId:$p,environmentId:$e,serviceId:$s){enabled}"
-                "serviceInstance(environmentId:$e,serviceId:$s){source{repo image} latestDeployment{id status meta}}}",
+                "serviceInstance(environmentId:$e,serviceId:$s){rootDirectory source{repo image} latestDeployment{id status meta}}}",
                 {
                     "p": self.config["project_id"],
                     "e": self.config["environment_id"],
@@ -71,7 +78,9 @@ class Railway:
                 )
             instance = data["serviceInstance"]
             source = instance.get("source") or {}
-            if images:
+            if role == "frontend":
+                self._require_web_source(instance)
+            elif images:
                 repository = images[role].split("@", 1)[0]
                 if source.get("repo") or not (source.get("image") or "").startswith(
                     repository + "@"
@@ -126,32 +135,52 @@ class Railway:
         raise TimeoutError("Old Railway deployments did not stop")
 
     @staticmethod
-    def _matches(meta: dict | None, source: str, image: str | None) -> bool:
+    def _matches(meta: dict | None, source: str, image: str | None, *, web=False) -> bool:
         meta = meta or {}
+        if web and (meta.get("repo") != WEB_REPO or meta.get("rootDirectory") != "/web"):
+            return False
         if image is None:
             return meta.get("commitHash") == source
         return meta.get("image") == image and meta.get("imageDigest") == image.split("@", 1)[1]
 
+    def _require_web_source(self, instance: dict) -> None:
+        if not re.fullmatch("[a-f0-9]{40}", self.web_revision or ""):
+            raise ValueError("Expected a verified PuppyOne Web commit")
+        source = instance.get("source") or {}
+        if (
+            source.get("repo") != WEB_REPO
+            or source.get("image")
+            or instance.get("rootDirectory") != "/web"
+        ):
+            raise ValueError("Web must use puppyone-ai/puppyone /web")
+
     def deploy(self, source: str, images: dict[str, str] | None = None) -> dict:
         expected = {}
+        targets = {}
         for role, service in self.config["services"].items():
-            image = images[role] if images else None
-            data = self.query(
-                "query($e:String!,$s:String!){serviceInstance(environmentId:$e,serviceId:$s){latestDeployment{id status meta deploymentStopped}}}",
+            web = role == "frontend"
+            revision = self.web_revision if web else source
+            image = images[role] if images and not web else None
+            targets[role] = (revision, image, web)
+            instance = self.query(
+                "query($e:String!,$s:String!){serviceInstance(environmentId:$e,serviceId:$s){rootDirectory source{repo image} latestDeployment{id status meta deploymentStopped}}}",
                 {"e": self.config["environment_id"], "s": service["id"]},
-            )["serviceInstance"]["latestDeployment"]
+            )["serviceInstance"]
+            if web:
+                self._require_web_source(instance)
+            data = instance["latestDeployment"]
             # A stopped deployment of the same source is not running; redeploy it.
             if (
                 self.live(data)
                 and data["status"] == "SUCCESS"
-                and self._matches(data.get("meta"), source, image)
+                and self._matches(data.get("meta"), revision, image, web=web)
             ):
                 expected[role] = data["id"]
                 continue
             if image is None:
                 deployment_id = self.query(
                     "mutation($e:String!,$s:String!,$sha:String!){serviceInstanceDeployV2(environmentId:$e,serviceId:$s,commitSha:$sha)}",
-                    {"e": self.config["environment_id"], "s": service["id"], "sha": source},
+                    {"e": self.config["environment_id"], "s": service["id"], "sha": revision},
                 )["serviceInstanceDeployV2"]
             else:
                 update = {"source": {"image": image}}
@@ -172,7 +201,7 @@ class Railway:
         while self.clock() < deadline:
             complete = True
             for role, deployment_id in expected.items():
-                image = images[role] if images else None
+                revision, image, web = targets[role]
                 deployment = self.query(
                     "query($id:String!){deployment(id:$id){id status meta deploymentStopped}}",
                     {"id": deployment_id},
@@ -185,7 +214,7 @@ class Railway:
                     # A queued candidate can carry deploymentStopped until it starts.
                     complete = False
                 elif deployment["id"] != deployment_id or not self._matches(
-                    deployment.get("meta"), source, image
+                    deployment.get("meta"), revision, image, web=web
                 ):
                     raise RuntimeError(
                         "Candidate deployment source differs from the requested release"

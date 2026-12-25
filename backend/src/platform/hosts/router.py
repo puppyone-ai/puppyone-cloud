@@ -15,7 +15,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.config import settings
 from src.infra.execution.runner import run_blocking
@@ -111,6 +111,23 @@ class HostSshCertificateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     public_key: str = Field(min_length=60, max_length=200)
     exec_folder_id: UUID | None = None
+    read_folder_id: UUID | None = None
+    exec_grant: UUID | None = None
+
+    @model_validator(mode="after")
+    def one_scope(self):
+        if sum(map(bool, (self.exec_folder_id, self.read_folder_id, self.exec_grant))) > 1:
+            raise ValueError("At most one restricted scope is allowed")
+        return self
+
+    def proof_target(self, device: UUID) -> str:
+        if self.exec_grant:
+            return f"device-exec-v1:{device}:{self.exec_grant}:{self.public_key}"
+        if self.read_folder_id:
+            return f"read-v1:{device}:{self.read_folder_id}:{self.public_key}"
+        if self.exec_folder_id:
+            return f"exec-v1:{device}:{self.exec_folder_id}:{self.public_key}"
+        return str(device)
 
 
 class FolderRegistration(BaseModel):
@@ -249,6 +266,18 @@ async def device_screen(websocket: WebSocket, device_id: UUID):
     await serve_screen(get_gateway(), websocket, device_id, get_auth_service().get_current_user)
 
 
+@router.websocket("/devices/{device_id}/tunnel")
+async def device_exec(websocket: WebSocket, device_id: UUID):
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    if forwarding():
+        await forward_websocket(websocket, f"/api/v1/hosts/devices/{device_id}/tunnel")
+        return
+    from src.platform.auth.dependencies import get_auth_service
+    await serve_tunnel(get_gateway(), websocket, device_id, get_auth_service().get_current_user, device_exec=True)
+
+
 @router.websocket("/folders/{folder_id}/tunnel")
 async def folder_tunnel(websocket: WebSocket, folder_id: UUID):
     # Bytes only: the SSH session inside ends on the host, encrypted end to end.
@@ -286,8 +315,7 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         scope="ssh-certificate",
         # A proof for a scoped request cannot be reused to mint a desktop
         # certificate or redirected to another folder or ephemeral key.
-        target=(f"exec-v1:{device_id}:{body.exec_folder_id}:{body.public_key}"
-                if body.exec_folder_id else str(device_id)),
+        target=body.proof_target(device_id),
         session_id=session_of(user),
     )
     try:
@@ -296,8 +324,11 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         if getattr(exc, "code", "") == "42501":
             raise HTTPException(404, {"code": "device_unavailable"}) from exc
         raise HTTPException(503, {"code": "device_unavailable"}) from exc
+    if body.exec_grant and _exec_grants(user.user_id, [str(device_id)]).get(str(device_id)) != str(body.exec_grant):
+        raise HTTPException(403, {"code": "not_allowed"})
     issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key,
-                                        exec_folder_id=body.exec_folder_id)
+                                        exec_folder_id=body.exec_folder_id,
+                                        read_folder_id=body.read_folder_id, exec_grant=body.exec_grant)
     return {**issued, "host_key": device_host_key(record["public_key"]),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL or None}
 
@@ -318,12 +349,30 @@ def with_connect_url(issued: dict, device_id: UUID) -> dict:
     return issued
 
 
+def _exec_grants(owner: str, registrations: list[str]) -> dict[str, str]:
+    """One lookup per catalog, never infer access from a folder or a stale online flag."""
+    if not registrations:
+        return {}
+    try:
+        devices = [UUID(device) for device in registrations]
+    except ValueError:
+        return {}
+    return get_route().exec_grants(str(owner), devices)
+
+
 @router.get("")
 def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person),
             service: HostService = Depends(get_host_service)):
     response.headers["Cache-Control"] = "no-store"
     # Where clients attach terminals: the device gateway when one is deployed.
-    return {"devices": service.catalog(user.user_id),
+    devices = service.catalog(user.user_id)
+    personal = {str(d.get("registration_id") or d["id"]): d for d in devices
+                if d.get("online") and d.get("state") == "active" and not d.get("managed_by")
+                and not d.get("inbound_paused")}
+    for key, grant in _exec_grants(user.user_id, list(personal)).items():
+        if key in personal:
+            personal[key]["exec_grant"] = grant
+    return {"devices": devices,
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL.rstrip("/") or None}
 
 

@@ -215,3 +215,30 @@ def test_cloud_link_lookup_failure_preserves_the_device_lease_without_adding_acc
     assert client.get("/api/v1/hosts").json()["devices"] == [
         {"id": DEVICE, "state": "active", "online": True, "sharing_scope": "folders", "folders": []}
     ]
+
+
+def test_device_exec_catalog_joins_only_online_registrations_and_fails_closed(monkeypatch):
+    from src.platform.hosts.routing import ForwardingRoute
+    import httpx
+
+    client, repository = make_client()
+    repository.devices = [
+        {"id": DEVICE, "state": "active", "online": True, "folders": []},
+        {"id": FOLDER, "state": "active", "online": False, "folders": []},
+    ]
+    route = ForwardingRoute("https://gateway.example", "internal-only")
+    monkeypatch.setattr("src.platform.hosts.router.get_route", lambda: route)
+    received = []
+
+    def reply(request):
+        assert request.url.path == f"/internal/hosts/exec-grants/{OWNER}"
+        assert request.headers["X-PuppyOne-Device-Gateway"] == "internal-only"
+        assert request.content == f'["{DEVICE}"]'.encode()
+        received.append(request)
+        return httpx.Response(200 if len(received) == 1 else 404, json={DEVICE: OWNER, FOLDER: DEVICE})
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as inventory:
+        monkeypatch.setattr(route, "inventory", inventory)
+        active, offline = client.get("/api/v1/hosts").json()["devices"]
+        assert active["exec_grant"] == OWNER and "exec_grant" not in offline
+        assert "exec_grant" not in client.get("/api/v1/hosts").json()["devices"][0]

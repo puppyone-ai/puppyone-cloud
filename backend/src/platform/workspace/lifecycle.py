@@ -41,7 +41,13 @@ from src.platform.sandbox import (
 from src.shared_types.grants import ProjectAction
 
 from .computer_preflight import compute_profile_id
-from .errors import WorkspaceError, access_failure, context_changed
+from .errors import (
+    BILLING_REFUSALS,
+    WorkspaceError,
+    access_failure,
+    check_open_block,
+    context_changed,
+)
 from .execution.runtime_contract import WorkspaceUnavailable, validate_runtime
 from .execution.worker_port import WorkerDisconnected, WorkerLost
 from .opening import awaiting_files
@@ -493,12 +499,11 @@ class WorkbenchLifecycle:
         shared_default = bool(row.get("is_default")) and not row.get("agent_registration_id")
         if row["project_id"] != project or (not shared_default and row["user_id"] != user):
             raise PermissionError("Workbench ownership mismatch")
+        check_open_block(row)
         user_kw = {"user": user} if user != row["user_id"] else {}
         binding = await self.preflight(
             row, connected=row["state"] == "running" and self.channels.is_healthy(row)
         )
-        if row["state"] in {"retained", "cleanup_pending"}:
-            raise WorkspaceUnavailable("workbench_requires_recovery")
         if row["state"] == "running":
             try:
                 row = await run_blocking(
@@ -527,6 +532,8 @@ class WorkbenchLifecycle:
             settings.AGENT_WORKER_POOL,
             **user_kw,
         )
+        # The fenced request may have observed a newer state during preflight.
+        check_open_block(opened)
         if (
             isinstance(opened, dict)
             and row.get("generation")
@@ -1427,11 +1434,21 @@ class WorkbenchLifecycle:
                     raise WorkerDisconnected("Allocation outcome requires reconciliation")
                 await self._seal_cancel_billing(row)
                 next_state = "retired" if row["state"] == "retained" else "retained"
-                await run_blocking(
+                transitioned = await run_blocking(
                     self.repository.transition,
                     row,
                     next_state,
                 )
+                if (
+                    row["state"] == "allocating"
+                    and row["resource"] is None
+                    and row.get("operation_error") in BILLING_REFUSALS
+                ):
+                    # Admission was refused before persisting any provider intent.
+                    # Finish the existing fenced path in this pass, without waiting
+                    # for the new retained lease to expire. Never shortcut a disk.
+                    await run_blocking(self.repository.transition, transitioned, "retired")
+                    next_state = "retired"
                 if next_state == "retired":
                     await self._revoke_tunnel(row)
                 await self._try_cancel_billing(row)

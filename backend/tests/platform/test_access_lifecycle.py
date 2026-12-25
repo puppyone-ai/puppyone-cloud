@@ -95,7 +95,7 @@ async def test_managed_ssh_renews_after_ticket_expiry_only_with_current_parent()
         used_at="used",
         expires_at=(datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
     )
-    authority = SimpleNamespace(authorize=AsyncMock())
+    authority = SimpleNamespace(authorize=AsyncMock(return_value=SimpleNamespace(allows=lambda _: False)))
     connections = SimpleNamespace(authorize=AsyncMock())
     service = HostedSshAccess(
         object(),

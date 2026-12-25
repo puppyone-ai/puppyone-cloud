@@ -750,8 +750,8 @@ FRONTEND = "ghcr.io/puppyone-ai/puppyone-cloud-frontend@sha256:" + "2" * 64
 
 
 def test_release_images_map_every_backend_role_to_one_digest():
-    images = release_images({"backend": BACKEND, "frontend": FRONTEND})
-    assert images["frontend"] == FRONTEND
+    images = release_images({"backend": BACKEND})
+    assert "frontend" not in images
     assert {images[role] for role in ROLES - {"frontend"}} == {BACKEND}
     assert release_images(None) is None
 
@@ -759,9 +759,9 @@ def test_release_images_map_every_backend_role_to_one_digest():
 @pytest.mark.parametrize(
     "images",
     [
-        {"backend": BACKEND},
-        {"backend": "ghcr.io/puppyone-ai/puppyone-cloud-backend:latest", "frontend": FRONTEND},
-        {"backend": "docker.io/other/backend@sha256:" + "1" * 64, "frontend": FRONTEND},
+        {"backend": BACKEND, "frontend": FRONTEND},
+        {"backend": "ghcr.io/puppyone-ai/puppyone-cloud-backend:latest"},
+        {"backend": "docker.io/other/backend@sha256:" + "1" * 64},
     ],
 )
 def test_mutable_or_foreign_release_images_are_rejected(images):
@@ -874,8 +874,8 @@ from src.infra.data_migrations.release.hosted import OPTIONAL_ROLES  # noqa: E40
 
 
 def test_optional_gateway_receives_the_backend_digest():
-    images = release_images({"backend": BACKEND, "frontend": FRONTEND}, ROLES | OPTIONAL_ROLES)
-    assert images["ssh_gateway"] == BACKEND and images["frontend"] == FRONTEND
+    images = release_images({"backend": BACKEND}, ROLES | OPTIONAL_ROLES)
+    assert images["ssh_gateway"] == BACKEND and "frontend" not in images
     assert images["device_gateway"] == BACKEND
     assert images["chat_gateway"] == BACKEND
 
@@ -895,3 +895,72 @@ def test_breaking_release_stops_the_gateway_with_the_other_entry_points(monkeypa
     # Non-ingress gateways stop with the workers, after the API.
     assert "device_gateway" in stopped[1]
     assert "chat_gateway" in stopped[1]
+
+
+def test_qubits_uses_web_commit_and_preserves_backend_image():
+    import json
+
+    web_sha = "b" * 40
+    repo = "puppyone-ai/puppyone"
+    api = {"image": BACKEND, "imageDigest": BACKEND.split("@")[1]}
+    frontend = {"repo": repo, "commitHash": web_sha, "rootDirectory": "/web"}
+    commits = []
+
+    def handler(request):
+        call = json.loads(request.content)
+        query, variables = call["query"], call["variables"]
+        if "serviceInstanceDeployV2" in query:
+            commits.append(variables)
+            data = {"serviceInstanceDeployV2": "web"}
+        elif "deployment(id:" in query:
+            key = variables["id"]
+            data = {"deployment": {
+                "id": key, "status": "SUCCESS", "meta": api if key == "api" else frontend,
+            }}
+        else:
+            assert "serviceInstanceUpdate" not in query
+            is_web = variables["s"] == "web"
+            data = {
+                "serviceInstanceAutoDeployStatus": {"enabled": False},
+                "serviceInstance": {
+                    "rootDirectory": "/web" if is_web else "/backend",
+                    "source": {"repo": repo} if is_web else {"image": BACKEND},
+                    "latestDeployment": None if is_web else {
+                        "id": "api", "status": "SUCCESS", "meta": api,
+                    },
+                },
+            }
+        return httpx.Response(200, json={"data": data})
+
+    provider = railway(handler)
+    provider.web_revision = web_sha
+    provider.config["services"] = {"api": {"id": "api"}, "frontend": {"id": "web"}}
+    images = {"api": BACKEND, "frontend": FRONTEND}
+    provider.preflight(images)
+    assert provider.deploy(SOURCE, images) == {"api": "api", "frontend": "web"}
+    assert commits == [{"s": "web", "e": "e", "sha": web_sha}]
+    frontend["repo"] = "wrong/repository"
+    with pytest.raises(RuntimeError, match="differs"):
+        provider.deploy(SOURCE, images)
+
+
+@pytest.mark.parametrize(
+    ("repo", "root", "revision"),
+    [
+        ("puppyone-ai/puppyone-cloud", "/web", SOURCE),
+        ("puppyone-ai/puppyone", "/frontend", SOURCE),
+        ("puppyone-ai/puppyone", "/web", None),  # no implicit Cloud fallback
+    ],
+)
+def test_web_always_requires_puppyone_web_and_a_verified_commit(repo, root, revision):
+    def handler(_):
+        return httpx.Response(200, json={"data": {
+            "serviceInstanceAutoDeployStatus": {"enabled": False},
+            "serviceInstance": {"source": {"repo": repo}, "rootDirectory": root, "latestDeployment": None},
+        }})
+
+    provider = railway(handler)
+    provider.web_revision = revision
+    provider.config["services"] = {"frontend": {"id": "web"}}
+    with pytest.raises(ValueError):
+        provider.preflight({"frontend": FRONTEND})

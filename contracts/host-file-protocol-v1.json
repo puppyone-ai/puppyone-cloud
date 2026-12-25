@@ -191,7 +191,12 @@
     },
     "ready": {
       "type": "ready",
-      "epoch": "uuid"
+      "epoch": "uuid",
+      "device_exec": "optional integer 1 when the gateway supports device SSH grants"
+    },
+    "exec_grant": {
+      "type": "exec_grant",
+      "grant": "host to gateway after device_exec negotiation only, current grant UUID or null to revoke. Valid only on this authenticated connection"
     },
     "heartbeat": {
       "type": "heartbeat"
@@ -209,7 +214,8 @@
     "tunnel_open": {
       "type": "tunnel_open",
       "stream": "gateway id, [0-9A-Za-z_-]{1,64}",
-      "folder_id": "uuid: the folder the Cloud admitted; the SSH user name must be this folder"
+      "folder_id": "folder tunnel only, admitted folder UUID",
+      "exec_grant": "device tunnel only, current device grant UUID. Exactly one scope is sent"
     },
     "tunnel_opened": {
       "type": "tunnel_opened",
@@ -445,12 +451,13 @@
     }
   ],
   "transport": {
+    "device_tunnel": "WSS /api/v1/hosts/devices/{device_id}/tunnel with owner and caller device proof. Requires live consent and a matching single-use device-exec-v1 certificate. SSH bytes only. One exec, no other channel types or subsystems",
     "client_tunnel": "WSS /api/v1/hosts/folders/{folder_id}/tunnel with the person's bearer token (header or version.bearer.<jwt> subprotocol); after {\"type\": \"ready\"} every binary message is tunnel bytes; a refusal is {\"type\": \"error\", \"code\"}",
     "ssh": {
       "client_key": "a fresh Ed25519 key per connection",
       "certificate": "POST /api/v1/hosts/devices/{device_id}/ssh-certificate: an Ed25519 user certificate from GET /api/v1/hosts/ssh-authority, key id user:{owner}, principal = device id, valid 5 minutes, no critical options, no forwarding",
       "host_key": "the device's registered Ed25519 key (host_key in the certificate response); the client accepts no other, never trust on first use",
-      "user": "the folder id",
+      "user": "the folder id on a folder tunnel or the grant UUID on a device tunnel",
       "allowed": [
         "session: subsystem puppyone-files",
         "session: pty + shell",

@@ -69,6 +69,7 @@ class DeviceConnection:
     closed: bool = False
     protocol: int = 1
     boot_id: UUID | None = None
+    exec_grant: UUID | None = None
 
     async def send(self, frame: dict):
         async with self.send_lock:
@@ -124,7 +125,7 @@ class HostGateway:
             if previous:
                 end_screens(previous)
                 await _close(previous.websocket, CLOSE_REPLACED)
-            await connection.send({"type": "ready", "epoch": str(epoch)})
+            await connection.send({"type": "ready", "epoch": str(epoch), "device_exec": 1})
             with suppress(Exception):
                 await get_status_broadcaster().publish_device(hello["owner"], str(device), online=True)
             logger.info("host_device_connected", extra={
@@ -145,6 +146,11 @@ class HostGateway:
                             p_gateway=GATEWAY_INSTANCE, p_lease_seconds=LEASE_SECONDS):
                         raise ValueError("Device lease expired")
                     await connection.send({"type": "heartbeat_ack"})
+                elif kind == "exec_grant" and set(message) == {"type", "grant"}:
+                    # Scoped to this authenticated connection. Never a bearer credential.
+                    connection.exec_grant = UUID(message["grant"]) if message["grant"] else None
+                    with suppress(Exception):
+                        await get_status_broadcaster().publish_device(connection.owner, str(device), online=True)
                 elif receive_screen(connection, message) or device_tunnel_frame(connection, message):
                     pass
                 else:
@@ -169,6 +175,13 @@ class HostGateway:
                 if still_latest and connection.owner:
                     with suppress(Exception):
                         await get_status_broadcaster().publish_device(connection.owner, str(device), online=False)
+
+    def exec_grants(self, owner: str, devices: list[UUID]) -> dict[str, str]:
+        # The socket loop may revoke a grant while an API worker reads it.
+        # Serialize the same UUID we checked, never a second read of the field.
+        return {str(device): str(grant) for device in devices
+                if (conn := self.connections.get(device)) and not conn.closed
+                and conn.owner == owner and (grant := conn.exec_grant) is not None}
 
     async def disconnect(self, device: UUID):
         """Close this process's host socket AND every outbound client tunnel of a revoked device."""

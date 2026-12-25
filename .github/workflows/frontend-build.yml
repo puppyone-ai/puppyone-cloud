@@ -1,6 +1,6 @@
 name: Frontend Build
 
-# Verifies that `frontend/` compiles cleanly. Required status check on `main`
+# Verifies the upstream PuppyOne Web build. Required status check on `main`
 # only. Qubits runs application checks locally or by manual dispatch.
 #
 # Run deterministic React/unit regressions before compiling. Browser/e2e
@@ -33,6 +33,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Load the paired PuppyOne Web fixture
+        working-directory: .
+        run: bash scripts/checkout-web.sh
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

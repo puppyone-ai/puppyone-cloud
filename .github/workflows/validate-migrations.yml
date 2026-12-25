@@ -163,6 +163,11 @@ jobs:
         working-directory: backend
         run: uv run pytest tests/infra/data_migrations -q
 
+      - name: Load PuppyOne Web for cross-repository contracts
+        if: needs.database_change_scope.outputs.profile == 'full'
+        working-directory: .
+        run: bash scripts/checkout-web.sh
+
       - name: Run application boundary regression tests
         if: needs.database_change_scope.outputs.profile == 'full'
         working-directory: backend
