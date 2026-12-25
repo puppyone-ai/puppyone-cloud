@@ -42,6 +42,7 @@ def source(tmp_path):
     }
     return {
         "TARGET_ENVIRONMENT": "staging",
+        "RELEASE_WEB_REVISION": "b" * 40,
         "GITHUB_REPOSITORY": "puppyone-ai/puppyone-cloud",
         "GITHUB_REF": "refs/heads/qubits",
         "GITHUB_EVENT_NAME": "push",
@@ -114,7 +115,7 @@ def test_workflow_keeps_credentials_after_ci_and_out_of_public_artifacts():
     release = jobs["release"]
     # Application deployment waits for the database stage, the pinned sandbox
     # image and the application images built once for this commit.
-    assert release["needs"] == ["database", "sandbox_image", "images"]
+    assert release["needs"] == ["admission", "database", "sandbox_image", "images"]
     assert release["runs-on"] == "ubuntu-24.04"
     assert release["environment"] == "${{ inputs.environment }}"
     steps = release["steps"]
@@ -161,24 +162,27 @@ FRONTEND = "ghcr.io/puppyone-ai/puppyone-cloud-frontend@sha256:" + "2" * 64
 def test_image_release_carries_digests_built_from_this_commit(source):
     source.update(
         GITHUB_SHA="c" * 40, RELEASE_IMAGES_SOURCE="c" * 40,
-        RELEASE_BACKEND_IMAGE=BACKEND, RELEASE_FRONTEND_IMAGE=FRONTEND,
+        RELEASE_BACKEND_IMAGE=BACKEND,
     )
     config = json.loads(source["RELEASE_CONFIG_JSON"])
     del config["frontend_build_args"]  # Only commit builds need build arguments.
     source["RELEASE_CONFIG_JSON"] = json.dumps(config)
     prepared = json.loads(module.prepare(source).read_text())
-    assert prepared["images"] == {"backend": BACKEND, "frontend": FRONTEND}
+    assert prepared["images"] == {"backend": BACKEND}
+    assert prepared["web_revision"] == "b" * 40
 
 
 @pytest.mark.parametrize("change", [
     {"RELEASE_IMAGES_SOURCE": "d" * 40},
-    {"RELEASE_FRONTEND_IMAGE": ""},
+    {"RELEASE_FRONTEND_IMAGE": FRONTEND},
+    {"RELEASE_WEB_REVISION": "main"},
+    {"RELEASE_BACKEND_IMAGE": ""},
     {"RELEASE_BACKEND_IMAGE": "ghcr.io/puppyone-ai/puppyone-cloud-backend:latest"},
 ])
 def test_images_from_another_commit_or_mutable_tags_are_rejected(source, change):
     source.update(
         GITHUB_SHA="c" * 40, RELEASE_IMAGES_SOURCE="c" * 40,
-        RELEASE_BACKEND_IMAGE=BACKEND, RELEASE_FRONTEND_IMAGE=FRONTEND,
+        RELEASE_BACKEND_IMAGE=BACKEND,
     )
     source.update(change)
     with pytest.raises(ValueError):
@@ -209,7 +213,8 @@ def test_images_job_builds_once_and_publishes_with_the_workflow_token_only():
     names = [step.get("name", "") for step in steps]
     # Smoke tests run before anything is published.
     assert names.index("Smoke-test the backend image") < names.index("Publish the images")
-    assert names.index("Smoke-test the frontend image") < names.index("Publish the images")
+    assert "FRONTEND_REPOSITORY" not in str(images)
+    assert "RELEASE_WEB_REVISION" in str(jobs["release"])
     configuration = next(s for s in jobs["release"]["steps"] if s.get("id") == "configuration")
     assert configuration["env"]["RELEASE_BACKEND_IMAGE"] == "${{ needs.images.outputs.backend }}"
     assert configuration["env"]["RAILWAY_SSH_GATEWAY_SERVICE_ID"] == "${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}"
@@ -366,59 +371,3 @@ def test_invalid_chat_gateway_binding_fails_before_materializing_credentials(sou
     with pytest.raises(ValueError, match="Chat gateway service binding must be a UUID"):
         module.prepare(source)
     assert not list(Path(source["RUNNER_TEMP"]).iterdir())
-
-
-def test_web_context_is_pinned_only_for_qubits(tmp_path):
-    """No network or GitHub credentials. Change HEAD after pinning to catch a floating ref."""
-    script = ROOT / "scripts/resolve-web-source.sh"
-    pin = tmp_path / "backend/deploy/qubits-web.sha"
-    pin.parent.mkdir(parents=True)
-    upstream = tmp_path / "upstream"
-
-    def git(*args):
-        return subprocess.check_output(["git", "-C", str(upstream), *args], text=True).strip()
-
-    for directory in (tmp_path / "frontend", upstream / "web"):
-        directory.mkdir(parents=True)
-        for name in ("Dockerfile", "package.json", "package-lock.json"):
-            (directory / name).write_text("original")
-
-    git("init", "-q")
-    git("config", "user.email", "fixture@example.invalid")
-    git("config", "user.name", "Fixture")
-    git("add", "web")
-    git("commit", "-qm", "pinned")
-    revision = git("rev-parse", "HEAD")
-    (upstream / "web/Dockerfile").write_text("newer")
-    git("commit", "-qam", "later")
-
-    def resolve(target, valid=True):
-        output = tmp_path / "outputs"
-        output.write_text("")
-        env = {
-            **os.environ, "GITHUB_SHA": "a" * 40, "RELEASE_ENVIRONMENT": target,
-            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
-            "RUNNER_TEMP": str(tmp_path), "GIT_ALLOW_PROTOCOL": "file",
-            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
-            "GIT_CONFIG_VALUE_0": "https://github.com/puppyone-ai/puppyone.git",
-        }
-        result = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env)
-        assert (result.returncode == 0) is valid
-        return dict(line.split("=", 1) for line in output.read_text().splitlines())
-
-    assert resolve("production") == {
-        "context": "frontend", "revision": "a" * 40, "repository": "puppyone-ai/puppyone-cloud",
-    }
-    pin.write_text("qubits\n")
-    assert not resolve("staging", valid=False)
-    assert not resolve("unknown", valid=False)
-    pin.write_text(revision + "\n")
-    resolved = resolve("staging")
-    assert resolved["revision"] == revision
-    assert resolved["repository"] == "puppyone-ai/puppyone"
-    assert (Path(resolved["context"]) / "Dockerfile").read_text() == "original"
-
-    jobs = yaml.safe_load((ROOT / ".github/workflows/_environment-release.yml").read_text())["jobs"]
-    build = next(s for s in jobs["images"]["steps"] if s.get("name") == "Build the frontend image")
-    assert build["env"]["WEB_CONTEXT"] == "${{ steps.web.outputs.context }}"
-    assert '"$WEB_CONTEXT"' in build["run"] and 'SOURCE_SHA="$WEB_SOURCE"' in build["run"]

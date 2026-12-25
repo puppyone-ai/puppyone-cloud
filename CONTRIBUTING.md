@@ -5,12 +5,12 @@ Thanks for considering contributing to PuppyOne!
 ## Developer Setup
 
 - Fork and clone the repo
-- Copy `.env.example` to `.env` in `backend/` and `frontend/` and fill in your credentials
+- Copy `.env.example` to `.env` in `backend/` and fill in your credentials
 - See [Self-host setup](README.md#self-host) and [`puppy-docs`](https://github.com/puppyone-ai/puppy-docs/tree/main/puppyone/architecture-new/cloud) for full setup and architecture documentation
 
 ## Code Style
 
-- **Frontend**: TypeScript/React — follow existing formatting; run `npm run lint` in `frontend/`
+- **Frontend**: TypeScript/React — follow existing formatting; run `npm run lint` in [PuppyOne Web](https://github.com/puppyone-ai/puppyone/tree/main/web)
 - **Backend**: Python 3.12+, use `ruff` formatting (configured in `pyproject.toml`); run `uv run ruff format`
 
 ## Configuration Files
@@ -128,7 +128,7 @@ running together goes in the root `e2e/` directory.
 | Scope | Location |
 |-------|----------|
 | Backend only | `backend/tests/` |
-| Frontend only | `frontend/tests/` |
+| Frontend only | `puppyone/web/tests/` |
 | Database only | `supabase/tests/` |
 | Several parts running together | `e2e/`, see [its README](e2e/README.md) |
 

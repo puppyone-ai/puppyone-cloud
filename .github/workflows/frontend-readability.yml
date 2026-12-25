@@ -4,12 +4,12 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'frontend/**'
+      - 'scripts/checkout-web.sh'
       - '.github/workflows/frontend-readability.yml'
   push:
     branches: [main]
     paths:
-      - 'frontend/**'
+      - 'scripts/checkout-web.sh'
       - '.github/workflows/frontend-readability.yml'
 
   workflow_dispatch:
@@ -32,6 +32,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+      - name: Load the paired PuppyOne Web fixture
+        working-directory: .
+        run: bash scripts/checkout-web.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'

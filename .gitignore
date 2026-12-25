@@ -173,3 +173,6 @@ e2e/test-results/
 **/.claude/*
 !.claude/commands/
 !**/.claude/commands/
+
+# Temporary integration fixture exported from puppyone-ai/puppyone web
+/frontend/

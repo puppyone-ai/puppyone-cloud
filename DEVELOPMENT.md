@@ -194,10 +194,12 @@ Workflow files live in `.github/workflows/`.
 PRs into `qubits` only run the database and secret checks automatically. **Run the app tests yourself**, and put the commands and results in the PR:
 
 ```bash
+bash scripts/checkout-web.sh  # export a temporary sibling Web fixture for integration tests
 cd backend
 uv run ruff format --check . && uv run ruff check .
 uv run pytest -q -m 'not e2e and not integration and not network'
 cd ../frontend
+npm ci
 npm run lint && npm run build
 ```
 

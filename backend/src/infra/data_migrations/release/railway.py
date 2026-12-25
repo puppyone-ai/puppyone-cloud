@@ -6,18 +6,18 @@ The coordinator owns deployment in one of two source modes:
 - commit: services stay connected to the repository with autodeploy disabled;
   Railway builds the exact candidate commit for each service.
 - image: services run published images at verified digests.
-In Qubits the frontend uses commit mode in the PuppyOne repository even when
-all other services run images. Production retains the Cloud release policy.
+Web always uses the verified PuppyOne commit in both environments.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
 import httpx
 
-WEB_REPO = "puppyone-ai/puppyone"
+from .web import REPO as WEB_REPO
 
 
 class Railway:
@@ -26,8 +26,10 @@ class Railway:
     @classmethod
     def live(cls, deployment: dict | None) -> bool:
         """Railway keeps a stopped deployment at SUCCESS and only sets deploymentStopped."""
-        return bool(deployment) and deployment["status"] not in cls.STOPPED and not deployment.get(
-            "deploymentStopped"
+        return (
+            bool(deployment)
+            and deployment["status"] not in cls.STOPPED
+            and not deployment.get("deploymentStopped")
         )
 
     def __init__(
@@ -76,7 +78,7 @@ class Railway:
                 )
             instance = data["serviceInstance"]
             source = instance.get("source") or {}
-            if role == "frontend" and self.web_revision is not None:
+            if role == "frontend":
                 self._require_web_source(instance)
             elif images:
                 repository = images[role].split("@", 1)[0]
@@ -141,21 +143,22 @@ class Railway:
             return meta.get("commitHash") == source
         return meta.get("image") == image and meta.get("imageDigest") == image.split("@", 1)[1]
 
-    @staticmethod
-    def _require_web_source(instance: dict) -> None:
+    def _require_web_source(self, instance: dict) -> None:
+        if not re.fullmatch("[a-f0-9]{40}", self.web_revision or ""):
+            raise ValueError("Expected a verified PuppyOne Web commit")
         source = instance.get("source") or {}
         if (
             source.get("repo") != WEB_REPO
             or source.get("image")
             or instance.get("rootDirectory") != "/web"
         ):
-            raise ValueError("Qubits frontend must use puppyone-ai/puppyone /web")
+            raise ValueError("Web must use puppyone-ai/puppyone /web")
 
     def deploy(self, source: str, images: dict[str, str] | None = None) -> dict:
         expected = {}
         targets = {}
         for role, service in self.config["services"].items():
-            web = role == "frontend" and self.web_revision is not None
+            web = role == "frontend"
             revision = self.web_revision if web else source
             image = images[role] if images and not web else None
             targets[role] = (revision, image, web)

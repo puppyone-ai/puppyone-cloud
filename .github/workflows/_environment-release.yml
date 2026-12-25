@@ -17,6 +17,8 @@ jobs:
     name: Check protected release source
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    outputs:
+      web_revision: ${{ steps.web.outputs.revision }}
     steps:
       - name: Require the protected environment branch
         env:
@@ -56,6 +58,12 @@ jobs:
               await new Promise(resolve => setTimeout(resolve, 30000));
             }
             throw new Error('Candidate CI did not complete');
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Resolve the verified PuppyOne Web commit
+        id: web
+        run: python3 backend/src/infra/data_migrations/release/web.py resolve "${{ inputs.environment }}"
   database:
     name: Migrate and verify Supabase
     needs: admission
@@ -197,10 +205,9 @@ jobs:
             --registry-repo "$SPRITES_IMAGE_REPO" \
             --prepull
   images:
-    name: Build and publish application images
-    # One build per commit, before any deployment. The release job points every
-    # Railway service at these digests; Railway does not rebuild anything, and
-    # promotion reuses the backend digest. Environments without the
+    name: Build and publish the backend image
+    # All backend roles share one digest. Railway builds Web separately
+    # from the verified PuppyOne commit. Environments without the
     # RELEASE_IMAGES=enabled variable keep building from the repository.
     needs: admission
     runs-on: ubuntu-24.04
@@ -212,10 +219,8 @@ jobs:
     outputs:
       enabled: ${{ steps.config.outputs.enabled }}
       backend: ${{ steps.publish.outputs.backend }}
-      frontend: ${{ steps.publish.outputs.frontend }}
     env:
       BACKEND_REPOSITORY: ghcr.io/puppyone-ai/puppyone-cloud-backend
-      FRONTEND_REPOSITORY: ghcr.io/puppyone-ai/puppyone-cloud-frontend
       RELEASE_ENVIRONMENT: ${{ inputs.environment }}
     steps:
       - name: Detect image release configuration
@@ -265,52 +270,6 @@ jobs:
           # Unknown roles fail closed instead of starting the API.
           status=0; docker run --rm -e SERVICE_ROLE=unsupported "$image" || status=$?
           test "$status" = 64
-      - name: Resolve the Web source for this environment
-        id: web
-        if: steps.config.outputs.enabled == 'true'
-        run: bash scripts/resolve-web-source.sh
-      - name: Build the frontend image
-        if: steps.config.outputs.enabled == 'true'
-        env:
-          WEB_CONTEXT: ${{ steps.web.outputs.context }}
-          WEB_SOURCE: ${{ steps.web.outputs.revision }}
-          WEB_REPOSITORY: ${{ steps.web.outputs.repository }}
-          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
-          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
-          # Public by design (shipped to browsers), but kept out of public run logs.
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          NEXT_PUBLIC_AUTH_EMAIL_ONLY: ${{ vars.NEXT_PUBLIC_AUTH_EMAIL_ONLY }}
-          NEXT_PUBLIC_AUTH_WEBSITE_ORIGINS: ${{ vars.NEXT_PUBLIC_AUTH_WEBSITE_ORIGINS }}
-          NEXT_PUBLIC_DEV_MODE: ${{ vars.NEXT_PUBLIC_DEV_MODE }}
-        run: |
-          set -euo pipefail
-          # Public endpoints are inlined at build time; a missing one would ship
-          # a frontend whose server-side auth redirects fail.
-          for name in NEXT_PUBLIC_API_URL NEXT_PUBLIC_APP_URL NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY; do
-            test -n "${!name}" || { echo "::error::Configure $name for this GitHub environment"; exit 1; }
-          done
-          version=$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')
-          docker build --platform linux/amd64 \
-            --label "org.opencontainers.image.source=https://github.com/$WEB_REPOSITORY" \
-            --build-arg SOURCE_SHA="$WEB_SOURCE" --build-arg APP_VERSION="$version" \
-            --build-arg NEXT_PUBLIC_API_URL --build-arg NEXT_PUBLIC_APP_URL \
-            --build-arg NEXT_PUBLIC_SUPABASE_URL --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY \
-            --build-arg NEXT_PUBLIC_AUTH_EMAIL_ONLY --build-arg NEXT_PUBLIC_DEV_MODE \
-            --build-arg NEXT_PUBLIC_AUTH_WEBSITE_ORIGINS \
-            -t "$FRONTEND_REPOSITORY:$RELEASE_ENVIRONMENT-$GITHUB_SHA" "$WEB_CONTEXT"
-      - name: Smoke-test the frontend image
-        if: steps.config.outputs.enabled == 'true'
-        run: |
-          set -euo pipefail
-          docker run -d --name frontend-smoke -p 127.0.0.1:3000:3000 "$FRONTEND_REPOSITORY:$RELEASE_ENVIRONMENT-$GITHUB_SHA"
-          trap 'docker rm -f frontend-smoke >/dev/null 2>&1' EXIT
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null; then exit 0; fi
-            sleep 2
-          done
-          docker logs frontend-smoke | tail -n 50
-          exit 1
       - name: Publish the images
         id: publish
         if: steps.config.outputs.enabled == 'true'
@@ -321,19 +280,14 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
           trap 'docker logout ghcr.io >/dev/null 2>&1' EXIT
           docker push --quiet "$BACKEND_REPOSITORY:$GITHUB_SHA"
-          docker push --quiet "$FRONTEND_REPOSITORY:$RELEASE_ENVIRONMENT-$GITHUB_SHA"
           backend=$(docker inspect --format '{{index .RepoDigests 0}}' "$BACKEND_REPOSITORY:$GITHUB_SHA")
-          frontend=$(docker inspect --format '{{index .RepoDigests 0}}' "$FRONTEND_REPOSITORY:$RELEASE_ENVIRONMENT-$GITHUB_SHA")
           [[ "$backend" =~ ^${BACKEND_REPOSITORY}@sha256:[0-9a-f]{64}$ ]]
-          [[ "$frontend" =~ ^${FRONTEND_REPOSITORY}@sha256:[0-9a-f]{64}$ ]]
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
-          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
-          { echo '### Application images'; echo "- backend: \`$backend\`"; echo "- frontend: \`$frontend\`"; } >> "$GITHUB_STEP_SUMMARY"
   release:
     name: Upgrade and accept ${{ inputs.environment }}
     # Release credentials belong to the protected environment. PR workflows
     # never invoke this job; GitHub supplies a fresh VM for each release.
-    needs: [database, sandbox_image, images]
+    needs: [admission, database, sandbox_image, images]
     if: >-
       needs.database.outputs.schema_state == 'coordinated_release_required' ||
       needs.database.outputs.application_configured == 'true'
@@ -390,8 +344,8 @@ jobs:
           SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RELEASE_CONFIG_JSON: ${{ secrets.PUPPYONE_RELEASE_CONFIG }}
+          RELEASE_WEB_REVISION: ${{ needs.admission.outputs.web_revision }}
           RELEASE_BACKEND_IMAGE: ${{ needs.images.outputs.backend }}
-          RELEASE_FRONTEND_IMAGE: ${{ needs.images.outputs.frontend }}
           RELEASE_IMAGES_SOURCE: ${{ needs.images.outputs.enabled == 'true' && github.sha || '' }}
           RAILWAY_SSH_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_SSH_GATEWAY_SERVICE_ID }}
           RAILWAY_DEVICE_GATEWAY_SERVICE_ID: ${{ vars.RAILWAY_DEVICE_GATEWAY_SERVICE_ID }}
@@ -485,7 +439,6 @@ jobs:
                 ['Database', databaseReady ? 'Migrated and verified' : 'Not completed'],
                 ['Application', required ? e.RELEASE_RESULT : 'Not configured; no application deployment performed'],
                 ['Sandbox image', e.SANDBOX_ENABLED === 'true' ? e.SANDBOX_RESULT : 'Not configured for this environment'],
-                ['Application images', e.IMAGES_ENABLED === 'true' ? e.IMAGES_RESULT : 'Not configured; services build from the repository'],
                 ['Source', context.sha]
               ]).write();
             if (!databaseReady) core.setFailed('Database migration did not complete; inspect the failed prerequisite or migration job.');

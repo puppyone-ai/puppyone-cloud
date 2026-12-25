@@ -1,0 +1,52 @@
+name: Sync PuppyOne Web
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'puppyone-ai/puppyone-cloud' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: backend/src/infra/data_migrations/release
+      - id: plan
+        working-directory: backend/src/infra/data_migrations/release
+        run: python3 web.py plan
+  sync:
+    needs: check
+    if: needs.check.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: ${{ matrix.environment }}
+    # Serialize with the complete environment release, including a writer drain.
+    concurrency:
+      group: database-release-${{ matrix.environment }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: backend/src/infra/data_migrations/release
+      - run: python3 -m pip install 'httpx==0.28.1'
+      - name: Deploy and verify only the Web service
+        working-directory: backend
+        env:
+          RELEASE_CONFIG_JSON: ${{ secrets.PUPPYONE_RELEASE_CONFIG }}
+          RELEASE_WEB_REVISION: ${{ matrix.revision }}
+          TARGET: ${{ matrix.environment }}
+        run: python3 -m src.infra.data_migrations.release.web sync "$TARGET"

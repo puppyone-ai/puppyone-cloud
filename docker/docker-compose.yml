@@ -232,7 +232,7 @@ services:
   # ── PuppyOne: Frontend ─────────────────────────────────────
   web:
     build:
-      context: ../frontend
+      context: "${PUPPYONE_WEB_CONTEXT:-https://github.com/puppyone-ai/puppyone.git#9a301cba890e03b4ad3c752354c5b332709ee402:web}"
       dockerfile: Dockerfile.local
       args:
         NEXT_PUBLIC_APP_URL: http://localhost:${FRONTEND_PORT:-3000}

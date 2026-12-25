@@ -58,7 +58,7 @@ jobs:
       WEB_ORIGIN: http://localhost:3000
       CARGO_INCREMENTAL: "0"
     steps:
-      - name: Checkout Cloud (Web under test)
+      - name: Checkout Cloud services
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           repository: puppyone-ai/puppyone-cloud
@@ -167,23 +167,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          context=cloud/frontend
-          revision=$(git -C cloud rev-parse HEAD)
-          # Test a Desktop caller's own Web checkout. Cloud staging tests the
-          # exact deployment pin. Cloud main continues to verify its own Web.
-          if [[ "$GITHUB_REPOSITORY" != "puppyone-ai/puppyone-cloud" && -f desktop/web/Dockerfile ]]; then
-            context=desktop/web
-            revision=$(git -C desktop rev-parse HEAD)
-          elif [[ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" == qubits && -f cloud/backend/deploy/qubits-web.sha ]]; then
-            revision=$(cat cloud/backend/deploy/qubits-web.sha)
-            if [[ "$(git -C desktop rev-parse HEAD)" == "$revision" ]]; then
-              context=desktop/web
-            else
-              output=$(mktemp)
-              (cd cloud && GITHUB_OUTPUT="$output" RELEASE_ENVIRONMENT=staging bash scripts/resolve-web-source.sh)
-              context=$(sed -n 's/^context=//p' "$output")
-            fi
-          fi
+          context=desktop/web
+          revision=$(git -C desktop rev-parse HEAD)
+          test -f "$context/Dockerfile"
           echo "Web login source $revision"
           docker build --platform linux/amd64 \
             --build-arg SOURCE_SHA="$revision" --build-arg APP_VERSION=desktop-login-e2e \

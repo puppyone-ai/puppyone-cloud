@@ -9,7 +9,7 @@ the two products is simulated:
   listener, browser handoff receiver, Supabase token rotation & local logout),
   driven through the feature-gated `cloud-auth-e2e` binary
   (`--features test-support`, never included in release installers).
-- **Web**: the Cloud frontend built with the release `Dockerfile` and served on
+- **Web**: PuppyOne Web built with the release `Dockerfile` and served on
   `0.0.0.0`, as deployed. A loopback-only dev server hides request-URL rewrites
   that only happen on deployed servers.
 - **Browser**: Chromium opens the URL Desktop opens, completes sign-in and
@@ -35,7 +35,7 @@ tokens, state and codes are redacted.
 
 | Trigger | Web | Desktop |
 |---|---|---|
-| Cloud PR / push to `qubits` or `main` | this PR's `frontend/` | paired branch (`qubits` or `main`) |
+| Cloud PR / push to `qubits` or `main` | paired PuppyOne `web/` | paired branch (`qubits` or `main`) |
 | Desktop PR / push to `qubits` or `main` (via `workflow_call`) | paired Cloud branch | the Desktop PR's commit |
 
 Workflows:
@@ -71,7 +71,7 @@ docker build -t desktop-login-e2e-web \
   --build-arg NEXT_PUBLIC_APP_URL=http://localhost:3490 \
   --build-arg NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY" \
-  --build-arg NEXT_PUBLIC_AUTH_EMAIL_ONLY=true ../../frontend
+  --build-arg NEXT_PUBLIC_AUTH_EMAIL_ONLY=true ../../../puppyone/web
 docker run -d --name desktop-login-e2e-web \
   --add-host=host.docker.internal:host-gateway \
   -p 127.0.0.1:3490:8080 \

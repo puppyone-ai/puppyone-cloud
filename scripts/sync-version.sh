@@ -10,31 +10,7 @@ VERSION=$(node -e "console.log(require('$ROOT_DIR/version.json').version)")
 
 echo "Syncing version: $VERSION"
 
-# 1) frontend/package.json
-node -e "
-  const fs = require('fs');
-  const p = '$ROOT_DIR/frontend/package.json';
-  const pkg = JSON.parse(fs.readFileSync(p, 'utf-8'));
-  pkg.version = '$VERSION';
-  fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
-"
-echo "  ✓ frontend/package.json"
-
-# 2) frontend/package-lock.json
-node -e "
-  const fs = require('fs');
-  const p = '$ROOT_DIR/frontend/package-lock.json';
-  if (fs.existsSync(p)) {
-    const lock = JSON.parse(fs.readFileSync(p, 'utf-8'));
-    lock.version = '$VERSION';
-    if (lock.packages && lock.packages['']) {
-      lock.packages[''].version = '$VERSION';
-    }
-    fs.writeFileSync(p, JSON.stringify(lock, null, 2) + '\n');
-  }
-"
-echo "  ✓ frontend/package-lock.json"
-
+# Web is versioned and built from puppyone-ai/puppyone/web.
 # The puppyone CLI is released from its own repository
 # (puppyone-ai/puppyone-cli) on an independent npm version line. It is
 # intentionally not synced here.
