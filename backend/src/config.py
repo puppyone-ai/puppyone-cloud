@@ -178,8 +178,20 @@ class Settings(BaseSettings):
             )
         return self
 
+    def operator_profile(self) -> ManagedAIProviderProfile:
+        return ManagedAIProviderProfile(
+            provider="operator", base_url=self.OPERATOR_AI_URL,
+            api_key_env="OPERATOR_AI_KEY", cached_tokens=0,
+        )
+
     @model_validator(mode="after")
     def enforce_managed_ai_safety(self):
+        if self.OPERATOR_AI_MODEL or self.OPERATOR_AI_KEY or self.OPERATOR_AI_URL:
+            if self.MANAGED_AI_ENABLED or self.SKIP_AUTH or self.BILLING_ENFORCEMENT != "disabled":
+                raise ValueError("Operator inference requires sign-in and disabled managed inference and billing")
+            if not self.OPERATOR_AI_KEY.strip() or not re.fullmatch(r"[a-zA-Z0-9_./:-]{1,200}", self.OPERATOR_AI_MODEL):
+                raise ValueError("Operator inference requires a model and key")
+            self.operator_profile()
         if self.MANAGED_AI_ENABLED:
             if self.SKIP_AUTH:
                 raise ValueError("Managed AI requires authenticated users; SKIP_AUTH must be false")
@@ -452,13 +464,31 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def enforce_hosted_sandbox_safety(self):
-        """Hosted deployments may never fall back to a shared-kernel Docker sandbox."""
+        """A disabled fleet has no provisioning credentials or lifecycle processes."""
+        if self.DOCKER_ROOTLESS_WORKBENCH and (
+            self.COMPUTE_ISOLATION != "trusted_single_tenant"
+            or self.CLOUD_AGENT_SANDBOX_PROVIDER != "docker"
+        ):
+            raise ValueError("Rootless workbenches require trusted single-tenant Docker")
+        if not self.CLOUD_COMPUTE_ENABLED:
+            if self.SERVICE_ROLE in {"agent_worker", "ssh_gateway"}:
+                raise ValueError("Workspace processes require CLOUD_COMPUTE_ENABLED")
+            if self.CLOUD_AGENT_HOST_ENROLLMENT_ENABLED:
+                raise ValueError("Cloud Host enrollment requires CLOUD_COMPUTE_ENABLED")
+            return self
         if self.APP_ENV in {"staging", "production"}:
             existing = {
                 name.strip()
                 for name in self.CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS.split(",")
                 if name.strip()
             }
+            if self.COMPUTE_ISOLATION == "trusted_single_tenant":
+                # An explicit Docker fleet. No inferred provider or cross-trust fallback.
+                if self.CLOUD_AGENT_SANDBOX_PROVIDER != "docker" or existing - {"docker"}:
+                    raise ValueError("Trusted single-tenant compute requires explicit Docker only")
+                if not self.SANDBOX_REAPER_ENABLED or self.CLOUD_AGENT_SANDBOX_PREVIEW_FEATURES.strip():
+                    raise ValueError("Docker requires lifecycle cleanup and no preview features")
+                return self
             if not existing <= {"sprites", "sprites_v1", "sprites_v2"}:
                 raise ValueError("Hosted existing sandbox providers must be Sprites")
             if self.CLOUD_AGENT_SANDBOX_PROVIDER == "docker":
@@ -562,6 +592,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def enforce_agent_collaboration_safety(self):
         """Validate pluggable multi-agent collaboration topology requirements."""
+        if not self.CLOUD_COMPUTE_ENABLED:
+            return self
         if self.APP_ENV in {"staging", "production"} and self.SERVICE_ROLE in WORKSPACE_ROLES:
             if (
                 self.CLOUD_AGENT_COLLAB_MODE == "fly_host_export"
@@ -649,6 +681,16 @@ class Settings(BaseSettings):
     # private key). Development and test generate one per process when unset.
     HOST_SSH_CA_PRIVATE_KEY: str = ""
 
+    @field_validator("HOST_SSH_CA_PRIVATE_KEY", mode="before")
+    @classmethod
+    def decode_host_authority(cls, value):
+        # Single-line Compose env files cannot portably carry a multiline PEM.
+        if isinstance(value, str) and value.startswith("base64:"):
+            import base64
+
+            return base64.b64decode(value[7:], validate=True).decode("ascii")
+        return value
+
     # Sandbox configuration
     # - "e2b": Use E2B cloud sandbox (requires E2B_API_KEY)
     # - "docker": Use local Docker container sandbox
@@ -658,6 +700,10 @@ class Settings(BaseSettings):
     # Process role chosen by scripts/start-service.sh. Only roles that operate
     # Agent workspaces hold and validate the workspace provider's credentials.
     SERVICE_ROLE: str = "api"
+    # Deployment composition is independent of debug/security settings.
+    CLOUD_COMPUTE_ENABLED: bool = True
+    DOCKER_ROOTLESS_WORKBENCH: bool = False
+    COMPUTE_ISOLATION: Literal["isolated", "trusted_single_tenant"] = "isolated"
     # Only new Agent workspaces use this default. Existing bindings remain pinned.
     CLOUD_AGENT_SANDBOX_PROVIDER: str = "sprites_v2"
     # Existing bindings remain on their provider; new workspaces use the default above.
@@ -877,6 +923,9 @@ class Settings(BaseSettings):
     BILLING_ENFORCEMENT: Literal["disabled", "shadow", "required"] = "disabled"
     LOCAL_ENTITLEMENTS_FILE: str | None = None
     MANAGED_AI_ENABLED: bool = False
+    OPERATOR_AI_MODEL: str = ""
+    OPERATOR_AI_KEY: str = Field(default="", repr=False)
+    OPERATOR_AI_URL: str = ""
     # Signs a PuppyOne Host's 15-minute model tokens (no secret: no tokens).
     MANAGED_AI_MODEL_TOKEN_SECRET: str = ""
     MANAGED_AI_OPENROUTER_KEY: str = ""

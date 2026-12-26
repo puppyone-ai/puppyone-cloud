@@ -7,6 +7,7 @@ from typing import Any
 
 from src.config import settings
 
+from .errors import WorkspaceUnavailable
 from .identity import SPRITES, bound_provider, configured_provider
 from .placement import (
     resolve_default_provider,
@@ -106,6 +107,8 @@ def provider_class(name: str | None = None) -> type[Any]:
 
 
 def runtime_provider(name: str | None = None) -> RuntimeProvider:
+    if not settings.CLOUD_COMPUTE_ENABLED:
+        raise WorkspaceUnavailable("cloud_compute_disabled")
     return provider_class(name)()
 
 

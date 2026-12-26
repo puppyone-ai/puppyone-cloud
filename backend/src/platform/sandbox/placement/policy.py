@@ -147,6 +147,8 @@ def resolve_default_provider() -> str:
 
 def resolve_workspace_providers(default: str | None = None) -> tuple[str, ...]:
     """Default provider for new workspaces plus explicitly retained providers for old bindings."""
+    if not settings.CLOUD_COMPUTE_ENABLED:
+        return ()
     selected = configured_provider(default) if default is not None else resolve_default_provider()
     existing = [
         configured_provider(name.strip())
@@ -155,7 +157,11 @@ def resolve_workspace_providers(default: str | None = None) -> tuple[str, ...]:
     ]
     if any(name not in REGISTERED_PROVIDERS for name in existing):
         raise ValueError("Unsupported existing workspace provider")
-    if settings.APP_ENV in {"staging", "production"} and "docker" in {selected, *existing}:
+    if (
+        settings.APP_ENV in {"staging", "production"}
+        and settings.COMPUTE_ISOLATION != "trusted_single_tenant"
+        and "docker" in {selected, *existing}
+    ):
         raise ValueError("Hosted workspaces cannot use Docker")
     return tuple(dict.fromkeys([selected, *existing]))
 
@@ -344,6 +350,8 @@ def select_computer(
     catalog: ComputerCatalog | None = None,
 ) -> PlacementDecision:
     """Select an offering and profile for a new or upgraded Cloud Computer."""
+    if not settings.CLOUD_COMPUTE_ENABLED:
+        raise ValueError("Cloud compute is disabled")
     req = request if request is not None else ComputerRequest()
     cat = catalog if catalog is not None else get_catalog()
 
