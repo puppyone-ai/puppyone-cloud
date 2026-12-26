@@ -314,6 +314,8 @@ class WorkbenchService(WorkbenchAdmission):
                 user, getattr(grant, "org_id", None)
             )
             if not entitled:
+                if reason == "membership_required":
+                    raise WorkspaceError(403, {"code": "membership_required"})
                 raise WorkspaceError(
                     402,
                     {

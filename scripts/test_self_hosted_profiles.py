@@ -56,7 +56,7 @@ async def check_relay(compose):
             await asyncio.sleep(0.2)
 
 
-def check_workbench(anon):
+def check_workbench(anon, compose):
     with httpx.Client(timeout=60, trust_env=False) as client:
         caps = (
             client.get(API + "/.well-known/puppyone")
@@ -69,7 +69,7 @@ def check_workbench(anon):
             projected = client.get("http://localhost:23000/api/deployment").raise_for_status().json()
             assert projected == {"schemaVersion": 1, "capabilities": caps}
             print("web capability projection passed", flush=True)
-        token = (
+        signup = (
             client.post(
                 AUTH + "/auth/v1/signup",
                 headers={"apikey": anon},
@@ -79,14 +79,27 @@ def check_workbench(anon):
                 },
             )
             .raise_for_status()
-            .json()["access_token"]
+            .json()
         )
+        token = signup["access_token"]
         client.headers["Authorization"] = f"Bearer {token}"
         api = API + "/api/v1"
         org = (
             client.post(api + "/auth/initialize")
             .raise_for_status()
             .json()["data"]["org_id"]
+        )
+        # Exercise actual registration + membership from the isolated Supabase stack.
+        compose(
+            "exec", "-T", "device-gateway", "python", "-c",
+            "import sys, asyncio; from src.platform.workspace.desktop_access import "
+            "personal_screen_entitled, check_desktop_entitled; "
+            "user, org, outsider = sys.argv[1:]; assert personal_screen_entitled(user); "
+            "assert not personal_screen_entitled(outsider); "
+            "assert asyncio.run(check_desktop_entitled(user_id=user, org_id=org))[0]; "
+            "assert not asyncio.run(check_desktop_entitled(user_id=user, org_id=outsider))[0]; "
+            "print('Screen membership and outsider denial passed')",
+            signup["user"]["id"], org, str(uuid4()),
         )
         project = (
             client.post(
@@ -222,7 +235,7 @@ def main(directory):
         with (ROOT / "scripts/check_self_hosted_compute.py").open("rb") as script:
             compose("exec", "-T", "agent-worker", "python", "-", stdin=script)
         asyncio.run(check_relay(compose))
-        check_workbench(values["ANON_KEY"])
+        check_workbench(values["ANON_KEY"], compose)
     finally:
         compose("down", "--volumes", "--remove-orphans")
         subprocess.run(["docker", "image", "rm", image], check=False, timeout=60)

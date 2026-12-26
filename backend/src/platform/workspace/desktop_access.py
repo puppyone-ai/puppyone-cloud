@@ -49,11 +49,21 @@ def _unavailable() -> WorkspaceError:
     )
 
 
-def _paid_seat(user_id: str, *, personal: bool, org_id: str | None = None) -> bool:
+def _screen_access(user_id: str, *, personal: bool, org_id: str | None = None) -> bool:
     # A Cloud Computer belongs to one Space. Two personal devices have no
     # project context: use any billable seat of their authenticated owner.
     if not user_id or (not personal and not org_id):
         return False
+    # Machine/device proofs, project access and the Host grant are still
+    # required by the calling gateways. Only the commercial seat check changes.
+    if settings.SCREEN_ADMISSION == "membership":
+        if settings.ENTITLEMENTS_MODE != "disabled":
+            raise _unavailable()
+        try:
+            spaces = OrganizationRepository().membership_ids(user_id)
+        except Exception as exc:
+            raise _unavailable() from exc
+        return any(spaces) if personal else org_id in spaces
     if settings.ENTITLEMENTS_MODE != "db":
         raise _unavailable()
     try:
@@ -90,10 +100,10 @@ def _paid_seat(user_id: str, *, personal: bool, org_id: str | None = None) -> bo
 
 
 def personal_screen_entitled(owner: str) -> bool:
-    return _paid_seat(owner, personal=True)
+    return _screen_access(owner, personal=True)
 
 
 async def check_desktop_entitled(*, user_id: str, org_id: str | None) -> tuple[bool, str]:
-    if await run_blocking(_paid_seat, user_id, personal=False, org_id=org_id):
-        return True, "paid_plan"
-    return False, "desktop_plan_required"
+    if await run_blocking(_screen_access, user_id, personal=False, org_id=org_id):
+        return True, "membership" if settings.SCREEN_ADMISSION == "membership" else "paid_plan"
+    return False, "membership_required" if settings.SCREEN_ADMISSION == "membership" else "desktop_plan_required"
