@@ -170,3 +170,39 @@ def test_only_relay_candidates_survive():
     for kind in ("offer", "answer"):
         data = {"type": kind, "sdp": f"v=0\r\na={direct}\r\na={relay}\r\n"}
         assert relay_signal(data)["sdp"] == f"v=0\r\na={relay}\r\n"
+
+
+@pytest.mark.asyncio
+async def test_cohort_disabled_never_probes(pair, monkeypatch):
+    monkeypatch.setattr(screen, "disabled_for", lambda owner: {"screen"})
+    await screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person)
+    assert (await get(pair.outbound))["code"] == "disabled"
+    assert pair.requests.empty() and not pair.conn.screens
+
+
+@pytest.mark.asyncio
+async def test_control_rollout_restricts_even_a_control_capable_host(pair, monkeypatch):
+    monkeypatch.setattr(screen, "disabled_for", lambda owner: {"screen.control"})
+    task = asyncio.create_task(screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person))
+    probe = await get(pair.requests)
+    assert screen.receive_screen(pair.conn, {**probe, "data": {
+        "type": "displays", "displays": [{"id": "1"}], "control": True}})
+    offer = await get(pair.outbound)
+    assert offer["control"] is False
+    pair.inbound.put_nowait(json.dumps({
+        "type": "select", "ticket": offer["ticket"], "display": "1", "control": True}))
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids", [["same", "same"], ["  "]])
+async def test_ambiguous_display_does_not_get_a_ticket(pair, ids):
+    task = asyncio.create_task(screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person))
+    probe = await get(pair.requests)
+    assert screen.receive_screen(pair.conn, {**probe, "data": {
+        "type": "displays", "displays": [{"id": i} for i in ids], "control": False}})
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+    while not pair.outbound.empty():
+        assert "ticket" not in pair.outbound.get_nowait()

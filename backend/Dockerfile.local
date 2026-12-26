@@ -18,6 +18,7 @@ RUN uv sync --frozen --no-install-project
 COPY . .
 RUN uv sync --frozen
 
+ENV PATH="/app/.venv/bin:$PATH" PORT=9090
 EXPOSE 9090
 
-CMD ["uv", "run", "uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "9090"]
+CMD ["sh", "scripts/start-service.sh"]

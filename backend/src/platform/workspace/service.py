@@ -323,7 +323,8 @@ class WorkbenchService(WorkbenchAdmission):
                     },
                 )
         host_row = context.get("workbench") if isinstance(context, dict) else None
-        single_host = row_capabilities(host_row).topology == "single_host"
+        capabilities = row_capabilities(host_row)
+        single_host = capabilities.topology == "single_host"
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -332,12 +333,12 @@ class WorkbenchService(WorkbenchAdmission):
                 user,
                 ProjectAction.PROJECT_MANAGE,
             )
-            if isolated and single_host:
+            if isolated and (single_host or capabilities.host_export_transport == "none"):
                 raise WorkspaceError(
                     409,
                     {
                         "code": SINGLE_HOST_COLLAB_ERROR_CODE,
-                        "message": "Isolated per-Agent sandboxes require multi-host topology",
+                        "message": "Isolated per-Agent sandboxes require a provider with workspace export",
                     },
                 )
             target_mode = HOST_EXPORT_COLLABORATION_MODE if isolated else "shared_machine"

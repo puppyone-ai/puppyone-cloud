@@ -29,7 +29,10 @@ int po_displays(uint32_t *out) {
 }
 @interface POScreen : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(strong) SCStream *stream;
-@property(strong) NSData *frame;
+// Keep only the latest complete IOSurface. Read frame and sequence
+// together under the same lock; the encoder holds its own short-lived retain.
+@property(strong) id frame;
+@property uint64_t sequence;
 @property(strong) dispatch_semaphore_t changed;
 @property(atomic) BOOL pending;
 @property(atomic) BOOL failed;
@@ -55,15 +58,9 @@ int po_displays(uint32_t *out) {
         self.failed = YES;
         return;
     }
-    if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != 0)
-        return;
-    NSMutableData *buf = [NSMutableData dataWithLength:w * h * 4];
-    for (size_t y = 0; y < h; y++)
-        memcpy((uint8_t *)buf.mutableBytes + y * w * 4,
-               (uint8_t *)CVPixelBufferGetBaseAddress(image) + y * CVPixelBufferGetBytesPerRow(image), w * 4);
-    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-    self.frame = buf;
     @synchronized(self) {
+        self.frame = (__bridge id)image;
+        self.sequence++;
         if (!self.pending) {
             self.pending = YES;
             dispatch_semaphore_signal(self.changed);
@@ -71,7 +68,7 @@ int po_displays(uint32_t *out) {
     }
 }
 @end
-// SCK scales Retina pixels before the CPU copy. Use the same transform
+// SCK scales Retina pixels before encoding. Use the same transform
 // when mapping input back to Quartz desktop coordinates.
 static size_t dimension(uint32_t display, BOOL horizontal) {
     double w = CGDisplayPixelsWide(display), h = CGDisplayPixelsHigh(display);
@@ -141,20 +138,23 @@ void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
         return (__bridge_retained void *)cap;
     }
 }
-int po_frame(void *handle, uint8_t *out, size_t size) {
+int po_frame(void *handle, CVPixelBufferRef *out, uint64_t *sequence) {
     @autoreleasepool {
         POScreen *cap = (__bridge POScreen *)handle;
         if (cap.failed || !CGDisplayIsActive(cap.display) || !available() ||
             cap.width != dimension(cap.display, YES) || cap.height != dimension(cap.display, NO))
             return -1;
-        NSData *data = cap.frame;
-        if (!data)
-            return 0;
-        if (data.length != size)
-            return -1;
-        memcpy(out, data.bytes, size);
+        @synchronized(cap) {
+            if (!cap.frame)
+                return 0;
+            *out = CVPixelBufferRetain((__bridge CVPixelBufferRef)cap.frame);
+            *sequence = cap.sequence;
+        }
         return 1;
     }
+}
+void po_frame_release(CVPixelBufferRef pixel) {
+    CVPixelBufferRelease(pixel);
 }
 void po_capture_end(void *handle) {
     @autoreleasepool {
@@ -371,17 +371,28 @@ static NSData *annexB(CMSampleBufferRef sample) {
     }
     return out;
 }
-int po_encode(VTCompressionSessionRef enc, const uint8_t *data, int w, int h, int fps, int64_t index,
-              int force, uint8_t *out, size_t cap) {
+int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_t *data, int w, int h,
+              int fps, int64_t index, int force, uint8_t *out, size_t cap) {
     @autoreleasepool {
-        CVPixelBufferRef pixel = NULL;
-        if (CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA, NULL, &pixel))
-            return -1;
-        CVPixelBufferLockBaseAddress(pixel, 0);
-        for (int y = 0; y < h; y++)
-            memcpy((uint8_t *)CVPixelBufferGetBaseAddress(pixel) + y * CVPixelBufferGetBytesPerRow(pixel),
-                   data + (size_t)y * w * 4, w * 4);
-        CVPixelBufferUnlockBaseAddress(pixel, 0);
+        CVPixelBufferRef pixel = screen;
+        if (pixel) {
+            if (CVPixelBufferGetWidth(pixel) != (size_t)w || CVPixelBufferGetHeight(pixel) != (size_t)h ||
+                CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA)
+                return -1;
+        } else {
+            // Only synthetic frames arrive as BGRA bytes. Production capture
+            // passes the ScreenCaptureKit surface directly to VideoToolbox.
+            if (!data || CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA, NULL, &pixel))
+                return -1;
+            if (CVPixelBufferLockBaseAddress(pixel, 0)) {
+                CVPixelBufferRelease(pixel);
+                return -1;
+            }
+            for (int y = 0; y < h; y++)
+                memcpy((uint8_t *)CVPixelBufferGetBaseAddress(pixel) + y * CVPixelBufferGetBytesPerRow(pixel),
+                       data + (size_t)y * w * 4, w * 4);
+            CVPixelBufferUnlockBaseAddress(pixel, 0);
+        }
         CFDictionaryRef opts = force
                                    ? (__bridge CFDictionaryRef)
                                          @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
@@ -396,7 +407,8 @@ int po_encode(VTCompressionSessionRef enc, const uint8_t *data, int w, int h, in
                       result = annexB(sample);
               }
             });
-        CFRelease(pixel);
+        if (!screen)
+            CVPixelBufferRelease(pixel);
         if (rc || VTCompressionSessionCompleteFrames(enc, kCMTimeInvalid) || !result || result.length > cap)
             return -1;
         memcpy(out, result.bytes, result.length);

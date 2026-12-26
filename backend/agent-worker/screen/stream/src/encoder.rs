@@ -177,6 +177,25 @@ impl H264Encoder {
         Ok(true)
     }
 
+    pub(crate) fn encode_frame(
+        &mut self,
+        frame: &crate::capture::CapturedFrame,
+        force_idr: bool,
+        high_clarity: bool,
+    ) -> Result<Vec<u8>> {
+        use crate::capture::Pixels;
+        match &frame.pixels {
+            Pixels::Bgra(buf) => {
+                self.encode_bgra(buf, frame.width, frame.height, force_idr, high_clarity)
+            }
+            #[cfg(target_os = "macos")]
+            Pixels::Screen(screen) => {
+                let resized = self.ensure_size(frame.width, frame.height)?;
+                self.native.encode_screen(screen, force_idr || resized)
+            }
+        }
+    }
+
     /// Encodes one BGRA8 frame into Annex-B H.264 NALUs.
     pub fn encode_bgra(
         &mut self,

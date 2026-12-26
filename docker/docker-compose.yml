@@ -1,3 +1,57 @@
+# One build per Compose project. All long-running roles use the Railway dispatcher.
+x-backend-environment: &backend-environment
+  APP_ENV: ${APP_ENV:-development}
+  CLOUD_COMPUTE_ENABLED: "false"
+  CLOUD_SCREEN_STUN_URLS: ""
+  ENTITLEMENTS_MODE: ${ENTITLEMENTS_MODE:-disabled}
+  REPOSITORY_POLICY: ${REPOSITORY_POLICY:-open}
+  DEBUG: "false"
+  PUBLIC_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${BACKEND_PORT:-9090}
+  INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-docker-local-secret}
+  SUPABASE_URL: http://kong:8000
+  SUPABASE_KEY: ${SERVICE_ROLE_KEY:?Initialize docker/.env}
+  SUPABASE_ANON_KEY: ${ANON_KEY:?Initialize docker/.env}
+  JWT_SECRET: ${JWT_SECRET:?Initialize docker/.env}
+  MCP_TOKEN_SECRET: ${MCP_TOKEN_SECRET:?Initialize docker/.env}
+  ACCESS_CREDENTIAL_HASH_SECRET: ${ACCESS_CREDENTIAL_HASH_SECRET:?Initialize docker/.env}
+  AUTH_SECURITY_REDIS_URL: redis://redis:6379/0
+  NOTIFICATIONS_REDIS_URL: redis://redis:6379/1
+  ETL_REDIS_URL: redis://redis:6379/0
+  SUPABASE_PUBLIC_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${SUPABASE_API_PORT:-8000}
+  FRONTEND_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000}
+  ALLOWED_HOSTS: '["${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000}","http://127.0.0.1:${FRONTEND_PORT:-3000}"]'
+  USE_REAL_S3: "false"
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_BUCKET_NAME: ${S3_BUCKET:-contextbase}
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-minioadmin}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-minioadmin}
+
+x-device-environment: &device-environment
+  <<: *backend-environment
+  HOST_DEVICES_ENABLED: "true"
+  HOST_GATEWAY_INTERNAL_SECRET: ${HOST_GATEWAY_INTERNAL_SECRET:-docker-local-gateway-development-secret}
+  HOST_SSH_CA_PRIVATE_KEY: ${HOST_SSH_CA_PRIVATE_KEY:-}
+
+x-health: &health
+  interval: 5s
+  timeout: 10s
+  start_period: 30s
+  retries: 30
+
+x-runtime: &runtime
+  image: "${COMPOSE_PROJECT_NAME}-backend:local"
+  pull_policy: never
+  command: ["sh", "scripts/start-service.sh"]
+  restart: unless-stopped
+  depends_on: &initialized
+    migrate:
+      condition: service_completed_successfully
+    storage-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
 services:
 
   # ── Supabase: Database ──────────────────────────────────────
@@ -29,14 +83,14 @@ services:
     environment:
       GOTRUE_API_HOST: "0.0.0.0"
       GOTRUE_API_PORT: "9999"
-      API_EXTERNAL_URL: http://localhost:${SUPABASE_API_PORT:-8000}/auth/v1
+      API_EXTERNAL_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${SUPABASE_API_PORT:-8000}/auth/v1
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD:-postgres}@db:5432/postgres
-      GOTRUE_SITE_URL: http://localhost:${FRONTEND_PORT:-3000}
+      GOTRUE_SITE_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000}
       GOTRUE_URI_ALLOW_LIST: ""
       GOTRUE_DISABLE_SIGNUP: "false"
       GOTRUE_JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-token-with-at-least-32-characters-long}
-      GOTRUE_JWT_ISSUER: http://localhost:${SUPABASE_API_PORT:-8000}/auth/v1
+      GOTRUE_JWT_ISSUER: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${SUPABASE_API_PORT:-8000}/auth/v1
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_EXP: "3600"
@@ -68,7 +122,7 @@ services:
   kong:
     image: kong:2.8.1
     ports:
-      - "${SUPABASE_API_PORT:-8000}:8000"
+      - "127.0.0.1:${SUPABASE_API_PORT:-8000}:8000"
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /var/lib/kong/kong.yml
@@ -76,8 +130,8 @@ services:
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
-      ANON_KEY: ${ANON_KEY:?Copy .env.example to .env}
-      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Copy .env.example to .env}
+      ANON_KEY: ${ANON_KEY:?Initialize docker/.env}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Initialize docker/.env}
     volumes:
       - ./kong.yml:/var/lib/kong/kong.template.yml:ro
       - ./kong-entrypoint.sh:/opt/puppyone/kong-entrypoint.sh:ro
@@ -111,7 +165,7 @@ services:
       context: .
       dockerfile: Dockerfile.minio
     ports:
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
@@ -140,23 +194,9 @@ services:
     restart: "no"
 
   storage-init:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile.local
-    environment: &backend-environment
-      APP_ENV: development
-      ENTITLEMENTS_MODE: ${ENTITLEMENTS_MODE:-disabled}
-      REPOSITORY_POLICY: ${REPOSITORY_POLICY:-open}
-      DEBUG: "false"
-      SUPABASE_URL: http://kong:8000
-      SUPABASE_KEY: ${SERVICE_ROLE_KEY:?Copy .env.example to .env}
-      SUPABASE_ANON_KEY: ${ANON_KEY:?Copy .env.example to .env}
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_BUCKET_NAME: ${S3_BUCKET:-contextbase}
-      S3_REGION: us-east-1
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-minioadmin}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-minioadmin}
-    command: ["uv", "run", "--frozen", "python", "-m", "src.platform.project.self_hosted_bootstrap"]
+    <<: *runtime
+    environment: *backend-environment
+    command: ["python", "-m", "src.platform.project.self_hosted_bootstrap"]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -166,68 +206,81 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # ── PuppyOne: Backend API ──────────────────────────────────
+  device-gateway:
+    <<: *runtime
+    environment:
+      <<: *device-environment
+      SERVICE_ROLE: device_gateway
+      DEVICE_GATEWAY_BIND: "0.0.0.0"
+      PORT: "9091"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9091/health', timeout=5)"]
+
+  mcp:
+    <<: *runtime
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SERVICE_ROLE: mcp_server
+      PORT: "3090"
+      MAIN_SERVICE_URL: http://api:9090
+      REDIS_URL: redis://redis:6379/1
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-docker-local-secret}
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000},http://127.0.0.1:${FRONTEND_PORT:-3000}
+    ports:
+      - "127.0.0.1:${MCP_PORT:-3090}:3090"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3090/healthz', timeout=5)"]
+
+  upload-worker:
+    <<: *runtime
+    environment:
+      <<: *backend-environment
+      SERVICE_ROLE: upload_worker
+
+  import-worker:
+    <<: *runtime
+    environment:
+      <<: *backend-environment
+      SERVICE_ROLE: import_worker
+
+  synchronize-worker:
+    <<: *runtime
+    environment:
+      <<: *backend-environment
+      SERVICE_ROLE: synchronize_worker
+
   api:
+    <<: *runtime
     build:
       context: ../backend
       dockerfile: Dockerfile.local
     ports:
-      - "${BACKEND_PORT:-9090}:9090"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ${SANDBOX_TMPDIR:-/tmp/puppyone-sandbox}:${SANDBOX_TMPDIR:-/tmp/puppyone-sandbox}
+      - "127.0.0.1:${BACKEND_PORT:-9090}:9090"
     depends_on:
-      migrate:
-        condition: service_completed_successfully
-      storage-init:
-        condition: service_completed_successfully
-      db:
+      <<: *initialized
+      device-gateway:
         condition: service_healthy
-      kong:
-        condition: service_started
-      redis:
+      mcp:
         condition: service_healthy
-      minio:
-        condition: service_started
     environment:
-      <<: *backend-environment
-      APP_MODULE: src.main
-      DEBUG: "false"
+      <<: *device-environment
+      SERVICE_ROLE: api
+      WEB_CONCURRENCY: "1"
       PORT: "9090"
-      PUBLIC_URL: http://localhost:${BACKEND_PORT:-9090}
-      INTERNAL_API_SECRET: docker-local-secret
-      SUPABASE_URL: http://kong:8000
-      SUPABASE_KEY: ${SERVICE_ROLE_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU}
-      SUPABASE_ANON_KEY: ${ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0}
-      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-token-with-at-least-32-characters-long}
-      MCP_TOKEN_SECRET: ${MCP_TOKEN_SECRET:-docker-local-mcp-token-secret-at-least-32-characters}
-      ACCESS_CREDENTIAL_HASH_SECRET: ${ACCESS_CREDENTIAL_HASH_SECRET:-docker-local-access-hash-secret-at-least-32-characters}
-      AUTH_SECURITY_REDIS_URL: redis://redis:6379/0
-      SUPABASE_PUBLIC_URL: http://localhost:${SUPABASE_API_PORT:-8000}
-      FRONTEND_URL: http://localhost:${FRONTEND_PORT:-3000}
-      ALLOWED_HOSTS: '["http://localhost:${FRONTEND_PORT:-3000}","http://127.0.0.1:${FRONTEND_PORT:-3000}"]'
-      DESKTOP_AUTH_PUBLIC_BASE_URL: http://localhost:${BACKEND_PORT:-9090}/api/v1
+      HOST_GATEWAY_INTERNAL_URL: http://device-gateway:9091
+      MCP_SERVER_URL: http://mcp:3090
+      DESKTOP_AUTH_PUBLIC_BASE_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${BACKEND_PORT:-9090}/api/v1
       DESKTOP_AUTH_ALLOWED_CALLBACKS: puppyone://auth/callback
-      SKIP_AUTH: ${SKIP_AUTH:-false}
-      USE_REAL_S3: "false"
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_BUCKET_NAME: ${S3_BUCKET:-contextbase}
-      S3_REGION: us-east-1
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-minioadmin}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-minioadmin}
-      ETL_REDIS_URL: redis://redis:6379
-      ENABLE_ETL: "false"
-      SANDBOX_TYPE: ${SANDBOX_TYPE:-docker}
-      SANDBOX_TMPDIR: ${SANDBOX_TMPDIR:-/tmp/puppyone-sandbox}
-      E2B_API_KEY: ${E2B_API_KEY:-}
-      DOCKER_HOST: unix:///var/run/docker.sock
+      SKIP_AUTH: "false"
+      OPERATOR_AI_MODEL: ${OPERATOR_AI_MODEL:-}
+      OPERATOR_AI_URL: ${OPERATOR_AI_URL:-}
+      OPERATOR_AI_KEY: ${OPERATOR_AI_KEY:-}
+      MANAGED_AI_MODEL_TOKEN_SECRET: ${MANAGED_AI_MODEL_TOKEN_SECRET:-}
     healthcheck:
-      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9090/ready', timeout=8)"]
-      interval: 10s
-      timeout: 10s
-      start_period: 60s
-      retries: 30
-    restart: unless-stopped
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9090/ready', timeout=8)"]
 
   # ── PuppyOne: Frontend ─────────────────────────────────────
   web:
@@ -235,21 +288,21 @@ services:
       context: "${PUPPYONE_WEB_CONTEXT:-https://github.com/puppyone-ai/puppyone.git#9a301cba890e03b4ad3c752354c5b332709ee402:web}"
       dockerfile: Dockerfile.local
       args:
-        NEXT_PUBLIC_APP_URL: http://localhost:${FRONTEND_PORT:-3000}
-        NEXT_PUBLIC_SUPABASE_URL: http://localhost:${SUPABASE_API_PORT:-8000}
+        NEXT_PUBLIC_APP_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000}
+        NEXT_PUBLIC_SUPABASE_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${SUPABASE_API_PORT:-8000}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0}
-        NEXT_PUBLIC_API_URL: http://localhost:${BACKEND_PORT:-9090}
-        NEXT_PUBLIC_DEV_MODE: "true"
+        NEXT_PUBLIC_API_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${BACKEND_PORT:-9090}
+        NEXT_PUBLIC_DEV_MODE: "false"
     environment:
-      NEXT_PUBLIC_APP_URL: http://localhost:${FRONTEND_PORT:-3000}
-      NEXT_PUBLIC_SUPABASE_URL: http://localhost:${SUPABASE_API_PORT:-8000}
+      NEXT_PUBLIC_APP_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${FRONTEND_PORT:-3000}
+      NEXT_PUBLIC_SUPABASE_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${SUPABASE_API_PORT:-8000}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0}
-      NEXT_PUBLIC_API_URL: http://localhost:${BACKEND_PORT:-9090}
-      NEXT_PUBLIC_DEV_MODE: "true"
+      NEXT_PUBLIC_API_URL: ${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${BACKEND_PORT:-9090}
+      NEXT_PUBLIC_DEV_MODE: "false"
       API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:9090}
       SUPABASE_INTERNAL_URL: ${SUPABASE_INTERNAL_URL:-http://kong:8000}
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy

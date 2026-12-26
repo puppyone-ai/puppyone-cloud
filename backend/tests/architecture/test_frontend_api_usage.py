@@ -1,4 +1,4 @@
-"""Every required HTTP API route called by `frontend/` must exist in the same-commit backend OpenAPI.
+"""Every required HTTP API route called by the companion Web checkout must exist in the same-commit backend OpenAPI.
 
 Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
 (excluding tests and build output) and checks every `(method, path)` against
@@ -8,11 +8,11 @@ Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 import pytest
 
@@ -26,7 +26,18 @@ from tests.architecture.openapi_support import (
 pytestmark = pytest.mark.contract
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-FRONTEND_ROOT = REPO_ROOT / "frontend"
+# Web moved out of Cloud. CI exports a disposable fixture using checkout-web.sh.
+def web_checkout() -> Path:
+    explicit = os.environ.get("PUPPYONE_WEB_CONTEXT")
+    if explicit:
+        return Path(explicit).resolve()
+    if (REPO_ROOT / "frontend").is_dir():
+        return REPO_ROOT / "frontend"
+    name = REPO_ROOT.name.replace("puppyone-cloud", "puppyone")
+    return REPO_ROOT.parent / name / "web"
+
+
+FRONTEND_ROOT = web_checkout()
 API_PREFIX = "/api/v1"
 
 EXCLUDED_DIRS = frozenset({"node_modules", ".next", "tests", "__tests__", "public", "coverage", "dist"})
@@ -542,7 +553,8 @@ def iter_frontend_files(frontend_root: Path = FRONTEND_ROOT) -> list[Path]:
 def extract_frontend_api_usage(frontend_root: Path = FRONTEND_ROOT) -> dict[tuple[str, str], list[str]]:
     grouped: dict[tuple[str, str], list[str]] = {}
     for file_path in iter_frontend_files(frontend_root):
-        rel = file_path.relative_to(frontend_root.parent).as_posix()
+        # Stable identifiers in the reviewed historical call-site inventory.
+        rel = "frontend/" + file_path.relative_to(frontend_root).as_posix()
         for call in extract_from_frontend_file(file_path, rel):
             grouped.setdefault((call.method, call.path), []).append(f"{call.file}:{call.line}")
     return {k: sorted(set(v)) for k, v in sorted(grouped.items(), key=lambda x: (x[0][1], x[0][0]))}

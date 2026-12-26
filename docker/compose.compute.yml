@@ -1,0 +1,96 @@
+# Trusted single-tenant execution only. The nested engine is privileged for
+# user namespaces, has no host mounts or network, and listens on one volume.
+x-compute: &compute
+  CLOUD_COMPUTE_ENABLED: "true"
+  COMPUTE_ISOLATION: trusted_single_tenant
+  CLOUD_AGENT_SANDBOX_PROVIDER: docker
+  CLOUD_AGENT_COLLAB_MODE: shared_machine
+  CLOUD_AGENT_IMAGE: ${WORKSPACE_IMAGE:-puppyone-cloud-agent:workspace-v3}
+  SANDBOX_REAPER_ENABLED: "true"
+  DOCKER_ROOTLESS_WORKBENCH: 'true'
+  DOCKER_HOST: unix:///engine/compute.sock
+
+x-compute-worker: &compute-worker
+  extends:
+    file: docker-compose.yml
+    service: storage-init
+  command: ["sh", "scripts/start-service.sh"]
+  restart: unless-stopped
+  depends_on:
+    storage-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+    compute-engine:
+      condition: service_healthy
+  volumes:
+    - engine_socket:/engine
+
+services:
+  engine-init:
+    image: docker:28.0.4-dind-rootless@sha256:b657df8f8aad102f8bc05908deb58402ec791eeffe7b4470e5d576f0e6743765
+    network_mode: none
+    user: "0:0"
+    entrypoint: ["chown", "1000:1000", "/engine", "/data"]
+    volumes:
+      - engine_socket:/engine
+      - engine_data:/data
+    restart: "no"
+
+  compute-engine:
+    depends_on:
+      engine-init:
+        condition: service_completed_successfully
+    image: docker:28.0.4-dind-rootless@sha256:b657df8f8aad102f8bc05908deb58402ec791eeffe7b4470e5d576f0e6743765
+    privileged: true
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 1024
+    network_mode: none
+    restart: unless-stopped
+    environment:
+      DOCKER_HOST: unix:///home/rootless/.local/compute.sock
+      DOCKER_TLS_CERTDIR: ""
+    command: ["dockerd", "--host=unix:///home/rootless/.local/compute.sock", "--bridge=none", "--iptables=false", "--ip6tables=false"]
+    volumes:
+      - engine_socket:/home/rootless/.local
+      - engine_data:/home/rootless/.local/share/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    environment:
+      <<: *compute
+      WORKSPACE_SSH_PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      WORKSPACE_SSH_PUBLIC_PORT: ${WORKSPACE_SSH_PORT:-2222}
+      WORKSPACE_SSH_PUBLIC_HOST_KEY: ${WORKSPACE_SSH_PUBLIC_HOST_KEY:?Run init_self_hosted.py}
+    depends_on:
+      compute-engine:
+        condition: service_healthy
+    volumes:
+      - engine_socket:/engine
+
+  agent-worker:
+    <<: *compute-worker
+    environment:
+      <<: *compute
+      SERVICE_ROLE: agent_worker
+
+  ssh-gateway:
+    <<: *compute-worker
+    environment:
+      <<: *compute
+      SERVICE_ROLE: ssh_gateway
+      WORKSPACE_SSH_PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      WORKSPACE_SSH_PUBLIC_PORT: ${WORKSPACE_SSH_PORT:-2222}
+      WORKSPACE_SSH_PUBLIC_HOST_KEY: ${WORKSPACE_SSH_PUBLIC_HOST_KEY}
+      WORKSPACE_SSH_HOST_KEY: ${WORKSPACE_SSH_HOST_KEY:?Run init_self_hosted.py}
+    ports:
+      - "127.0.0.1:${WORKSPACE_SSH_PORT:-2222}:2222"
+
+volumes:
+  engine_socket:
+  engine_data:

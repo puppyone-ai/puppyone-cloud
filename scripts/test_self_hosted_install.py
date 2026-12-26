@@ -160,9 +160,19 @@ def main():
                 S3_SECRET_KEY=secrets.token_hex(16),
                 S3_BUCKET="install-custom",
             )
+        if args.variant == "custom":
+            from init_self_hosted import credentials
+
+            values.update(credentials())
+        values["MCP_PORT"] = "13090"
         env_file = directory / "compose.env"
         env_file.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         env_file.chmod(0o600)
+
+        # Historical versions mounted the operator's Docker socket in API.
+        # Never give an upgrade fixture administrative access to the test host.
+        isolated = directory / "no-engine.yml"
+        isolated.write_text("services:\n  api:\n    volumes: !reset []\n")
 
         def compose_for(root):
             return [
@@ -176,6 +186,7 @@ def main():
                 str(root / "docker/docker-compose.yml"),
                 "-f",
                 str(root / "docker/compose.install-test.yml"),
+                *([] if root == ROOT else ["-f", str(isolated)]),
             ]
 
         previous_root = ROOT
@@ -243,8 +254,6 @@ def main():
                         sys.path.insert(0, str(ROOT / "backend"))
                         from urllib.parse import quote
 
-                        from testing import release_fixtures
-
                         from src.infra.data_migrations.database import PsqlClient
                         from src.infra.data_migrations.release.docker import Docker
                         from src.infra.data_migrations.release.engine import Release
@@ -252,6 +261,7 @@ def main():
                         from src.infra.data_migrations.release.target import (
                             DatabaseTarget,
                         )
+                        from testing import release_fixtures
 
                         # Expose only this owned object service on a free loopback port.
                         with socket.socket() as listener:
@@ -474,6 +484,14 @@ def main():
                         ),
                     },
                 )
+            if args.variant != "release":
+                services = set(subprocess.check_output(
+                    [*compose, "ps", "--status", "running", "--services"], text=True, timeout=30
+                ).splitlines())
+                expected = {"api", "web", "mcp", "device-gateway", "upload-worker",
+                            "import-worker", "synchronize-worker"}
+                if not expected <= services or "agent-worker" in services:
+                    raise RuntimeError(f"Unexpected base installation roles {services}")
             (args.artifacts / "result.json").write_text(
                 json.dumps(
                     {

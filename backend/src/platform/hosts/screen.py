@@ -26,6 +26,7 @@ from .connection_auth import (
     caller_key,
     sign_in_session,
 )
+from .rollout import disabled_for
 from .socket_auth import is_person, token_from, personal_pair as _personal
 
 MAX_SIGNAL = 65536
@@ -89,21 +90,26 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
             or any(
                 not isinstance(d, dict)
                 or not isinstance(d.get("id"), str)
-                or not 0 < len(d["id"]) <= 256
+                or not d["id"].strip() or len(d["id"]) > 256
                 for d in caps["displays"]
             )
+            or len({d["id"] for d in caps["displays"]}) != len(caps["displays"])
         ):
             raise ValueError()
+        if "screen.control" in disabled_for(owner):
+            caps = {**caps, "control": False}
         ticket = secrets.token_urlsafe(32)
         await ws.send_json({**caps, "ticket": ticket})
         # Exactly one redemption, on this connection only.
         choice = await _read(ws)
+        disabled = disabled_for(owner)
         if (
             choice.get("type") != "select"
             or choice.get("ticket") != ticket
             or choice.get("display") not in [d["id"] for d in caps["displays"]]
             or not isinstance(choice.get("control"), bool)
-            or (choice["control"] and caps.get("control") is not True)
+            or "screen" in disabled
+            or (choice["control"] and (caps.get("control") is not True or "screen.control" in disabled))
         ):
             raise ValueError()
         # A ticket is not a lease. Membership may change while choosing a display.
@@ -151,6 +157,9 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
     async def renew():
         while current():
             await asyncio.sleep(LEASE)
+            disabled = disabled_for(owner)
+            if "screen" in disabled or (choice["control"] and "screen.control" in disabled):
+                return
             if not await asyncio.wait_for(run_blocking(authorized), LEASE):
                 return
             await send({"type": "renew"})
@@ -188,6 +197,10 @@ async def serve_screen(gateway, ws, device, authenticate):
         await ws.close(code=1008)
         return
     await ws.accept(subprotocol=protocol)
+    if "screen" in disabled_for(owner):
+        await ws.send_json({"type": "error", "code": "disabled"})
+        await ws.close(code=1008)
+        return
     conn = gateway.connections.get(device)
     if not conn or conn.closed or conn.owner != owner or len(conn.screens) >= 4:
         await ws.close(code=4003)

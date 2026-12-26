@@ -6,15 +6,16 @@ import re
 from collections.abc import Mapping
 
 from src.config import settings
+from src.shared_types.compute_target import SPRITES_TARGETS as SPRITES
+from src.shared_types.compute_target import TARGETS, canonical_target
 
-SPRITES = ("sprites_v1", "sprites_v2")
 BUNDLE = re.compile(r"sha256:[0-9a-f]{64}")
 OCI = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 
 
 def configured_provider(name: str) -> str:
     """Only deployment configuration may consult the legacy mode switch."""
-    return f"sprites_{settings.CLOUD_AGENT_SPRITES_API_MODE}" if name == "sprites" else name
+    return canonical_target(name, settings.CLOUD_AGENT_SPRITES_API_MODE)
 
 
 def target_id(name: str) -> str:
@@ -34,7 +35,15 @@ def bound_provider(binding: Mapping | None, resource: Mapping | None = None) -> 
     if not legacy and not names.intersection(SPRITES):
         if len(names) != 1:
             raise ValueError("Missing or conflicting sandbox provider")
-        return next(iter(names))
+        name = next(iter(names))
+        if name in TARGETS and TARGETS[name].bound_image:
+            if binding and binding.get("binding_version") != 2:
+                raise ValueError("Incomplete sandbox binding")
+            expected = target_id(name)
+            for row in (binding, resource):
+                if row and row.get("target_id") != expected:
+                    raise ValueError("Sandbox target mismatch")
+        return name
     for row in (binding, resource):
         version = row.get("api_version")
         if version:
@@ -76,10 +85,9 @@ def provider_queues(names: tuple[str, ...]) -> tuple[str, ...]:
 
 def binding_for_write(binding: dict) -> dict:
     """While deploying readers, legacy-configured environments keep the old SQL key."""
-    if (
-        settings.CLOUD_AGENT_SANDBOX_PROVIDER != "sprites"
-        or binding["provider"] != configured_provider("sprites")
-    ):
+    if settings.CLOUD_AGENT_SANDBOX_PROVIDER != "sprites" or binding[
+        "provider"
+    ] != configured_provider("sprites"):
         return binding
     return {
         **binding,
