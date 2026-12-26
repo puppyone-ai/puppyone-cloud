@@ -13,7 +13,7 @@ pub mod signaling;
 mod video;
 
 use anyhow::Result;
-use peer::{run_with_policy, StreamOptions};
+use peer::{StreamOptions, run_with_policy};
 use signaling::{IncomingSignal, OutgoingSignal};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -22,17 +22,23 @@ use tokio::sync::mpsc;
 pub enum Access {
     VirtualDesktop,
     View,
+    /// Read-only secondary. The Server assigns it after verifying a live parent.
+    Preview,
     Control,
 }
 
 impl Access {
+    pub(crate) fn accepts_input(self) -> bool {
+        matches!(self, Self::Control | Self::VirtualDesktop)
+    }
+
     pub fn permits(self, msg: input::InputMessage) -> bool {
         use input::InputMessage::*;
         match msg {
             Pli => true,
             TakeControl { .. } => self == Self::Control,
             Resize { .. } => self == Self::VirtualDesktop,
-            Key { .. } | Pointer { .. } => self != Self::View,
+            Key { .. } | Pointer { .. } => self.accepts_input(),
         }
     }
 }

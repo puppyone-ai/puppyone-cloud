@@ -88,3 +88,7 @@ impl VideoSender {
 #[cfg(test)]
 #[path = "../../../../../tests/regression/screen/unit/puppyone_stream/video.rs"]
 mod unit_tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/regression/screen/integration/puppyone_stream/video.rs"]
+mod integration_tests;

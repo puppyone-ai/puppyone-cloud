@@ -1,4 +1,4 @@
-use crate::{input::InputMessage::*, Access::*};
+use crate::{Access::*, input::InputMessage::*};
 #[test]
 fn input_is_inert_until_take_control_and_releases_all_keys() {
     let mut c = super::Controller::open("synthetic", true, false);
@@ -21,7 +21,8 @@ fn input_is_inert_until_take_control_and_releases_all_keys() {
 }
 #[test]
 fn personal_policy_is_enforced_at_receiver() {
-    for mode in [Control, View] {
+    for mode in [Control, View, Preview] {
+        assert_eq!(mode.permits(TakeControl { enabled: true }), mode == Control);
         assert!(!mode.permits(Resize { w: 4096, h: 2048 }));
         assert!(mode.permits(Pli));
         for event in [Pointer { m: 1, x: 12, y: 45 }, Key { d: true, s: 1 }] {

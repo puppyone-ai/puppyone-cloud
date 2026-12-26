@@ -1,9 +1,14 @@
 //! Display framebuffer capture with event-driven X11 XDamage + XShm on Linux
 //! and synthetic pattern fallback for cross-platform tests.
+use anyhow::Result;
 #[cfg(not(target_os = "macos"))]
 use anyhow::anyhow;
-use anyhow::Result;
 use std::time::Duration;
+
+/// Bounding the secondary before H.264 keeps encoder work and decoder
+/// memory independent of a high-DPI desktop's native dimensions.
+pub(crate) const PREVIEW_EDGE: u32 = 512;
+pub(crate) const PREVIEW_FPS: u32 = 6;
 
 pub struct CapturedFrame {
     pub width: u32,
@@ -25,6 +30,65 @@ impl CapturedFrame {
             height,
             pixels: Pixels::Bgra(std::mem::take(buf)),
         }
+    }
+}
+
+impl CapturedFrame {
+    fn downsample_preview(&mut self) -> Result<()> {
+        let edge = self.width.max(self.height);
+        if edge <= PREVIEW_EDGE {
+            return Ok(());
+        }
+        let pixels = match &mut self.pixels {
+            Pixels::Bgra(bytes) => bytes,
+            // ScreenCaptureKit scales at capture time without mapping the IOSurface.
+            #[cfg(target_os = "macos")]
+            Pixels::Screen(_) => anyhow::bail!("unexpected preview capture dimensions"),
+        };
+        let (w, h) = (self.width as usize, self.height as usize);
+        let edge = edge as usize;
+        anyhow::ensure!(
+            edge <= u16::MAX as usize
+                && w > 0
+                && h > 0
+                && w.checked_mul(h).and_then(|n| n.checked_mul(4)) == Some(pixels.len()),
+            "invalid preview capture buffer"
+        );
+        let side = |n| (n * PREVIEW_EDGE as usize / edge) & !1usize;
+        let (width, height) = (side(w), side(h));
+        anyhow::ensure!(
+            width >= 16 && height >= 16,
+            "unsupported preview aspect ratio"
+        );
+
+        // Average one sample per quadrant. Each sample is at or after the
+        // destination in row-major order, so the capture allocation is reusable.
+        let samples = |i, input, output| {
+            let start = (i * input) / output;
+            let end = ((i + 1) * input) / output;
+            (start + (end - start) / 4, end - 1 - (end - start) / 4)
+        };
+        for y in 0..height {
+            let (top, bottom) = samples(y, h, height);
+            for x in 0..width {
+                let (left, right) = samples(x, w, width);
+                let out = (y * width + x) * 4;
+                let a = (top * w + left) * 4;
+                let b = (top * w + right) * 4;
+                let c = (bottom * w + left) * 4;
+                let d = (bottom * w + right) * 4;
+                for channel in 0..3 {
+                    let sample = |i: usize| u16::from(pixels[i + channel]);
+                    pixels[out + channel] =
+                        ((sample(a) + sample(b) + sample(c) + sample(d) + 2) / 4) as u8;
+                }
+                pixels[out + 3] = 255;
+            }
+        }
+        pixels.truncate(width * height * 4);
+        self.width = width as u32;
+        self.height = height as u32;
+        Ok(())
     }
 }
 
@@ -82,6 +146,16 @@ pub enum FrameSource {
 
 impl FrameSource {
     pub fn open(display: &str, test_pattern: bool) -> Result<Self> {
+        Self::open_for(display, test_pattern, crate::Access::VirtualDesktop)
+    }
+
+    pub(crate) fn open_for(
+        display: &str,
+        test_pattern: bool,
+        access: crate::Access,
+    ) -> Result<Self> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = access;
         if test_pattern {
             return Ok(Self::TestPattern {
                 width: 1024,
@@ -99,7 +173,10 @@ impl FrameSource {
         }
         #[cfg(target_os = "macos")]
         {
-            Ok(Self::Mac(crate::apple::Capture::open(display)?))
+            Ok(Self::Mac(crate::apple::Capture::open(
+                display,
+                access == crate::Access::Preview,
+            )?))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
@@ -159,6 +236,18 @@ impl FrameSource {
                 true
             }
         }
+    }
+
+    pub(crate) fn grab_for(
+        &mut self,
+        buf: &mut Vec<u8>,
+        access: crate::Access,
+    ) -> Result<CapturedFrame> {
+        let mut frame = self.grab(buf)?;
+        if access == crate::Access::Preview {
+            frame.downsample_preview()?;
+        }
+        Ok(frame)
     }
 
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {

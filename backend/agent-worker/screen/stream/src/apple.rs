@@ -1,11 +1,11 @@
 use crate::capture::{CapturedFrame, Pixels};
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use std::ffi::c_void;
 
 extern "C" {
     fn po_access(control: i32, ask: i32) -> i32;
     fn po_displays(ids: *mut u32) -> i32;
-    fn po_capture(display: u32, w: *mut u32, h: *mut u32) -> *mut c_void;
+    fn po_capture(display: u32, limit: u32, fps: u32, w: *mut u32, h: *mut u32) -> *mut c_void;
     fn po_capture_end(ptr: *mut c_void);
     fn po_changed(ptr: *mut c_void, ms: i32) -> bool;
     fn po_frame(ptr: *mut c_void, out: *mut *mut c_void, sequence: *mut u64) -> i32;
@@ -55,10 +55,15 @@ pub struct Capture {
     height: u32,
 }
 impl Capture {
-    pub fn open(id: &str) -> Result<Self> {
+    pub fn open(id: &str, preview: bool) -> Result<Self> {
         let mut width = 0;
         let mut height = 0;
-        let handle = unsafe { po_capture(id.parse()?, &mut width, &mut height) };
+        let (limit, fps) = if preview {
+            (crate::capture::PREVIEW_EDGE, crate::capture::PREVIEW_FPS)
+        } else {
+            (1920, 30)
+        };
+        let handle = unsafe { po_capture(id.parse()?, limit, fps, &mut width, &mut height) };
         ensure!(!handle.is_null(), "screen capture unavailable");
         Ok(Self {
             handle,

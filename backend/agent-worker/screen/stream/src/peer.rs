@@ -3,24 +3,24 @@
 //! with still-frame text refinement, and `"input"` DataChannel + live stats.
 use crate::capture::{FrameSource, SentFrame};
 use crate::encoder::H264Encoder;
-use crate::input::{parse_input_message, InputMessage};
+use crate::input::{InputMessage, parse_input_message};
 use crate::signaling::{IncomingSignal, OutgoingSignal};
-use crate::video::{VideoSender, VIDEO_HZ};
+use crate::video::{VIDEO_HZ, VideoSender};
 use anyhow::Result;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use webrtc::{
     api::{
-        interceptor_registry::register_default_interceptors,
-        media_engine::{MediaEngine, MIME_TYPE_H264},
-        setting_engine::SettingEngine,
         APIBuilder,
+        interceptor_registry::register_default_interceptors,
+        media_engine::{MIME_TYPE_H264, MediaEngine},
+        setting_engine::SettingEngine,
     },
-    data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
+    data_channel::{RTCDataChannel, data_channel_message::DataChannelMessage},
     ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
     peer_connection::{
@@ -33,7 +33,7 @@ use webrtc::{
         transport_feedbacks::transport_layer_nack::TransportLayerNack,
     },
     rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
-    track::track_local::{track_local_static_rtp::TrackLocalStaticRTP, TrackLocal},
+    track::track_local::{TrackLocal, track_local_static_rtp::TrackLocalStaticRTP},
 };
 
 #[derive(Clone, Debug)]
@@ -44,8 +44,8 @@ pub struct StreamOptions {
     pub test_pattern: bool,
 }
 
-use crate::quality::next_fps;
 pub use crate::quality::BitrateController;
+use crate::quality::next_fps;
 
 pub async fn run_peer_session(
     opts: StreamOptions,
@@ -111,11 +111,7 @@ async fn session(
                     .filter_map(|mut s| {
                         s.urls
                             .retain(|u| u.starts_with("turn:") && !u.contains("transport=tcp"));
-                        if s.urls.is_empty() {
-                            None
-                        } else {
-                            Some(s)
-                        }
+                        if s.urls.is_empty() { None } else { Some(s) }
                     })
                     .collect();
             }
@@ -145,6 +141,10 @@ async fn session(
     setting.set_include_loopback_candidate(true);
     if loopback {
         setting.set_ip_filter(Box::new(|ip| ip.is_loopback()));
+    } else {
+        // Every production session is relay-only. A validated relay pair
+        // can be nominated immediately, without waiting for a direct path.
+        setting.set_relay_acceptance_min_wait(Some(Duration::ZERO));
     }
 
     let api = APIBuilder::new()
@@ -169,8 +169,9 @@ async fn session(
     let force_idr = Arc::new(AtomicBool::new(true));
     let peer_connected = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
-    let abr = Arc::new(Mutex::new(BitrateController::before_first_frame(
+    let abr = Arc::new(Mutex::new(BitrateController::for_stream(
         opts.bitrate_kbps,
+        access,
     )));
     let telemetry_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
 
@@ -222,7 +223,7 @@ async fn session(
     // Handle DataChannel `"input"` for low-latency pointer, keyboard, resize, PLI, and live stats.
     let injector = Arc::new(Mutex::new(crate::desktop::Controller::open(
         &opts.display,
-        opts.test_pattern || access == crate::Access::View,
+        opts.test_pattern || !access.accepts_input(),
         access == crate::Access::VirtualDesktop,
     )));
     let release = injector.clone();
@@ -425,6 +426,10 @@ fn capture_and_encode_loop(
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     rt: tokio::runtime::Handle,
 ) -> Result<()> {
+    let mut opts = opts;
+    if access == crate::Access::Preview {
+        opts.fps = opts.fps.min(crate::capture::PREVIEW_FPS);
+    }
     let mut source = {
         #[cfg(target_os = "linux")]
         if !opts.test_pattern
@@ -435,16 +440,15 @@ fn capture_and_encode_loop(
                 access == crate::Access::Control,
             )?)
         } else {
-            FrameSource::open(&opts.display, opts.test_pattern)?
+            FrameSource::open_for(&opts.display, opts.test_pattern, access)?
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = access;
-            FrameSource::open(&opts.display, opts.test_pattern)?
+            FrameSource::open_for(&opts.display, opts.test_pattern, access)?
         }
     };
     let mut scratch = Vec::new();
-    let first = source.grab(&mut scratch)?;
+    let first = source.grab_for(&mut scratch, access)?;
     let init_br = abr
         .lock()
         .map(|mut c| c.update_dims(first.width, first.height))
@@ -521,7 +525,7 @@ fn capture_and_encode_loop(
             let capture_start = Instant::now();
             let frame = match pending_first.take() {
                 Some(f) => f,
-                None => match source.grab(&mut scratch) {
+                None => match source.grab_for(&mut scratch, access) {
                     Ok(f) => f,
                     Err(err) => {
                         let _ = signal_tx.send(OutgoingSignal::Error {

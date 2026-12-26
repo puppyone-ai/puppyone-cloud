@@ -39,6 +39,7 @@ int po_displays(uint32_t *out) {
 @property(atomic) BOOL ready;
 @property uint32_t display;
 @property size_t width, height;
+@property uint32_t limit;
 @end
 @implementation POScreen
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -71,17 +72,17 @@ int po_displays(uint32_t *out) {
 // CGDisplayPixelsWide may be the *logical* width (e.g. 1512 on a
 // 3024-pixel Retina panel). Ask ScreenCaptureKit to scale the backing
 // pixels exactly once. Keep the negotiated bound for CPU-only receivers.
-bool po_mac_video_size(uint32_t pixels_w, uint32_t pixels_h, uint32_t *w, uint32_t *h) {
+bool po_mac_video_size(uint32_t pixels_w, uint32_t pixels_h, uint32_t limit, uint32_t *w, uint32_t *h) {
     uint32_t side = MAX(pixels_w, pixels_h);
     if (!w || !h || !side)
         return false;
-    uint32_t limit = MIN(side, 1920u);
+    limit = MIN(side, limit);
     *w = (uint32_t)((uint64_t)pixels_w * limit / side) & ~1u;
     *h = (uint32_t)((uint64_t)pixels_h * limit / side) & ~1u;
     return *w >= 16 && *h >= 16;
 }
 
-static bool videoSize(uint32_t display, uint32_t *w, uint32_t *h) {
+static bool videoSize(uint32_t display, uint32_t limit, uint32_t *w, uint32_t *h) {
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
     if (!mode)
         return false;
@@ -92,8 +93,8 @@ static bool videoSize(uint32_t display, uint32_t *w, uint32_t *h) {
     // of the desktop bounds used by both SCK and Quartz pointer events.
     CGRect bounds = CGDisplayBounds(display);
     if ((bounds.size.width > bounds.size.height) != (width > height))
-        return po_mac_video_size(height, width, w, h);
-    return po_mac_video_size(width, height, w, h);
+        return po_mac_video_size(height, width, limit, w, h);
+    return po_mac_video_size(width, height, limit, w, h);
 }
 
 bool po_changed(void *handle, int timeout_ms) {
@@ -108,12 +109,13 @@ bool po_changed(void *handle, int timeout_ms) {
         return true;
     }
 }
-void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
+void *po_capture(uint32_t display, uint32_t limit, uint32_t fps, uint32_t *w, uint32_t *h) {
     @autoreleasepool {
         if (!available() || !CGDisplayIsActive(display))
             return NULL;
         POScreen *cap = [POScreen new];
         cap.display = display;
+        cap.limit = limit;
         cap.changed = dispatch_semaphore_create(0);
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         [SCShareableContent
@@ -125,7 +127,7 @@ void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
                                            if (d.displayID == display) {
                                                SCStreamConfiguration *cfg = [SCStreamConfiguration new];
                                                uint32_t width, height;
-                                               if (!videoSize(display, &width, &height))
+                                               if (!videoSize(display, limit, &width, &height))
                                                    break;
                                                cfg.width = cap.width = width;
                                                cfg.height = cap.height = height;
@@ -134,7 +136,7 @@ void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
                                                cfg.pixelFormat = kCVPixelFormatType_32BGRA;
                                                cfg.showsCursor = YES;
                                                cfg.queueDepth = 3;
-                                               cfg.minimumFrameInterval = CMTimeMake(1, 30);
+                                               cfg.minimumFrameInterval = CMTimeMake(1, (int32_t)fps);
                                                SCContentFilter *filter =
                                                    [[SCContentFilter alloc] initWithDisplay:d
                                                                            excludingWindows:@[]];
@@ -169,7 +171,7 @@ int po_frame(void *handle, CVPixelBufferRef *out, uint64_t *sequence) {
         POScreen *cap = (__bridge POScreen *)handle;
         uint32_t width, height;
         if (cap.failed || !CGDisplayIsActive(cap.display) || !available() ||
-            !videoSize(cap.display, &width, &height) || cap.width != width || cap.height != height)
+            !videoSize(cap.display, cap.limit, &width, &height) || cap.width != width || cap.height != height)
             return -1;
         @synchronized(cap) {
             if (!cap.frame)
@@ -195,7 +197,7 @@ void po_pointer(uint32_t display, uint8_t old, uint8_t mask, int x, int y) {
         return;
     CGRect b = CGDisplayBounds(display);
     uint32_t w, h;
-    if (!videoSize(display, &w, &h) || x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h)
+    if (!videoSize(display, 1920u, &w, &h) || x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h)
         return;
     CGPoint p = CGPointMake(b.origin.x + x * b.size.width / w, b.origin.y + y * b.size.height / h);
     int bits[] = {1, 4, 2};

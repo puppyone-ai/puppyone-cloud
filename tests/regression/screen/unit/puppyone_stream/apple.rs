@@ -1,7 +1,7 @@
 use super::*;
 
 extern "C" {
-    fn po_mac_video_size(width: u32, height: u32, w: &mut u32, h: &mut u32) -> bool;
+    fn po_mac_video_size(width: u32, height: u32, limit: u32, w: &mut u32, h: &mut u32) -> bool;
 }
 
 #[test]
@@ -14,11 +14,11 @@ fn retina_uses_backing_pixels_without_upscaling_or_warping() {
         (1080, 1920, (1080, 1920)),
         (1365, 769, (1364, 768)),
     ] {
-        assert!(unsafe { po_mac_video_size(width, height, &mut size.0, &mut size.1) });
+        assert!(unsafe { po_mac_video_size(width, height, 1920, &mut size.0, &mut size.1) });
         assert_eq!(size, expected);
     }
     for (width, height) in [(0, 0), (1, 200), (5000, 10)] {
-        assert!(!unsafe { po_mac_video_size(width, height, &mut size.0, &mut size.1) });
+        assert!(!unsafe { po_mac_video_size(width, height, 1920, &mut size.0, &mut size.1) });
     }
 }
 
@@ -50,4 +50,14 @@ fn real_video_toolbox_accepts_the_retina_output_size_and_rate_change() {
             assert!(types.contains(&7) && types.contains(&8) && types.contains(&5));
         }
     }
+}
+
+#[test]
+fn screen_capture_kit_can_produce_a_thumbnail_without_a_cpu_resize() {
+    let mut size = (0, 0);
+    let limit = crate::capture::PREVIEW_EDGE;
+    assert!(unsafe { po_mac_video_size(3024, 1964, limit, &mut size.0, &mut size.1) });
+    assert_eq!(size, (512, 332));
+    assert!(unsafe { po_mac_video_size(1964, 3024, limit, &mut size.0, &mut size.1) });
+    assert_eq!(size, (332, 512));
 }

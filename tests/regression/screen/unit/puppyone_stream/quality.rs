@@ -65,3 +65,25 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
     assert_eq!(report()["fps"], 0);
     assert_eq!(report()["encode_us"], 0);
 }
+
+#[test]
+fn secondary_bitrate_stays_bounded_after_clean_feedback_and_resizes() {
+    let mut rate = BitrateController::for_stream(4000, crate::Access::Preview);
+    assert_eq!(rate.current_kbps(), 500);
+    let now = Instant::now();
+    for n in 0..50 {
+        let current = rate.on_receiver_report(0, now + Duration::from_secs(n));
+        assert!((400..=600).contains(&current));
+        assert!(rate.update_dims(3840, 2160) <= 600);
+    }
+    assert_eq!(
+        rate.on_receiver_report(255, now + Duration::from_secs(60)),
+        408
+    );
+    assert_eq!(
+        rate.on_receiver_report(255, now + Duration::from_secs(61)),
+        400
+    );
+    let primary = BitrateController::for_stream(4000, crate::Access::View);
+    assert_eq!(primary.current_kbps(), 4000);
+}

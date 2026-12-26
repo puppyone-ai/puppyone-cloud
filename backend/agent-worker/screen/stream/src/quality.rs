@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 pub struct BitrateController {
     min_kbps: u32,
     max_kbps: u32,
+    // Independent of a resize. A thumbnail must never grow a primary's budget.
+    ceiling_kbps: u32,
     current_kbps: u32,
     clean_reports: u32,
     last_backoff: Option<Instant>,
@@ -21,12 +23,26 @@ impl BitrateController {
         control
     }
 
+    pub(crate) fn for_stream(initial_kbps: u32, access: crate::Access) -> Self {
+        if access == crate::Access::Preview {
+            return Self {
+                min_kbps: 400,
+                max_kbps: 600,
+                ceiling_kbps: 600,
+                current_kbps: initial_kbps.clamp(400, 500),
+                ..Self::before_first_frame(initial_kbps)
+            };
+        }
+        Self::before_first_frame(initial_kbps)
+    }
+
     pub(crate) fn before_first_frame(initial_kbps: u32) -> Self {
         let ceiling = 6000;
         let start = initial_kbps.clamp(600, ceiling);
         Self {
             min_kbps: 600,
             max_kbps: ceiling,
+            ceiling_kbps: ceiling,
             current_kbps: start,
             clean_reports: 0,
             last_backoff: None,
@@ -51,7 +67,7 @@ impl BitrateController {
     }
 
     pub fn update_dims(&mut self, width: u32, height: u32) -> u32 {
-        let new_max = Self::ceiling_for_dims(width, height);
+        let new_max = Self::ceiling_for_dims(width, height).min(self.ceiling_kbps);
         // Do not undo congestion control or override a low initial budget
         // when the first frame merely reveals its actual dimensions.
         if new_max > self.max_kbps && self.last_loss_permille == 0 && self.last_backoff.is_none() {
