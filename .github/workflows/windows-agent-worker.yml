@@ -5,12 +5,14 @@ on:
     branches: [qubits, main]
     paths:
       - 'backend/agent-worker/**'
+      - 'scripts/sync_screen_engine.py'
       - 'backend/src/platform/sandbox/platforms/**'
       - '.github/workflows/windows-agent-worker.yml'
   push:
     branches: [qubits, main]
     paths:
       - 'backend/agent-worker/**'
+      - 'scripts/sync_screen_engine.py'
       - 'backend/src/platform/sandbox/platforms/**'
       - '.github/workflows/windows-agent-worker.yml'
   workflow_dispatch:
@@ -105,6 +107,8 @@ jobs:
             }
           }
           nasm -v
+      - name: Verify the pinned Screen Server engine
+        run: python scripts/sync_screen_engine.py --check
       - name: Build and unit-test puppyone-stream.exe (DXGI/GDI + OpenH264 + SendInput)
         working-directory: backend/agent-worker/screen/stream
         shell: pwsh
@@ -159,6 +163,9 @@ jobs:
             }
           }
           nasm -v
+      - name: Verify the pinned Screen Server engine
+        run: python scripts/sync_screen_engine.py --check
+
       - name: Build puppyone-stream.exe, PuppyOneTaskHelper.exe, and Windows worker bundle (.zip + .sha256)
         shell: pwsh
         run: |

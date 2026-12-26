@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod encoder;
 pub mod input;
 pub mod peer;
+mod quality;
 #[cfg(target_os = "linux")]
 mod portal;
 pub mod signaling;
