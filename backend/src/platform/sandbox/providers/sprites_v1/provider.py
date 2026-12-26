@@ -22,6 +22,7 @@ from src.platform.sandbox.provisioning import (
     required_network_domains,
     summarize_receipts,
 )
+from src.shared_types.compute_target import TARGETS
 
 from ...identity import BUNDLE
 from ...integrations.sprites.client import SpritesApiClient
@@ -75,8 +76,8 @@ class SpritesV1Provider(SpriteRuntime):
         preserves_processes=False,
         streams=SUPPORTED_STREAMS,
         platforms=frozenset({"linux"}),
-        topology="single_host",
-        host_export_transport="none",
+        topology=TARGETS[name].topology,
+        host_export_transport=TARGETS[name].export,
         billing_unit="second",
         pause_keeps_memory=False,
         auto_sleep=True,

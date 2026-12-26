@@ -18,17 +18,23 @@ from src.platform.sandbox.port import (
     read_process,
     resource_identity,
 )
+from src.shared_types.compute_target import TARGETS
 
 
 class DockerRuntimeProvider:
     name = "docker"
+    cold_stop = False
+
+    def create_options(self, host):
+        return []
+
     capabilities = RuntimeCapabilities(
         recovery_backend="docker-volume",
         file_retention="volume",
         streams=frozenset(STREAM_COMMANDS),
         platforms=frozenset({"linux"}),
-        topology="host_and_agents",
-        host_export_transport="none",
+        topology=TARGETS[name].topology,
+        host_export_transport=TARGETS[name].export,
         billing_unit="second",
         pause_keeps_memory=False,
         auto_sleep=False,
@@ -133,6 +139,7 @@ class DockerRuntimeProvider:
             ]
         await self._docker(
             "create",
+            *self.create_options(host),
             "--name",
             host.resource["resource_id"],
             "--network=none",
@@ -207,7 +214,7 @@ class DockerRuntimeProvider:
         state = json.loads(
             await self._docker("container", "inspect", host.resource["resource_id"])
         )[0]["State"]
-        if settings.DOCKER_ROOTLESS_WORKBENCH and host.resource.get("workbench_id"):
+        if (self.cold_stop or settings.DOCKER_ROOTLESS_WORKBENCH) and host.resource.get("workbench_id"):
             # Rootless engines without a delegated cgroup freezer can only cold
             # stop workbenches. Their files and control state live on volumes.
             if state["Running"]:
@@ -273,7 +280,7 @@ class DockerRuntimeProvider:
     async def snapshot(self, host):
         value = await host.control("snapshot")
         result = {
-            "provider": "docker",
+            "provider": self.name,
             "id": value["id"],
             "volume": host.resource["recovery_volume"],
             "project_id": host.project_id,

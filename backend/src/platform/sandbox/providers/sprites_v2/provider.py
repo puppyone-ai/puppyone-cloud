@@ -13,6 +13,7 @@ from src.platform.sandbox.port import (
     RuntimeTransition,
     resource_identity,
 )
+from src.shared_types.compute_target import TARGETS
 
 from ...identity import OCI
 from ...integrations.sprites.client import DEFAULT_API_VERSION, SpritesApiClient
@@ -57,8 +58,8 @@ class SpritesV2Provider(SpriteRuntime):
         preserves_processes=False,
         streams=SUPPORTED_STREAMS,
         platforms=frozenset({"linux"}),
-        topology="host_and_agents",
-        host_export_transport="provider_service",
+        topology=TARGETS[name].topology,
+        host_export_transport=TARGETS[name].export,
         billing_unit="second",
         pause_keeps_memory=False,
         auto_sleep=True,

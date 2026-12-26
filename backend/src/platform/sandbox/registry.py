@@ -2,13 +2,13 @@
 
 from collections.abc import Mapping
 from importlib import import_module
-from pathlib import Path
 from typing import Any
 
 from src.config import settings
+from src.shared_types.compute_target import TARGETS
 
 from .errors import WorkspaceUnavailable
-from .identity import SPRITES, bound_provider, configured_provider
+from .identity import bound_provider, configured_provider
 from .placement import (
     resolve_default_provider,
     resolve_project_provider,
@@ -22,61 +22,7 @@ from .port import (
     host_export_transport_kind,
 )
 
-DEFAULT_SPRITES_V1_BUNDLE = Path("/opt/runtime/worker.tar.gz")
-DEFAULT_SPRITES_V1_SHA256 = Path("/opt/runtime/worker.sha256")
-
 PROVIDERS = REGISTERED_PROVIDERS
-
-
-def sprites_api_mode() -> str:
-    """Active Fly Sprites generation for NEW workspaces (``v1`` or ``v2``)."""
-    name = default_provider()
-    return (
-        name.removeprefix("sprites_") if name in SPRITES else settings.CLOUD_AGENT_SPRITES_API_MODE
-    )
-
-
-def sprites_v1_bundle_configured() -> bool:
-    """True when Sprites 1.0 has either explicit or image-baked worker bundle + digest."""
-    if (settings.CLOUD_AGENT_SPRITES_BUNDLE or "").strip() and (
-        settings.CLOUD_AGENT_SPRITES_SHA256 or ""
-    ).strip():
-        return True
-    return DEFAULT_SPRITES_V1_BUNDLE.is_file() and DEFAULT_SPRITES_V1_SHA256.is_file()
-
-
-def is_sprites_v1_binding(
-    binding: dict[str, Any] | None,
-    resource: dict[str, Any] | None = None,
-) -> bool:
-    """True when an already-bound workspace is pinned to Fly Sprites 1.0 (single-host mode)."""
-    binding = binding if isinstance(binding, dict) else {}
-    resource = resource if isinstance(resource, dict) else {}
-    if not binding and not resource:
-        return False
-    return bound_provider(binding, resource) == "sprites_v1"
-
-
-def is_sprites_v1_deployment() -> bool:
-    return default_provider() == "sprites_v1"
-
-
-def uses_sprites_v1_single_host(host_row: dict[str, Any] | None) -> bool:
-    """True when a Project routes Files, Agent Chat, BYO CLIs, and Screen onto one v1 Host Sprite.
-
-    Already-bound Projects follow their Host's persisted provider & api_version
-    to prevent cross-provider mounts.
-    Unbound/retired Projects follow the active deployment router.
-    """
-    if isinstance(host_row, dict):
-        state = host_row.get("state")
-        binding = host_row.get("binding") if state != "retired" else None
-        resource = host_row.get("resource") if state != "retired" else None
-        if isinstance(binding, dict) and binding.get("provider"):
-            return is_sprites_v1_binding(binding, resource)
-        if isinstance(resource, dict) and resource.get("provider"):
-            return is_sprites_v1_binding(binding, resource)
-    return is_sprites_v1_deployment()
 
 
 def default_provider() -> str:
@@ -109,7 +55,14 @@ def provider_class(name: str | None = None) -> type[Any]:
 def runtime_provider(name: str | None = None) -> RuntimeProvider:
     if not settings.CLOUD_COMPUTE_ENABLED:
         raise WorkspaceUnavailable("cloud_compute_disabled")
-    return provider_class(name)()
+    cls = provider_class(name)
+    # A single daemon cannot be both a trusted container fleet and a VM fleet.
+    target = TARGETS.get(cls.name)
+    if target and target.engine:
+        engines = {TARGETS[name].engine for name in workspace_providers()}
+        if (target.engine == "vm") != ("vm" in engines):
+            raise WorkspaceUnavailable("workbench_provider_not_configured")
+    return cls()
 
 
 def default_capabilities() -> RuntimeCapabilities:
@@ -181,8 +134,9 @@ def provider_binding_extras(
     """Provider-owned extra binding fields (e.g. ``api_version`` for multi-generation providers)."""
     if name == "sprites":
         name = project_provider(host_row, name)
-    if name in SPRITES:
-        return {"api_version": name.removeprefix("sprites_")}
+    spec = TARGETS.get(name)
+    if spec and spec.generation:
+        return {"api_version": spec.generation}
     if name not in PROVIDERS:
         return {}
     cls = provider_class(name)
@@ -218,7 +172,7 @@ def workbench_mount_env(
                     protocol=effective_protocol,
                 )
             )
-    if host_workbench_id:
+    if host_workbench_id and name in PROVIDERS and binding_capabilities(binding_map, resource_map).host_export_transport != "none":
         return {
             "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
             "PUPPYONE_HOST_EXPORT_PROTOCOL": effective_protocol,

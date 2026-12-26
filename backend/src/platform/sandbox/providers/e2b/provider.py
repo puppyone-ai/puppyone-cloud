@@ -16,6 +16,7 @@ from src.platform.sandbox.port import (
     RuntimeTransition,
     resource_identity,
 )
+from src.shared_types.compute_target import TARGETS
 
 
 class E2BRuntimeProvider:
@@ -23,8 +24,8 @@ class E2BRuntimeProvider:
     capabilities = RuntimeCapabilities(
         recovery_backend="provider-snapshot",
         platforms=frozenset({"linux"}),
-        topology="host_and_agents",
-        host_export_transport="none",
+        topology=TARGETS[name].topology,
+        host_export_transport=TARGETS[name].export,
         billing_unit="second",
         pause_keeps_memory=True,
         auto_sleep=False,

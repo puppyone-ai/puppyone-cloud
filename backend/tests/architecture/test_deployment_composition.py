@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 from pydantic import ValidationError
+
 from src.composition.deployment import describe_deployment
 from src.config import Settings, settings
 from src.platform.sandbox import runtime_provider, workspace_providers
@@ -100,6 +101,8 @@ def test_capabilities_are_allowlisted_and_do_not_disclose_secrets():
         "capabilities": {
             "personalComputers": False,
             "cloudComputers": False,
+            "cloudScreen": False,
+            "isolatedAgents": False,
             "billing": False,
             "inference": "native",
             "screenRelay": False,
@@ -155,3 +158,27 @@ def test_inference_cannot_silently_switch_payers():
         production(**(values | {"OPERATOR_AI_URL": "http://example.test/v1"}))
     with pytest.raises(ValidationError):
         production(MANAGED_AI_ENABLED=True)
+
+
+def test_microvm_is_an_explicit_isolated_installation():
+    options = dict(
+        CLOUD_COMPUTE_ENABLED=True,
+        CLOUD_AGENT_SANDBOX_PROVIDER="microvm",
+        CLOUD_AGENT_MICROVM_TARGET_ID="engine-a",
+        COMPUTE_ISOLATION="isolated",
+        CLOUD_AGENT_MICROVM_IMAGE="test/worker@sha256:" + "a" * 64,
+        SANDBOX_REAPER_ENABLED=True,
+        CLOUD_AGENT_COLLAB_MODE="shared_machine",
+    )
+    assert production(**options).configured_compute_provider() == "microvm"
+    for invalid in (
+        dict(CLOUD_AGENT_MICROVM_IMAGE="worker:latest"),
+        dict(CLOUD_AGENT_MICROVM_RUNTIME="runc"),
+        dict(CLOUD_AGENT_SANDBOX_PROFILE="desktop"),
+        dict(CLOUD_AGENT_COLLAB_MODE="fly_host_export"),
+        dict(COMPUTE_ISOLATION="trusted_single_tenant"),
+        dict(CLOUD_AGENT_EXISTING_SANDBOX_PROVIDERS="docker"),
+        dict(SANDBOX_REAPER_ENABLED=False),
+    ):
+        with pytest.raises(ValidationError):
+            production(**{**options, **invalid})

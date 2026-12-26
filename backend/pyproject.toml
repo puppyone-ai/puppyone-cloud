@@ -106,6 +106,7 @@ layers = [
     "src.version_engine",
     "src.infra : src.provider",
     "src.exception_handler : src.exceptions : src.config : src.utils : src.schemas : src.common_schemas",
+    "src.configuration",
     "src.shared_types",
 ]
 

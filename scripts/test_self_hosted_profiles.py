@@ -64,6 +64,11 @@ def check_workbench(anon):
             .json()["capabilities"]
         )
         assert caps["cloudComputers"] and caps["screenRelay"] and not caps["billing"]
+        assert caps["personalComputers"] and caps["inference"] == "native"
+        if os.getenv("PUPPYONE_WEB_CONTEXT"):
+            projected = client.get("http://localhost:23000/api/deployment").raise_for_status().json()
+            assert projected == {"schemaVersion": 1, "capabilities": caps}
+            print("web capability projection passed", flush=True)
         token = (
             client.post(
                 AUTH + "/auth/v1/signup",
@@ -211,6 +216,9 @@ def main(directory):
             if stream.wait(timeout=60):
                 raise RuntimeError("Workspace image export failed")
         compose(*up, "api", "agent-worker", "ssh-gateway")
+        if os.getenv("PUPPYONE_WEB_CONTEXT"):
+            compose("build", "web")
+            compose(*up, "web")
         with (ROOT / "scripts/check_self_hosted_compute.py").open("rb") as script:
             compose("exec", "-T", "agent-worker", "python", "-", stdin=script)
         asyncio.run(check_relay(compose))

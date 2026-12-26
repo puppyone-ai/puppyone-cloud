@@ -13,6 +13,7 @@ from importlib import import_module
 from typing import Any
 
 from src.config import settings
+from src.shared_types.compute_target import TARGETS
 
 from ..catalog import (
     BASE_PROFILE,
@@ -29,7 +30,7 @@ from ..catalog import (
     resolve_offering_image,
     settings_profile,
 )
-from ..identity import SPRITES, bound_provider, configured_provider, target_id
+from ..identity import bound_provider, configured_provider, target_id
 from ..platforms import LEGACY_PLATFORM
 from ..port import REGISTERED_PROVIDERS, RuntimeCapabilities
 
@@ -134,12 +135,7 @@ def read_binding_metadata(binding: Mapping[str, Any] | None) -> BindingMetadata:
 
 def resolve_default_provider() -> str:
     """Resolve the active deployment's default sandbox provider."""
-    selected = settings.CLOUD_AGENT_SANDBOX_PROVIDER
-    if selected == "auto":
-        selected = settings.SANDBOX_TYPE
-    if selected == "auto":
-        selected = "e2b" if settings.E2B_API_KEY else "docker"
-    selected = configured_provider(selected)
+    selected = settings.configured_compute_provider()
     if selected not in REGISTERED_PROVIDERS:
         raise ValueError(f"Unsupported Agent sandbox provider: {selected}")
     return selected
@@ -316,13 +312,16 @@ def _decision_from_offering(
     _validate_version_for_profile(catalog, offering.os_version, profile)
     extras = {}
     artifact = None
-    if offering.provider in SPRITES:
-        if offering.provider != f"sprites_{offering.api_version}":
-            raise ValueError("Inconsistent Sprites catalog generation")
+    target = TARGETS.get(offering.provider)
+    if target and target.bound_image:
+        if "desktop" in profile.features and "screen" not in _adapter_capabilities(offering.provider).streams:
+            raise ValueError("Provider does not support the desktop profile")
+        if target.generation != offering.api_version:
+            raise ValueError("Inconsistent provider catalog generation")
         caps = _adapter_capabilities(offering.provider)
         artifact = resolve_offering_image(offering, profile_id=profile.id)
         extras = {
-            "api_version": offering.api_version,
+            **({"api_version": target.generation} if target.generation else {}),
             "binding_version": 2,
             "target_id": target_id(offering.provider),
             "topology": caps.topology,
@@ -366,11 +365,12 @@ def select_computer(
         and req.host_row.get("state") != "retired"
         and (req.host_row.get("binding") or req.host_row.get("resource"))
     )
+    spec = TARGETS.get(preferred)
     if (
         pinned
         and not (req.row and req.row.get("binding") and req.row.get("state") != "retired")
-        and preferred == "sprites_v2"
-        and not settings.CLOUD_AGENT_SPRITES_V2_NEW_MEMBERS
+        and spec and spec.member_switch
+        and not getattr(settings, spec.member_switch)
     ):
         raise ValueError("New members disabled for this target")
     if req.row and req.row.get("host_workbench_id") and not pinned:
@@ -405,7 +405,7 @@ def select_computer(
             [
                 p
                 for p in resolve_workspace_providers(effective_default)
-                if p not in SPRITES or p == preferred
+                if p == preferred or not (p in TARGETS and TARGETS[p].retained_only)
             ],
         )
 

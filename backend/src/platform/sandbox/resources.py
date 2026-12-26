@@ -8,14 +8,19 @@ idempotent; an unknown provider or pool fails closed.
 
 from __future__ import annotations
 
-from .identity import SPRITES
+from src.shared_types.compute_target import TARGETS
+
 from .identity import target_id as configured_target
 from .port import RESOURCE_POOLS
 from .registry import runtime_provider
 
 
 def _checked_pool(pool: str, provider: str, target_id: str | None) -> str:
-    if provider == "sprites" or (provider in SPRITES and target_id != configured_target(provider)):
+    if provider == "sprites" or (
+        provider in TARGETS
+        and TARGETS[provider].bound_image
+        and target_id != configured_target(provider)
+    ):
         raise ValueError("Resource cleanup requires an explicit provider and matching target")
     if pool not in RESOURCE_POOLS:
         raise ValueError("Unknown sandbox resource pool")
