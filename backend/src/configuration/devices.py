@@ -1,9 +1,17 @@
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class DevicesSettings(BaseModel):
     # Inventory APIs stay unavailable until the device gateway and host are accepted.
     HOST_DEVICES_ENABLED: bool = False
+    # Percentage of personal accounts offered each module. Omitted keys retain
+    # the existing rollout. Use the same setting on API and device gateway.
+    HOST_CLIENT_ROLLOUT: dict[
+        Literal["agent", "files", "git", "terminal", "exec", "screen", "screen.control"],
+        Annotated[int, Field(strict=True, ge=0, le=100)],
+    ] = Field(default_factory=dict)
     # The lifecycle worker issues a one-time code after mounting the project.
     # It does not serve device sockets, sign SSH certificates or need the gateway keys.
     CLOUD_AGENT_HOST_ENROLLMENT_ENABLED: bool = False
