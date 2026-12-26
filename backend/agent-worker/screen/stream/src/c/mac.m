@@ -68,13 +68,34 @@ int po_displays(uint32_t *out) {
     }
 }
 @end
-// SCK scales Retina pixels before encoding. Use the same transform
-// when mapping input back to Quartz desktop coordinates.
-static size_t dimension(uint32_t display, BOOL horizontal) {
-    double w = CGDisplayPixelsWide(display), h = CGDisplayPixelsHigh(display);
-    double scale = MIN(1., 1920. / MAX(1., MAX(w, h)));
-    return ((size_t)((horizontal ? w : h) * scale)) & ~(size_t)1;
+// CGDisplayPixelsWide may be the *logical* width (e.g. 1512 on a
+// 3024-pixel Retina panel). Ask ScreenCaptureKit to scale the backing
+// pixels exactly once. Keep the negotiated bound for CPU-only receivers.
+bool po_mac_video_size(uint32_t pixels_w, uint32_t pixels_h, uint32_t *w, uint32_t *h) {
+    uint32_t side = MAX(pixels_w, pixels_h);
+    if (!w || !h || !side)
+        return false;
+    uint32_t limit = MIN(side, 1920u);
+    *w = (uint32_t)((uint64_t)pixels_w * limit / side) & ~1u;
+    *h = (uint32_t)((uint64_t)pixels_h * limit / side) & ~1u;
+    return *w >= 16 && *h >= 16;
 }
+
+static bool videoSize(uint32_t display, uint32_t *w, uint32_t *h) {
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    if (!mode)
+        return false;
+    uint32_t width = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+    uint32_t height = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+    CGDisplayModeRelease(mode);
+    // A rotated display can expose an unrotated mode. Use the orientation
+    // of the desktop bounds used by both SCK and Quartz pointer events.
+    CGRect bounds = CGDisplayBounds(display);
+    if ((bounds.size.width > bounds.size.height) != (width > height))
+        return po_mac_video_size(height, width, w, h);
+    return po_mac_video_size(width, height, w, h);
+}
+
 bool po_changed(void *handle, int timeout_ms) {
     @autoreleasepool {
         POScreen *cap = (__bridge POScreen *)handle;
@@ -103,8 +124,13 @@ void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
                                        for (SCDisplay *d in content.displays)
                                            if (d.displayID == display) {
                                                SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-                                               cfg.width = cap.width = dimension(display, YES);
-                                               cfg.height = cap.height = dimension(display, NO);
+                                               uint32_t width, height;
+                                               if (!videoSize(display, &width, &height))
+                                                   break;
+                                               cfg.width = cap.width = width;
+                                               cfg.height = cap.height = height;
+                                               if (@available(macOS 14.0, *))
+                                                   cfg.captureResolution = SCCaptureResolutionBest;
                                                cfg.pixelFormat = kCVPixelFormatType_32BGRA;
                                                cfg.showsCursor = YES;
                                                cfg.queueDepth = 3;
@@ -141,8 +167,9 @@ void *po_capture(uint32_t display, uint32_t *w, uint32_t *h) {
 int po_frame(void *handle, CVPixelBufferRef *out, uint64_t *sequence) {
     @autoreleasepool {
         POScreen *cap = (__bridge POScreen *)handle;
+        uint32_t width, height;
         if (cap.failed || !CGDisplayIsActive(cap.display) || !available() ||
-            cap.width != dimension(cap.display, YES) || cap.height != dimension(cap.display, NO))
+            !videoSize(cap.display, &width, &height) || cap.width != width || cap.height != height)
             return -1;
         @synchronized(cap) {
             if (!cap.frame)
@@ -167,8 +194,8 @@ void po_pointer(uint32_t display, uint8_t old, uint8_t mask, int x, int y) {
     if (!po_access(1, 0) || !CGDisplayIsActive(display))
         return;
     CGRect b = CGDisplayBounds(display);
-    double w = dimension(display, YES), h = dimension(display, NO);
-    if (x < 0 || y < 0 || x >= w || y >= h)
+    uint32_t w, h;
+    if (!videoSize(display, &w, &h) || x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h)
         return;
     CGPoint p = CGPointMake(b.origin.x + x * b.size.width / w, b.origin.y + y * b.size.height / h);
     int bits[] = {1, 4, 2};
@@ -306,13 +333,25 @@ void po_key(uint32_t key, bool down) {
     CFRelease(ev);
 }
 
-static void property(VTCompressionSessionRef enc, CFStringRef key, int value) {
+static bool property(VTCompressionSessionRef enc, CFStringRef key, int value) {
     CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &value);
-    VTSessionSetProperty(enc, key, n);
+    if (!n)
+        return false;
+    OSStatus result = VTSessionSetProperty(enc, key, n);
     CFRelease(n);
+    return result == noErr;
 }
-void po_bitrate(VTCompressionSessionRef enc, int kbps) {
-    property(enc, kVTCompressionPropertyKey_AverageBitRate, kbps * 1000);
+bool po_bitrate(VTCompressionSessionRef enc, int kbps) {
+    @autoreleasepool {
+        if (!property(enc, kVTCompressionPropertyKey_AverageBitRate, kbps * 1000))
+            return false;
+        // AverageBitRate alone lets scene changes overrun a recovering link.
+        // Permit a 40% burst over one second (kbps * 1000 / 8 * 1.4 bytes).
+        // Older encoders can reject this optional limit and keep the average.
+        VTSessionSetProperty(enc, kVTCompressionPropertyKey_DataRateLimits,
+                             (__bridge CFArrayRef)@[ @(kbps * 175), @1 ]);
+        return true;
+    }
 }
 VTCompressionSessionRef po_encoder(int width, int height, int fps, int kbps) {
     VTCompressionSessionRef enc = NULL;
@@ -325,7 +364,11 @@ VTCompressionSessionRef po_encoder(int width, int height, int fps, int kbps) {
                          kVTProfileLevel_H264_Baseline_AutoLevel);
     property(enc, kVTCompressionPropertyKey_ExpectedFrameRate, fps);
     property(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, fps * 2);
-    po_bitrate(enc, kbps);
+    if (!po_bitrate(enc, kbps) || VTCompressionSessionPrepareToEncodeFrames(enc)) {
+        VTCompressionSessionInvalidate(enc);
+        CFRelease(enc);
+        return NULL;
+    }
     return enc;
 }
 void po_encoder_end(VTCompressionSessionRef enc) {
@@ -398,10 +441,11 @@ int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_
                                          @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
                                    : NULL;
         __block NSData *result = nil;
+        __block bool dropped = false;
         OSStatus rc = VTCompressionSessionEncodeFrameWithOutputHandler(
             enc, pixel, CMTimeMake(index, fps), CMTimeMake(1, fps), opts, NULL,
             ^(OSStatus err, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
-              (void)flags;
+              dropped = !err && (flags & kVTEncodeInfo_FrameDropped);
               @autoreleasepool {
                   if (!err && sample)
                       result = annexB(sample);
@@ -409,7 +453,11 @@ int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_
             });
         if (!screen)
             CVPixelBufferRelease(pixel);
-        if (rc || VTCompressionSessionCompleteFrames(enc, kCMTimeInvalid) || !result || result.length > cap)
+        if (rc || VTCompressionSessionCompleteFrames(enc, kCMTimeInvalid))
+            return -1;
+        if (dropped)
+            return 0;
+        if (!result.length || result.length > cap)
             return -1;
         memcpy(out, result.bytes, result.length);
         return (int)result.length;

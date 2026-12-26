@@ -11,7 +11,7 @@ extern "C" {
     fn po_frame(ptr: *mut c_void, out: *mut *mut c_void, sequence: *mut u64) -> i32;
     fn po_frame_release(pixel: *mut c_void);
     fn po_encoder(w: i32, h: i32, fps: i32, kbps: i32) -> *mut c_void;
-    fn po_bitrate(ptr: *mut c_void, kbps: i32);
+    fn po_bitrate(ptr: *mut c_void, kbps: i32) -> bool;
     fn po_encode(
         ptr: *mut c_void,
         screen: *mut c_void,
@@ -116,7 +116,7 @@ impl Encoder {
             index: 0,
         })
     }
-    pub fn set_bitrate(&self, kbps: u32) {
+    pub fn set_bitrate(&self, kbps: u32) -> bool {
         unsafe { po_bitrate(self.handle, kbps as _) }
     }
     pub fn encode(&mut self, bgra: &[u8], key: bool) -> Result<Vec<u8>> {
@@ -148,7 +148,7 @@ impl Encoder {
             )
         };
         ensure!(
-            size > 0 && size as usize <= encoded.capacity(),
+            size >= 0 && size as usize <= encoded.capacity(),
             "VideoToolbox encode failed"
         );
         self.index += 1;
@@ -161,3 +161,7 @@ impl Drop for Encoder {
         unsafe { po_encoder_end(self.handle) }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/apple.rs"]
+mod unit_tests;

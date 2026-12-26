@@ -5,10 +5,10 @@ use crate::capture::{FrameSource, SentFrame};
 use crate::encoder::H264Encoder;
 use crate::input::{parse_input_message, InputMessage};
 use crate::signaling::{IncomingSignal, OutgoingSignal};
-use anyhow::{anyhow, Result};
-use bytes::Bytes;
+use crate::video::{VideoSender, VIDEO_HZ};
+use anyhow::Result;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -23,7 +23,6 @@ use webrtc::{
     data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
     ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
-    media::Sample,
     peer_connection::{
         configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
         sdp::session_description::RTCSessionDescription,
@@ -34,7 +33,7 @@ use webrtc::{
         transport_feedbacks::transport_layer_nack::TransportLayerNack,
     },
     rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
-    track::track_local::{track_local_static_sample::TrackLocalStaticSample, TrackLocal},
+    track::track_local::{track_local_static_rtp::TrackLocalStaticRTP, TrackLocal},
 };
 
 #[derive(Clone, Debug)]
@@ -45,8 +44,8 @@ pub struct StreamOptions {
     pub test_pattern: bool,
 }
 
-pub use crate::quality::BitrateController;
 use crate::quality::next_fps;
+pub use crate::quality::BitrateController;
 
 pub async fn run_peer_session(
     opts: StreamOptions,
@@ -73,7 +72,14 @@ pub async fn verify_loopback(
     signal_rx: mpsc::Receiver<IncomingSignal>,
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
 ) -> Result<()> {
-    session(opts, signal_rx, signal_tx, crate::Access::VirtualDesktop, true).await
+    session(
+        opts,
+        signal_rx,
+        signal_tx,
+        crate::Access::VirtualDesktop,
+        true,
+    )
+    .await
 }
 
 async fn session(
@@ -105,7 +111,11 @@ async fn session(
                     .filter_map(|mut s| {
                         s.urls
                             .retain(|u| u.starts_with("turn:") && !u.contains("transport=tcp"));
-                        if s.urls.is_empty() { None } else { Some(s) }
+                        if s.urls.is_empty() {
+                            None
+                        } else {
+                            Some(s)
+                        }
                     })
                     .collect();
             }
@@ -159,11 +169,8 @@ async fn session(
     let force_idr = Arc::new(AtomicBool::new(true));
     let peer_connected = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
-    let target_bitrate = Arc::new(AtomicU32::new(opts.bitrate_kbps));
-    let abr = Arc::new(Mutex::new(BitrateController::new(
+    let abr = Arc::new(Mutex::new(BitrateController::before_first_frame(
         opts.bitrate_kbps,
-        1024,
-        768,
     )));
     let telemetry_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
 
@@ -273,9 +280,10 @@ async fn session(
         })
     }));
 
-    let video_track = Arc::new(TrackLocalStaticSample::new(
+    let video_track = Arc::new(TrackLocalStaticRTP::new(
         RTCRtpCodecCapability {
             mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: VIDEO_HZ,
             ..Default::default()
         },
         "screen".to_owned(),
@@ -291,7 +299,6 @@ async fn session(
     // Read RTCP packets: PLI triggers immediate IDR; ReceiverReport & NACK drive AIMD ABR.
     let pli_flag = Arc::clone(&force_idr);
     let rtcp_abr = Arc::clone(&abr);
-    let rtcp_bitrate = Arc::clone(&target_bitrate);
     tokio::spawn(async move {
         let mut rtcp_buf = vec![0u8; 1500];
         while let Ok((pkts, _)) = rtp_sender.read(&mut rtcp_buf).await {
@@ -306,15 +313,13 @@ async fn session(
                 } else if let Some(rr) = pkt.as_any().downcast_ref::<ReceiverReport>() {
                     if let Some(report) = rr.reports.first() {
                         if let Ok(mut ctrl) = rtcp_abr.lock() {
-                            let next = ctrl.on_receiver_report(report.fraction_lost, now);
-                            rtcp_bitrate.store(next, Ordering::Release);
+                            ctrl.on_receiver_report(report.fraction_lost, now);
                         }
                     }
                 } else if let Some(nack) = pkt.as_any().downcast_ref::<TransportLayerNack>() {
                     let count: usize = nack.nacks.iter().map(|p| p.packet_list().len()).sum();
                     if let Ok(mut ctrl) = rtcp_abr.lock() {
-                        let next = ctrl.on_nack_burst(count, now);
-                        rtcp_bitrate.store(next, Ordering::Release);
+                        ctrl.on_nack_burst(count, now);
                     }
                 }
             }
@@ -333,11 +338,10 @@ async fn session(
         let _ = pc.add_ice_candidate(cand).await;
     }
 
-    // Start dedicated event-driven capture + libx264 encode thread feeding RTP samples.
+    // Keep capture and platform encoding off the signaling and ICE runtime.
     let capture_run = Arc::clone(&running);
     let capture_conn = Arc::clone(&peer_connected);
     let capture_idr = Arc::clone(&force_idr);
-    let capture_bitrate = Arc::clone(&target_bitrate);
     let capture_abr = Arc::clone(&abr);
     let capture_dc = Arc::clone(&telemetry_dc);
     let capture_track = Arc::clone(&video_track);
@@ -352,7 +356,6 @@ async fn session(
             capture_run,
             capture_conn,
             capture_idr,
-            capture_bitrate,
             capture_abr,
             capture_dc,
             capture_track,
@@ -416,10 +419,9 @@ fn capture_and_encode_loop(
     running: Arc<AtomicBool>,
     peer_connected: Arc<AtomicBool>,
     force_idr: Arc<AtomicBool>,
-    target_bitrate: Arc<AtomicU32>,
     abr: Arc<Mutex<BitrateController>>,
     telemetry_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
-    video_track: Arc<TrackLocalStaticSample>,
+    video_track: Arc<TrackLocalStaticRTP>,
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     rt: tokio::runtime::Handle,
 ) -> Result<()> {
@@ -447,7 +449,6 @@ fn capture_and_encode_loop(
         .lock()
         .map(|mut c| c.update_dims(first.width, first.height))
         .unwrap_or(opts.bitrate_kbps);
-    target_bitrate.store(init_br, Ordering::Release);
 
     let mut encoder = H264Encoder::open(first.width, first.height, opts.fps, init_br)?;
     let _ = signal_tx.send(OutgoingSignal::Ready {
@@ -475,6 +476,7 @@ fn capture_and_encode_loop(
         return Ok(());
     }
 
+    let mut video = VideoSender::new(video_track)?;
     let use_damage = source.has_damage_ext();
     let mut fps = opts.fps.clamp(5, 60);
     let mut active_interval = Duration::from_secs_f64(1. / fps as f64);
@@ -485,16 +487,10 @@ fn capture_and_encode_loop(
     let mut needs_refinement = false;
     let mut previous = SentFrame::default();
     let mut stats_window_start = Instant::now();
-    let mut stats_frames: u32 = 0;
+    let mut timings = crate::quality::FrameTimes::default();
 
     while running.load(Ordering::Acquire) && !signal_tx.is_closed() {
         let tick_start = Instant::now();
-
-        // Sync adaptive bitrate target from RTCP AIMD controller (live x264_encoder_reconfig).
-        let desired_br = target_bitrate.load(Ordering::Acquire);
-        if desired_br != encoder.bitrate_kbps() {
-            encoder.set_bitrate(desired_br);
-        }
 
         let idr_pending = force_idr.load(Ordering::Acquire);
         let refine_due = needs_refinement
@@ -522,6 +518,7 @@ fn capture_and_encode_loop(
         };
 
         if should_grab {
+            let capture_start = Instant::now();
             let frame = match pending_first.take() {
                 Some(f) => f,
                 None => match source.grab(&mut scratch) {
@@ -536,13 +533,18 @@ fn capture_and_encode_loop(
                 },
             };
 
+            let capture_time = capture_start.elapsed();
             let resized = encoder.dims() != (frame.width, frame.height);
-            if resized {
-                if let Ok(mut ctrl) = abr.lock() {
-                    let next = ctrl.update_dims(frame.width, frame.height);
-                    target_bitrate.store(next, Ordering::Release);
-                    encoder.set_bitrate(next);
+            let rate = abr.lock().ok().map(|mut control| {
+                if resized {
+                    control.update_dims(frame.width, frame.height)
+                } else {
+                    control.current_kbps()
                 }
+            });
+            // Release the lock before invoking a platform encoder.
+            if let Some(target) = rate {
+                encoder.set_bitrate(target);
             }
 
             let idr = force_idr.swap(false, Ordering::AcqRel) || resized;
@@ -555,27 +557,24 @@ fn capture_and_encode_loop(
             let do_keepalive = now.saturating_duration_since(last_sent) >= idle_keepalive;
 
             if idr || changed || do_refine || do_keepalive {
+                let encode_start = Instant::now();
                 let annex_b = encoder.encode_frame(&frame, idr, do_refine)?;
+                let encode_time = encode_start.elapsed();
+                let write_start = Instant::now();
+                // Return the surface to the capture pool before waiting on
+                // the network. A paused or skipped write forces an IDR retry.
                 previous.recycle(frame.pixels, !annex_b.is_empty(), &mut scratch);
-                if !annex_b.is_empty() {
-                    let sample_duration = now
-                        .saturating_duration_since(last_sent)
-                        .clamp(active_interval, idle_keepalive);
-                    let sample = Sample {
-                        data: Bytes::from(annex_b),
-                        duration: sample_duration,
-                        ..Default::default()
-                    };
-                    // Keep at most one outstanding write. A wedged transport must
-                    // not hold a capture worker beyond the session lease.
-                    rt.block_on(async {
-                        tokio::time::timeout(Duration::from_secs(3), video_track.write_sample(&sample))
-                            .await
-                            .map_err(|_| anyhow!("video track stalled"))?
-                            .map_err(|_| anyhow!("video track closed"))
-                    })?;
+                if annex_b.is_empty() {
+                    // A rate controller may intentionally skip a frame. A
+                    // missed keyframe must still be retried on the next tick.
+                    if idr {
+                        force_idr.store(true, Ordering::Release);
+                    }
+                } else if !rt.block_on(video.send(annex_b, now))? {
+                    force_idr.store(true, Ordering::Release);
+                } else {
                     last_sent = now;
-                    stats_frames += 1;
+                    timings.sent(capture_time, encode_time, write_start.elapsed());
                     if changed {
                         last_motion = now;
                         needs_refinement = true;
@@ -590,23 +589,31 @@ fn capture_and_encode_loop(
 
         // Emit 1Hz compact encoder telemetry over DataChannel `"input"` for client HUD.
         if stats_window_start.elapsed() >= Duration::from_secs(1) {
-            let secs = stats_window_start.elapsed().as_secs_f32().max(0.1);
-            let enc_fps = ((stats_frames as f32) / secs).round() as u32;
-            let loss_permille = abr.lock().map(|c| c.last_loss_permille()).unwrap_or(0);
-            if access != crate::Access::VirtualDesktop {
-                fps = next_fps(fps, opts.fps, loss_permille);
+            let loss = abr.lock().ok().and_then(|mut control| control.take_loss());
+            if let Some(sample) = loss {
+                fps = next_fps(fps, opts.fps, sample);
                 active_interval = Duration::from_secs_f64(1. / fps as f64);
             }
-            let (w, h) = encoder.dims();
-            let br = encoder.bitrate_kbps();
-            if let Some(dc) = telemetry_dc.lock().ok().and_then(|g| g.clone()) {
-                let msg = format!(
-                    r#"{{"t":"s","br":{br},"fps":{enc_fps},"loss":{loss_permille},"w":{w},"h":{h}}}"#
-                );
-                let _ = rt.block_on(dc.send_text(msg));
-            }
+            let msg = timings.report(
+                stats_window_start.elapsed(),
+                encoder.dims(),
+                encoder.bitrate_kbps(),
+                fps,
+                loss.unwrap_or(0),
+            );
             stats_window_start = Instant::now();
-            stats_frames = 0;
+            if let Some(dc) = telemetry_dc.lock().ok().and_then(|g| g.clone()) {
+                // Statistics are optional. Never block capture on a congested
+                // data channel or enqueue stale reports behind user input.
+                rt.spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                        if dc.buffered_amount().await < 4096 {
+                            let _ = dc.send_text(msg).await;
+                        }
+                    })
+                    .await;
+                });
+            }
         }
 
         // Rate-limit active capture to target FPS without adding idle polling overhead.
@@ -619,282 +626,5 @@ fn capture_and_encode_loop(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
-    use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
-
-    #[test]
-    fn frame_rate_backs_off_and_recovers_without_exceeding_the_cap() {
-        assert_eq!(super::next_fps(30, 30, 60), 22);
-        assert_eq!(super::next_fps(10, 30, 200), 10);
-        assert_eq!(super::next_fps(20, 30, 20), 20);
-        assert_eq!(super::next_fps(20, 30, 0), 22);
-        assert_eq!(super::next_fps(30, 30, 0), 30);
-    }
-
-    #[test]
-    fn aimd_controller_backs_off_on_loss_and_ramps_up_when_clean() {
-        let mut ctrl = BitrateController::new(2500, 1440, 900);
-        let t0 = Instant::now();
-        assert_eq!(ctrl.current_kbps(), 2500);
-
-        // Two clean reports ramp up +300 kbps.
-        ctrl.on_receiver_report(0, t0);
-        assert_eq!(
-            ctrl.on_receiver_report(0, t0 + Duration::from_secs(1)),
-            2800
-        );
-
-        // ~5% packet loss (13/256) backs off by 20%.
-        let dropped = ctrl.on_receiver_report(13, t0 + Duration::from_secs(2));
-        assert!(dropped < 2500 && dropped >= 600, "got {dropped}");
-
-        // NACK burst after debounce reduces further, never below floor.
-        let after_nack = ctrl.on_nack_burst(5, t0 + Duration::from_secs(3));
-        assert!(after_nack < dropped && after_nack >= 600);
-
-        // Upgrading resolution raises ceiling cleanly.
-        let up = ctrl.update_dims(1920, 1080);
-        assert!(up <= 6000);
-    }
-
-    #[tokio::test]
-    async fn webrtc_refuses_to_gather_without_a_relay() {
-        let (tx, rx) = mpsc::channel(4);
-        let (out, _) = mpsc::unbounded_channel();
-        tx.send(IncomingSignal::Offer { sdp: "v=0".into() })
-            .await
-            .unwrap();
-        let result = run_peer_session(
-            StreamOptions {
-                display: ":1".into(),
-                fps: 15,
-                bitrate_kbps: 1000,
-                test_pattern: true,
-            },
-            rx,
-            out,
-        )
-        .await;
-        assert!(result.unwrap_err().to_string().contains("TURN relay"));
-    }
-
-    #[tokio::test]
-    async fn webrtc_local_diagnostics_use_only_loopback() {
-        receive_frame(RTCConfiguration::default()).await
-    }
-
-    // Both peers must use relay candidates even on the same machine.
-    #[tokio::test]
-    async fn webrtc_udp_turn_relay_receives_h264() {
-        use webrtc::{
-            ice_transport::ice_server::RTCIceServer,
-            peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy,
-            turn::{
-                auth::{generate_auth_key, AuthHandler},
-                relay::relay_static::RelayAddressGeneratorStatic,
-                server::{
-                    config::{ConnConfig, ServerConfig},
-                    Server,
-                },
-            },
-            util::vnet::net::Net,
-        };
-        struct User;
-        impl AuthHandler for User {
-            fn auth_handle(
-                &self,
-                user: &str,
-                realm: &str,
-                _addr: std::net::SocketAddr,
-            ) -> Result<Vec<u8>, webrtc::turn::Error> {
-                assert_eq!(user, "viewer");
-                Ok(generate_auth_key(user, realm, "temporary"))
-            }
-        }
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let local = socket.local_addr().unwrap();
-        let server = Server::new(ServerConfig {
-            conn_configs: vec![ConnConfig {
-                conn: Arc::new(socket),
-                relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
-                    relay_address: local.ip(),
-                    address: local.ip().to_string(),
-                    net: Arc::new(Net::new(None)),
-                }),
-            }],
-            realm: "localhost".into(),
-            auth_handler: Arc::new(User),
-            channel_bind_timeout: Duration::ZERO,
-            alloc_close_notify: None,
-        })
-        .await
-        .unwrap();
-        receive_frame(RTCConfiguration {
-            ice_transport_policy: RTCIceTransportPolicy::Relay,
-            ice_servers: vec![RTCIceServer {
-                urls: vec![format!("turn:{local}?transport=udp")],
-                username: "viewer".into(),
-                credential: "temporary".into(),
-            }],
-            ..Default::default()
-        })
-        .await;
-        server.close().await.unwrap();
-    }
-    async fn receive_frame(config: RTCConfiguration) {
-        let ice_servers = config
-            .ice_servers
-            .iter()
-            .map(|server| crate::signaling::IceServerConfig {
-                urls: server.urls.clone(),
-                username: Some(server.username.clone()),
-                credential: Some(server.credential.clone()),
-            })
-            .collect();
-        let (in_tx, in_rx) = mpsc::channel::<IncomingSignal>(64);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
-
-        let loopback = config.ice_servers.is_empty();
-        let server_task = tokio::spawn(session(
-            StreamOptions {
-                display: ":1".into(),
-                fps: 15,
-                bitrate_kbps: 1000,
-                test_pattern: true,
-            },
-            in_rx,
-            out_tx,
-            crate::Access::VirtualDesktop,
-            loopback,
-        ));
-
-        let mut m = MediaEngine::default();
-        m.register_default_codecs().unwrap();
-        let mut registry = Registry::new();
-        registry = register_default_interceptors(registry, &mut m).unwrap();
-        let mut setting = SettingEngine::default();
-        setting.set_include_loopback_candidate(true);
-        if loopback { setting.set_ip_filter(Box::new(|ip| ip.is_loopback())); }
-        let api = APIBuilder::new()
-            .with_media_engine(m)
-            .with_interceptor_registry(registry)
-            .with_setting_engine(setting)
-            .build();
-
-        let client_pc = Arc::new(api.new_peer_connection(config).await.unwrap());
-        client_pc
-            .add_transceiver_from_kind(
-                webrtc::rtp_transceiver::rtp_codec::RTPCodecType::Video,
-                Some(RTCRtpTransceiverInit {
-                    direction: RTCRtpTransceiverDirection::Recvonly,
-                    send_encodings: Vec::new(),
-                }),
-            )
-            .await
-            .unwrap();
-
-        let dc = client_pc.create_data_channel("input", None).await.unwrap();
-        let (rtp_tx, mut rtp_rx) = mpsc::channel::<usize>(4);
-        client_pc.on_track(Box::new(move |track, _, _| {
-            let rtp_tx = rtp_tx.clone();
-            Box::pin(async move {
-                let mut buf = vec![0u8; 2048];
-                if let Ok((pkt, _)) = track.read(&mut buf).await {
-                    let _ = rtp_tx.send(pkt.payload.len()).await;
-                }
-            })
-        }));
-
-        let ice_in_tx = in_tx.clone();
-        client_pc.on_ice_candidate(Box::new(move |cand| {
-            let ice_in_tx = ice_in_tx.clone();
-            Box::pin(async move {
-                if let Some(c) = cand {
-                    if let Ok(init) = c.to_json() {
-                        let _ = ice_in_tx
-                            .send(IncomingSignal::Ice {
-                                candidate: init.candidate,
-                                sdp_mid: init.sdp_mid,
-                                sdp_mline_index: init.sdp_mline_index,
-                            })
-                            .await;
-                    }
-                }
-            })
-        }));
-
-        let offer = client_pc.create_offer(None).await.unwrap();
-        let offer_sdp = offer.sdp.clone();
-        client_pc.set_local_description(offer).await.unwrap();
-
-        in_tx
-            .send(IncomingSignal::Config {
-                ice_servers,
-                region: Some("local".into()),
-            })
-            .await
-            .unwrap();
-        in_tx
-            .send(IncomingSignal::Offer { sdp: offer_sdp })
-            .await
-            .unwrap();
-
-        // Pump Answer + ICE candidates from streamer to client_pc.
-        let pc_for_sig = Arc::clone(&client_pc);
-        let sig_task = tokio::spawn(async move {
-            let mut pending_ice: Vec<RTCIceCandidateInit> = Vec::new();
-            let mut remote_set = false;
-            while let Some(msg) = out_rx.recv().await {
-                match msg {
-                    OutgoingSignal::Answer { sdp } => {
-                        pc_for_sig
-                            .set_remote_description(RTCSessionDescription::answer(sdp).unwrap())
-                            .await
-                            .unwrap();
-                        remote_set = true;
-                        for cand in pending_ice.drain(..) {
-                            let _ = pc_for_sig.add_ice_candidate(cand).await;
-                        }
-                    }
-                    OutgoingSignal::Ice {
-                        candidate,
-                        sdp_mid,
-                        sdp_mline_index,
-                    } => {
-                        let init = RTCIceCandidateInit {
-                            candidate,
-                            sdp_mid,
-                            sdp_mline_index,
-                            username_fragment: None,
-                        };
-                        if remote_set {
-                            let _ = pc_for_sig.add_ice_candidate(init).await;
-                        } else {
-                            pending_ice.push(init);
-                        }
-                    }
-                    OutgoingSignal::Error { code, message } => {
-                        eprintln!("server error: {code} {message:?}");
-                    }
-                    _ => {}
-                }
-            }
-        });
-
-        let rtp_result = tokio::time::timeout(Duration::from_secs(10), rtp_rx.recv()).await;
-        if rtp_result.is_ok() {
-            let _ = dc.send_text(r#"{"t":"p","m":0,"x":100,"y":200}"#).await;
-        }
-        let _ = in_tx.send(IncomingSignal::Bye).await;
-        drop(in_tx);
-        let _ = client_pc.close().await;
-        sig_task.abort();
-        let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
-        let rtp_len = rtp_result
-            .expect("timed out waiting for RTP H.264 packet")
-            .expect("RTP channel closed");
-        assert!(rtp_len > 0);
-    }
-}
+#[path = "../../../../../tests/regression/screen/integration/puppyone_stream/peer.rs"]
+mod integration_tests;

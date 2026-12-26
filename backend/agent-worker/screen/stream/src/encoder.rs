@@ -135,35 +135,23 @@ impl H264Encoder {
         self.bitrate_kbps
     }
 
-    /// Reconfigures encoder target bitrate in place (zero reopen, zero frame drop).
+    /// Apply a target only when the backend accepts it. OpenH264 currently
+    /// requires an encoder rebuild. VideoToolbox and x264 reconfigure in place.
     pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
         let target = bitrate_kbps.clamp(400, 8000);
         if target == self.bitrate_kbps {
             return false;
         }
-        #[cfg(target_os = "linux")]
-        {
-            if self.native.set_bitrate(target) {
-                self.bitrate_kbps = target;
-                return true;
-            }
-            return false;
-        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let changed = self.native.set_bitrate(target);
         #[cfg(target_os = "windows")]
-        {
-            if self.native.set_bitrate(self.fps, target) {
-                self.bitrate_kbps = target;
-                return true;
-            }
-            return false;
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            #[cfg(target_os = "macos")]
-            self.native.set_bitrate(target);
+        let changed = self.native.set_bitrate(self.fps, target);
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        let changed = false;
+        if changed {
             self.bitrate_kbps = target;
-            true
         }
+        changed
     }
 
     /// Re-opens the encoder cleanly when XRandR / SetDesktopSize changes dimensions.
@@ -387,37 +375,5 @@ impl Drop for LinuxX264 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bgra_to_i420_full_range_matches_bt601_primaries() {
-        let mut planes = I420Planes::new(2, 2);
-        // Pure white BGRA -> Y=255, Cb=128, Cr=128.
-        let white = [255u8, 255, 255, 255].repeat(4);
-        planes.fill_from_bgra(&white, 2, 2);
-        assert_eq!(planes.y, vec![255, 255, 255, 255]);
-        assert_eq!(planes.u, vec![128]);
-        assert_eq!(planes.v, vec![128]);
-
-        // Pure red BGRA ([0, 0, 255, 255]) -> Y≈76, Cb≈85, Cr≈255.
-        let red = [0u8, 0, 255, 255].repeat(4);
-        planes.fill_from_bgra(&red, 2, 2);
-        assert!((i32::from(planes.y[0]) - 76).abs() <= 1);
-        assert!((i32::from(planes.u[0]) - 85).abs() <= 2);
-        assert!((i32::from(planes.v[0]) - 255).abs() <= 1);
-    }
-
-    #[test]
-    fn encoder_reconfig_updates_and_clamps_bitrate() {
-        let mut enc = H264Encoder::open(64, 64, 30, 2500).unwrap();
-        assert_eq!(enc.bitrate_kbps(), 2500);
-        assert!(enc.set_bitrate(4200));
-        assert_eq!(enc.bitrate_kbps(), 4200);
-        assert!(!enc.set_bitrate(4200));
-        assert!(enc.set_bitrate(100));
-        assert_eq!(enc.bitrate_kbps(), 400);
-        assert!(enc.set_bitrate(20_000));
-        assert_eq!(enc.bitrate_kbps(), 8000);
-    }
-}
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/encoder.rs"]
+mod unit_tests;

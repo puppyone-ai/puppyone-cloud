@@ -40,7 +40,11 @@ def snapshot():
 def manifest(commit, files, source=SOURCE):
     lines = [f"# puppyone@{commit}:{source}"]
     for name, data in sorted(files.items()):
-        lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+        # The Docker build context contains only the engine. Keep test hashes
+        # in the same pin for check(), but make sha256sum check only files that
+        # belong in the production build.
+        prefix = "# test " if name.startswith("tests/") else ""
+        lines.append(f"{prefix}{hashlib.sha256(data).hexdigest()}  {name}")
     return ("\n".join(lines) + "\n").encode()
 
 

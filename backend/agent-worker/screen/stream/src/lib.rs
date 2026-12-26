@@ -1,4 +1,4 @@
-//! Common WebRTC sender for the VM binary and the desktop Host's isolated child.
+//! Common WebRTC sender for the VM binary and the desktop Server's isolated child.
 #[cfg(target_os = "macos")]
 mod apple;
 pub mod capture;
@@ -6,10 +6,11 @@ pub mod desktop;
 pub mod encoder;
 pub mod input;
 pub mod peer;
-mod quality;
 #[cfg(target_os = "linux")]
 mod portal;
+mod quality;
 pub mod signaling;
+mod video;
 
 use anyhow::Result;
 use peer::{run_with_policy, StreamOptions};

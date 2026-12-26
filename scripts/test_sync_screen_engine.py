@@ -69,6 +69,23 @@ class ScreenEngineImport(unittest.TestCase):
         self.assertFalse((engine.ROOT / test).exists())
         self.assertFalse((engine.DEST / "src/capture.rs").exists())
 
+    def test_docker_checks_every_production_input_without_external_tests(self):
+        files = self.snapshot(engine.SOURCE)
+        files["tests/regression/screen/unit/puppyone_stream/capture.rs"] = b"test\n"
+        current = self.commit(files)
+        engine.update(self.repo, current)
+        self.assertEqual(engine.check(), current)
+        lines = engine.LOCK.read_text().splitlines()
+        inputs = {line.split("  ", 1)[1] for line in lines if not line.startswith("#")}
+        self.assertEqual(inputs, {
+            path.relative_to(engine.DEST).as_posix()
+            for path in engine.DEST.rglob("*") if path.is_file()
+        })
+        self.assertEqual(sum(line.startswith("# test ") for line in lines), 1)
+        (engine.DEST / "src/main.rs").write_bytes(b"modified")
+        with self.assertRaisesRegex(SystemExit, "differs"):
+            engine.check()
+
     def test_missing_external_test_does_not_replace_pin(self):
         good = self.commit(self.snapshot(engine.LEGACY_SOURCE))
         engine.update(self.repo, good)

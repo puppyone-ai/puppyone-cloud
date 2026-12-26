@@ -1,0 +1,32 @@
+use super::*;
+
+#[test]
+fn bgra_to_i420_full_range_matches_bt601_primaries() {
+    let mut planes = I420Planes::new(2, 2);
+    // Pure white BGRA -> Y=255, Cb=128, Cr=128.
+    let white = [255u8, 255, 255, 255].repeat(4);
+    planes.fill_from_bgra(&white, 2, 2);
+    assert_eq!(planes.y, vec![255, 255, 255, 255]);
+    assert_eq!(planes.u, vec![128]);
+    assert_eq!(planes.v, vec![128]);
+
+    // Pure red BGRA ([0, 0, 255, 255]) -> Y≈76, Cb≈85, Cr≈255.
+    let red = [0u8, 0, 255, 255].repeat(4);
+    planes.fill_from_bgra(&red, 2, 2);
+    assert!((i32::from(planes.y[0]) - 76).abs() <= 1);
+    assert!((i32::from(planes.u[0]) - 85).abs() <= 2);
+    assert!((i32::from(planes.v[0]) - 255).abs() <= 1);
+}
+
+#[test]
+fn encoder_reconfig_updates_and_clamps_bitrate() {
+    let mut enc = H264Encoder::open(64, 64, 30, 2500).unwrap();
+    assert_eq!(enc.bitrate_kbps(), 2500);
+    assert!(enc.set_bitrate(4200));
+    assert_eq!(enc.bitrate_kbps(), 4200);
+    assert!(!enc.set_bitrate(4200));
+    assert!(enc.set_bitrate(100));
+    assert_eq!(enc.bitrate_kbps(), 400);
+    assert!(enc.set_bitrate(20_000));
+    assert_eq!(enc.bitrate_kbps(), 8000);
+}
