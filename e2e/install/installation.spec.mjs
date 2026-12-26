@@ -1,3 +1,4 @@
+import { checkPersonalComputer } from './personal-computer.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -81,6 +82,9 @@ test('fresh installation and restart preserve real authenticated file operations
     state.session = refreshed.data;
   }
   const headers = { Authorization: `Bearer ${state.session.access_token}` };
+  if (process.env.INSTALL_PHASE === 'verify') {
+    await checkPersonalComputer(request, api, state.session, state.outsider);
+  }
   const projects = await success(await request.get(`${api}/api/v1/projects/`, { headers }));
   expect(projects.data.some(project => project.id === state.projectId)).toBe(true);
   const read = await success(await request.get(`${api}/api/v1/content/${state.projectId}/cat?path=install-check.md`, { headers }));

@@ -63,35 +63,70 @@ The CLI is developed separately and published to npm as [`puppyone`](https://www
 
 ## Self-host
 
-You need [Docker](https://www.docker.com/).
+Use Docker Compose v2.24.4 or later, Python 3.10+ and OpenSSH `ssh-keygen`. Run these commands in a new checkout.
 
 ```bash
 git clone https://github.com/puppyone-ai/puppyone-cloud.git
-cd puppyone-cloud/docker
-cp .env.example .env
-docker compose up --build -d --wait
+cd puppyone-cloud
+python3 scripts/init_self_hosted.py
+cd docker
+docker compose build
+docker compose up -d --wait
 ```
 
-The first build takes several minutes. Then open <http://localhost:3000>. If startup fails, run `docker compose ps -a` and `docker compose logs migrate storage-init api`.
+Open <http://localhost:3000> and sign up. The local stack confirms accounts automatically. The API listens on <http://localhost:9090>. Inspect startup with `docker compose ps -a` and `docker compose logs migrate storage-init api`. The Web build uses a pinned `puppyone/web` revision. To use a local checkout, export `PUPPYONE_WEB_CONTEXT` as the absolute path to its `web` directory before building.
 
-Create your first account from the sign-up page with any email address. This stack confirms accounts automatically, so it needs no mail server. The API listens on <http://localhost:9090>.
+The initializer creates `docker/.env` once with private credentials and production validation. Back it up securely with the database, object store and compute volumes. Preserve those credentials through upgrades. `docker compose down` keeps the volumes. Never add `--volumes` to a normal shutdown. The committed `.env.example` is a disposable development fixture with public secrets.
 
-To stop the stack, run `docker compose down`. Your data stays in Docker volumes.
+| Base installation | Behavior |
+| --- | --- |
+| Supabase components, Redis and MinIO | Migrations and storage initialization gate startup |
+| Web, API and personal devices | Sign-in, organizations, project history, file I/O and device gateway. The owner authorizes each device |
+| MCP and background workers | Upload, import and synchronization. External data sources still need their own credentials |
+| Agent inference | Existing personal runtimes use their own providers. No billing, commercial inference or VM account required |
+| Optional services | Enable the overlays below independently or together |
 
-This stack runs the API and the web app with their data services. The features that need another backend process are not part of it yet:
+The base installation publishes ports on loopback only. Keep it private. For remote clients configure `PUBLIC_HOST` (hostname only), `PUBLIC_SCHEME=https` and the corresponding public ports, then rebuild Web. Terminate TLS on a reverse proxy, keep internal services private, forward WebSockets and restrict signup or configure verified email before allowing external users. The browser, API and Auth must share the hostname. The public deployment descriptor contains no keys.
 
-| Feature | In `docker compose up` | What it needs |
-| --- | --- | --- |
-| Accounts, Projects, file reads and writes, history | Yes | Nothing |
-| File upload pipeline | No | `upload_worker` |
-| Imports and sources | No | `import_worker`, `synchronize_worker`, provider credentials |
-| MCP | No | `mcp_server`, `MCP_SERVER_URL` |
-| Agent runs and hosted workspaces | No | `agent_worker`, Managed AI, a workspace provider |
+```bash
+curl -fsS http://localhost:9090/.well-known/puppyone -o "$HOME/puppyone-instance.json"
+export PUPPYONE_DEPLOYMENT_FILE="$HOME/puppyone-instance.json"
+```
 
-> [!WARNING]
-> This stack is for local use. It ships with default secrets, and the API container can reach the host Docker daemon.
+Use your own trusted URL for remote installations. Check the descriptor before launching the Rust client or Computer CLI from this environment. Credentials are isolated per deployment. Unset the variable to use the packaged configuration.
 
-Existing PostgreSQL 15 volumes need an explicit upgrade. Read [installation and upgrade validation](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md) before you change the image or delete a volume.
+### Optional services
+
+* **Operator-funded inference**. Set `OPERATOR_AI_MODEL`, `OPERATOR_AI_URL` (an HTTPS OpenAI-compatible base URL) and `OPERATOR_AI_KEY` together in `docker/.env`. Recreate the API. Authenticated users share that provider account. Limit access and provider spend accordingly. The provider must return streaming usage. This mode keeps paid credits disabled.
+* **Screen relay**. Set `TURN_PUBLIC_IP` to a reachable IPv4 address and include `-f compose.screen.yml` after `-f docker-compose.yml` in each Compose command. The relay publishes UDP and TCP 3478 and UDP 49160–49179. Forward these ports through the firewall and NAT. Verify a real frame between two devices separately from testing a TURN allocation.
+* **Linux workbenches**. Use only for a trusted single tenant. The overlay starts a privileged outer container running a dedicated rootless Docker engine, with aggregate resource limits and no external network. Only the API, SSH gateway and agent worker share its private socket. The host Docker socket stays outside the stack. Workspaces provide files, Git and shell. This image has no graphical desktop, bundled native Host or Internet access. Suspension stops compute and retains volumes. In-memory processes are lost.
+
+To enable workbenches, run from `docker/`. Set `WORKSPACE_IMAGE` in `.env` to the same tag if overriding the default. Retain all images referenced by existing workspaces.
+
+```bash
+export COMPOSE_FILE=docker-compose.yml:compose.compute.yml
+docker compose build
+docker build -f ../backend/agent-worker/Dockerfile.workspace -t puppyone-cloud-agent:workspace-v3 ../backend/agent-worker
+docker compose up -d --wait compute-engine
+docker save puppyone-cloud-agent:workspace-v3 | docker compose exec -T compute-engine docker load
+docker compose up -d --wait
+docker compose exec -T agent-worker python - < ../scripts/check_self_hosted_compute.py
+```
+
+Keep the same Compose file list for restarts and shutdown. To combine the two overlays append `:compose.screen.yml` to `COMPOSE_FILE` on Unix. On Windows use repeated `-f` flags. Never switch an active project to another compute engine by changing its default provider.
+
+### Verification and upgrades
+
+Run the following from the repository root on a trusted Docker host with the test ports free. Use Python 3.12, Node 22 and a Docker daemon that supports nested rootless containers. The optional test uses its own disposable project, runs the lifecycle check, verifies the authenticated workspace API and allocates both TURN transports.
+
+```bash
+(cd e2e && npm ci && npx playwright install chromium)
+python3 scripts/test_self_hosted_install.py --variant custom --artifacts /tmp/puppy-install
+python3 scripts/test_self_hosted_install.py --variant upgrade --upgrade-base "$PREVIOUS_COMMIT" --artifacts /tmp/puppy-upgrade
+uv run --no-project --with aioice==0.15.1 --with httpx python scripts/test_self_hosted_profiles.py
+```
+
+Back up existing data and test upgrades first. PostgreSQL 15 volumes require an explicit upgrade to PostgreSQL 17. See [installation and upgrade validation](https://github.com/puppyone-ai/puppy-docs/blob/main/puppyone/architecture-new/cloud/operations.md).
 
 ## Contributing
 
