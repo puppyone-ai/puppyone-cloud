@@ -2,36 +2,73 @@
 
 import argparse
 import hashlib
+import posixpath
+import re
 import subprocess
 from pathlib import Path
 
-SOURCE = "host/modules/screen/stream"
-DEST = Path(__file__).resolve().parents[1] / "backend/agent-worker/screen/stream"
+SOURCE = "server/modules/screen/stream"
+LEGACY_SOURCE = "host/modules/screen/stream"
+ROOT = Path(__file__).resolve().parents[1]
+DEST = ROOT / "backend/agent-worker/screen/stream"
 LOCK = DEST.parent / "stream.sha256"
+CRATE_FILES = {"Cargo.toml", "Cargo.lock", "build.rs"}
+# Both repositories place the crate at depth four. Mirror its external Rust
+# tests at their original paths so every byte of src/ stays identical.
+TEST_ROOTS = tuple(
+    f"tests/regression/{domain}/{level}/puppyone_stream"
+    for domain in ("screen", "hosts")
+    for level in ("unit", "integration")
+)
+
+
+def destination(name):
+    return (ROOT if name.startswith("tests/") else DEST) / name
 
 
 def snapshot():
-    return {
-        path.relative_to(DEST).as_posix(): path.read_bytes()
-        for base in ("Cargo.toml", "Cargo.lock", "build.rs", "src")
-        for path in ([DEST / base] if base != "src" else (DEST / base).rglob("*"))
-        if path.is_file() and "__pycache__" not in path.parts
-    }
+    names = set(CRATE_FILES)
+    for root, parent in [(DEST / "src", DEST), *((ROOT / path, ROOT) for path in TEST_ROOTS)]:
+        names.update(
+            path.relative_to(parent).as_posix()
+            for path in root.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        )
+    return {name: destination(name).read_bytes() for name in names if destination(name).is_file()}
 
 
-def manifest(commit, files):
-    lines = [f"# puppyone@{commit}:{SOURCE}"]
+def manifest(commit, files, source=SOURCE):
+    lines = [f"# puppyone@{commit}:{source}"]
     for name, data in sorted(files.items()):
         lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
     return ("\n".join(lines) + "\n").encode()
 
 
+def validate(files, source):
+    if not CRATE_FILES | {"src/lib.rs", "src/main.rs"} <= files.keys():
+        raise SystemExit("Incomplete Screen Server engine")
+    for name, data in files.items():
+        if not (name.startswith("src/") and name.endswith(".rs")):
+            continue
+        for link in re.findall(rb'#\[path\s*=\s*"([^"]+)"\]', data):
+            relative = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.decode()))
+            if not relative.startswith("../"):
+                continue
+            test = posixpath.normpath(posixpath.join(source, relative))
+            if test not in files or not test.startswith("tests/"):
+                raise SystemExit(f"Missing external Screen Server test: {test}")
+
+
 def check():
     contents = LOCK.read_bytes()
-    commit = contents.splitlines()[0].decode().partition("@")[2].partition(":")[0]
-    if len(commit) != 40 or manifest(commit, snapshot()) != contents:
-        raise SystemExit("Screen engine differs from pin. Import the matching PuppyOne revision.")
-    return commit
+    match = re.fullmatch(rb"# puppyone@([a-f0-9]{40}):(.+)", contents.partition(b"\n")[0])
+    if match:
+        commit, source = (part.decode() for part in match.groups())
+        files = snapshot()
+        if source in (SOURCE, LEGACY_SOURCE) and manifest(commit, files, source) == contents:
+            validate(files, source)
+            return commit
+    raise SystemExit("Screen engine differs from pin. Import the matching PuppyOne revision.")
 
 
 def update(repo, revision):
@@ -39,22 +76,26 @@ def update(repo, revision):
         return subprocess.check_output(["git", "-C", repo, *args])
 
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
-    subtree = f"{commit}:{SOURCE}"
+    entries = git("ls-tree", "-rz", "--name-only", commit, "--", SOURCE, LEGACY_SOURCE, *TEST_ROOTS)
+    paths = [path.decode() for path in entries.split(b"\0") if path]
+    source = SOURCE if any(path.startswith(SOURCE + "/") for path in paths) else LEGACY_SOURCE
     files = {}
-    for name in git("ls-tree", "-r", "--name-only", subtree).decode().splitlines():
-        if name.startswith("src/") or name in {"Cargo.toml", "Cargo.lock", "build.rs"}:
-            files[name] = git("show", f"{subtree}/{name}")
-    if not {"Cargo.toml", "Cargo.lock", "build.rs", "src/lib.rs", "src/main.rs"} <= files.keys():
-        raise SystemExit("Incomplete Screen Server engine")
+    for path in paths:
+        name = path.removeprefix(source + "/")
+        if name.startswith(("src/", "tests/")) or name in CRATE_FILES:
+            files[name] = git("show", f"{commit}:{path}")
+    validate(files, source)
     if LOCK.exists():
         check()  # Do not overwrite hand edits.
+    elif snapshot():
+        raise SystemExit("Refusing to replace an unpinned Screen Server engine")
     for name in snapshot().keys() - files.keys():
-        (DEST / name).unlink()
+        destination(name).unlink()
     for name, data in files.items():
-        path = DEST / name
+        path = destination(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    LOCK.write_bytes(manifest(commit, files))
+    LOCK.write_bytes(manifest(commit, files, source))
 
 
 if __name__ == "__main__":
