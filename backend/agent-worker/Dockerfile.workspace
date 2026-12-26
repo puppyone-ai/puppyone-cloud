@@ -1,4 +1,4 @@
-# Slim hardened Linux sandbox image for Phase E Reverse Tunnel Docker E2E tests.
+# Headless Docker workbench for self-hosted deployments and transport acceptance.
 # Uses the exact same pinned Node 22 base image and production agent-worker runtime
 # files (`workbench-machine`, `workbench-lifecycle`, `workbench-files`, `workbench-controller`,
 # `workbench-shell`, `desktop-signal-relay`, `reverse-tunnel-client`) as
