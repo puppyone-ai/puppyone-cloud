@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 
 
 def public_workbench(
-    row, *, collab_mode=None, desktop_entitled: bool | None = None, sandbox_row=None
+    row, *, collab_mode=None, desktop_entitled: bool | None = None, sandbox_row=None,
+    status_only=False,
 ):
     if row is None:
         return None
@@ -55,7 +56,7 @@ def public_workbench(
         and row.get("open_deadline")
         and datetime.fromisoformat(row["open_deadline"]) <= datetime.now(UTC)
     )
-    return {
+    result = {
         **{key: row[key] for key in ("id", "generation", "project_id", "state", "target_ref")},
         "operation": {
             "id": row.get("operation_id"),
@@ -65,12 +66,14 @@ def public_workbench(
             "error": "workbench_start_timeout" if expired else row.get("operation_error"),
             "retryable": expired or row.get("operation_retryable", False),
         },
-        "sandbox": public_sandbox(
+    }
+    if not status_only:
+        result["sandbox"] = public_sandbox(
             sandbox_row if sandbox_row is not None else row,
             collab_mode=collab_mode,
             desktop_entitled=desktop_entitled,
-        ),
-    }
+        )
+    return result
 
 
 def public_sandbox(row, *, collab_mode=None, desktop_entitled: bool | None = None):
@@ -190,10 +193,12 @@ async def _project_collab_mode(service, project_id):
     return await getter(project_id)
 
 
-async def _desktop_entitled(service, user_id, project_id):
+async def _desktop_entitled(service, user_id, project_id, *, grant=None):
     getter = getattr(service, "desktop_entitled_for_project", None)
     if not callable(getter):
         return None
+    if grant is not None:
+        return await getter(user_id, project_id, grant=grant)
     return await getter(user_id, project_id)
 
 
@@ -212,16 +217,21 @@ async def status(
     since_phase: str | None = Query(default=None, max_length=32),
     user=Depends(get_current_user),
     service=Depends(get_workbench_service),
+    status_only: bool = False,
 ):
     response.headers["Cache-Control"] = "no-store"
     status_kwargs = {"wait_seconds": wait_seconds}
     if since_phase is not None:
         status_kwargs["since_phase"] = since_phase
     async with _opening("status", project_id):
-        row, root = await service.opening.status(user.user_id, project_id, **status_kwargs)
+        row, root, grant = await service.opening.status_with_grant(
+            user.user_id, project_id, **status_kwargs
+        )
+    if status_only:
+        return {"workspace": public_workbench(row, status_only=True)}
     collab_mode = await _project_collab_mode(service, project_id) if row is not None else None
     desktop_entitled = (
-        await _desktop_entitled(service, user.user_id, project_id) if row is not None else None
+        await _desktop_entitled(service, user.user_id, project_id, grant=grant) if row is not None else None
     )
     sandbox_row = (
         await _personal_agent_sandbox(service, user.user_id, project_id)

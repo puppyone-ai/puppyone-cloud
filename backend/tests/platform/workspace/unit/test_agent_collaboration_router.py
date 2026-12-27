@@ -415,7 +415,7 @@ async def test_set_sandbox_settings_isolated_agent_sandboxes_toggle_and_authoriz
     assert state["sandbox_calls"] == []
 
     # GET /workbench reflects the persisted Tier 2 setting.
-    service.opening = SimpleNamespace(status=AsyncMock(return_value=(row, None)))
+    service.opening = SimpleNamespace(status_with_grant=AsyncMock(return_value=(row, None, None)))
     status_resp = await status_route(
         "proj-1",
         SimpleNamespace(headers={}),

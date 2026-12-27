@@ -52,6 +52,12 @@ class WorkspaceOpening:
         self.observers = OpeningObservers()
 
     async def status(self, user, project, *, wait_seconds=0, since_phase=None):
+        row, root, _ = await self.status_with_grant(
+            user, project, wait_seconds=wait_seconds, since_phase=since_phase
+        )
+        return row, root
+
+    async def status_with_grant(self, user, project, *, wait_seconds=0, since_phase=None):
         """Observe an existing intent; never create or wake a workspace.
 
         Finishing through the existing status endpoint also supports desktops
@@ -84,7 +90,7 @@ class WorkspaceOpening:
         try:
             while True:
                 started = time.monotonic()
-                context, _ = await run_blocking(
+                context, grant = await run_blocking(
                     self.service.context, user, project, ProjectAction.CONTENT_READ
                 )
                 row = context["workbench"]
@@ -101,7 +107,7 @@ class WorkspaceOpening:
                         and since_phase != "checking_files"
                         and preparation is None
                     ):
-                        return row, None
+                        return row, None, grant
                     async with asyncio.timeout(35):
                         connection = None
                         if preparation:
@@ -111,9 +117,11 @@ class WorkspaceOpening:
                                 # Speculation is optional. The normal consumer path
                                 # re-inspects and verifies identity before access.
                                 workspace_event("connection.preparation_failed")
-                        return await self.prepare(
+                        row, root = await self.prepare(
                             user, project, row["generation"], context=context, connection=connection
                         )
+                        # Consumer handoff can cross an authorization change.
+                        return row, root, None
                 active = bool(
                     row
                     and row.get("open_requested")
@@ -124,13 +132,13 @@ class WorkspaceOpening:
                 )
                 remaining = deadline - time.monotonic()
                 if not active or remaining <= 0:
-                    return row, None
+                    return row, None, grant
                 if (
                     since_phase is not None
                     and row.get("operation_phase")
                     and row.get("operation_phase") != since_phase
                 ):
-                    return row, None
+                    return row, None, grant
                 if (
                     preparation is None
                     and row["state"] == "resuming"
