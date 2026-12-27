@@ -44,8 +44,8 @@ pub struct StreamOptions {
     pub test_pattern: bool,
 }
 
-use crate::quality::next_fps;
 pub use crate::quality::BitrateController;
+use crate::quality::{next_fps, StreamPlan};
 
 pub async fn run_peer_session(
     opts: StreamOptions,
@@ -173,10 +173,8 @@ async fn session(
     let force_idr = Arc::new(AtomicBool::new(true));
     let peer_connected = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
-    let abr = Arc::new(Mutex::new(BitrateController::for_stream(
-        opts.bitrate_kbps,
-        access,
-    )));
+    let plan = StreamPlan::new(access, opts.fps, opts.bitrate_kbps);
+    let abr = Arc::new(Mutex::new(BitrateController::for_stream(plan)));
     let telemetry_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
 
     // Forward local ICE candidates to the viewer.
@@ -200,17 +198,15 @@ async fn session(
     let channel_done = done_tx.clone();
     let state_run = Arc::clone(&running);
     let state_conn = Arc::clone(&peer_connected);
-    let state_idr = Arc::clone(&force_idr);
     pc.on_peer_connection_state_change(Box::new(move |state| {
         let state_run = Arc::clone(&state_run);
         let state_conn = Arc::clone(&state_conn);
-        let state_idr = Arc::clone(&state_idr);
         let done_tx = done_tx.clone();
         Box::pin(async move {
             match state {
                 RTCPeerConnectionState::Connected => {
-                    // Instant IDR the millisecond ICE+DTLS completes -> minimal TTFF.
-                    state_idr.store(true, Ordering::Release);
+                    // The first frame is already a forced IDR. A second readiness
+                    // notification (SCTP or ICE) must not request another one.
                     state_conn.store(true, Ordering::Release);
                 }
                 RTCPeerConnectionState::Failed
@@ -253,21 +249,20 @@ async fn session(
             }));
             let dc_open_ref = Arc::downgrade(&dc);
             let dc_open_slot = Arc::clone(&dc_slot);
-            let dc_open_idr = Arc::clone(&dc_idr);
             let dc_open_conn = Arc::clone(&dc_conn);
             dc.on_open(Box::new(move || {
                 let dc_open_ref = dc_open_ref.clone();
                 let dc_open_slot = Arc::clone(&dc_open_slot);
-                let dc_open_idr = Arc::clone(&dc_open_idr);
                 let dc_open_conn = Arc::clone(&dc_open_conn);
                 Box::pin(async move {
                     if let Ok(mut slot) = dc_open_slot.lock() {
                         *slot = dc_open_ref.upgrade();
                     }
-                    dc_open_idr.store(true, Ordering::Release);
                     dc_open_conn.store(true, Ordering::Release);
                 })
             }));
+            let probes = Mutex::new(crate::quality::ProbeReplies::default());
+            let responder = Arc::downgrade(&dc);
             dc.on_message(Box::new(move |msg: DataChannelMessage| {
                 if msg.data.len() > 1024 {
                     return Box::pin(async {});
@@ -278,6 +273,14 @@ async fn session(
                     }
                     if let Ok(mut guard) = injector.lock() {
                         guard.apply(cmd);
+                    }
+                } else if let Some(reply) = probes
+                    .lock()
+                    .ok()
+                    .and_then(|mut p| p.reply(&msg.data, Instant::now()))
+                {
+                    if let Some(dc) = responder.upgrade() {
+                        tokio::spawn(send_telemetry(dc, reply));
                     }
                 }
                 Box::pin(async {})
@@ -348,6 +351,7 @@ async fn session(
     let capture_conn = Arc::clone(&peer_connected);
     let capture_idr = Arc::clone(&force_idr);
     let capture_abr = Arc::clone(&abr);
+    let capture_input = Arc::clone(&release);
     let capture_dc = Arc::clone(&telemetry_dc);
     let capture_track = Arc::clone(&video_track);
     let ready_tx = signal_tx.clone();
@@ -357,7 +361,8 @@ async fn session(
     let mut capture_join = tokio::task::spawn_blocking(move || {
         capture_and_encode_loop(
             opts,
-            access,
+            plan,
+            capture_input,
             capture_run,
             capture_conn,
             capture_idr,
@@ -417,10 +422,20 @@ async fn session(
     Ok(())
 }
 
+async fn send_telemetry(dc: Arc<RTCDataChannel>, msg: String) {
+    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+        if dc.buffered_amount().await < 4096 {
+            let _ = dc.send_text(msg).await;
+        }
+    })
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn capture_and_encode_loop(
     opts: StreamOptions,
-    access: crate::Access,
+    plan: StreamPlan,
+    input: Arc<Mutex<crate::desktop::Controller>>,
     running: Arc<AtomicBool>,
     peer_connected: Arc<AtomicBool>,
     force_idr: Arc<AtomicBool>,
@@ -430,35 +445,39 @@ fn capture_and_encode_loop(
     signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     rt: tokio::runtime::Handle,
 ) -> Result<()> {
-    let mut opts = opts;
-    if access == crate::Access::Preview {
-        opts.fps = opts.fps.min(crate::capture::PREVIEW_FPS);
-    }
-    let mut source = {
-        #[cfg(target_os = "linux")]
-        if !opts.test_pattern
-            && opts.display == "wayland"
-            && access != crate::Access::VirtualDesktop
-        {
-            FrameSource::Wayland(crate::portal::Portal::open(
-                access == crate::Access::Control,
-            )?)
-        } else {
-            FrameSource::open_for(&opts.display, opts.test_pattern, access)?
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            FrameSource::open_for(&opts.display, opts.test_pattern, access)?
-        }
-    };
     let mut scratch = Vec::new();
-    let first = source.grab_for(&mut scratch, access)?;
-    let init_br = abr
-        .lock()
-        .map(|mut c| c.update_dims(first.width, first.height))
-        .unwrap_or(opts.bitrate_kbps);
-
-    let mut encoder = H264Encoder::open(first.width, first.height, opts.fps, init_br)?;
+    let mut open = |plan: StreamPlan| -> Result<_> {
+        let mut source = FrameSource::open_for(&opts.display, opts.test_pattern, plan)?;
+        let first = source.grab_for(&mut scratch, plan.access)?;
+        let init_br = abr
+            .lock()
+            .map_err(|_| anyhow::anyhow!("feedback unavailable"))?
+            .update_dims(first.width, first.height);
+        let encoder = H264Encoder::open(first.width, first.height, plan.fps, init_br)?;
+        Ok((source, first, encoder))
+    };
+    let initial = open(plan);
+    #[cfg(target_os = "macos")]
+    let initial = initial.or_else(|err| match plan.fallback() {
+        Some(fallback)
+            if !opts.test_pattern
+                && running.load(Ordering::Acquire)
+                && !signal_tx.is_closed()
+                && crate::apple::access(false, false) =>
+        {
+            open(fallback)
+        }
+        _ => Err(err),
+    });
+    let (mut source, first, mut encoder) = initial?;
+    let bind_frame = |dims| -> Result<()> {
+        input
+            .lock()
+            .map_err(|_| anyhow::anyhow!("input unavailable"))?
+            .bind_frame(dims);
+        Ok(())
+    };
+    bind_frame(encoder.dims())?;
     let _ = signal_tx.send(OutgoingSignal::Ready {
         width: first.width,
         height: first.height,
@@ -486,7 +505,7 @@ fn capture_and_encode_loop(
 
     let mut video = VideoSender::new(video_track)?;
     let use_damage = source.has_damage_ext();
-    let mut fps = opts.fps.clamp(5, 60);
+    let mut fps = plan.fps;
     let mut active_interval = Duration::from_secs_f64(1. / fps as f64);
     let idle_keepalive = Duration::from_millis(500); // ~2fps refresh while desktop is static
     let refine_delay = Duration::from_millis(250); // Crisp low-QP text pass after motion settles
@@ -529,7 +548,7 @@ fn capture_and_encode_loop(
             let capture_start = Instant::now();
             let frame = match pending_first.take() {
                 Some(f) => f,
-                None => match source.grab_for(&mut scratch, access) {
+                None => match source.grab_for(&mut scratch, plan.access) {
                     Ok(f) => f,
                     Err(err) => {
                         let _ = signal_tx.send(OutgoingSignal::Error {
@@ -568,11 +587,15 @@ fn capture_and_encode_loop(
                 let encode_start = Instant::now();
                 let annex_b = encoder.encode_frame(&frame, idr, do_refine)?;
                 let encode_time = encode_start.elapsed();
+                if resized {
+                    bind_frame(encoder.dims())?;
+                }
                 let write_start = Instant::now();
                 // Return the surface to the capture pool before waiting on
                 // the network. A paused or skipped write forces an IDR retry.
                 previous.recycle(frame.pixels, !annex_b.is_empty(), &mut scratch);
                 if annex_b.is_empty() {
+                    timings.skipped();
                     // A rate controller may intentionally skip a frame. A
                     // missed keyframe must still be retried on the next tick.
                     if idr {
@@ -599,7 +622,7 @@ fn capture_and_encode_loop(
         if stats_window_start.elapsed() >= Duration::from_secs(1) {
             let loss = abr.lock().ok().and_then(|mut control| control.take_loss());
             if let Some(sample) = loss {
-                fps = next_fps(fps, opts.fps, sample);
+                fps = next_fps(fps, plan.fps, sample);
                 active_interval = Duration::from_secs_f64(1. / fps as f64);
             }
             let msg = timings.report(
@@ -613,14 +636,7 @@ fn capture_and_encode_loop(
             if let Some(dc) = telemetry_dc.lock().ok().and_then(|g| g.clone()) {
                 // Statistics are optional. Never block capture on a congested
                 // data channel or enqueue stale reports behind user input.
-                rt.spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_millis(200), async {
-                        if dc.buffered_amount().await < 4096 {
-                            let _ = dc.send_text(msg).await;
-                        }
-                    })
-                    .await;
-                });
+                rt.spawn(send_telemetry(dc, msg));
             }
         }
 

@@ -89,7 +89,7 @@ pub struct H264Encoder {
     #[cfg(target_os = "linux")]
     native: LinuxX264,
     #[cfg(target_os = "windows")]
-    native: WindowsOpenH264,
+    native: OpenH264Encoder,
 }
 
 impl H264Encoder {
@@ -112,7 +112,7 @@ impl H264Encoder {
             #[cfg(target_os = "linux")]
             native: LinuxX264::open(width, height, fps, bitrate_kbps)?,
             #[cfg(target_os = "windows")]
-            native: WindowsOpenH264::open(fps, bitrate_kbps)?,
+            native: OpenH264Encoder::open(fps, bitrate_kbps)?,
         })
     }
 
@@ -124,17 +124,15 @@ impl H264Encoder {
         self.bitrate_kbps
     }
 
-    /// Apply a target only when the backend accepts it. OpenH264 currently
-    /// requires an encoder rebuild. VideoToolbox and x264 reconfigure in place.
+    /// All three backends change an active encoder in place. Do not force
+    /// another large key frame every time feedback adjusts the bitrate.
     pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
         let target = bitrate_kbps.clamp(400, 8000);
         if target == self.bitrate_kbps {
             return false;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let changed = self.native.set_bitrate(target);
-        #[cfg(target_os = "windows")]
-        let changed = self.native.set_bitrate(self.fps, target);
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let changed = false;
         if changed {
@@ -204,13 +202,17 @@ impl H264Encoder {
     }
 }
 
-#[cfg(target_os = "windows")]
-struct WindowsOpenH264 {
+/// Software sender used on Windows. Also available in cross-codec tests.
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+pub struct OpenH264Encoder {
     encoder: openh264::encoder::Encoder,
+    started: Option<std::time::Instant>,
+    target_kbps: u32,
+    fps: u32,
 }
 
-#[cfg(target_os = "windows")]
-impl WindowsOpenH264 {
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+impl OpenH264Encoder {
     fn build_config(fps: u32, bitrate_kbps: u32) -> openh264::encoder::EncoderConfig {
         use openh264::encoder::{
             BitRate, EncoderConfig, FrameRate, MatrixCoefficients, RateControlMode, UsageType,
@@ -221,28 +223,76 @@ impl WindowsOpenH264 {
             .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(fps.clamp(5, 60) as f32))
             .rate_control_mode(RateControlMode::Bitrate)
-            .skip_frames(false)
+            // Screen mode cannot honor a bitrate ceiling with skipping disabled.
+            // OpenH264 does not support AQ or background detection in this mode.
+            .skip_frames(true)
+            .adaptive_quantization(false)
+            .background_detection(false)
             .vui(VuiConfig::srgb().matrix_coefficients(MatrixCoefficients::Smpte170M))
             .debug(false)
     }
 
-    fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
+    pub fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
         let api = openh264::OpenH264API::from_source();
+        let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
         let cfg = Self::build_config(fps, bitrate_kbps);
         let encoder = openh264::encoder::Encoder::with_api_config(api, cfg)
             .map_err(|e| anyhow!("OpenH264 encoder init failed: {e:?}"))?;
-        Ok(Self { encoder })
+        Ok(Self {
+            encoder,
+            started: None,
+            target_kbps: bitrate_kbps,
+            fps,
+        })
     }
 
-    fn set_bitrate(&mut self, fps: u32, bitrate_kbps: u32) -> bool {
-        if let Ok(rebuilt) = Self::open(fps, bitrate_kbps) {
-            self.encoder = rebuilt.encoder;
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        let target = kbps.clamp(400, 8000);
+        if self.started.is_some() && self.update_live(target) {
+            self.target_kbps = target;
+            return true;
+        }
+        // No codec context exists until the first successful encode. A codec
+        // that declines a live update must also start with a consistent pair.
+        if let Ok(fresh) = Self::open(self.fps, target) {
+            *self = fresh;
             return true;
         }
         false
     }
 
-    fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+    fn update_live(&mut self, kbps: u32) -> bool {
+        use openh264_sys2::{
+            SBitrateInfo, ENCODER_OPTION_BITRATE, ENCODER_OPTION_MAX_BITRATE, SPATIAL_LAYER_0,
+            SPATIAL_LAYER_ALL,
+        };
+        // The Rust codec initializes the single spatial layer's maximum to
+        // the starting bitrate. OpenH264 validates target <= maximum after
+        // *each* option, so grow the ceiling first and lower it last.
+        let ceiling = (ENCODER_OPTION_MAX_BITRATE, SPATIAL_LAYER_0);
+        let target = (ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL);
+        let updates = if kbps > self.target_kbps {
+            [ceiling, target]
+        } else {
+            [target, ceiling]
+        };
+        updates.into_iter().all(|(option, layer)| {
+            let mut value = SBitrateInfo {
+                iLayer: layer,
+                iBitrate: (kbps * 1000) as i32,
+            };
+            // SAFETY: the initialized encoder is exclusively borrowed. Both
+            // options read SBitrateInfo synchronously without retaining it.
+            unsafe {
+                self.encoder
+                    .raw_api()
+                    .set_option(option, std::ptr::from_mut(&mut value).cast())
+                    == 0
+            }
+        })
+    }
+
+    pub fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
         if force_idr {
             self.encoder.force_intra_frame();
         }
@@ -253,10 +303,13 @@ impl WindowsOpenH264 {
             (w, h),
             (w, w / 2, w / 2),
         );
+        let started = self.started.unwrap_or_else(std::time::Instant::now);
+        let elapsed = openh264::Timestamp::from_millis(started.elapsed().as_millis() as u64);
         let bitstream = self
             .encoder
-            .encode(&yuv)
+            .encode_at(&yuv, elapsed)
             .map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
+        self.started = Some(started);
         Ok(bitstream.to_vec())
     }
 }

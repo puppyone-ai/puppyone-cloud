@@ -155,16 +155,20 @@ pub enum FrameSource {
 
 impl FrameSource {
     pub fn open(display: &str, test_pattern: bool) -> Result<Self> {
-        Self::open_for(display, test_pattern, crate::Access::VirtualDesktop)
+        Self::open_for(
+            display,
+            test_pattern,
+            crate::quality::StreamPlan::new(crate::Access::VirtualDesktop, 30, 4000),
+        )
     }
 
     pub(crate) fn open_for(
         display: &str,
         test_pattern: bool,
-        access: crate::Access,
+        plan: crate::quality::StreamPlan,
     ) -> Result<Self> {
-        #[cfg(not(target_os = "macos"))]
-        let _ = access;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = plan;
         if test_pattern {
             return Ok(Self::TestPattern {
                 width: 1024,
@@ -174,6 +178,11 @@ impl FrameSource {
         }
         #[cfg(target_os = "linux")]
         {
+            if display == "wayland" && plan.access != crate::Access::VirtualDesktop {
+                return Ok(Self::Wayland(crate::portal::Portal::open(
+                    plan.access == crate::Access::Control,
+                )?));
+            }
             Ok(Self::X11(LinuxX11Capture::open(display)?))
         }
         #[cfg(target_os = "windows")]
@@ -184,14 +193,15 @@ impl FrameSource {
         {
             Ok(Self::Mac(crate::apple::Capture::open(
                 display,
-                access == crate::Access::Preview,
+                plan.scalable_edge,
+                plan.fps,
             )?))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
             let _ = display;
             Err(anyhow!(
-                "native screen capture is only supported on Linux and Windows; pass --test-pattern on this platform"
+                "native screen capture is only supported on Linux, macOS and Windows; pass --test-pattern on this platform"
             ))
         }
     }

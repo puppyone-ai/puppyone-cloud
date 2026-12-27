@@ -42,6 +42,7 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
         let cost = Duration::from_millis(t);
         window.sent(cost, cost * 2, cost * 3);
     }
+    window.skipped();
     let mut report = || {
         serde_json::from_str::<serde_json::Value>(&window.report(
             Duration::from_secs(2),
@@ -59,6 +60,8 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
         (Some(3400), Some(1), Some(11))
     );
     assert_eq!(r["capture_us"], 6000);
+    assert_eq!(r["skipped"], 1);
+    assert_eq!(r["probe"], true);
     assert_eq!(r["encode_us"], 12000);
     assert_eq!(r["write_us"], 18000);
     assert_eq!(r["fps_limit"], 24);
@@ -68,7 +71,7 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
 
 #[test]
 fn secondary_bitrate_stays_bounded_after_clean_feedback_and_resizes() {
-    let mut rate = BitrateController::for_stream(4000, crate::Access::Preview);
+    let mut rate = BitrateController::for_stream(StreamPlan::new(crate::Access::Preview, 30, 4000));
     assert_eq!(rate.current_kbps(), 500);
     let now = Instant::now();
     for n in 0..50 {
@@ -84,6 +87,65 @@ fn secondary_bitrate_stays_bounded_after_clean_feedback_and_resizes() {
         rate.on_receiver_report(255, now + Duration::from_secs(61)),
         400
     );
-    let primary = BitrateController::for_stream(4000, crate::Access::View);
+    let primary = BitrateController::for_stream(StreamPlan::new(crate::Access::View, 30, 4000));
     assert_eq!(primary.current_kbps(), 4000);
+}
+
+#[test]
+fn primary_detail_is_conditional_and_only_clean_feedback_increases_the_target() {
+    use crate::Access::*;
+    for (access, start, edge, ceiling, fps) in [
+        (View, 4000, 2560, 8000, 60),
+        (Control, 4000, 2560, 8000, 60),
+        (Control, 900, 1920, 6000, 60),
+        (VirtualDesktop, 4000, 1920, 6000, 60),
+        (Preview, 4000, 512, 600, 6),
+    ] {
+        let plan = StreamPlan::new(access, u32::MAX, start);
+        assert_eq!((plan.scalable_edge, plan.fps), (edge, fps));
+        if edge == 2560 {
+            let fallback = plan.fallback().unwrap();
+            assert_eq!(fallback.scalable_edge, 1920);
+            assert_eq!(fallback.access, access);
+            assert!(fallback.fallback().is_none());
+        } else {
+            assert!(plan.fallback().is_none());
+        }
+        let mut rate = BitrateController::for_stream(plan);
+        let initial = rate.update_dims(1024, 768);
+        assert_eq!(rate.update_dims(2560, 1662), initial);
+        for _ in 0..64 {
+            rate.on_receiver_report(0, Instant::now());
+        }
+        assert_eq!(rate.current_kbps(), ceiling);
+        assert_eq!(rate.update_dims(1920, 1246), ceiling.min(6000));
+        let low = rate.on_receiver_report(32, Instant::now());
+        assert_eq!(rate.update_dims(3840, 2160), low);
+    }
+    assert_eq!(StreamPlan::new(View, 0, 0).fps, 5);
+}
+
+#[test]
+fn timing_echo_is_rate_limited_and_never_replays_an_input_command() {
+    let mut replies = ProbeReplies::default();
+    let now = Instant::now();
+    let ping = br#"{"t":"ping","n":7}"#;
+    assert!(crate::input::parse_input_message(ping).is_none());
+    for payload in [
+        br#"{"t":"p","m":1,"x":0,"y":0}"#.as_slice(),
+        br#"{"t":"ping","n":7,"s":42}"#,
+        br#"{"t":"ping","n":-1}"#,
+        &[0; 65],
+    ] {
+        assert_eq!(replies.reply(payload, now), None);
+    }
+    let pong = replies.reply(ping, now).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&pong).unwrap(),
+        serde_json::json!({"t":"pong","n":7})
+    );
+    assert!(replies
+        .reply(ping, now + Duration::from_millis(999))
+        .is_none());
+    assert!(replies.reply(ping, now + Duration::from_secs(1)).is_some());
 }

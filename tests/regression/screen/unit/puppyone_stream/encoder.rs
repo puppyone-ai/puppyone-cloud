@@ -50,3 +50,47 @@ fn converter_reuses_planes_and_rejects_incomplete_or_odd_surfaces() {
     assert!(planes.fill_from_bgra(&input, u32::MAX - 1, 66).is_err());
     assert_eq!(planes.y.as_ptr(), y);
 }
+
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+#[test]
+fn openh264_changes_a_live_target_without_discarding_reference_frames() {
+    use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
+    let mut enc = OpenH264Encoder::open(30, 4000).unwrap();
+    assert!(enc.set_bitrate(2500));
+    let mut planes = I420Planes::new(640, 360);
+    planes.y.fill(160);
+    let key = enc.encode(&planes, true).unwrap();
+    let contains = |bytes: &[u8], kind| {
+        bytes
+            .windows(4)
+            .any(|n| n[..3] == [0, 0, 1] && n[3] & 31 == kind)
+    };
+    assert!(contains(&key, 5));
+    for kbps in [1200, 5000, 400, 8000] {
+        assert!(enc.set_bitrate(kbps), "rate {kbps}");
+        assert!(
+            enc.started.is_some(),
+            "unexpected reinitialization at {kbps}"
+        );
+        let mut target = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_ALL,
+            iBitrate: 0,
+        };
+        // SAFETY: the initialized codec copies the target to this typed output.
+        assert_eq!(
+            unsafe {
+                enc.encoder.raw_api().get_option(
+                    ENCODER_OPTION_BITRATE,
+                    std::ptr::from_mut(&mut target).cast(),
+                )
+            },
+            0
+        );
+        assert_eq!(target.iBitrate, (kbps * 1000) as i32);
+        planes.y[0] ^= 255;
+        let next = enc.encode(&planes, false).unwrap();
+        assert!(!contains(&next, 5), "unsolicited IDR at {kbps} kbps");
+    }
+    let after = enc.encode(&planes, true).unwrap();
+    assert!(contains(&after, 5));
+}

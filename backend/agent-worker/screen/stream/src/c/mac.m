@@ -193,14 +193,23 @@ void po_capture_end(void *handle) {
         cap.stream = nil;
     }
 }
-void po_pointer(uint32_t display, uint8_t old, uint8_t mask, int x, int y) {
+// Video pixels are local to the active encoder. Quartz points are global,
+// including negative origins on displays to the left of the main screen.
+bool po_mac_pointer_location(uint32_t w, uint32_t h, int x, int y, double left, double top,
+                             double width, double height, double *px, double *py) {
+    if (!px || !py || width < 1 || height < 1 || x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h)
+        return false;
+    *px = left + MIN(width - 1, x * width / w);
+    *py = top + MIN(height - 1, y * height / h);
+    return true;
+}
+void po_pointer(uint32_t display, uint8_t old, uint8_t mask, int x, int y, uint32_t w, uint32_t h) {
     if (!po_access(1, 0) || !CGDisplayIsActive(display))
         return;
     CGRect b = CGDisplayBounds(display);
-    uint32_t w, h;
-    if (!videoSize(display, 1920u, &w, &h) || x < 0 || y < 0 || (uint32_t)x >= w || (uint32_t)y >= h)
+    CGPoint p;
+    if (!po_mac_pointer_location(w, h, x, y, b.origin.x, b.origin.y, b.size.width, b.size.height, &p.x, &p.y))
         return;
-    CGPoint p = CGPointMake(b.origin.x + x * b.size.width / w, b.origin.y + y * b.size.height / h);
     int bits[] = {1, 4, 2};
     CGEventType down[] = {kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown};
     CGEventType up[] = {kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp};
@@ -405,25 +414,32 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (!block)
         return nil;
     size_t len = CMBlockBufferGetDataLength(block);
-    NSMutableData *avcc = [NSMutableData dataWithLength:len];
-    if (CMBlockBufferCopyDataBytes(block, 0, len, avcc.mutableBytes))
+    // Length-prefixed AVCC and Annex B both use four bytes here. Copy the
+    // compressed payload once, including fragmented CMBlockBuffers, then
+    // replace the validated lengths in place without a second full buffer.
+    size_t prefix = out.length;
+    if (!len || len > SIZE_MAX - prefix)
         return nil;
-    const uint8_t *data = avcc.bytes;
-    for (size_t i = 0; i + 4 <= len;) {
+    out.length = prefix + len;
+    uint8_t *data = (uint8_t *)out.mutableBytes + prefix;
+    if (CMBlockBufferCopyDataBytes(block, 0, len, data))
+        return nil;
+    for (size_t i = 0; i < len;) {
+        if (len - i < 4)
+            return nil;
         uint32_t n;
         memcpy(&n, data + i, 4);
         n = CFSwapInt32BigToHost(n);
-        i += 4;
-        if (n > len - i)
+        if (!n || n > len - i - 4)
             return nil;
-        [out appendBytes:sep length:4];
-        [out appendBytes:data + i length:n];
-        i += n;
+        memcpy(data + i, sep, 4);
+        i += 4 + (size_t)n;
     }
     return out;
 }
 int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_t *data, int w, int h,
-              int fps, int64_t index, int force, uint8_t *out, size_t cap) {
+              int fps, int64_t index, int force, void *out, size_t cap,
+              bool (*emit)(void *, const uint8_t *, size_t)) {
     @autoreleasepool {
         CVPixelBufferRef pixel = screen;
         if (pixel) {
@@ -473,9 +489,9 @@ int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_
             return -1;
         if (dropped)
             return 0;
-        if (!result.length || result.length > cap)
+        if (!result.length || result.length > cap || result.length > INT_MAX ||
+            !emit || !emit(out, result.bytes, result.length))
             return -1;
-        memcpy(out, result.bytes, result.length);
         return (int)result.length;
     }
 }

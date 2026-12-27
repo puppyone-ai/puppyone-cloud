@@ -41,6 +41,10 @@ fn real_video_toolbox_accepts_the_retina_output_size_and_rate_change() {
         }
         let encoded = encoder.encode(&pixels, index == 0 || index == 4).unwrap();
         assert!(encoded.starts_with(&[0, 0, 0, 1]));
+        assert!(
+            encoded.capacity() <= encoded.len() + 16384,
+            "size the Annex B allocation to the payload"
+        );
         if index == 0 || index == 4 {
             let types: Vec<u8> = encoded
                 .windows(5)
@@ -60,4 +64,56 @@ fn screen_capture_kit_can_produce_a_thumbnail_without_a_cpu_resize() {
     assert_eq!(size, (512, 332));
     assert!(unsafe { po_mac_video_size(1964, 3024, limit, &mut size.0, &mut size.1) });
     assert_eq!(size, (332, 512));
+}
+
+#[test]
+fn pointer_projects_the_negotiated_retina_size_into_global_quartz_points() {
+    extern "C" {
+        fn po_mac_pointer_location(
+            w: u32,
+            h: u32,
+            x: i32,
+            y: i32,
+            left: f64,
+            top: f64,
+            width: f64,
+            height: f64,
+            px: &mut f64,
+            py: &mut f64,
+        ) -> bool;
+    }
+    for (pixels, expected, points) in [
+        ((3024, 1964), (2560, 1662), (1512., 982.)),
+        ((1964, 3024), (1662, 2560), (982., 1512.)),
+        ((3840, 2160), (2560, 1440), (1920., 1080.)),
+        ((1366, 768), (1366, 768), (1366., 768.)),
+    ] {
+        let (mut w, mut h) = (0, 0);
+        let plan = crate::quality::StreamPlan::new(crate::Access::Control, 30, 4000);
+        assert!(unsafe {
+            po_mac_video_size(pixels.0, pixels.1, plan.scalable_edge, &mut w, &mut h)
+        });
+        assert_eq!((w, h), expected);
+        let project = |x, y| {
+            let mut p = (0., 0.);
+            unsafe {
+                po_mac_pointer_location(
+                    w, h, x, y, -points.0, -140., points.0, points.1, &mut p.0, &mut p.1,
+                )
+            }
+            .then_some(p)
+        };
+        assert_eq!(project(0, 0), Some((-points.0, -140.)));
+        assert_eq!(
+            project(w as i32 / 2, h as i32 / 2),
+            Some((-points.0 / 2., points.1 / 2. - 140.))
+        );
+        assert_eq!(
+            project(w as i32 - 1, h as i32 - 1),
+            Some((-1., points.1 - 141.))
+        );
+        assert_eq!(project(-1, 0), None);
+        assert_eq!(project(0, h as i32), None);
+        assert_eq!(project(w as i32, 0), None);
+    }
 }

@@ -3,19 +3,32 @@ use crate::input::{InputInjector, InputMessage};
 use std::collections::HashSet;
 pub struct Controller {
     active: bool,
+    virtual_desktop: bool,
     driver: InputInjector,
     pressed: HashSet<u32>,
     pointer: Option<(u16, u16)>,
 }
 impl Controller {
-    pub fn open(display: &str, noop: bool, active: bool) -> Self {
+    pub fn open(display: &str, noop: bool, virtual_desktop: bool) -> Self {
         Self {
-            active,
+            active: virtual_desktop,
+            virtual_desktop,
             driver: InputInjector::open(display, noop),
             pressed: HashSet::new(),
             pointer: None,
         }
     }
+    /// A physical display change invalidates a takeover. Release dragged
+    /// buttons in the old coordinate space before accepting new positions.
+    pub(crate) fn bind_frame(&mut self, dims: (u32, u32)) {
+        if self.driver.frame.is_some_and(|old| old != dims) {
+            let keep_active = self.virtual_desktop && self.active;
+            self.release();
+            self.active = keep_active;
+        }
+        self.driver.frame = Some(dims);
+    }
+
     pub fn apply(&mut self, event: InputMessage) {
         if let InputMessage::TakeControl { enabled } = event {
             if !enabled {
@@ -24,7 +37,7 @@ impl Controller {
             self.active = enabled;
             return;
         }
-        if !self.active {
+        if !self.active || self.driver.frame.is_none() {
             return;
         }
         match event {
@@ -37,7 +50,20 @@ impl Controller {
             InputMessage::Key { d: false, s } => {
                 self.pressed.remove(&s);
             }
-            InputMessage::Pointer { m, x, y } => self.pointer = (m & 7 != 0).then_some((x, y)),
+            InputMessage::Pointer { m, x, y } => {
+                if !self
+                    .driver
+                    .frame
+                    .is_some_and(|(w, h)| u32::from(x) < w && u32::from(y) < h)
+                {
+                    // An out-of-bounds button up must not leave a drag held.
+                    if m & 7 == 0 {
+                        self.release_pointer();
+                    }
+                    return;
+                }
+                self.pointer = (m & 7 != 0).then_some((x, y));
+            }
             _ => {}
         }
         self.driver.apply(event);
@@ -54,6 +80,9 @@ impl Controller {
         for s in self.pressed.drain() {
             self.driver.apply(InputMessage::Key { d: false, s });
         }
+        self.release_pointer();
+    }
+    fn release_pointer(&mut self) {
         if let Some((x, y)) = self.pointer.take() {
             self.driver.apply(InputMessage::Pointer { m: 0, x, y });
         }
