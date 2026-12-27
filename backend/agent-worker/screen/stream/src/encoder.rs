@@ -7,6 +7,16 @@
 //! - Still-frame high-clarity refinement (`high_clarity`) once desktop settles
 use anyhow::{anyhow, Result};
 
+/// The capture loop expresses a picture's purpose once. Codecs decide
+/// how to spend the available bits without changing the capture geometry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Picture {
+    Key,
+    Motion,
+    Refine,
+    Keepalive,
+}
+
 /// Scratch planar I420 buffers reused across frames to avoid per-frame allocations.
 pub struct I420Planes {
     pub width: u32,
@@ -155,10 +165,15 @@ impl H264Encoder {
     pub(crate) fn encode_frame(
         &mut self,
         frame: &crate::capture::CapturedFrame,
-        force_idr: bool,
-        high_clarity: bool,
+        picture: Picture,
     ) -> Result<Vec<u8>> {
         use crate::capture::Pixels;
+        let force_idr = picture == Picture::Key;
+        // x264 has a dedicated one-shot QP override. VideoToolbox can
+        // also spread detail over subsequent sparse pictures. OpenH264
+        // uses elapsed timestamps in its live rate controller.
+        let high_clarity = picture == Picture::Refine
+            || cfg!(target_os = "macos") && picture == Picture::Keepalive;
         match &frame.pixels {
             Pixels::Bgra(buf) => {
                 self.encode_bgra(buf, frame.width, frame.height, force_idr, high_clarity)
@@ -166,7 +181,8 @@ impl H264Encoder {
             #[cfg(target_os = "macos")]
             Pixels::Screen(screen) => {
                 let resized = self.ensure_size(frame.width, frame.height)?;
-                self.native.encode_screen(screen, force_idr || resized)
+                self.native
+                    .encode_screen(screen, force_idr || resized, high_clarity)
             }
         }
     }
@@ -184,8 +200,7 @@ impl H264Encoder {
         let resized = self.ensure_size(width, height)?;
         #[cfg(target_os = "macos")]
         {
-            let _ = high_clarity;
-            self.native.encode(bgra, force_idr || resized)
+            self.native.encode(bgra, force_idr || resized, high_clarity)
         }
         #[cfg(not(target_os = "macos"))]
         self.planes.fill_from_bgra(bgra, self.width, self.height)?;
@@ -207,6 +222,7 @@ impl H264Encoder {
 pub struct OpenH264Encoder {
     encoder: openh264::encoder::Encoder,
     started: Option<std::time::Instant>,
+    last_picture: Option<std::time::Instant>,
     target_kbps: u32,
     fps: u32,
 }
@@ -241,6 +257,7 @@ impl OpenH264Encoder {
         Ok(Self {
             encoder,
             started: None,
+            last_picture: None,
             target_kbps: bitrate_kbps,
             fps,
         })
@@ -292,6 +309,17 @@ impl OpenH264Encoder {
         })
     }
 
+    fn allow_skip(&mut self, mut allow: bool) -> bool {
+        // SAFETY: the initialized encoder is exclusively borrowed. OpenH264
+        // copies this bool during the synchronous call.
+        unsafe {
+            self.encoder.raw_api().set_option(
+                openh264_sys2::ENCODER_OPTION_RC_FRAME_SKIP,
+                std::ptr::from_mut(&mut allow).cast(),
+            ) == 0
+        }
+    }
+
     pub fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
         if force_idr {
             self.encoder.force_intra_frame();
@@ -305,12 +333,28 @@ impl OpenH264Encoder {
         );
         let started = self.started.unwrap_or_else(std::time::Instant::now);
         let elapsed = openh264::Timestamp::from_millis(started.elapsed().as_millis() as u64);
-        let bitstream = self
+        // The RTP writer may already have spent seconds pacing a large
+        // IDR. Do not also spend seconds skipping the following pictures.
+        // Permit the next picture after a quarter second. An already queued
+        // skip may consume one tick, so only advance the clock on output.
+        // Every byte still passes through the pacer, including in a preview.
+        let resume = self
+            .last_picture
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(250))
+            && self.allow_skip(false);
+        let result = self
             .encoder
             .encode_at(&yuv, elapsed)
-            .map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
+            .map(|frame| frame.to_vec());
+        if resume {
+            anyhow::ensure!(self.allow_skip(true), "OpenH264 frame skipping unavailable");
+        }
+        let bitstream = result.map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
         self.started = Some(started);
-        Ok(bitstream.to_vec())
+        if !bitstream.is_empty() {
+            self.last_picture = Some(std::time::Instant::now());
+        }
+        Ok(bitstream)
     }
 }
 

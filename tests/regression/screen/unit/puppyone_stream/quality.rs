@@ -43,6 +43,7 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
         window.sent(cost, cost * 2, cost * 3);
     }
     window.skipped();
+    window.coalesced();
     let mut report = || {
         serde_json::from_str::<serde_json::Value>(&window.report(
             Duration::from_secs(2),
@@ -50,6 +51,7 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
             3400,
             24,
             11,
+            Some(3700),
         ))
         .unwrap()
     };
@@ -61,6 +63,9 @@ fn frame_counters_keep_the_old_wire_fields_and_split_costs_per_sent_frame() {
     );
     assert_eq!(r["capture_us"], 6000);
     assert_eq!(r["skipped"], 1);
+    assert_eq!(r["budget_kbps"], 3700);
+    assert_eq!(r["coalesced"], 1);
+    assert_eq!(report()["coalesced"], 0);
     assert_eq!(r["probe"], true);
     assert_eq!(r["encode_us"], 12000);
     assert_eq!(r["write_us"], 18000);
@@ -114,12 +119,13 @@ fn primary_detail_is_conditional_and_only_clean_feedback_increases_the_target() 
         let mut rate = BitrateController::for_stream(plan);
         let initial = rate.update_dims(1024, 768);
         assert_eq!(rate.update_dims(2560, 1662), initial);
-        for _ in 0..64 {
-            rate.on_receiver_report(0, Instant::now());
+        let now = Instant::now();
+        for second in 0..64 {
+            rate.on_receiver_report(0, now + Duration::from_secs(second));
         }
         assert_eq!(rate.current_kbps(), ceiling);
         assert_eq!(rate.update_dims(1920, 1246), ceiling.min(6000));
-        let low = rate.on_receiver_report(32, Instant::now());
+        let low = rate.on_receiver_report(32, now + Duration::from_secs(65));
         assert_eq!(rate.update_dims(3840, 2160), low);
     }
     assert_eq!(StreamPlan::new(View, 0, 0).fps, 5);
@@ -148,4 +154,149 @@ fn timing_echo_is_rate_limited_and_never_replays_an_input_command() {
         .reply(ping, now + Duration::from_millis(999))
         .is_none());
     assert!(replies.reply(ping, now + Duration::from_secs(1)).is_some());
+}
+
+#[test]
+fn rapid_clean_reports_neither_undo_a_cut_nor_inflate_the_target() {
+    let t = Instant::now();
+    let mut c = BitrateController::new(2500, 1920, 1080);
+    for _ in 0..100 {
+        c.on_receiver_report(0, t);
+    }
+    assert_eq!(c.current_kbps(), 2800);
+    let low = c.on_nack_burst(12, t);
+    for _ in 0..100 {
+        c.on_receiver_report(0, t + Duration::from_secs(1));
+    }
+    assert_eq!(c.current_kbps(), low);
+    assert!(c.on_receiver_report(0, t + Duration::from_secs(2)) > low);
+}
+
+#[test]
+fn an_idle_desktop_does_not_prove_spare_path_capacity() {
+    let t = Instant::now();
+    let mut c = BitrateController::new(1700, 1920, 1080);
+    c.path_kbps = Some(2000);
+    for i in 0..80 {
+        c.on_receiver_report(0, t + Duration::from_secs(i));
+    }
+    assert_eq!(c.current_kbps(), 1700);
+    let active = t + Duration::from_secs(81);
+    for _ in 0..80 {
+        c.delivery.record(active, 1250);
+    }
+    c.on_receiver_report(0, active);
+    c.on_receiver_report(0, active);
+    assert!(c.current_kbps() > 1700);
+    assert!(c.current_kbps() < 1800);
+}
+
+#[test]
+fn limits_never_feed_back_as_demand_or_raise_a_preview_to_primary_quality() {
+    let plan = StreamPlan::new(crate::Access::Preview, 30, 4000);
+    let mut c = BitrateController::for_stream(plan);
+    c.assign(Limit { video_kbps: 160 });
+    assert_eq!(c.capture_limit(plan.fps), 2);
+    assert_eq!(c.current_kbps(), 400);
+    assert_eq!(c.pacing_kbps(false), 160);
+    assert_eq!(c.report(Instant::now()).video_demand_kbps, 500);
+    c.assign(Limit { video_kbps: 0 });
+    assert!(c.paused());
+    assert!(c.pacing_kbps(false) > 0);
+    c.assign(Limit::UNLIMITED);
+    assert!(!c.paused());
+    assert_eq!(c.capture_limit(plan.fps), 6);
+    assert_eq!(c.current_kbps(), 500);
+    c.assign(Limit { video_kbps: 8000 });
+    assert_eq!(c.update_dims(3840, 2160), 500);
+}
+
+#[test]
+fn a_dense_first_picture_is_bounded_without_changing_its_geometry_or_later_budget() {
+    let plan = StreamPlan::new(crate::Access::Control, 30, 4000);
+    let mut c = BitrateController::for_stream(plan);
+    assert_eq!(
+        plan.opening_kbps(c.update_dims(2560, 1662), 2560, 1662),
+        2200
+    );
+    assert_eq!(plan.opening_kbps(1000, 2560, 1662), 1000);
+    assert_eq!(plan.opening_kbps(3200, 1024, 768), 3200);
+    assert_eq!(c.current_kbps(), 4000);
+    assert_eq!(plan.scalable_edge, 2560);
+}
+
+#[test]
+fn only_an_active_primary_can_probe_and_a_probe_alone_cannot_raise_demand() {
+    use crate::delivery::Sample;
+    let t = Instant::now();
+    let mut main = BitrateController::new(4000, 2560, 1662);
+    main.assign(Limit { video_kbps: 600 });
+    main.on_sample(Sample::Stretch(600), t);
+    assert_eq!(main.current_kbps(), 600);
+    assert_eq!(main.probe_packets(t, 10, false, false), 0);
+    main.on_sample(Sample::Stretch(4000), t);
+    assert_eq!(main.path_kbps, Some(600));
+    main.delivery.record(t, 1200);
+    let later = t + Duration::from_secs(3);
+    assert_eq!(main.probe_packets(later, 30, false, false), 8);
+    main.on_sample(Sample::Probe(12000), later);
+    assert_eq!(main.path_kbps, Some(900));
+    main.assign(Limit::UNLIMITED);
+    assert_eq!(main.current_kbps(), 600);
+    main.on_receiver_report(0, later);
+    main.on_receiver_report(0, later);
+    assert_eq!(main.current_kbps(), 765);
+    let mut thumbnail =
+        BitrateController::for_stream(StreamPlan::new(crate::Access::Preview, 30, 4000));
+    thumbnail.path_kbps = Some(400);
+    assert_eq!(thumbnail.probe_packets(later, 100, false, false), 0);
+}
+
+#[test]
+fn severe_loss_invalidates_the_group_ceiling_even_when_no_twcc_window_survives() {
+    let now = Instant::now();
+    let mut main = BitrateController::new(4000, 2560, 1662);
+    main.on_sample(crate::delivery::Sample::Probe(4100), now);
+    main.assign(Limit { video_kbps: 2800 });
+    main.on_nack_burst(15, now);
+    main.on_receiver_report(224, now + Duration::from_millis(100));
+    assert_eq!(main.current_kbps(), 600);
+    let later = now + Duration::from_secs(5);
+    assert_eq!(main.report(later).path_kbps, Some(706));
+    main.on_receiver_report(0, later);
+    main.on_receiver_report(0, later);
+    assert_eq!(main.current_kbps(), 600);
+    main.delivery.record(later, 1200);
+    assert_eq!(main.probe_packets(later, 4, false, false), 4);
+}
+
+#[test]
+fn a_recovery_picture_can_remeasure_without_replenishing_burst_credit() {
+    let t = Instant::now();
+    let mut main = BitrateController::new(4000, 2560, 1662);
+    assert_eq!(main.probe_packets(t, 80, true, true), 16);
+    for _ in 0..16 {
+        main.delivery.record(t, 1200);
+    }
+    let now = t + Duration::from_secs(4);
+    main.on_sample(crate::delivery::Sample::Probe(4000), now);
+    main.on_receiver_report(248, now);
+    assert_eq!(main.probe_packets(now, 80, false, false), 0);
+    assert_eq!(main.probe_packets(now, 80, false, true), 8);
+    assert_eq!(
+        main.probe_packets(now + Duration::from_millis(800), 80, false, true),
+        0
+    );
+    assert_eq!(main.recovery_kbps(), main.pacing_kbps(false));
+    main.on_sample(crate::delivery::Sample::Probe(4000), now);
+    assert_eq!(main.current_kbps(), 600);
+    assert_eq!(main.recovery_kbps(), 1800);
+    assert_eq!(main.retry_probe(now + Duration::from_secs(1), 80, true), 0);
+    assert!(main.pacing_kbps(true) <= 1200);
+    main.assign(Limit { video_kbps: 660 });
+    assert!(main.recovery_kbps() <= 660);
+    main.assign(Limit::UNLIMITED);
+    main.on_sample(crate::delivery::Sample::Stretch(900), now);
+    assert_eq!(main.recovery_kbps(), main.pacing_kbps(false));
+    assert_eq!(main.retry_probe(now + Duration::from_secs(1), 80, true), 8);
 }

@@ -94,3 +94,47 @@ fn openh264_changes_a_live_target_without_discarding_reference_frames() {
     let after = enc.encode(&planes, true).unwrap();
     assert!(contains(&after, 5));
 }
+
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+#[test]
+fn paced_software_picture_resumes_once_then_restores_codec_skipping() {
+    use openh264_sys2::{SEncParamExt, ENCODER_OPTION_SVC_ENCODE_PARAM_EXT};
+    use std::time::{Duration, Instant};
+
+    let mut enc = OpenH264Encoder::open(30, 600).unwrap();
+    let mut planes = I420Planes::new(1024, 768);
+    for (i, sample) in planes.y.iter_mut().enumerate() {
+        *sample = (i.wrapping_mul(37) ^ (i >> 3)) as u8;
+    }
+    let key = enc.encode(&planes, true).unwrap();
+    assert!(!key.is_empty());
+    let paced = Instant::now() - Duration::from_millis(500);
+    enc.started = Some(paced);
+    enc.last_picture = Some(paced);
+    planes.y[..256].fill(192);
+    // OpenH264 may have already queued one skip after the oversized IDR.
+    // The next capture tick must be able to resume without resetting the GOP.
+    let first = enc.encode(&planes, false).unwrap();
+    let resumed = if first.is_empty() {
+        assert_eq!(enc.last_picture, Some(paced));
+        enc.encode(&planes, false).unwrap()
+    } else {
+        first
+    };
+    assert!(!resumed.is_empty());
+    assert!(enc.last_picture.unwrap() > paced);
+    assert!(!resumed
+        .windows(4)
+        .any(|n| n[..3] == [0, 0, 1] && n[3] & 31 == 5));
+
+    let mut config = SEncParamExt::default();
+    // SAFETY: the codec copies one complete SEncParamExt to this output.
+    let status = unsafe {
+        enc.encoder.raw_api().get_option(
+            ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
+            std::ptr::from_mut(&mut config).cast(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert!(config.bEnableFrameSkip);
+}

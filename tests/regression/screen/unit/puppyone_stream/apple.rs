@@ -39,7 +39,9 @@ fn real_video_toolbox_accepts_the_retina_output_size_and_rate_change() {
         if index == 3 {
             assert!(encoder.set_bitrate(1800));
         }
-        let encoded = encoder.encode(&pixels, index == 0 || index == 4).unwrap();
+        let encoded = encoder
+            .encode(&pixels, index == 0 || index == 4, false)
+            .unwrap();
         assert!(encoded.starts_with(&[0, 0, 0, 1]));
         assert!(
             encoded.capacity() <= encoded.len() + 16384,
@@ -116,4 +118,17 @@ fn pointer_projects_the_negotiated_retina_size_into_global_quartz_points() {
         assert_eq!(project(0, h as i32), None);
         assert_eq!(project(w as i32, 0), None);
     }
+}
+
+#[test]
+fn only_idle_video_toolbox_pictures_use_a_bounded_elapsed_interval() {
+    use std::time::Duration;
+    let t = std::time::Instant::now();
+    let mut clock = super::Presentation::default();
+    assert_eq!(clock.advance(t, 30, false), 0);
+    assert_eq!(clock.advance(t, 30, false), 1);
+    assert_eq!(clock.advance(t + Duration::from_millis(500), 30, true), 16);
+    assert_eq!(clock.advance(t + Duration::from_secs(1), 30, false), 17);
+    assert_eq!(clock.advance(t + Duration::from_secs(9), 30, true), 32);
+    assert_eq!(clock.advance(t + Duration::from_secs(9), 30, true), 33);
 }

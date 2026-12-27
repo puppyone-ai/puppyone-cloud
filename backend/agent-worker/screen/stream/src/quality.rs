@@ -1,4 +1,5 @@
 //! Sender feedback policy shared by physical and virtual displays.
+use crate::supervisor::{Limit, Report};
 use std::time::{Duration, Instant};
 
 /// Set one capture and feedback budget before opening platform resources.
@@ -45,6 +46,19 @@ impl StreamPlan {
         }
     }
 
+    /// Bootstrap a high-density screen at its final pixel geometry. Spend
+    /// less of the first second on a single intra picture. Restore the live
+    /// target on the next frame without reopening the codec or remapping input.
+    pub fn opening_kbps(self, rate: u32, width: u32, height: u32) -> u32 {
+        if matches!(self.access, crate::Access::View | crate::Access::Control)
+            && u64::from(width) * u64::from(height) >= 1_900_000
+        {
+            rate.min(2200)
+        } else {
+            rate
+        }
+    }
+
     /// An older capture or codec backend can reject the larger surface.
     /// Retry once before announcing the track, with identical permissions.
     #[cfg(any(target_os = "macos", test))]
@@ -67,6 +81,12 @@ pub struct BitrateController {
     current_kbps: u32,
     clean_reports: u32,
     last_backoff: Option<Instant>,
+    last_raise: Option<Instant>,
+    pub(super) delivery: crate::delivery::Delivery,
+    path_kbps: Option<u32>,
+    // Usable only for the very picture that included the measured train.
+    probe_kbps: Option<u32>,
+    allocation: Limit,
     last_loss_permille: u32,
     pending_loss: Option<u32>,
 }
@@ -98,6 +118,11 @@ impl BitrateController {
             current_kbps: plan.initial_kbps,
             clean_reports: 0,
             last_backoff: None,
+            last_raise: None,
+            delivery: crate::delivery::Delivery::default(),
+            path_kbps: None,
+            probe_kbps: None,
+            allocation: Limit::UNLIMITED,
             last_loss_permille: 0,
             pending_loss: None,
         }
@@ -125,15 +150,173 @@ impl BitrateController {
         // feedback can raise a target, even after switching to a larger display.
         self.max_kbps = new_max;
         self.current_kbps = self.current_kbps.min(new_max);
-        self.current_kbps
+        self.current_kbps()
     }
 
     pub fn current_kbps(&self) -> u32 {
-        self.current_kbps
+        // At very low rates the preview encoder's minimum is enforced
+        // separately. Reduce capture rate and pace the bytes in that case.
+        let cap = self.allocation.ceiling().saturating_mul(9) / 10;
+        self.current_kbps.min(cap.max(self.min_kbps))
+    }
+
+    pub(super) fn assign(&mut self, limit: Limit) {
+        self.allocation = limit;
+    }
+
+    pub(super) fn budget_kbps(&self) -> Option<u32> {
+        (self.allocation != Limit::UNLIMITED).then_some(self.allocation.video_kbps)
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.allocation.video_kbps == 0
+    }
+
+    pub(super) fn report(&self, now: Instant) -> Report {
+        Report {
+            video_demand_kbps: self.current_kbps,
+            path_kbps: self.path_kbps,
+            congested: self
+                .last_backoff
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2)),
+        }
+    }
+
+    pub(super) fn capture_limit(&self, fps: u32) -> u32 {
+        let cap = self.allocation.ceiling();
+        if cap < self.min_kbps {
+            (fps * cap / self.min_kbps).max(1)
+        } else {
+            fps
+        }
+    }
+
+    pub(super) fn on_transport_feedback(
+        &mut self,
+        report: &webrtc::rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc,
+        now: Instant,
+    ) {
+        if let Some(sample) = self.delivery.observe(report, now) {
+            self.on_sample(sample, now);
+        }
+    }
+
+    fn on_sample(&mut self, sample: crate::delivery::Sample, now: Instant) {
+        use crate::delivery::Sample;
+        let observed = match sample {
+            Sample::Probe(rate) => {
+                self.probe_kbps = Some(rate);
+                rate
+            }
+            Sample::Stretch(rate) => {
+                self.probe_kbps = None;
+                if self.path_kbps.is_some_and(|old| rate >= old) {
+                    return;
+                }
+                rate
+            }
+        };
+        // Limit upward corrections from a compressed run of receive
+        // timestamps. Only clean receiver reports raise encoder demand.
+        let observed = self
+            .path_kbps
+            .map_or(observed, |old| observed.min(old * 3 / 2));
+        self.path_kbps = Some(observed);
+        // Leave room for headers, repairs and the input channel. A packet
+        // train can lower the encoder target but cannot raise it by itself.
+        let safe = (observed * 85 / 100).max(self.min_kbps);
+        if safe < self.current_kbps {
+            if safe * 10 < self.current_kbps * 9 {
+                self.clean_reports = 0;
+                self.last_backoff = Some(now);
+            }
+            self.current_kbps = safe;
+        }
+    }
+
+    pub(super) fn probe_packets(
+        &mut self,
+        now: Instant,
+        packets: usize,
+        first: bool,
+        key: bool,
+    ) -> usize {
+        // Only a primary may sample a shared path. Charge maintenance
+        // and recovery trains to its allocation, including at a low cap.
+        if self.ceiling_kbps <= 600 || self.paused() {
+            return 0;
+        }
+        if first {
+            if self.current_kbps() < 1000 {
+                return 0;
+            }
+        } else {
+            let has_room = self
+                .path_kbps
+                .is_some_and(|rate| rate < self.max_kbps * 12 / 10);
+            let backing_off = self
+                .last_backoff
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2));
+            // A loss burst can end before the recovery IDR is ready.
+            // A fresh observation can pace that picture more accurately.
+            // Only an IDR can use the shorter recovery interval.
+            if !has_room || (backing_off && !key) {
+                return 0;
+            }
+        }
+        let train = self.delivery.plan_train(now, packets, key && !first);
+        if train > 0 {
+            self.probe_kbps = None;
+        }
+        train
+    }
+
+    pub(super) fn retry_probe(&mut self, now: Instant, remaining: usize, sampled: bool) -> usize {
+        if sampled && self.probe_kbps.is_some() {
+            return 0;
+        }
+        self.probe_packets(now, remaining, false, true)
+    }
+
+    /// A short outage may have driven demand to its floor. Only speed
+    /// up a recovery IDR if *its own* train already reached the viewer.
+    /// Keep headroom, respect the group, and never raise encoder demand.
+    pub(super) fn recovery_kbps(&self) -> u32 {
+        let normal = self.pacing_kbps(false);
+        let Some(probe) = self.probe_kbps else {
+            return normal;
+        };
+        normal
+            .max((probe * 8 / 10).min(self.current_kbps() * 3))
+            .min(self.allocation.ceiling())
+    }
+
+    pub(super) fn pacing_kbps(&self, opening: bool) -> u32 {
+        let rate = self.current_kbps();
+        let regular = rate * 12 / 10;
+        match (opening, self.path_kbps) {
+            (true, Some(measured)) => (measured * 9 / 10).min(rate * 2),
+            (true, None) => regular.min(1850),
+            (false, Some(measured)) => regular.min(measured * 96 / 100),
+            (false, None) => regular,
+        }
+        .min(self.allocation.ceiling())
     }
 
     pub fn last_loss_permille(&self) -> u32 {
         self.last_loss_permille
+    }
+
+    fn back_off(&mut self, target: u32, now: Instant) {
+        self.current_kbps = target.max(self.min_kbps);
+        self.probe_kbps = None;
+        self.last_backoff = Some(now);
+        // Sustained loss can leave no complete TWCC samples at all. Forget
+        // the obsolete high ceiling before the next group allocation, and
+        // re-open it only via new clean reports and measured packet trains.
+        if let Some(path) = self.path_kbps.as_mut() {
+            *path = (*path).min((self.current_kbps * 100).div_ceil(85));
+        }
     }
 
     /// Consumes RFC 3550 `fraction_lost` (`0..=255` in units of 1/256).
@@ -144,22 +327,44 @@ impl BitrateController {
         if fraction_lost >= 8 {
             // >= ~3.1% packet loss -> multiplicative decrease (debounced 700ms).
             self.clean_reports = 0;
-            if self
+            if fraction_lost >= 128 && self.path_kbps.is_some() {
+                // A recent NACK cut is too small if most packets are now
+                // missing. Bound by the surviving share of the active rate.
+                let delivered = self.current_kbps() * (256 - u32::from(fraction_lost)) / 256;
+                self.back_off(delivered, now);
+            } else if self
                 .last_backoff
                 .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(700))
             {
                 let factor = if fraction_lost >= 25 { 68 } else { 80 };
-                self.current_kbps = ((self.current_kbps * factor) / 100).max(self.min_kbps);
-                self.last_backoff = Some(now);
+                self.back_off(self.current_kbps * factor / 100, now);
             }
         } else if fraction_lost != 0 {
             // A small loss does not justify a cut, but it interrupts recovery.
             self.clean_reports = 0;
         } else {
-            self.clean_reports += 1;
-            if self.clean_reports >= 2 {
+            self.clean_reports = (self.clean_reports + 1).min(2);
+            // Receivers report at different cadences. Two clean reports are
+            // necessary, but a burst of them must not undo a loss backoff.
+            if self.clean_reports >= 2
+                && self
+                    .last_raise
+                    .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+                && self
+                    .last_backoff
+                    .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1500))
+            {
                 self.clean_reports = 0;
-                self.current_kbps = (self.current_kbps + 300).min(self.max_kbps);
+                self.last_raise = Some(now);
+                let mut limit = self.max_kbps;
+                if let Some(path) = self.path_kbps.as_mut() {
+                    // Probe a little headroom at a time, not a second full IDR.
+                    if self.delivery.recent_kbps(now) >= *path / 2 {
+                        *path = (*path + (*path / 40).clamp(20, 200)).min(16000);
+                    }
+                    limit = limit.min((*path * 85 / 100).max(self.min_kbps));
+                }
+                self.current_kbps = (self.current_kbps + 300).min(limit);
             }
         }
         self.current_kbps
@@ -181,8 +386,8 @@ impl BitrateController {
             .last_backoff
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(800))
         {
-            self.current_kbps = ((self.current_kbps * 85) / 100).max(self.min_kbps);
-            self.last_backoff = Some(now);
+            let factor = if lost_packets >= 12 { 68 } else { 85 };
+            self.back_off(self.current_kbps * factor / 100, now);
         }
         self.current_kbps
     }
@@ -231,6 +436,7 @@ impl ProbeReplies {
 /// are independent of acquisition, encoding and the video transport.
 #[derive(Default)]
 pub(crate) struct FrameTimes {
+    coalesced: u32,
     skipped: u32,
     count: u32,
     capture: Duration,
@@ -239,6 +445,10 @@ pub(crate) struct FrameTimes {
 }
 
 impl FrameTimes {
+    pub(crate) fn coalesced(&mut self) {
+        self.coalesced += 1;
+    }
+
     pub(crate) fn skipped(&mut self) {
         self.skipped += 1;
     }
@@ -257,6 +467,7 @@ impl FrameTimes {
         bitrate: u32,
         fps_limit: u32,
         loss_permille: u32,
+        budget_kbps: Option<u32>,
     ) -> String {
         let times = std::mem::take(self);
         let count = times.count.max(1);
@@ -264,7 +475,8 @@ impl FrameTimes {
         serde_json::json!({
             "t": "s", "br": bitrate, "fps": fps, "loss": loss_permille,
             "w": dims.0, "h": dims.1, "fps_limit": fps_limit,
-            "skipped":times.skipped, "probe": true,
+            "skipped": times.skipped, "probe": true,
+            "coalesced": times.coalesced, "budget_kbps": budget_kbps,
             "capture_us": (times.capture / count).as_micros(),
             "encode_us": (times.encode / count).as_micros(),
             "write_us": (times.write / count).as_micros(),

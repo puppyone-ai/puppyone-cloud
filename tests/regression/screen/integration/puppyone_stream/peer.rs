@@ -1,14 +1,19 @@
 use super::*;
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::rtcp::payload_feedbacks::{
+    full_intra_request::{FirEntry, FullIntraRequest},
+    picture_loss_indication::PictureLossIndication,
+};
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
 #[test]
 fn frame_rate_backs_off_and_recovers_without_exceeding_the_cap() {
-    assert_eq!(super::next_fps(30, 30, 60), 22);
-    assert_eq!(super::next_fps(10, 30, 200), 10);
-    assert_eq!(super::next_fps(20, 30, 20), 20);
-    assert_eq!(super::next_fps(20, 30, 0), 22);
-    assert_eq!(super::next_fps(30, 30, 0), 30);
+    assert_eq!(crate::quality::next_fps(30, 30, 60), 22);
+    assert_eq!(crate::quality::next_fps(10, 30, 200), 10);
+    assert_eq!(crate::quality::next_fps(20, 30, 20), 20);
+    assert_eq!(crate::quality::next_fps(20, 30, 0), 22);
+    assert_eq!(crate::quality::next_fps(30, 30, 0), 30);
 }
 
 #[test]
@@ -135,18 +140,18 @@ async fn receive_frame(config: RTCConfiguration) {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutgoingSignal>();
 
     let loopback = config.ice_servers.is_empty();
-    let server_task = tokio::spawn(session(
-        StreamOptions {
-            display: ":1".into(),
-            fps: 15,
-            bitrate_kbps: 1000,
-            test_pattern: true,
-        },
-        in_rx,
-        out_tx,
-        crate::Access::VirtualDesktop,
-        loopback,
-    ));
+    let server_task = tokio::spawn(
+        Session::new(
+            StreamOptions {
+                display: ":1".into(),
+                fps: 15,
+                bitrate_kbps: 1000,
+                test_pattern: true,
+            },
+            crate::Access::VirtualDesktop,
+        )
+        .run(in_rx, out_tx, loopback),
+    );
 
     let mut m = MediaEngine::default();
     m.register_default_codecs().unwrap();
@@ -176,19 +181,39 @@ async fn receive_frame(config: RTCConfiguration) {
         .unwrap();
 
     let dc = client_pc.create_data_channel("input", None).await.unwrap();
-    let (rtp_tx, mut rtp_rx) = mpsc::channel::<(u32, usize)>(4);
+    struct Picture {
+        timestamp: u32,
+        ssrc: u32,
+        size: usize,
+        idr: bool,
+    }
+    let (rtp_tx, mut rtp_rx) = mpsc::channel::<Picture>(4);
     client_pc.on_track(Box::new(move |track, _, _| {
         let rtp_tx = rtp_tx.clone();
         Box::pin(async move {
             let mut buf = vec![0u8; 2048];
             let mut size = 0;
+            let mut idr = false;
             while let Ok((pkt, _)) = track.read(&mut buf).await {
                 size += pkt.payload.len();
+                // The real H.264 payloader emits a single NAL or FU-A for slices.
+                idr |= match pkt.payload.as_ref() {
+                    [header, fragment, ..] if header & 0x1f == 28 => fragment & 0x1f == 5,
+                    [header, ..] => header & 0x1f == 5,
+                    _ => false,
+                };
                 if pkt.header.marker {
-                    if rtp_tx.send((pkt.header.timestamp, size)).await.is_err() {
+                    let frame = Picture {
+                        timestamp: pkt.header.timestamp,
+                        ssrc: pkt.header.ssrc,
+                        size,
+                        idr,
+                    };
+                    if rtp_tx.send(frame).await.is_err() {
                         return;
                     }
                     size = 0;
+                    idr = false;
                 }
             }
         })
@@ -271,7 +296,41 @@ async fn receive_frame(config: RTCConfiguration) {
     });
 
     let rtp_result = tokio::time::timeout(Duration::from_secs(10), async {
-        Some((rtp_rx.recv().await?, rtp_rx.recv().await?))
+        let first = rtp_rx.recv().await?;
+        let second = rtp_rx.recv().await?;
+        // Request a fresh IDR on the actual RTCP path, including via TURN.
+        // The PLI may arrive during the initial coalescing interval.
+        client_pc
+            .write_rtcp(&[Box::new(PictureLossIndication {
+                sender_ssrc: 42,
+                media_ssrc: second.ssrc,
+            })])
+            .await
+            .unwrap();
+        let repair = loop {
+            let next = rtp_rx.recv().await?;
+            if next.idr {
+                break next;
+            }
+        };
+        // The other decoder-refresh path must work on this same track.
+        client_pc
+            .write_rtcp(&[Box::new(FullIntraRequest {
+                sender_ssrc: 42,
+                media_ssrc: 0,
+                fir: vec![FirEntry {
+                    ssrc: repair.ssrc,
+                    sequence_number: 1,
+                }],
+            })])
+            .await
+            .unwrap();
+        loop {
+            let next = rtp_rx.recv().await?;
+            if next.idr {
+                break Some((first, second, repair, next));
+            }
+        }
     })
     .await;
     if rtp_result.is_ok() {
@@ -282,11 +341,16 @@ async fn receive_frame(config: RTCConfiguration) {
     let _ = client_pc.close().await;
     sig_task.abort();
     let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
-    let ((first, first_len), (second, second_len)) = rtp_result
-        .expect("timed out waiting for two H.264 frames")
+    let (first, second, recovery, refresh) = rtp_result
+        .expect("timed out waiting for H.264, PLI and FIR recovery")
         .expect("RTP channel closed");
-    assert!(first_len > 0 && second_len > 0);
-    let ticks = second.wrapping_sub(first);
+    assert!(first.size > 0 && second.size > 0);
+    assert!(first.idr && !second.idr && recovery.idr);
+    assert_eq!(first.ssrc, recovery.ssrc);
+    assert_ne!(recovery.timestamp, second.timestamp);
+    assert_eq!(first.ssrc, refresh.ssrc);
+    assert_ne!(refresh.timestamp, recovery.timestamp);
+    let ticks = second.timestamp.wrapping_sub(first.timestamp);
     // Check complete, increasing frames within the receive deadline. The
     // packetizer test injects capture times to assert exact intervals without
     // conflating encoder warmup on a loaded CI host with an RTP clock error.
