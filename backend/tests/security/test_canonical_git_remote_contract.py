@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.web_client import FRONTEND_ROOT, client_requests
 from src.exceptions import AppException, ErrorCode
 from src.platform.repository_target.protocol import require_repository_target_contract
 from src.platform.repository_target.schemas import (
@@ -266,10 +267,16 @@ def test_canonical_and_legacy_routes_converge_after_target_resolution():
 
 
 def test_web_git_health_uses_human_control_plane_not_git_runtime_routes():
-    api = (ROOT / "frontend/lib/gitHealthApi.ts").read_text(encoding="utf-8")
-
-    assert "/api/v1/projects/${encodeURIComponent(projectId)}/git-view/health" in api
-    assert "/api/v1/projects/${encodeURIComponent(projectId)}/git-view/rebuild-cache" in api
+    catalog = client_requests(FRONTEND_ROOT)
+    if catalog is None:
+        api = (FRONTEND_ROOT / "lib/gitHealthApi.ts").read_text(encoding="utf-8")
+        assert "/api/v1/projects/${encodeURIComponent(projectId)}/git-view/health" in api
+        assert "/api/v1/projects/${encodeURIComponent(projectId)}/git-view/rebuild-cache" in api
+    else:
+        api = (FRONTEND_ROOT / "client/application/repository/gitHealth.ts").read_text(encoding="utf-8")
+        assert "['git.health', projectId]" in api and "['git.rebuild', projectId]" in api
+        assert catalog["cloud"]["git.health"] == ["GET", "/api/v1/projects/{project}/git-view/health"]
+        assert catalog["cloud"]["git.rebuild"] == ["POST", "/api/v1/projects/{project}/git-view/rebuild-cache"]
     assert "`/git/${encodeURIComponent(projectId)}" not in api
     assert "getGitScopeHealth" not in api
     assert "rebuildGitScopeCache" not in api
@@ -287,15 +294,26 @@ def test_railway_smoke_uses_human_git_control_plane_and_current_snapshot_cap():
 
 def test_web_one_time_git_credential_is_bound_to_displayed_target_and_mode():
     panel = (
-        ROOT / "frontend/features/files/components/access-points/"
+        FRONTEND_ROOT / "features/files/components/access-points/"
         "connect-methods/GitCredentialIssuePanel.tsx"
     ).read_text(encoding="utf-8")
 
     assert "GIT_CREDENTIAL_PATTERN" in panel
     assert "crypto.getRandomValues" in panel
     assert "crypto.randomUUID()" in panel
-    assert "'Idempotency-Key': intent.operationKey" in panel
-    assert "/git-credentials`" in panel
+    catalog = client_requests(FRONTEND_ROOT)
+    if catalog is None:
+        request = panel
+        assert "/git-credentials`" in panel
+    else:
+        assert "await issueGitCredential(intent)" in panel
+        request = (FRONTEND_ROOT / "client/application/gitCredentials.ts").read_text(encoding="utf-8")
+        assert catalog["cloud"]["git.issue"] == ["POST", "/api/v1/projects/{project}/git-credentials"]
+        assert "['git.issue', intent.target.project_id]" in request
+        for field in ("target", "mode", "credential"):
+            assert f"{field}: intent.{field}" in request
+    assert "'Idempotency-Key': intent.operationKey" in request
+    assert "/regenerate-key" not in request
     assert "/regenerate-key" not in panel
     assert "result.remote.username !== 'x-puppyone-token'" in panel
     assert "result.mode !== intent.mode" in panel
@@ -346,7 +364,7 @@ def test_new_runtime_source_does_not_reintroduce_legacy_identity_types(forbidden
     )
     frontend_source = "\n".join(
         path.read_text(encoding="utf-8")
-        for root in (ROOT / "frontend",)
+        for root in (FRONTEND_ROOT,)
         for path in root.rglob("*.ts*")
         if "node_modules" not in path.parts
     )

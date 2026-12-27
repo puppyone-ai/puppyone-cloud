@@ -4,8 +4,8 @@ A person signs in and signs up to **Rust PuppyOne Desktop** with email through
 the Cloud `/login` page, and signs out independently of Web. Nothing between
 the two products is simulated:
 
-- **Desktop**: the real Rust `po-workspace` authentication service
-  (`core/workspace/src/cloud/auth/` — `Broker`, `Http` adapter, PKCE, loopback
+- **Desktop**: the real Rust `po-client` authentication service
+  (`client/src/cloud_access/account/` — `Broker`, `Http` adapter, PKCE, loopback
   listener, browser handoff receiver, Supabase token rotation & local logout),
   driven through the feature-gated `cloud-auth-e2e` binary
   (`--features test-support`, never included in release installers).
@@ -89,7 +89,7 @@ docker rm -f desktop-login-e2e-web && supabase stop --workdir .
 You can pre-build the Desktop harness once and point `DESKTOP_AUTH_BIN` at it:
 
 ```bash
-cargo build --locked -p po-workspace --features test-support --bin cloud-auth-e2e
+cargo build --locked -p po-client --features test-support --bin cloud-auth-e2e
 ```
 
 `HEADED=1` shows the browser.

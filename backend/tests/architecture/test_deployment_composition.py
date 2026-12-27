@@ -182,3 +182,12 @@ def test_microvm_is_an_explicit_isolated_installation():
     ):
         with pytest.raises(ValidationError):
             production(**{**options, **invalid})
+
+
+def test_membership_does_not_override_managed_screen_billing():
+
+    assert Settings(_env_file=None).SCREEN_ADMISSION == "subscription"
+    assert Settings(_env_file=None, SCREEN_ADMISSION="membership", ENTITLEMENTS_MODE="disabled")
+    for mode in ("db", "local"):
+        with pytest.raises(ValueError, match="Membership-only"):
+            Settings(_env_file=None, SCREEN_ADMISSION="membership", ENTITLEMENTS_MODE=mode)

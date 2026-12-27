@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Desktop email authentication, end to end, with nothing simulated between the
-// two products: the real Rust Desktop authentication service (`po-workspace`
+// two products: the real Rust Desktop authentication service (`po-client`
 // `cloud::auth::Broker`, real `Http` adapter, PKCE, loopback listener, browser
 // handoff receiver) compiled behind `--features test-support`, and the real
 // Cloud `/login` and `/home` pages in Chromium.
@@ -468,7 +468,7 @@ function resolveDesktopAuthBinary() {
   record("desktop", "Building Rust cloud-auth-e2e harness");
   const build = spawnSync(
     cargo,
-    ["build", "--locked", "-p", "po-workspace", "--features", "test-support", "--bin", "cloud-auth-e2e"],
+    ["build", "--locked", "-p", existsSync(path.join(desktopRoot, "client/Cargo.toml")) ? "po-client" : "po-workspace", "--features", "test-support", "--bin", "cloud-auth-e2e"],
     { cwd: desktopRoot, stdio: "inherit" }
   );
   if (build.status !== 0) {

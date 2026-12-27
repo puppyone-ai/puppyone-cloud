@@ -22,7 +22,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
-import shutil
 import socket
 import subprocess
 import threading
@@ -46,24 +45,9 @@ from src.platform.workspace.errors import WorkspaceError
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.service import WorkbenchService
 
+from tests.support.docker_image import require_docker_image
+
 DOCKER_IMAGE = os.environ.get("PUPPYONE_E2E_SANDBOX_IMAGE", "puppyone-cloud-agent:webrtc-local")
-
-
-def _docker_available() -> bool:
-    if not shutil.which("docker"):
-        return False
-    probe = subprocess.run(
-        ["docker", "image", "inspect", DOCKER_IMAGE],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return probe.returncode == 0
-
-
-pytestmark = pytest.mark.skipif(
-    not _docker_available(),
-    reason=f"Docker image {DOCKER_IMAGE} not built locally",
-)
 
 
 def _free_port() -> int:
@@ -196,6 +180,7 @@ _SAMPLE_WEBRTC_OFFER_SDP = "\r\n".join(
 
 @pytest.mark.asyncio
 async def test_real_docker_cloud_screen_webrtc_signaling_vnc_and_fail_open_upgrade(monkeypatch):
+    require_docker_image(DOCKER_IMAGE)
     monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "docker")
     monkeypatch.setattr(settings, "CLOUD_AGENT_IMAGE", DOCKER_IMAGE)
     monkeypatch.setattr(settings, "CLOUD_SCREEN_WEBRTC_ENABLED", True)

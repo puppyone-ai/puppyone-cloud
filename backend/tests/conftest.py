@@ -9,6 +9,10 @@ from pathlib import Path
 
 import pytest
 
+# Local launch defaults must not become ambient variables when a test imports
+# src.main. Tests of file-based settings opt in with Settings(_env_file=...).
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
 # Set minimal env vars so test modules can import without crashing.
 # These are dummy values — tests that need real services should mock them.
 os.environ.setdefault("SUPABASE_URL", "http://localhost:54321")

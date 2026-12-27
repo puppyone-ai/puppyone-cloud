@@ -3,6 +3,7 @@ x-backend-environment: &backend-environment
   APP_ENV: ${APP_ENV:-development}
   CLOUD_COMPUTE_ENABLED: "false"
   CLOUD_SCREEN_STUN_URLS: ""
+  SCREEN_ADMISSION: "${SCREEN_ADMISSION:-membership}"
   ENTITLEMENTS_MODE: ${ENTITLEMENTS_MODE:-disabled}
   REPOSITORY_POLICY: ${REPOSITORY_POLICY:-open}
   DEBUG: "false"

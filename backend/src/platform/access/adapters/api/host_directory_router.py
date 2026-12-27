@@ -92,12 +92,10 @@ async def host_directory(response: Response, user: CurrentUser = Depends(get_cur
     for organization in await run_blocking(resolve_org_ids, None, user.user_id):
         candidates.extend(await run_blocking(projects.get_by_org_id, organization))
     accessible = await run_blocking(authorization.filter_accessible, candidates, user.user_id)
-    for project, grant in accessible[:MAX_WORKSPACES]:
-        # Observe only: listing never creates or wakes a workspace.
-        try:
-            row, _root = await workbench.opening.status(user.user_id, str(project.id))
-        except (HTTPException, WorkspaceError):
-            continue
+    visible = accessible[:MAX_WORKSPACES]
+    states = await workbench.directory_states(visible)
+    for project, grant in visible:
+        row = states.get(str(project.id))
         if row:
             listed.append(_workspace_host(project, grant, row))
     return {"hosts": listed, "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL.rstrip("/") or None}

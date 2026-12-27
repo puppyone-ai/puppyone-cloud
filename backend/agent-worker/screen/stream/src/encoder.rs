@@ -7,6 +7,16 @@
 //! - Still-frame high-clarity refinement (`high_clarity`) once desktop settles
 use anyhow::{anyhow, Result};
 
+/// The capture loop expresses a picture's purpose once. Codecs decide
+/// how to spend the available bits without changing the capture geometry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Picture {
+    Key,
+    Motion,
+    Refine,
+    Keepalive,
+}
+
 /// Scratch planar I420 buffers reused across frames to avoid per-frame allocations.
 pub struct I420Planes {
     pub width: u32,
@@ -29,68 +39,58 @@ impl I420Planes {
         }
     }
 
-    /// Converts packed BGRA8 (`[B, G, R, A]`) into ITU-R BT.601 Full-Range I420,
-    /// matching GPUI's `surface_fragment` Metal shader matrix exactly.
-    pub fn fill_from_bgra(&mut self, bgra: &[u8], width: u32, height: u32) {
+    /// Full-range BT.601 matches our NV12 renderer. Keep the RGB primaries
+    /// and transfer curve in the encoder's video signal description.
+    pub fn fill_from_bgra(&mut self, bgra: &[u8], width: u32, height: u32) -> Result<()> {
+        use yuv::{
+            bgra_to_yuv420, BufferStoreMut::Borrowed, YuvConversionMode, YuvPlanarImageMut,
+            YuvRange, YuvStandardMatrix,
+        };
+        validate_bgra(bgra, width, height)?;
         if self.width != width || self.height != height {
             *self = Self::new(width, height);
         }
-        let w = width as usize;
-        let h = height as usize;
-        let uv_w = w / 2;
-
-        // Luma plane (fixed-point BT.601 Full-Range: 0.299 R + 0.587 G + 0.114 B).
-        for row in 0..h {
-            let src_row = &bgra[row * w * 4..(row + 1) * w * 4];
-            let y_row = &mut self.y[row * w..(row + 1) * w];
-            for x in 0..w {
-                let b = i32::from(src_row[x * 4]);
-                let g = i32::from(src_row[x * 4 + 1]);
-                let r = i32::from(src_row[x * 4 + 2]);
-                let y = ((77 * r + 150 * g + 29 * b + 128) >> 8).clamp(0, 255) as u8;
-                y_row[x] = y;
-            }
-        }
-
-        // Subsampled 2x2 chroma planes (Cb/Cr centered at 128).
-        for cy in 0..(h / 2) {
-            let r0 = &bgra[(cy * 2) * w * 4..(cy * 2 + 1) * w * 4];
-            let r1 = &bgra[(cy * 2 + 1) * w * 4..(cy * 2 + 2) * w * 4];
-            let u_row = &mut self.u[cy * uv_w..(cy + 1) * uv_w];
-            let v_row = &mut self.v[cy * uv_w..(cy + 1) * uv_w];
-            for cx in 0..uv_w {
-                let x0 = cx * 8;
-                let x1 = x0 + 4;
-                let b = (i32::from(r0[x0])
-                    + i32::from(r0[x1])
-                    + i32::from(r1[x0])
-                    + i32::from(r1[x1])
-                    + 2)
-                    >> 2;
-                let g = (i32::from(r0[x0 + 1])
-                    + i32::from(r0[x1 + 1])
-                    + i32::from(r1[x0 + 1])
-                    + i32::from(r1[x1 + 1])
-                    + 2)
-                    >> 2;
-                let r = (i32::from(r0[x0 + 2])
-                    + i32::from(r0[x1 + 2])
-                    + i32::from(r1[x0 + 2])
-                    + i32::from(r1[x1 + 2])
-                    + 2)
-                    >> 2;
-                let cb = (((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-                let cr = (((128 * r - 107 * g - 21 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-                u_row[cx] = cb;
-                v_row[cx] = cr;
-            }
-        }
+        let mut planes = YuvPlanarImageMut {
+            y_plane: Borrowed(&mut self.y),
+            y_stride: width,
+            u_plane: Borrowed(&mut self.u),
+            u_stride: width / 2,
+            v_plane: Borrowed(&mut self.v),
+            v_stride: width / 2,
+            width,
+            height,
+        };
+        bgra_to_yuv420(
+            &mut planes,
+            bgra,
+            width * 4,
+            YuvRange::Full,
+            YuvStandardMatrix::Bt601,
+            YuvConversionMode::Balanced,
+        )?;
+        Ok(())
     }
 }
 
+fn validate_bgra(bgra: &[u8], width: u32, height: u32) -> Result<()> {
+    anyhow::ensure!(
+        width > 0
+            && height > 0
+            && width.is_multiple_of(2)
+            && height.is_multiple_of(2)
+            && width
+                .checked_mul(4)
+                .and_then(|stride| (stride as usize).checked_mul(height as usize))
+                == Some(bgra.len()),
+        "invalid BGRA frame"
+    );
+    Ok(())
+}
+
 pub struct H264Encoder {
-    width: u32,
-    height: u32,
+    pub(crate) geometry: crate::geometry::Geometry,
+    #[cfg(target_os = "windows")]
+    scaler: crate::geometry::Scaler,
     fps: u32,
     bitrate_kbps: u32,
     #[cfg(target_os = "macos")]
@@ -100,7 +100,7 @@ pub struct H264Encoder {
     #[cfg(target_os = "linux")]
     native: LinuxX264,
     #[cfg(target_os = "windows")]
-    native: WindowsOpenH264,
+    native: OpenH264Encoder,
 }
 
 impl H264Encoder {
@@ -111,66 +111,63 @@ impl H264Encoder {
             return Err(anyhow!("invalid encoder dimensions {width}x{height}"));
         }
         let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
+        let geometry = crate::geometry::Geometry::new((width, height));
+        if geometry.video.0 < 16 || geometry.video.1 < 16 {
+            return Err(anyhow!("unsupported screen aspect ratio"));
+        }
         Ok(Self {
-            width,
-            height,
+            geometry,
+            #[cfg(target_os = "windows")]
+            scaler: crate::geometry::Scaler::default(),
             fps,
             bitrate_kbps,
             #[cfg(target_os = "macos")]
             native: crate::apple::Encoder::open(width, height, fps, bitrate_kbps)?,
             #[cfg(not(target_os = "macos"))]
-            planes: I420Planes::new(width, height),
+            planes: I420Planes::new(geometry.video.0, geometry.video.1),
             #[cfg(target_os = "linux")]
             native: LinuxX264::open(width, height, fps, bitrate_kbps)?,
             #[cfg(target_os = "windows")]
-            native: WindowsOpenH264::open(fps, bitrate_kbps)?,
+            native: OpenH264Encoder::open_for(
+                fps,
+                bitrate_kbps,
+                geometry.source != geometry.video,
+            )?,
         })
     }
 
+    /// Encoded pixels reported to the viewer. Native resize detection uses
+    /// the source dimensions, even if both displays fit the same video size.
     pub fn dims(&self) -> (u32, u32) {
-        (self.width, self.height)
+        self.geometry.video
     }
 
     pub fn bitrate_kbps(&self) -> u32 {
         self.bitrate_kbps
     }
 
-    /// Reconfigures encoder target bitrate in place (zero reopen, zero frame drop).
+    /// All three backends change an active encoder in place. Do not force
+    /// another large key frame every time feedback adjusts the bitrate.
     pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
         let target = bitrate_kbps.clamp(400, 8000);
         if target == self.bitrate_kbps {
             return false;
         }
-        #[cfg(target_os = "linux")]
-        {
-            if self.native.set_bitrate(target) {
-                self.bitrate_kbps = target;
-                return true;
-            }
-            return false;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if self.native.set_bitrate(self.fps, target) {
-                self.bitrate_kbps = target;
-                return true;
-            }
-            return false;
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            #[cfg(target_os = "macos")]
-            self.native.set_bitrate(target);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let changed = self.native.set_bitrate(target);
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        let changed = false;
+        if changed {
             self.bitrate_kbps = target;
-            true
         }
+        changed
     }
 
     /// Re-opens the encoder cleanly when XRandR / SetDesktopSize changes dimensions.
     pub fn ensure_size(&mut self, width: u32, height: u32) -> Result<bool> {
         let width = width & !1;
         let height = height & !1;
-        if (self.width, self.height) == (width, height) {
+        if self.geometry.source == (width, height) {
             return Ok(false);
         }
         *self = Self::open(width, height, self.fps, self.bitrate_kbps)?;
@@ -180,10 +177,15 @@ impl H264Encoder {
     pub(crate) fn encode_frame(
         &mut self,
         frame: &crate::capture::CapturedFrame,
-        force_idr: bool,
-        high_clarity: bool,
+        picture: Picture,
     ) -> Result<Vec<u8>> {
         use crate::capture::Pixels;
+        let force_idr = picture == Picture::Key;
+        // x264 has a dedicated one-shot QP override. VideoToolbox can
+        // also spread detail over subsequent sparse pictures. OpenH264
+        // uses elapsed timestamps in its live rate controller.
+        let high_clarity = picture == Picture::Refine
+            || cfg!(target_os = "macos") && picture == Picture::Keepalive;
         match &frame.pixels {
             Pixels::Bgra(buf) => {
                 self.encode_bgra(buf, frame.width, frame.height, force_idr, high_clarity)
@@ -191,7 +193,8 @@ impl H264Encoder {
             #[cfg(target_os = "macos")]
             Pixels::Screen(screen) => {
                 let resized = self.ensure_size(frame.width, frame.height)?;
-                self.native.encode_screen(screen, force_idr || resized)
+                self.native
+                    .encode_screen(screen, force_idr || resized, high_clarity)
             }
         }
     }
@@ -205,23 +208,17 @@ impl H264Encoder {
         force_idr: bool,
         high_clarity: bool,
     ) -> Result<Vec<u8>> {
-        anyhow::ensure!(
-            width.is_multiple_of(2)
-                && height.is_multiple_of(2)
-                && (width as usize)
-                    .checked_mul(height as usize)
-                    .and_then(|n| n.checked_mul(4))
-                    == Some(bgra.len()),
-            "invalid BGRA frame"
-        );
+        validate_bgra(bgra, width, height)?;
         let resized = self.ensure_size(width, height)?;
         #[cfg(target_os = "macos")]
         {
-            let _ = high_clarity;
-            self.native.encode(bgra, force_idr || resized)
+            self.native.encode(bgra, force_idr || resized, high_clarity)
         }
+        #[cfg(target_os = "windows")]
+        let bgra = self.scaler.fit(bgra, self.geometry)?;
         #[cfg(not(target_os = "macos"))]
-        self.planes.fill_from_bgra(bgra, self.width, self.height);
+        self.planes
+            .fill_from_bgra(bgra, self.geometry.video.0, self.geometry.video.1)?;
         #[cfg(target_os = "linux")]
         {
             self.native
@@ -235,44 +232,152 @@ impl H264Encoder {
     }
 }
 
-#[cfg(target_os = "windows")]
-struct WindowsOpenH264 {
+/// Software sender used on Windows. Also available in cross-codec tests.
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+pub struct OpenH264Encoder {
     encoder: openh264::encoder::Encoder,
+    last_attempt: Option<std::time::Instant>,
+    codec_ms: u64,
+    last_picture: Option<std::time::Instant>,
+    target_kbps: u32,
+    fps: u32,
+    resampled: bool,
 }
 
-#[cfg(target_os = "windows")]
-impl WindowsOpenH264 {
-    fn build_config(fps: u32, bitrate_kbps: u32) -> openh264::encoder::EncoderConfig {
+#[cfg(any(target_os = "windows", feature = "codec-probes"))]
+impl OpenH264Encoder {
+    fn build_config(
+        fps: u32,
+        bitrate_kbps: u32,
+        resampled: bool,
+    ) -> openh264::encoder::EncoderConfig {
         use openh264::encoder::{
-            BitRate, EncoderConfig, FrameRate, RateControlMode, UsageType, VuiConfig,
+            BitRate, Complexity, EncoderConfig, FrameRate, MatrixCoefficients, RateControlMode,
+            UsageType, VuiConfig,
         };
-        EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
+        // Screen mode detects exact translated pixels exceptionally well
+        // on a native desktop. Filtering changes those pixels on every
+        // scroll and can trigger repeated full IDRs in that mode. Use the
+        // real-time motion estimator on filtered input. Explicit startup,
+        // resize, PLI and recovery keys remain under the pipeline's control.
+        let config = if resampled {
+            EncoderConfig::new()
+                .usage_type(UsageType::CameraVideoRealTime)
+                .scene_change_detect(false)
+                .qp(openh264::encoder::QpRange::new(26, 46))
+        } else {
+            // Permit a modest increase over the screen preset's QP 35
+            // ceiling for large motion on slow links. Keep a tighter
+            // bound on sharp text than on the already filtered surface.
+            EncoderConfig::new()
+                .usage_type(UsageType::ScreenContentRealTime)
+                .qp(openh264::encoder::QpRange::new(26, 40))
+        };
+        config
             .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(fps.clamp(5, 60) as f32))
-            .rate_control_mode(RateControlMode::Bitrate)
-            .skip_frames(false)
-            .vui(VuiConfig::bt601().full_range(true))
+            // Capture is demand-driven. At a nominal 20 Hz an encode may
+            // actually follow 100 ms of pacing, damage coalescing or idle.
+            // Charge that elapsed time once, even if no encode was attempted.
+            .rate_control_mode(RateControlMode::Timestamp)
+            .complexity(Complexity::Low)
+            // Screen mode cannot honor a bitrate ceiling with skipping disabled.
+            // OpenH264 does not support AQ or background detection in this mode.
+            .skip_frames(true)
+            .adaptive_quantization(false)
+            .background_detection(false)
+            .vui(VuiConfig::srgb().matrix_coefficients(MatrixCoefficients::Smpte170M))
             .debug(false)
     }
 
-    fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
-        let api = openh264::OpenH264API::from_source();
-        let cfg = Self::build_config(fps, bitrate_kbps);
-        let encoder = openh264::encoder::Encoder::with_api_config(api, cfg)
-            .map_err(|e| anyhow!("OpenH264 encoder init failed: {e:?}"))?;
-        Ok(Self { encoder })
+    pub fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
+        Self::open_for(fps, bitrate_kbps, false)
     }
 
-    fn set_bitrate(&mut self, fps: u32, bitrate_kbps: u32) -> bool {
-        if let Ok(rebuilt) = Self::open(fps, bitrate_kbps) {
-            self.encoder = rebuilt.encoder;
+    fn open_for(fps: u32, bitrate_kbps: u32, resampled: bool) -> Result<Self> {
+        let api = openh264::OpenH264API::from_source();
+        let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
+        let cfg = Self::build_config(fps, bitrate_kbps, resampled);
+        let encoder = openh264::encoder::Encoder::with_api_config(api, cfg)
+            .map_err(|e| anyhow!("OpenH264 encoder init failed: {e:?}"))?;
+        Ok(Self {
+            encoder,
+            last_attempt: None,
+            codec_ms: 0,
+            last_picture: None,
+            target_kbps: bitrate_kbps,
+            fps,
+            resampled,
+        })
+    }
+
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        let target = kbps.clamp(400, 8000);
+        if self.last_attempt.is_some() && self.update_live(target) {
+            self.target_kbps = target;
+            return true;
+        }
+        // No codec context exists until the first successful encode. A codec
+        // that declines a live update must also start with a consistent pair.
+        if let Ok(fresh) = Self::open_for(self.fps, target, self.resampled) {
+            *self = fresh;
             return true;
         }
         false
     }
 
-    fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+    fn update_live(&mut self, kbps: u32) -> bool {
+        use openh264_sys2::{
+            SBitrateInfo, ENCODER_OPTION_BITRATE, ENCODER_OPTION_MAX_BITRATE, SPATIAL_LAYER_0,
+            SPATIAL_LAYER_ALL,
+        };
+        // The Rust codec initializes the single spatial layer's maximum to
+        // the starting bitrate. OpenH264 validates target <= maximum after
+        // *each* option, so grow the ceiling first and lower it last.
+        let ceiling = (ENCODER_OPTION_MAX_BITRATE, SPATIAL_LAYER_0);
+        let target = (ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL);
+        let updates = if kbps > self.target_kbps {
+            [ceiling, target]
+        } else {
+            [target, ceiling]
+        };
+        updates.into_iter().all(|(option, layer)| {
+            let mut value = SBitrateInfo {
+                iLayer: layer,
+                iBitrate: (kbps * 1000) as i32,
+            };
+            // SAFETY: the initialized encoder is exclusively borrowed. Both
+            // options read SBitrateInfo synchronously without retaining it.
+            unsafe {
+                self.encoder
+                    .raw_api()
+                    .set_option(option, std::ptr::from_mut(&mut value).cast())
+                    == 0
+            }
+        })
+    }
+
+    fn allow_skip(&mut self, mut allow: bool) -> bool {
+        // SAFETY: the initialized encoder is exclusively borrowed. OpenH264
+        // copies this bool during the synchronous call.
+        unsafe {
+            self.encoder.raw_api().set_option(
+                openh264_sys2::ENCODER_OPTION_RC_FRAME_SKIP,
+                std::ptr::from_mut(&mut allow).cast(),
+            ) == 0
+        }
+    }
+
+    pub fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+        self.encode_at(planes, force_idr, std::time::Instant::now())
+    }
+
+    fn encode_at(
+        &mut self,
+        planes: &I420Planes,
+        force_idr: bool,
+        now: std::time::Instant,
+    ) -> Result<Vec<u8>> {
         if force_idr {
             self.encoder.force_intra_frame();
         }
@@ -283,11 +388,36 @@ impl WindowsOpenH264 {
             (w, h),
             (w, w / 2, w / 2),
         );
-        let bitstream = self
+        // The OpenH264 timestamp controller treats zero as unset. It also
+        // replaces gaps over one second with a single nominal frame interval.
+        // Keep the codec's clock monotonic and inside its supported range.
+        // The RTP clock is separate and always uses actual capture time.
+        let step = self.last_attempt.map_or(1, |at| {
+            now.saturating_duration_since(at).as_millis().clamp(1, 1000) as u64
+        });
+        let elapsed = openh264::Timestamp::from_millis(self.codec_ms + step);
+        // The RTP writer may already have spent seconds pacing a large
+        // IDR. Do not also spend seconds skipping the following pictures.
+        // Permit the next picture after a quarter second. An already queued
+        // skip may consume one tick, so only advance the clock on output.
+        // Every byte still passes through the pacer, including in a preview.
+        let resume = self.last_picture.is_some_and(|t| {
+            now.saturating_duration_since(t) >= std::time::Duration::from_millis(250)
+        }) && self.allow_skip(false);
+        let result = self
             .encoder
-            .encode(&yuv)
-            .map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
-        Ok(bitstream.to_vec())
+            .encode_at(&yuv, elapsed)
+            .map(|frame| frame.to_vec());
+        if resume {
+            anyhow::ensure!(self.allow_skip(true), "OpenH264 frame skipping unavailable");
+        }
+        let bitstream = result.map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
+        self.last_attempt = Some(now);
+        self.codec_ms += step;
+        if !bitstream.is_empty() {
+            self.last_picture = Some(now);
+        }
+        Ok(bitstream)
     }
 }
 
@@ -387,37 +517,5 @@ impl Drop for LinuxX264 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bgra_to_i420_full_range_matches_bt601_primaries() {
-        let mut planes = I420Planes::new(2, 2);
-        // Pure white BGRA -> Y=255, Cb=128, Cr=128.
-        let white = [255u8, 255, 255, 255].repeat(4);
-        planes.fill_from_bgra(&white, 2, 2);
-        assert_eq!(planes.y, vec![255, 255, 255, 255]);
-        assert_eq!(planes.u, vec![128]);
-        assert_eq!(planes.v, vec![128]);
-
-        // Pure red BGRA ([0, 0, 255, 255]) -> Y≈76, Cb≈85, Cr≈255.
-        let red = [0u8, 0, 255, 255].repeat(4);
-        planes.fill_from_bgra(&red, 2, 2);
-        assert!((i32::from(planes.y[0]) - 76).abs() <= 1);
-        assert!((i32::from(planes.u[0]) - 85).abs() <= 2);
-        assert!((i32::from(planes.v[0]) - 255).abs() <= 1);
-    }
-
-    #[test]
-    fn encoder_reconfig_updates_and_clamps_bitrate() {
-        let mut enc = H264Encoder::open(64, 64, 30, 2500).unwrap();
-        assert_eq!(enc.bitrate_kbps(), 2500);
-        assert!(enc.set_bitrate(4200));
-        assert_eq!(enc.bitrate_kbps(), 4200);
-        assert!(!enc.set_bitrate(4200));
-        assert!(enc.set_bitrate(100));
-        assert_eq!(enc.bitrate_kbps(), 400);
-        assert!(enc.set_bitrate(20_000));
-        assert_eq!(enc.bitrate_kbps(), 8000);
-    }
-}
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/encoder.rs"]
+mod unit_tests;

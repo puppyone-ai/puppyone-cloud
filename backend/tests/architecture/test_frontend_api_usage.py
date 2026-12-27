@@ -1,6 +1,6 @@
 """Every required HTTP API route called by the companion Web checkout must exist in the same-commit backend OpenAPI.
 
-Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
+Checks both the pinned Rust client operations and direct TypeScript/JavaScript calls under `frontend/`
 (excluding tests and build output) and checks every `(method, path)` against
 `src.main.app.openapi()`.
 """
@@ -8,7 +8,6 @@ Extracts endpoints directly from TypeScript/JavaScript source under `frontend/`
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -22,22 +21,10 @@ from tests.architecture.openapi_support import (
     index_openapi_operations,
     match_operation,
 )
+from tests.support.web_client import FRONTEND_ROOT, client_requests
 
 pytestmark = pytest.mark.contract
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-# Web moved out of Cloud. CI exports a disposable fixture using checkout-web.sh.
-def web_checkout() -> Path:
-    explicit = os.environ.get("PUPPYONE_WEB_CONTEXT")
-    if explicit:
-        return Path(explicit).resolve()
-    if (REPO_ROOT / "frontend").is_dir():
-        return REPO_ROOT / "frontend"
-    name = REPO_ROOT.name.replace("puppyone-cloud", "puppyone")
-    return REPO_ROOT.parent / name / "web"
-
-
-FRONTEND_ROOT = web_checkout()
 API_PREFIX = "/api/v1"
 
 EXCLUDED_DIRS = frozenset({"node_modules", ".next", "tests", "__tests__", "public", "coverage", "dist"})
@@ -544,15 +531,61 @@ def iter_frontend_files(frontend_root: Path = FRONTEND_ROOT) -> list[Path]:
         if any(part in EXCLUDED_DIRS for part in rel_parts):
             continue
         name = path.name
-        if ".test." in name or ".spec." in name:
+        if ".test." in name or ".spec." in name or (rel_parts[0] == "scripts" and name.startswith("test-")):
             continue
         files.append(path)
     return files
 
 
+def _client_calls(frontend_root: Path, files: list[Path]) -> list[FrontendApiCall]:
+    """Check the commands issued by the shipped Web client, including BFF transfers.
+
+    Keep actual application call sites. Retirements apply to exactly the reviewed
+    callers, never to an operation name, directory or whole URL prefix.
+    """
+    catalog = client_requests(frontend_root)
+    if catalog is None:
+        return []
+    operations = catalog["cloud"] | catalog["server"]
+    sites: dict[str, list[tuple[str, int]]] = {}
+    providers = set()
+    for file in files:
+        rel = file.relative_to(frontend_root).as_posix()
+        if not rel.startswith(("client/", "packages/cloud-core/src/")):
+            continue
+        text = strip_js_comments(file.read_text(encoding="utf-8"))
+        if rel == "client/application/imports/oauth.ts":
+            providers.update(re.findall(r"\bslug\s*:\s*['\"]([a-z0-9-]+)['\"]", text))
+        for match in re.finditer(r"""['"]([\w.]+)['"]""", text):
+            name = match[1]
+            if name in operations:
+                sites.setdefault(name, []).append(("frontend/" + rel, text.count("\n", 0, match.start()) + 1))
+
+    calls = []
+    for name, (method, address, *options) in operations.items():
+        transport = options[0] if options else "api"
+        if method in {"WS", "SDK"} or transport == "local":
+            continue
+        assert method in HTTP_METHODS, f"Unknown request method for {name}"
+        assert name in sites, f"Client operation has no caller: {name}"
+        if address.startswith("/api/v1/oauth/{provider}/"):
+            assert providers, "Missing Web OAuth provider registry"
+            addresses = [address.replace("{provider}", slug) for slug in sorted(providers)]
+        else:
+            addresses = [address]
+        for endpoint in addresses:
+            path = _normalize_frontend_path(re.sub(r"\{[^}]+\}", "{param}", endpoint))
+            assert path, f"Unknown Web backend destination for {name}: {endpoint}"
+            calls.extend(FrontendApiCall(file=rel, line=line, method=method, path=path) for rel, line in sites[name])
+    return calls
+
+
 def extract_frontend_api_usage(frontend_root: Path = FRONTEND_ROOT) -> dict[tuple[str, str], list[str]]:
     grouped: dict[tuple[str, str], list[str]] = {}
-    for file_path in iter_frontend_files(frontend_root):
+    files = iter_frontend_files(frontend_root)
+    for call in _client_calls(frontend_root, files):
+        grouped.setdefault((call.method, call.path), []).append(f"{call.file}:{call.line}")
+    for file_path in files:
         # Stable identifiers in the reviewed historical call-site inventory.
         rel = "frontend/" + file_path.relative_to(frontend_root).as_posix()
         for call in extract_from_frontend_file(file_path, rel):
@@ -570,6 +603,71 @@ def find_missing_frontend_endpoints(
         if match_operation(ops, method, path, allow_trailing_slash_fallback=True) is None:
             missing.append((method, path, sources))
     return missing
+
+
+def test_pinned_websocket_operations_match_mounted_routes():
+    from fastapi.routing import APIWebSocketRoute
+    from src.main import app
+
+    catalog = client_requests(FRONTEND_ROOT)
+    if catalog is None:
+        # Older Web releases used direct TS URLs and had no operation manifest.
+        assert (FRONTEND_ROOT / "lib/gitHealthApi.ts").is_file()
+        return
+
+    # Web's middleware promotes browser subprotocol proofs to native headers.
+    # The user's browser never gets to choose the Cloud destination.
+    relays = {
+        "/api/host-socket/screen/{registration}": "/api/v1/hosts/devices/{registration}/screen",
+        "/api/host-socket/tunnel/{folder}": "/api/v1/hosts/folders/{folder}/tunnel",
+    }
+    registered = {canonical_path(route.path) for route in app.routes if isinstance(route, APIWebSocketRoute)}
+    seen = set()
+    for name, (method, path, *options) in (catalog["cloud"] | catalog["server"]).items():
+        if method != "WS":
+            continue
+        if options == ["relay"]:
+            assert name in catalog["server"]
+            path = relays[path]
+        else:
+            assert options == ["socket"]
+        assert canonical_path(path) in registered, f"Missing WebSocket endpoint for {name}: {path}"
+        seen.add(name)
+    assert {"screens.personal", "folders.tunnel", "screens.signal", "screens.rfb", "history.changes"} <= seen
+
+
+def test_web_request_contract_tracks_actual_callers_and_rejects_drift(tmp_path: Path):
+    import hashlib
+
+    package = tmp_path / "packages/client-wasm"
+    package.mkdir(parents=True)
+    clients = tmp_path / "client/application"
+    clients.mkdir(parents=True)
+    (clients / "list.ts").write_text(
+        "const load = () => request(['computers.list']);\n// request(['computers.list'])\n", encoding="utf-8",
+    )
+    (clients / "other.ts").write_text(
+        "request(['computers.list']);\nrequest(['file.read', id]);\n", encoding="utf-8",
+    )
+    schema = {"schemaVersion": 1, "cloud": {"computers.list": ["GET", "/api/v1/hosts"]},
+              "server": {"file.read": ["GET", "/api/v1/projects/{project}/workbench/file"]}}
+    contract = package / "requests.json"
+    contract.write_bytes(json.dumps(schema).encode())
+    (package / "operations.ts").write_bytes(b"fixture")
+    (package / "client_core_bg.wasm").write_bytes(b"fixture")
+    (package / "manifest.json").write_text(json.dumps({
+        f"packages/client-wasm/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in package.iterdir() if p.is_file()
+    }), encoding="utf-8")
+    usage = extract_frontend_api_usage(tmp_path)
+    assert usage["GET", "/api/v1/hosts"] == [
+        "frontend/client/application/list.ts:1",
+        "frontend/client/application/other.ts:1",
+    ]
+    assert usage["GET", "/api/v1/projects/{param}/workbench/file"] == ["frontend/client/application/other.ts:2"]
+    contract.write_bytes(b"{}")
+    with pytest.raises(AssertionError, match="Stale Web artifact"):
+        extract_frontend_api_usage(tmp_path)
 
 
 def test_frontend_extractor_extracts_routes_and_ignores_tests_and_comments(tmp_path: Path):
@@ -612,14 +710,20 @@ def test_frontend_missing_endpoint_checker_detects_removed_routes():
     assert missing == [("POST", "/api/v1/does/not/exist", ["frontend/lib/broken.ts:12"])]
 
 
-def _retired_calls() -> Counter[tuple[str, str]]:
-    # Only the exact existing call sites for reviewed removals are tracked
-    # separately. New files, methods and additional callers must still fail.
+def _retired_paths() -> set[str]:
     root = Path(__file__).parent
     retired_paths = set()
     for name in ("native_engine", "synchronize", "sandbox_endpoint"):
         delta = json.loads((root / f"{name}_retirement_contract_delta.json").read_text())
         retired_paths.update(canonical_path(path) for path in delta["paths"]["removed"])
+    return retired_paths
+
+
+def _legacy_web_calls() -> Counter[tuple[str, str]]:
+    # Only the pre-catalog TypeScript companion still used by release CI.
+    # The Rust catalog and all of its consumers have zero exemptions.
+    root = Path(__file__).parent
+    retired_paths = _retired_paths()
     inventory = json.loads((root / "retired_frontend_calls.json").read_text())
     calls = Counter()
     for source, operations in inventory.items():
@@ -660,10 +764,20 @@ def test_every_required_frontend_endpoint_exists_in_backend_openapi():
     # machinePool disables this optional heartbeat on 404/405. A different
     # caller must establish its own fallback or require a server route.
     presence = ("POST", "/api/v1/projects/{param}/workbench/presence")
-    if [ref.rsplit(":", 1)[0] for ref in usage.get(presence, [])] == ["frontend/features/ade/store/machinePool.ts"]:
+    pool = "features/ade/store/machinePool.ts"
+    caller = "client/application/cloudComputers/workbench.ts" if client_requests(FRONTEND_ROOT) else pool
+    if [ref.rsplit(":", 1)[0] for ref in usage.get(presence, [])] == [f"frontend/{caller}"]:
+        heartbeat = (FRONTEND_ROOT / pool).read_text(encoding="utf-8")
+        assert "status === 404 || status === 405" in heartbeat
+        assert "presenceUnsupported = true" in heartbeat
         del usage[presence]
     missing = find_missing_frontend_endpoints(usage, app.openapi())
     assert len(usage) - len(missing) >= 50, "Expected broad coverage of current frontend API calls"
-    unexpected, stale = _unaccounted_calls(missing, _retired_calls())
+    if client_requests(FRONTEND_ROOT) is not None:
+        retired = _retired_paths()
+        assert not [route for route in usage if canonical_path(route[1]) in retired]
+        assert not missing, f"Frontend calls missing from OpenAPI: {missing}"
+        return
+    unexpected, stale = _unaccounted_calls(missing, _legacy_web_calls())
     assert not unexpected, f"Frontend calls missing from OpenAPI: {unexpected}"
     assert not stale, f"Remove obsolete entries from retired_frontend_calls.json: {stale}"

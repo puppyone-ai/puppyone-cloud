@@ -12,6 +12,8 @@ from src.infra.turn import (
     mint_turn_credentials,
 )
 
+from .relay import turn_servers
+
 # Sensible Asia/US/EU fallback map used when CLOUD_SCREEN_REGION_MAP is unset.
 _DEFAULT_COUNTRY_TO_SCREEN_REGION: dict[str, str] = {
     "CN": "hkg",
@@ -158,3 +160,9 @@ async def resolve_ice_servers(
                     cf_servers.append({"urls": static_turn})
             return cf_servers
     return build_ice_servers(user_id=user_id, region=region, clock=clock)
+
+
+async def resolve_screen_relays(*, user_id: str, region: str | None = None) -> list[dict]:
+    """The personal and project gateways use the same relay-only media policy."""
+    servers = await resolve_ice_servers(user_id=user_id, region=region)
+    return turn_servers(servers)
