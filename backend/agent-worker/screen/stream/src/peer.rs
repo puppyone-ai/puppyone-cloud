@@ -38,6 +38,19 @@ pub struct StreamOptions {
     pub test_pattern: bool,
 }
 
+impl StreamOptions {
+    /// Physical displays share one interactive budget. Admission can still
+    /// narrow it to the independent read-only preview profile.
+    pub fn desktop(display: String) -> Self {
+        Self {
+            display,
+            fps: crate::quality::DESKTOP_FPS,
+            bitrate_kbps: crate::quality::DESKTOP_KBPS,
+            test_pattern: false,
+        }
+    }
+}
+
 pub use crate::quality::BitrateController;
 use crate::quality::StreamPlan;
 

@@ -1,8 +1,9 @@
+use crate::geometry::Geometry;
 use crate::{input::InputMessage::*, Access::*};
 #[test]
 fn input_is_inert_until_take_control_and_releases_all_keys() {
     let mut c = super::Controller::open("synthetic", true, false);
-    c.bind_frame((1920, 1080));
+    c.bind_frame(Geometry::new((1920, 1080)));
     let key = Key { d: true, s: 42 };
     c.apply(key);
     assert!(c.pressed.is_empty());
@@ -46,7 +47,7 @@ fn input_tracks_only_an_active_encoded_surface() {
     c.apply(down);
     c.apply(key);
     assert!(c.pressed.is_empty() && c.pointer.is_none());
-    c.bind_frame((2560, 1662));
+    c.bind_frame(Geometry::new((2560, 1662)));
     c.apply(Pointer {
         m: 1,
         x: 2560,
@@ -63,9 +64,9 @@ fn input_tracks_only_an_active_encoded_surface() {
     assert!(c.pointer.is_none());
     c.apply(down);
     c.apply(key);
-    c.bind_frame((2560, 1662));
+    c.bind_frame(Geometry::new((2560, 1662)));
     assert!(c.active && c.pointer.is_some() && c.pressed.contains(&42));
-    c.bind_frame((1662, 2560));
+    c.bind_frame(Geometry::new((1662, 2560)));
     assert!(!c.active && c.pointer.is_none() && c.pressed.is_empty());
     c.apply(key);
     assert!(c.pressed.is_empty());
@@ -80,8 +81,34 @@ fn input_tracks_only_an_active_encoded_surface() {
     assert!(c.pointer.is_some());
 
     let mut vm = super::Controller::open("synthetic", true, true);
-    vm.bind_frame((1024, 768));
+    vm.bind_frame(Geometry::new((1024, 768)));
     vm.apply(key);
-    vm.bind_frame((1920, 1080));
+    vm.bind_frame(Geometry::new((1920, 1080)));
     assert!(vm.active && vm.pressed.is_empty());
+}
+
+#[test]
+fn a_scaled_drag_releases_at_the_granted_monitor_and_rebinds_on_native_resize() {
+    let mut c = super::Controller::open("synthetic", true, false);
+    c.bind_frame(Geometry::software((3840, 2160)));
+    c.apply(TakeControl { enabled: true });
+    let press = Pointer {
+        m: 1,
+        x: 1919,
+        y: 1079,
+    };
+    c.apply(press);
+    assert_eq!(c.pointer, Some((3839, 2159)));
+    c.apply(Pointer {
+        m: 0,
+        x: 1920,
+        y: 1079,
+    });
+    assert!(c.pointer.is_none());
+    c.apply(press);
+    // Same 1080p video, different desktop. Never retain an active drag.
+    c.bind_frame(Geometry::software((5120, 2880)));
+    assert!(!c.active && c.pointer.is_none());
+    c.apply(press);
+    assert!(c.pointer.is_none());
 }

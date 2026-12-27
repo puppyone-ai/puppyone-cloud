@@ -100,9 +100,9 @@ fn secondary_bitrate_stays_bounded_after_clean_feedback_and_resizes() {
 fn primary_detail_is_conditional_and_only_clean_feedback_increases_the_target() {
     use crate::Access::*;
     for (access, start, edge, ceiling, fps) in [
-        (View, 4000, 2560, 8000, 60),
-        (Control, 4000, 2560, 8000, 60),
-        (Control, 900, 1920, 6000, 60),
+        (View, 4000, 2560, 4000, 20),
+        (Control, 4000, 2560, 4000, 20),
+        (Control, 900, 1920, 4000, 20),
         (VirtualDesktop, 4000, 1920, 6000, 60),
         (Preview, 4000, 512, 600, 6),
     ] {
@@ -299,4 +299,37 @@ fn a_recovery_picture_can_remeasure_without_replenishing_burst_credit() {
     main.on_sample(crate::delivery::Sample::Stretch(900), now);
     assert_eq!(main.recovery_kbps(), main.pacing_kbps(false));
     assert_eq!(main.retry_probe(now + Duration::from_secs(1), 80, true), 8);
+}
+
+#[test]
+fn desktop_has_one_motion_budget_and_can_pace_faster_only_on_a_measured_path() {
+    use crate::delivery::Sample;
+    use crate::Access::*;
+    let defaults = crate::peer::StreamOptions::desktop("test".into());
+    assert_eq!((defaults.fps, defaults.bitrate_kbps), (20, 4000));
+    assert!(!defaults.test_pattern);
+    let now = Instant::now();
+    for access in [View, Control] {
+        let plan = StreamPlan::new(access, 60, 10000);
+        let mut rate = BitrateController::for_stream(plan);
+        assert_eq!(plan.fps, defaults.fps);
+        assert_eq!(rate.current_kbps(), defaults.bitrate_kbps);
+        assert_eq!(rate.pacing_kbps(false), 4800);
+        rate.on_sample(Sample::Probe(10000), now);
+        assert_eq!(rate.pacing_kbps(false), 8000);
+        assert_eq!(rate.report(now).video_demand_kbps, 4000);
+        rate.assign(Limit { video_kbps: 4200 });
+        assert!(rate.pacing_kbps(false) <= 4200);
+        rate.assign(Limit::UNLIMITED);
+        rate.on_sample(Sample::Stretch(2000), now);
+        assert!(rate.pacing_kbps(false) <= 1920);
+        assert_eq!(rate.current_kbps(), 1700);
+        rate.on_receiver_report(128, now);
+        assert!(rate.pacing_kbps(false) <= rate.current_kbps() * 12 / 10);
+    }
+    for access in [Preview, VirtualDesktop] {
+        let mut rate = BitrateController::for_stream(StreamPlan::new(access, 30, 4000));
+        rate.on_sample(Sample::Probe(10000), now);
+        assert_eq!(rate.pacing_kbps(false), rate.current_kbps() * 12 / 10);
+    }
 }

@@ -2,9 +2,15 @@
 use crate::supervisor::{Limit, Report};
 use std::time::{Duration, Instant};
 
+// One new desktop sample every 50 ms at most. This limits sustained
+// encoder demand, independently of the speed of a short packet train.
+pub(crate) const DESKTOP_FPS: u32 = 20;
+pub(crate) const DESKTOP_KBPS: u32 = 4000;
+
 /// Set one capture and feedback budget before opening platform resources.
-/// Scalable sources resize once at capture. Native surfaces (DXGI, X11)
-/// retain their dimensions and use the same pixel-aware feedback controller.
+/// ScreenCaptureKit can resize at capture. The Windows software adapter
+/// fits only oversized pictures selected for encoding. Feedback always
+/// refers to the resulting video dimensions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StreamPlan {
     pub access: crate::Access,
@@ -18,19 +24,18 @@ pub(crate) struct StreamPlan {
 impl StreamPlan {
     pub fn new(access: crate::Access, fps: u32, kbps: u32) -> Self {
         use crate::Access::*;
-        let high_detail = matches!(access, View | Control) && kbps >= 4000;
-        let ceiling_kbps = match access {
-            Preview => 600,
-            _ if high_detail => 8000,
-            _ => 6000,
-        };
-        let (fps, initial_kbps) = if access == Preview {
-            (
+        let (fps, initial_kbps, ceiling_kbps) = match access {
+            Preview => (
                 fps.clamp(5, crate::capture::PREVIEW_FPS),
                 kbps.clamp(400, 500),
-            )
-        } else {
-            (fps.clamp(5, 60), kbps.clamp(600, ceiling_kbps))
+                600,
+            ),
+            View | Control => (
+                fps.clamp(5, DESKTOP_FPS),
+                kbps.clamp(600, DESKTOP_KBPS),
+                DESKTOP_KBPS,
+            ),
+            VirtualDesktop => (fps.clamp(5, 60), kbps.clamp(600, 6000), 6000),
         };
         Self {
             access,
@@ -40,7 +45,7 @@ impl StreamPlan {
             #[cfg(any(target_os = "macos", test))]
             scalable_edge: match access {
                 Preview => crate::capture::PREVIEW_EDGE,
-                _ if high_detail => 2560,
+                View | Control if initial_kbps >= DESKTOP_KBPS => 2560,
                 _ => 1920,
             },
         }
@@ -50,9 +55,7 @@ impl StreamPlan {
     /// less of the first second on a single intra picture. Restore the live
     /// target on the next frame without reopening the codec or remapping input.
     pub fn opening_kbps(self, rate: u32, width: u32, height: u32) -> u32 {
-        if matches!(self.access, crate::Access::View | crate::Access::Control)
-            && u64::from(width) * u64::from(height) >= 1_900_000
-        {
+        if self.access.is_primary() && u64::from(width) * u64::from(height) >= 1_900_000 {
             rate.min(2200)
         } else {
             rate
@@ -74,6 +77,7 @@ impl StreamPlan {
 /// `ReceiverReport` (`fraction_lost`) and `TransportLayerNack` bursts.
 #[derive(Debug)]
 pub struct BitrateController {
+    access: crate::Access,
     min_kbps: u32,
     max_kbps: u32,
     // Independent of a resize. A thumbnail must never grow a primary's budget.
@@ -108,6 +112,7 @@ impl BitrateController {
 
     pub(crate) fn for_stream(plan: StreamPlan) -> Self {
         Self {
+            access: plan.access,
             min_kbps: if plan.access == crate::Access::Preview {
                 400
             } else {
@@ -297,6 +302,13 @@ impl BitrateController {
         match (opening, self.path_kbps) {
             (true, Some(measured)) => (measured * 9 / 10).min(rate * 2),
             (true, None) => regular.min(1850),
+            // Finish a desktop update promptly on a measured fast path.
+            // Encoding demand stays capped. Never borrow from another
+            // display or exceed twice the current target after a backoff.
+            (false, Some(measured)) if self.access.is_primary() => regular
+                .max(measured * 85 / 100)
+                .min(measured * 96 / 100)
+                .min(rate * 2),
             (false, Some(measured)) => regular.min(measured * 96 / 100),
             (false, None) => regular,
         }

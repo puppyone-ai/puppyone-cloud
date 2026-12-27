@@ -6,6 +6,7 @@ mod delivery;
 pub mod desktop;
 pub mod encoder;
 mod feedback;
+mod geometry;
 pub mod input;
 pub mod peer;
 mod pipeline;
@@ -36,6 +37,10 @@ pub enum Access {
 }
 
 impl Access {
+    pub(crate) fn is_primary(self) -> bool {
+        matches!(self, Self::View | Self::Control)
+    }
+
     pub(crate) fn accepts_input(self) -> bool {
         matches!(self, Self::Control | Self::VirtualDesktop)
     }

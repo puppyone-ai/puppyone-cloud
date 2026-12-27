@@ -20,16 +20,16 @@ impl Controller {
     }
     /// A physical display change invalidates a takeover. Release dragged
     /// buttons in the old coordinate space before accepting new positions.
-    pub(crate) fn bind_frame(&mut self, dims: (u32, u32)) {
-        if self.driver.frame.is_some_and(|old| old != dims) {
+    pub(crate) fn bind_frame(&mut self, geometry: crate::geometry::Geometry) {
+        if self.driver.frame.is_some_and(|old| old != geometry) {
             let keep_active = self.virtual_desktop && self.active;
             self.release();
             self.active = keep_active;
         }
-        self.driver.frame = Some(dims);
+        self.driver.frame = Some(geometry);
     }
 
-    pub fn apply(&mut self, event: InputMessage) {
+    pub fn apply(&mut self, mut event: InputMessage) {
         if let InputMessage::TakeControl { enabled } = event {
             if !enabled {
                 self.release();
@@ -51,18 +51,21 @@ impl Controller {
                 self.pressed.remove(&s);
             }
             InputMessage::Pointer { m, x, y } => {
-                if !self
+                let Some((x, y)) = self
                     .driver
                     .frame
-                    .is_some_and(|(w, h)| u32::from(x) < w && u32::from(y) < h)
-                {
+                    .and_then(|geometry| geometry.pointer(x, y))
+                else {
                     // An out-of-bounds button up must not leave a drag held.
                     if m & 7 == 0 {
                         self.release_pointer();
                     }
                     return;
-                }
+                };
+                // Store native coordinates so an out-of-bounds button-up
+                // or a disconnect releases at the same point as the press.
                 self.pointer = (m & 7 != 0).then_some((x, y));
+                event = InputMessage::Pointer { m, x, y };
             }
             _ => {}
         }
