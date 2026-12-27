@@ -1468,6 +1468,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "webrtc",
+ "yuv",
 ]
 
 [[package]]
@@ -2744,6 +2745,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
+]
+
+[[package]]
+name = "yuv"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aa725cf8a3c24f6d1664de9f8f778335e82c07f3e6ecf5630cb7bf2df8810"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

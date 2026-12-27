@@ -134,6 +134,7 @@ void *po_capture(uint32_t display, uint32_t limit, uint32_t fps, uint32_t *w, ui
                                                if (@available(macOS 14.0, *))
                                                    cfg.captureResolution = SCCaptureResolutionBest;
                                                cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+                                               cfg.colorSpaceName = kCGColorSpaceSRGB;
                                                cfg.showsCursor = YES;
                                                cfg.queueDepth = 3;
                                                cfg.minimumFrameInterval = CMTimeMake(1, (int32_t)fps);
@@ -364,6 +365,11 @@ VTCompressionSessionRef po_encoder(int width, int height, int fps, int kbps) {
     VTSessionSetProperty(enc, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(enc, kVTCompressionPropertyKey_ProfileLevel,
                          kVTProfileLevel_H264_Baseline_AutoLevel);
+    // Signal the SDR desktop colors to downstream players. The actual
+    // BGRA conversion matrix is chosen separately on each input buffer.
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
     property(enc, kVTCompressionPropertyKey_ExpectedFrameRate, fps);
     property(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, fps * 2);
     if (!po_bitrate(enc, kbps) || VTCompressionSessionPrepareToEncodeFrames(enc)) {
@@ -438,6 +444,14 @@ int po_encode(VTCompressionSessionRef enc, CVPixelBufferRef screen, const uint8_
                        data + (size_t)y * w * 4, w * 4);
             CVPixelBufferUnlockBaseAddress(pixel, 0);
         }
+        // Setting only the session properties changes the output tags but
+        // can leave the BGRA converter on its default BT.709 matrix.
+        CVBufferSetAttachment(pixel, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2,
+                              kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
+                              kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+                              kCVAttachmentMode_ShouldPropagate);
         CFDictionaryRef opts = force
                                    ? (__bridge CFDictionaryRef)
                                          @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
