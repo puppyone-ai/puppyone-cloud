@@ -21,11 +21,7 @@ fn tiny_updates_are_sent_even_between_the_old_sampling_points() {
     let mut current = Pixels::Bgra(bgra);
     assert!(!previous.changed(&current));
     let toggle = |pixels: &mut Pixels| {
-        let data = match pixels {
-            Pixels::Bgra(data) => data,
-            #[cfg(target_os = "macos")]
-            Pixels::Screen(_) => unreachable!(),
-        };
+        let data = pixels.bgra_mut().unwrap();
         data[(540 * 1920 + 113) * 4] ^= 255;
     };
     toggle(&mut current);
@@ -49,11 +45,7 @@ fn a_preview_keeps_the_source_allocation_and_averages_its_pixels() {
     let mut frame = CapturedFrame::bgra(1024, 64, &mut bytes);
     frame.downsample_preview().unwrap();
     assert_eq!((frame.width, frame.height), (512, 32));
-    let pixels = match &frame.pixels {
-        Pixels::Bgra(bytes) => bytes,
-        #[cfg(target_os = "macos")]
-        _ => panic!("synthetic BGRA expected"),
-    };
+    let pixels = frame.pixels.bgra_mut().unwrap();
     assert_eq!(pixels.as_ptr(), original);
     assert_eq!(pixels.len(), 512 * 32 * 4);
     for (index, pixel) in pixels.chunks_exact(4).enumerate() {

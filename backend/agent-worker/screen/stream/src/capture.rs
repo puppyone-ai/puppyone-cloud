@@ -1,8 +1,8 @@
 //! Display framebuffer capture with event-driven X11 XDamage + XShm on Linux
 //! and synthetic pattern fallback for cross-platform tests.
-use anyhow::Result;
 #[cfg(not(target_os = "macos"))]
 use anyhow::anyhow;
+use anyhow::Result;
 use std::time::Duration;
 
 /// Bounding the secondary before H.264 keeps encoder work and decoder
@@ -22,6 +22,17 @@ pub(crate) enum Pixels {
     Screen(crate::apple::ScreenFrame),
 }
 
+impl Pixels {
+    fn bgra_mut(&mut self) -> Option<&mut Vec<u8>> {
+        match self {
+            Self::Bgra(bytes) => Some(bytes),
+            // ScreenCaptureKit scales before delivery without mapping the IOSurface.
+            #[cfg(target_os = "macos")]
+            Self::Screen(_) => None,
+        }
+    }
+}
+
 impl CapturedFrame {
     pub(crate) fn bgra(width: u32, height: u32, buf: &mut Vec<u8>) -> Self {
         buf.truncate(width as usize * height as usize * 4);
@@ -39,12 +50,10 @@ impl CapturedFrame {
         if edge <= PREVIEW_EDGE {
             return Ok(());
         }
-        let pixels = match &mut self.pixels {
-            Pixels::Bgra(bytes) => bytes,
-            // ScreenCaptureKit scales at capture time without mapping the IOSurface.
-            #[cfg(target_os = "macos")]
-            Pixels::Screen(_) => anyhow::bail!("unexpected preview capture dimensions"),
-        };
+        let pixels = self
+            .pixels
+            .bgra_mut()
+            .ok_or_else(|| anyhow::anyhow!("unexpected preview capture dimensions"))?;
         let (w, h) = (self.width as usize, self.height as usize);
         let edge = edge as usize;
         anyhow::ensure!(
@@ -298,7 +307,10 @@ unsafe impl Send for LinuxX11Capture {}
 
 #[cfg(target_os = "linux")]
 extern "C" {
-    fn po_x11_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_open(
+        display_name: *const std::ffi::c_char,
+        target: crate::x11::Target,
+    ) -> *mut std::ffi::c_void;
     fn po_x11_wait_damage(
         cap: *mut std::ffi::c_void,
         timeout_ms: std::ffi::c_int,
@@ -317,8 +329,9 @@ extern "C" {
 #[cfg(target_os = "linux")]
 impl LinuxX11Capture {
     pub fn open(display: &str) -> Result<Self> {
-        let cstr = std::ffi::CString::new(display)?;
-        let raw = unsafe { po_x11_open(cstr.as_ptr()) };
+        let source = crate::x11::Source::resolve(display)
+            .ok_or_else(|| anyhow!("invalid X11 monitor selection"))?;
+        let raw = unsafe { po_x11_open(source.name.as_ptr(), source.target) };
         if raw.is_null() {
             return Err(anyhow!("failed to open X11 display {display}"));
         }

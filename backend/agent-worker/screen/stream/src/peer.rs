@@ -3,24 +3,24 @@
 //! with still-frame text refinement, and `"input"` DataChannel + live stats.
 use crate::capture::{FrameSource, SentFrame};
 use crate::encoder::H264Encoder;
-use crate::input::{InputMessage, parse_input_message};
+use crate::input::{parse_input_message, InputMessage};
 use crate::signaling::{IncomingSignal, OutgoingSignal};
-use crate::video::{VIDEO_HZ, VideoSender};
+use crate::video::{VideoSender, VIDEO_HZ};
 use anyhow::Result;
 use std::sync::{
-    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use webrtc::{
     api::{
-        APIBuilder,
         interceptor_registry::register_default_interceptors,
-        media_engine::{MIME_TYPE_H264, MediaEngine},
+        media_engine::{MediaEngine, MIME_TYPE_H264},
         setting_engine::SettingEngine,
+        APIBuilder,
     },
-    data_channel::{RTCDataChannel, data_channel_message::DataChannelMessage},
+    data_channel::{data_channel_message::DataChannelMessage, RTCDataChannel},
     ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
     peer_connection::{
@@ -33,7 +33,7 @@ use webrtc::{
         transport_feedbacks::transport_layer_nack::TransportLayerNack,
     },
     rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
-    track::track_local::{TrackLocal, track_local_static_rtp::TrackLocalStaticRTP},
+    track::track_local::{track_local_static_rtp::TrackLocalStaticRTP, TrackLocal},
 };
 
 #[derive(Clone, Debug)]
@@ -44,8 +44,8 @@ pub struct StreamOptions {
     pub test_pattern: bool,
 }
 
-pub use crate::quality::BitrateController;
 use crate::quality::next_fps;
+pub use crate::quality::BitrateController;
 
 pub async fn run_peer_session(
     opts: StreamOptions,
@@ -111,7 +111,11 @@ async fn session(
                     .filter_map(|mut s| {
                         s.urls
                             .retain(|u| u.starts_with("turn:") && !u.contains("transport=tcp"));
-                        if s.urls.is_empty() { None } else { Some(s) }
+                        if s.urls.is_empty() {
+                            None
+                        } else {
+                            Some(s)
+                        }
                     })
                     .collect();
             }

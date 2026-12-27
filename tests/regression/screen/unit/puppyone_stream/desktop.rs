@@ -1,4 +1,4 @@
-use crate::{Access::*, input::InputMessage::*};
+use crate::{input::InputMessage::*, Access::*};
 #[test]
 fn input_is_inert_until_take_control_and_releases_all_keys() {
     let mut c = super::Controller::open("synthetic", true, false);

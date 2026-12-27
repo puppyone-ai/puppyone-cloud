@@ -11,9 +11,11 @@ mod portal;
 mod quality;
 pub mod signaling;
 mod video;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use anyhow::Result;
-use peer::{StreamOptions, run_with_policy};
+use peer::{run_with_policy, StreamOptions};
 use signaling::{IncomingSignal, OutgoingSignal};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;

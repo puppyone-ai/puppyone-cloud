@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[features]
+# Linux CI runs monitor, capture and input tests inside its own Xvfb.
+x11-probes = []
+
 [dependencies]
 anyhow = "1"
 bytes = "1"

@@ -1,5 +1,5 @@
 use crate::capture::{CapturedFrame, Pixels};
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use std::ffi::c_void;
 
 extern "C" {

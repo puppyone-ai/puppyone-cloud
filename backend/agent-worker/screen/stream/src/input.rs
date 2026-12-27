@@ -70,7 +70,10 @@ unsafe impl Send for InputInjector {}
 
 #[cfg(target_os = "linux")]
 extern "C" {
-    fn po_x11_input_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_input_open(
+        display_name: *const std::ffi::c_char,
+        target: crate::x11::Target,
+    ) -> *mut std::ffi::c_void;
     fn po_x11_pointer(inp: *mut std::ffi::c_void, mask: u8, x: std::ffi::c_int, y: std::ffi::c_int);
     fn po_x11_key(inp: *mut std::ffi::c_void, keysym: u32, down: std::ffi::c_int);
     fn po_x11_input_close(inp: *mut std::ffi::c_void);
@@ -111,9 +114,8 @@ impl InputInjector {
         let raw = if noop || display == "wayland" {
             std::ptr::null_mut()
         } else {
-            std::ffi::CString::new(display)
-                .ok()
-                .map(|c| unsafe { po_x11_input_open(c.as_ptr()) })
+            crate::x11::Source::resolve(display)
+                .map(|source| unsafe { po_x11_input_open(source.name.as_ptr(), source.target) })
                 .unwrap_or(std::ptr::null_mut())
         };
         #[cfg(target_os = "windows")]

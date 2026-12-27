@@ -2,7 +2,9 @@ use super::*;
 
 #[test]
 fn real_packetizer_uses_capture_timestamps_even_after_fragmentation_and_idle() {
-    use webrtc::{api::media_engine::MIME_TYPE_H264, rtp_transceiver::rtp_codec::RTCRtpCodecCapability};
+    use webrtc::{
+        api::media_engine::MIME_TYPE_H264, rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
+    };
     let track = Arc::new(TrackLocalStaticRTP::new(
         RTCRtpCodecCapability {
             mime_type: MIME_TYPE_H264.to_owned(),
