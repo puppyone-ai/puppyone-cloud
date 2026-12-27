@@ -710,24 +710,23 @@ def test_frontend_missing_endpoint_checker_detects_removed_routes():
     assert missing == [("POST", "/api/v1/does/not/exist", ["frontend/lib/broken.ts:12"])]
 
 
-def _retired_calls() -> Counter[tuple[str, str]]:
-    # Only the exact existing call sites for reviewed removals are tracked
-    # separately. New files, methods and additional callers must still fail.
+def _retired_paths() -> set[str]:
     root = Path(__file__).parent
     retired_paths = set()
     for name in ("native_engine", "synchronize", "sandbox_endpoint"):
         delta = json.loads((root / f"{name}_retirement_contract_delta.json").read_text())
         retired_paths.update(canonical_path(path) for path in delta["paths"]["removed"])
+    return retired_paths
+
+
+def _legacy_web_calls() -> Counter[tuple[str, str]]:
+    # Only the pre-catalog TypeScript companion still used by release CI.
+    # The Rust catalog and all of its consumers have zero exemptions.
+    root = Path(__file__).parent
+    retired_paths = _retired_paths()
     inventory = json.loads((root / "retired_frontend_calls.json").read_text())
-    # The same two callers moved into Application. Keep the exact reviewed
-    # method/path multiplicities for both Web revisions during the rollout.
-    moved = {
-        "frontend/contexts/AgentContext.tsx": "frontend/client/application/agentConfigurations.ts",
-        "frontend/lib/conflictApi.ts": "frontend/client/application/repository/conflicts.ts",
-    } if client_requests(FRONTEND_ROOT) is not None else {}
     calls = Counter()
     for source, operations in inventory.items():
-        source = moved.get(source, source)
         for operation in operations:
             _, path = operation.split(" ", 1)
             assert canonical_path(path) in retired_paths, f"Not a reviewed retirement: {operation}"
@@ -774,6 +773,11 @@ def test_every_required_frontend_endpoint_exists_in_backend_openapi():
         del usage[presence]
     missing = find_missing_frontend_endpoints(usage, app.openapi())
     assert len(usage) - len(missing) >= 50, "Expected broad coverage of current frontend API calls"
-    unexpected, stale = _unaccounted_calls(missing, _retired_calls())
+    if client_requests(FRONTEND_ROOT) is not None:
+        retired = _retired_paths()
+        assert not [route for route in usage if canonical_path(route[1]) in retired]
+        assert not missing, f"Frontend calls missing from OpenAPI: {missing}"
+        return
+    unexpected, stale = _unaccounted_calls(missing, _legacy_web_calls())
     assert not unexpected, f"Frontend calls missing from OpenAPI: {unexpected}"
     assert not stale, f"Remove obsolete entries from retired_frontend_calls.json: {stale}"
