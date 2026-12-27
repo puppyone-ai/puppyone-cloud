@@ -380,7 +380,9 @@ VTCompressionSessionRef po_encoder(int width, int height, int fps, int kbps) {
     VTSessionSetProperty(enc, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
     VTSessionSetProperty(enc, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
     property(enc, kVTCompressionPropertyKey_ExpectedFrameRate, fps);
-    property(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, fps * 2);
+    // Screen sessions are single-viewer and do not seek. Request an IDR
+    // for startup, geometry changes and decoder feedback, not on a timer.
+    property(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, INT32_MAX);
     if (!po_bitrate(enc, kbps) || VTCompressionSessionPrepareToEncodeFrames(enc)) {
         VTCompressionSessionInvalidate(enc);
         CFRelease(enc);

@@ -113,12 +113,38 @@ unsafe extern "C" fn copy_access_unit(context: *mut c_void, bytes: *const u8, le
     true
 }
 
+/// Use up to one idle interval for a still picture. Never feed network
+/// backpressure back into the byte budget of the next moving picture.
+#[derive(Default)]
+struct Presentation {
+    previous: Option<std::time::Instant>,
+    index: i64,
+}
+
+impl Presentation {
+    fn advance(&mut self, now: std::time::Instant, fps: u32, still: bool) -> i64 {
+        if let Some(last) = self.previous.replace(now) {
+            let ticks = if still {
+                let gap = now
+                    .saturating_duration_since(last)
+                    .min(std::time::Duration::from_millis(500));
+                gap.as_nanos() * u128::from(fps) / 1_000_000_000
+            } else {
+                1
+            };
+            self.index += ticks.max(1) as i64;
+        }
+        self.index
+    }
+}
+
 pub struct Encoder {
     handle: *mut c_void,
     w: u32,
     h: u32,
     fps: u32,
-    index: i64,
+    kbps: u32,
+    presentation: Presentation,
 }
 impl Encoder {
     pub fn open(w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self> {
@@ -129,25 +155,71 @@ impl Encoder {
             w,
             h,
             fps,
-            index: 0,
+            kbps,
+            presentation: Presentation::default(),
         })
     }
-    pub fn set_bitrate(&self, kbps: u32) -> bool {
-        unsafe { po_bitrate(self.handle, kbps as _) }
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        if unsafe { po_bitrate(self.handle, kbps as _) } {
+            self.kbps = kbps;
+            true
+        } else {
+            false
+        }
     }
-    pub fn encode(&mut self, bgra: &[u8], key: bool) -> Result<Vec<u8>> {
+    pub fn encode(&mut self, bgra: &[u8], key: bool, still: bool) -> Result<Vec<u8>> {
         ensure!(
             bgra.len() >= self.w as usize * self.h as usize * 4,
             "incomplete BGRA frame"
         );
-        self.encode_pixel(std::ptr::null_mut(), bgra.as_ptr(), key)
+        self.encode_pixel(std::ptr::null_mut(), bgra.as_ptr(), key, still)
     }
 
-    pub fn encode_screen(&mut self, frame: &ScreenFrame, key: bool) -> Result<Vec<u8>> {
-        self.encode_pixel(frame.pixel, std::ptr::null(), key)
+    pub fn encode_screen(
+        &mut self,
+        frame: &ScreenFrame,
+        key: bool,
+        still: bool,
+    ) -> Result<Vec<u8>> {
+        self.encode_pixel(frame.pixel, std::ptr::null(), key, still)
     }
 
-    fn encode_pixel(&mut self, pixel: *mut c_void, bytes: *const u8, key: bool) -> Result<Vec<u8>> {
+    fn encode_pixel(
+        &mut self,
+        pixel: *mut c_void,
+        bytes: *const u8,
+        key: bool,
+        still: bool,
+    ) -> Result<Vec<u8>> {
+        let recovery = key && self.presentation.previous.is_some();
+        let original = self.encode_once(pixel, bytes, key, still)?;
+        // Live VideoToolbox rate updates can leave an oversized recovery
+        // IDR after a sudden loss. Match the one-second burst limit in
+        // po_bitrate. Try one fresh rate controller before packetization.
+        // Only adopt its reference chain together with its complete IDR.
+        if !recovery || original.len() <= self.kbps as usize * 175 {
+            return Ok(original);
+        }
+        let Ok(mut fresh) = Self::open(self.w, self.h, self.fps, self.kbps) else {
+            return Ok(original);
+        };
+        let Ok(smaller) = fresh.encode_once(pixel, bytes, true, false) else {
+            return Ok(original);
+        };
+        if smaller.is_empty() || smaller.len() >= original.len() {
+            return Ok(original);
+        }
+        *self = fresh;
+        Ok(smaller)
+    }
+
+    fn encode_once(
+        &mut self,
+        pixel: *mut c_void,
+        bytes: *const u8,
+        key: bool,
+        still: bool,
+    ) -> Result<Vec<u8>> {
         let mut encoded = Vec::<u8>::new();
         let bound = (self.w as usize)
             .checked_mul(self.h as usize)
@@ -162,7 +234,8 @@ impl Encoder {
                 self.w as _,
                 self.h as _,
                 self.fps as _,
-                self.index,
+                self.presentation
+                    .advance(std::time::Instant::now(), self.fps, still && !key),
                 key as _,
                 (&mut encoded as *mut Vec<u8>).cast(),
                 bound,
@@ -173,7 +246,6 @@ impl Encoder {
             size >= 0 && size as usize == encoded.len(),
             "VideoToolbox encode failed"
         );
-        self.index += 1;
         Ok(encoded)
     }
 }

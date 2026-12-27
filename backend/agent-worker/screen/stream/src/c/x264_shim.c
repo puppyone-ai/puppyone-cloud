@@ -62,8 +62,9 @@ PoX264Encoder *po_x264_open(int width, int height, int fps, int bitrate_kbps) {
     param.i_height = height;
     param.i_fps_num = (uint32_t)fps;
     param.i_fps_den = 1;
-    param.i_keyint_max = fps * 4;
-    param.i_keyint_min = fps / 2;
+    /* Refresh on explicit decoder feedback, not a periodic bandwidth spike. */
+    param.i_keyint_max = X264_KEYINT_MAX_INFINITE;
+    param.i_keyint_min = 1;
     param.i_bframe = 0;
     param.b_cabac = 1;
     param.b_repeat_headers = 1;

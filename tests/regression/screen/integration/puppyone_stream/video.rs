@@ -14,7 +14,7 @@ fn real_packetizer_uses_capture_timestamps_even_after_fragmentation_and_idle() {
         "test".into(),
         "timing".into(),
     ));
-    let mut sender = VideoSender::new(track).unwrap();
+    let mut sender = VideoSender::new(track, Arc::default()).unwrap();
     let origin = Instant::now();
     let mut start = None;
     for (ms, ticks) in [(0, 0), (67, 6030), (567, 51030), (600, 54000)] {
