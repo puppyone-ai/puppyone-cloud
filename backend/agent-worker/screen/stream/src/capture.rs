@@ -5,6 +5,11 @@ use anyhow::anyhow;
 use anyhow::Result;
 use std::time::Duration;
 
+/// Bounding the secondary before H.264 keeps encoder work and decoder
+/// memory independent of a high-DPI desktop's native dimensions.
+pub(crate) const PREVIEW_EDGE: u32 = 512;
+pub(crate) const PREVIEW_FPS: u32 = 6;
+
 pub struct CapturedFrame {
     pub width: u32,
     pub height: u32,
@@ -17,6 +22,17 @@ pub(crate) enum Pixels {
     Screen(crate::apple::ScreenFrame),
 }
 
+impl Pixels {
+    fn bgra_mut(&mut self) -> Option<&mut Vec<u8>> {
+        match self {
+            Self::Bgra(bytes) => Some(bytes),
+            // ScreenCaptureKit scales before delivery without mapping the IOSurface.
+            #[cfg(target_os = "macos")]
+            Self::Screen(_) => None,
+        }
+    }
+}
+
 impl CapturedFrame {
     pub(crate) fn bgra(width: u32, height: u32, buf: &mut Vec<u8>) -> Self {
         buf.truncate(width as usize * height as usize * 4);
@@ -25,6 +41,63 @@ impl CapturedFrame {
             height,
             pixels: Pixels::Bgra(std::mem::take(buf)),
         }
+    }
+}
+
+impl CapturedFrame {
+    fn downsample_preview(&mut self) -> Result<()> {
+        let edge = self.width.max(self.height);
+        if edge <= PREVIEW_EDGE {
+            return Ok(());
+        }
+        let pixels = self
+            .pixels
+            .bgra_mut()
+            .ok_or_else(|| anyhow::anyhow!("unexpected preview capture dimensions"))?;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let edge = edge as usize;
+        anyhow::ensure!(
+            edge <= u16::MAX as usize
+                && w > 0
+                && h > 0
+                && w.checked_mul(h).and_then(|n| n.checked_mul(4)) == Some(pixels.len()),
+            "invalid preview capture buffer"
+        );
+        let side = |n| (n * PREVIEW_EDGE as usize / edge) & !1usize;
+        let (width, height) = (side(w), side(h));
+        anyhow::ensure!(
+            width >= 16 && height >= 16,
+            "unsupported preview aspect ratio"
+        );
+
+        // Average one sample per quadrant. Each sample is at or after the
+        // destination in row-major order, so the capture allocation is reusable.
+        let samples = |i, input, output| {
+            let start = (i * input) / output;
+            let end = ((i + 1) * input) / output;
+            (start + (end - start) / 4, end - 1 - (end - start) / 4)
+        };
+        for y in 0..height {
+            let (top, bottom) = samples(y, h, height);
+            for x in 0..width {
+                let (left, right) = samples(x, w, width);
+                let out = (y * width + x) * 4;
+                let a = (top * w + left) * 4;
+                let b = (top * w + right) * 4;
+                let c = (bottom * w + left) * 4;
+                let d = (bottom * w + right) * 4;
+                for channel in 0..3 {
+                    let sample = |i: usize| u16::from(pixels[i + channel]);
+                    pixels[out + channel] =
+                        ((sample(a) + sample(b) + sample(c) + sample(d) + 2) / 4) as u8;
+                }
+                pixels[out + 3] = 255;
+            }
+        }
+        pixels.truncate(width * height * 4);
+        self.width = width as u32;
+        self.height = height as u32;
+        Ok(())
     }
 }
 
@@ -82,6 +155,16 @@ pub enum FrameSource {
 
 impl FrameSource {
     pub fn open(display: &str, test_pattern: bool) -> Result<Self> {
+        Self::open_for(display, test_pattern, crate::Access::VirtualDesktop)
+    }
+
+    pub(crate) fn open_for(
+        display: &str,
+        test_pattern: bool,
+        access: crate::Access,
+    ) -> Result<Self> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = access;
         if test_pattern {
             return Ok(Self::TestPattern {
                 width: 1024,
@@ -99,7 +182,10 @@ impl FrameSource {
         }
         #[cfg(target_os = "macos")]
         {
-            Ok(Self::Mac(crate::apple::Capture::open(display)?))
+            Ok(Self::Mac(crate::apple::Capture::open(
+                display,
+                access == crate::Access::Preview,
+            )?))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
@@ -161,6 +247,18 @@ impl FrameSource {
         }
     }
 
+    pub(crate) fn grab_for(
+        &mut self,
+        buf: &mut Vec<u8>,
+        access: crate::Access,
+    ) -> Result<CapturedFrame> {
+        let mut frame = self.grab(buf)?;
+        if access == crate::Access::Preview {
+            frame.downsample_preview()?;
+        }
+        Ok(frame)
+    }
+
     pub fn grab(&mut self, buf: &mut Vec<u8>) -> Result<CapturedFrame> {
         match self {
             #[cfg(target_os = "macos")]
@@ -209,7 +307,10 @@ unsafe impl Send for LinuxX11Capture {}
 
 #[cfg(target_os = "linux")]
 extern "C" {
-    fn po_x11_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_open(
+        display_name: *const std::ffi::c_char,
+        target: crate::x11::Target,
+    ) -> *mut std::ffi::c_void;
     fn po_x11_wait_damage(
         cap: *mut std::ffi::c_void,
         timeout_ms: std::ffi::c_int,
@@ -228,8 +329,9 @@ extern "C" {
 #[cfg(target_os = "linux")]
 impl LinuxX11Capture {
     pub fn open(display: &str) -> Result<Self> {
-        let cstr = std::ffi::CString::new(display)?;
-        let raw = unsafe { po_x11_open(cstr.as_ptr()) };
+        let source = crate::x11::Source::resolve(display)
+            .ok_or_else(|| anyhow!("invalid X11 monitor selection"))?;
+        let raw = unsafe { po_x11_open(source.name.as_ptr(), source.target) };
         if raw.is_null() {
             return Err(anyhow!("failed to open X11 display {display}"));
         }
@@ -373,43 +475,5 @@ impl Drop for WindowsCapture {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pattern_produces_changing_frames() {
-        let mut src = FrameSource::open(":1", true).unwrap();
-        let mut scratch = Vec::new();
-        let f1 = src.grab(&mut scratch).unwrap();
-        let f2 = src.grab(&mut scratch).unwrap();
-        assert_eq!((f1.width, f1.height), (1024, 768));
-        let mut previous = SentFrame::default();
-        previous.recycle(f1.pixels, true, &mut scratch);
-        assert!(previous.changed(&f2.pixels));
-    }
-
-    #[test]
-    fn tiny_updates_are_sent_even_between_the_old_sampling_points() {
-        let mut previous = SentFrame::default();
-        let mut scratch = Vec::new();
-        let bgra = vec![0; 1920 * 1080 * 4];
-        previous.recycle(Pixels::Bgra(bgra.clone()), true, &mut scratch);
-        let mut current = Pixels::Bgra(bgra);
-        assert!(!previous.changed(&current));
-        let toggle = |pixels: &mut Pixels| {
-            let data = match pixels {
-                Pixels::Bgra(data) => data,
-                #[cfg(target_os = "macos")]
-                Pixels::Screen(_) => unreachable!(),
-            };
-            data[(540 * 1920 + 113) * 4] ^= 255;
-        };
-        toggle(&mut current);
-        assert!(previous.changed(&current));
-        previous.recycle(current, false, &mut scratch);
-        let mut retry = Pixels::Bgra(std::mem::take(&mut scratch));
-        assert!(previous.changed(&retry));
-        toggle(&mut retry);
-        assert!(!previous.changed(&retry));
-    }
-}
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/capture.rs"]
+mod unit_tests;

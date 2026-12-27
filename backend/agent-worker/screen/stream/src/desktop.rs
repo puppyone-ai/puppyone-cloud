@@ -61,48 +61,16 @@ impl Controller {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::{input::InputMessage::*, Access::*};
-    #[test]
-    fn input_is_inert_until_take_control_and_releases_all_keys() {
-        let mut c = super::Controller::open("synthetic", true, false);
-        let key = Key { d: true, s: 42 };
-        c.apply(key);
-        assert!(c.pressed.is_empty());
-        c.apply(TakeControl { enabled: true });
-        c.apply(key);
-        c.apply(Pointer {
-            m: 1,
-            x: 120,
-            y: 90,
-        });
-        assert_eq!(c.pressed.len(), 1);
-        assert!(c.pointer.is_some());
-        c.apply(TakeControl { enabled: false });
-        c.apply(key);
-        assert!(c.pressed.is_empty() && c.pointer.is_none() && !c.active);
-        assert!(!View.permits(TakeControl { enabled: true }));
-    }
-    #[test]
-    fn personal_policy_is_enforced_at_receiver() {
-        for mode in [Control, View] {
-            assert!(!mode.permits(Resize { w: 4096, h: 2048 }));
-            assert!(mode.permits(Pli));
-            for event in [Pointer { m: 1, x: 12, y: 45 }, Key { d: true, s: 1 }] {
-                assert_eq!(mode.permits(event), mode == Control);
-            }
-        }
-        assert!(VirtualDesktop.permits(Resize { w: 1024, h: 768 }));
-    }
-}
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/desktop.rs"]
+mod unit_tests;
 
 pub fn permission(control: bool, ask: bool) -> bool {
     #[cfg(target_os = "macos")]
     return crate::apple::access(control, ask);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (control, ask);
-        !displays().is_empty()
+        let _ = ask;
+        !displays().is_empty() && (!control || control_available())
     }
 }
 /// Call after enumerating the active session. Screen recording and
@@ -111,12 +79,18 @@ pub fn permission(control: bool, ask: bool) -> bool {
 pub fn control_available() -> bool {
     #[cfg(target_os = "macos")]
     return crate::apple::access(true, false);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::portal::wayland() || crate::x11::control_available()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     true
 }
 pub fn displays() -> Vec<String> {
     #[cfg(target_os = "macos")]
-    return crate::apple::displays();
+    {
+        crate::apple::displays()
+    }
     #[cfg(target_os = "windows")]
     {
         extern "C" {
@@ -124,11 +98,10 @@ pub fn displays() -> Vec<String> {
         }
         let mut ids = [0usize; 64];
         let n = unsafe { po_win32_displays(ids.as_mut_ptr(), ids.len() as i32) };
-        return ids
-            .iter()
+        ids.iter()
             .take(n.max(0) as usize)
             .map(|id| format!("monitor-{id}"))
-            .collect();
+            .collect()
     }
     #[cfg(target_os = "linux")]
     {
@@ -142,11 +115,7 @@ pub fn displays() -> Vec<String> {
                 Vec::new()
             };
         }
-        return std::env::var("DISPLAY")
-            .ok()
-            .filter(|s| s.starts_with(':'))
-            .into_iter()
-            .collect();
+        crate::x11::displays()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Vec::new()

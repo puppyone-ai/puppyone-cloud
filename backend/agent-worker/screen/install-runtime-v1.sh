@@ -154,6 +154,7 @@ apt-get install -y -qq --no-install-recommends \
   libxi6 \
   libxtst6 \
   libxdamage1 \
+  libxrandr2 \
   xfce4-session \
   xfwm4 \
   xfce4-panel \

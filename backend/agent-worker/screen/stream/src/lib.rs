@@ -1,4 +1,4 @@
-//! Common WebRTC sender for the VM binary and the desktop Host's isolated child.
+//! Common WebRTC sender for the VM binary and the desktop Server's isolated child.
 #[cfg(target_os = "macos")]
 mod apple;
 pub mod capture;
@@ -6,10 +6,13 @@ pub mod desktop;
 pub mod encoder;
 pub mod input;
 pub mod peer;
-mod quality;
 #[cfg(target_os = "linux")]
 mod portal;
+mod quality;
 pub mod signaling;
+mod video;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use anyhow::Result;
 use peer::{run_with_policy, StreamOptions};
@@ -21,17 +24,23 @@ use tokio::sync::mpsc;
 pub enum Access {
     VirtualDesktop,
     View,
+    /// Read-only secondary. The Server assigns it after verifying a live parent.
+    Preview,
     Control,
 }
 
 impl Access {
+    pub(crate) fn accepts_input(self) -> bool {
+        matches!(self, Self::Control | Self::VirtualDesktop)
+    }
+
     pub fn permits(self, msg: input::InputMessage) -> bool {
         use input::InputMessage::*;
         match msg {
             Pli => true,
             TakeControl { .. } => self == Self::Control,
             Resize { .. } => self == Self::VirtualDesktop,
-            Key { .. } | Pointer { .. } => self != Self::View,
+            Key { .. } | Pointer { .. } => self.accepts_input(),
         }
     }
 }

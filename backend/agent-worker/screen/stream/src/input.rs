@@ -70,7 +70,10 @@ unsafe impl Send for InputInjector {}
 
 #[cfg(target_os = "linux")]
 extern "C" {
-    fn po_x11_input_open(display_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn po_x11_input_open(
+        display_name: *const std::ffi::c_char,
+        target: crate::x11::Target,
+    ) -> *mut std::ffi::c_void;
     fn po_x11_pointer(inp: *mut std::ffi::c_void, mask: u8, x: std::ffi::c_int, y: std::ffi::c_int);
     fn po_x11_key(inp: *mut std::ffi::c_void, keysym: u32, down: std::ffi::c_int);
     fn po_x11_input_close(inp: *mut std::ffi::c_void);
@@ -111,9 +114,8 @@ impl InputInjector {
         let raw = if noop || display == "wayland" {
             std::ptr::null_mut()
         } else {
-            std::ffi::CString::new(display)
-                .ok()
-                .map(|c| unsafe { po_x11_input_open(c.as_ptr()) })
+            crate::x11::Source::resolve(display)
+                .map(|source| unsafe { po_x11_input_open(source.name.as_ptr(), source.target) })
                 .unwrap_or(std::ptr::null_mut())
         };
         #[cfg(target_os = "windows")]
@@ -271,40 +273,5 @@ impl Drop for InputInjector {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_compact_datachannel_commands() {
-        assert_eq!(
-            parse_input_message(br#"{"t":"p","m":1,"x":512,"y":384}"#),
-            Some(InputMessage::Pointer {
-                m: 1,
-                x: 512,
-                y: 384
-            })
-        );
-        assert_eq!(
-            parse_input_message(br#"{"t":"k","d":true,"s":65}"#),
-            Some(InputMessage::Key { d: true, s: 65 })
-        );
-        assert_eq!(
-            parse_input_message(br#"{"t":"r","w":1280,"h":800}"#),
-            Some(InputMessage::Resize { w: 1280, h: 800 })
-        );
-        assert_eq!(
-            parse_input_message(br#"{"t":"pli"}"#),
-            Some(InputMessage::Pli)
-        );
-    }
-
-    #[test]
-    fn modeline_produces_valid_even_60hz_timing() {
-        let args = xrandr_modeline_args(1441, 901);
-        assert_eq!(args[0], "po_1440x900");
-        assert_eq!(args[2], "1440");
-        assert_eq!(args[6], "900");
-        let clock: f64 = args[1].parse().unwrap();
-        assert!(clock > 80.0 && clock < 120.0, "unexpected clock {clock}");
-    }
-}
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/input.rs"]
+mod unit_tests;

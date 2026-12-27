@@ -1,3 +1,4 @@
 # Preserve pinned engine bytes across Windows and Linux builds.
 /backend/agent-worker/screen/stream/** -text
 /backend/agent-worker/screen/stream.sha256 -text
+/tests/regression/*/*/puppyone_stream/** -text

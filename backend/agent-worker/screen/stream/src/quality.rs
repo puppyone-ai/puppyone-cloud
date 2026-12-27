@@ -7,23 +7,47 @@ use std::time::{Duration, Instant};
 pub struct BitrateController {
     min_kbps: u32,
     max_kbps: u32,
+    // Independent of a resize. A thumbnail must never grow a primary's budget.
+    ceiling_kbps: u32,
     current_kbps: u32,
     clean_reports: u32,
     last_backoff: Option<Instant>,
     last_loss_permille: u32,
+    pending_loss: Option<u32>,
 }
 
 impl BitrateController {
     pub fn new(initial_kbps: u32, width: u32, height: u32) -> Self {
-        let ceiling = Self::ceiling_for_dims(width, height);
+        let mut control = Self::before_first_frame(initial_kbps);
+        control.update_dims(width, height);
+        control
+    }
+
+    pub(crate) fn for_stream(initial_kbps: u32, access: crate::Access) -> Self {
+        if access == crate::Access::Preview {
+            return Self {
+                min_kbps: 400,
+                max_kbps: 600,
+                ceiling_kbps: 600,
+                current_kbps: initial_kbps.clamp(400, 500),
+                ..Self::before_first_frame(initial_kbps)
+            };
+        }
+        Self::before_first_frame(initial_kbps)
+    }
+
+    pub(crate) fn before_first_frame(initial_kbps: u32) -> Self {
+        let ceiling = 6000;
         let start = initial_kbps.clamp(600, ceiling);
         Self {
             min_kbps: 600,
             max_kbps: ceiling,
+            ceiling_kbps: ceiling,
             current_kbps: start,
             clean_reports: 0,
             last_backoff: None,
             last_loss_permille: 0,
+            pending_loss: None,
         }
     }
 
@@ -43,15 +67,14 @@ impl BitrateController {
     }
 
     pub fn update_dims(&mut self, width: u32, height: u32) -> u32 {
-        let new_max = Self::ceiling_for_dims(width, height);
-        self.max_kbps = new_max;
-        // Step up immediately on higher resolution so larger displays don't look blurry.
-        let target_min = (new_max * 2 / 3).max(self.min_kbps);
-        if self.current_kbps < target_min && self.last_loss_permille == 0 {
-            self.current_kbps = target_min;
-        } else if self.current_kbps > new_max {
-            self.current_kbps = new_max;
+        let new_max = Self::ceiling_for_dims(width, height).min(self.ceiling_kbps);
+        // Do not undo congestion control or override a low initial budget
+        // when the first frame merely reveals its actual dimensions.
+        if new_max > self.max_kbps && self.last_loss_permille == 0 && self.last_backoff.is_none() {
+            self.current_kbps = self.current_kbps.max(new_max * 2 / 3);
         }
+        self.max_kbps = new_max;
+        self.current_kbps = self.current_kbps.min(new_max);
         self.current_kbps
     }
 
@@ -67,6 +90,7 @@ impl BitrateController {
     pub fn on_receiver_report(&mut self, fraction_lost: u8, now: Instant) -> u32 {
         let permille = (u32::from(fraction_lost) * 1000) / 256;
         self.last_loss_permille = permille;
+        self.pending_loss = Some(self.pending_loss.unwrap_or(0).max(permille));
         if fraction_lost >= 8 {
             // >= ~3.1% packet loss -> multiplicative decrease (debounced 700ms).
             self.clean_reports = 0;
@@ -89,6 +113,12 @@ impl BitrateController {
             }
         }
         self.current_kbps
+    }
+
+    /// Consume each window of fresh RTCP feedback once. A stale loss
+    /// report must not keep halving the frame rate on an idle desktop.
+    pub(crate) fn take_loss(&mut self) -> Option<u32> {
+        self.pending_loss.take()
     }
 
     /// Reacts immediately to burst NACKs before the next RTCP ReceiverReport arrives.
@@ -121,19 +151,46 @@ pub(crate) fn next_fps(current: u32, ceiling: u32, loss_permille: u32) -> u32 {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Measure frames actually handed off. Idle waits and data-channel writes
+/// are independent of acquisition, encoding and the video transport.
+#[derive(Default)]
+pub(crate) struct FrameTimes {
+    count: u32,
+    capture: Duration,
+    encode: Duration,
+    write: Duration,
+}
 
-    #[test]
-    fn intermittent_loss_is_not_a_clean_recovery() {
-        let now = Instant::now();
-        let mut c = BitrateController::new(2500, 1440, 900);
-        for loss in [0, 2, 0, 1, 0] {
-            assert_eq!(c.on_receiver_report(loss, now), 2500);
-        }
-        assert_eq!(c.on_receiver_report(0, now), 2800);
-        c.on_receiver_report(128, now);
-        assert_eq!(c.last_loss_permille(), 500);
+impl FrameTimes {
+    pub(crate) fn sent(&mut self, capture: Duration, encode: Duration, write: Duration) {
+        self.count += 1;
+        self.capture += capture;
+        self.encode += encode;
+        self.write += write;
+    }
+
+    pub(crate) fn report(
+        &mut self,
+        elapsed: Duration,
+        dims: (u32, u32),
+        bitrate: u32,
+        fps_limit: u32,
+        loss_permille: u32,
+    ) -> String {
+        let times = std::mem::take(self);
+        let count = times.count.max(1);
+        let fps = (f64::from(times.count) / elapsed.as_secs_f64().max(0.001)).round() as u32;
+        serde_json::json!({
+            "t": "s", "br": bitrate, "fps": fps, "loss": loss_permille,
+            "w": dims.0, "h": dims.1, "fps_limit": fps_limit,
+            "capture_us": (times.capture / count).as_micros(),
+            "encode_us": (times.encode / count).as_micros(),
+            "write_us": (times.write / count).as_micros(),
+        })
+        .to_string()
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/regression/screen/unit/puppyone_stream/quality.rs"]
+mod unit_tests;
