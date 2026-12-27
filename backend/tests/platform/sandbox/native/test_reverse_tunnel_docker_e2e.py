@@ -51,7 +51,6 @@ import asyncio
 import base64
 import json
 import os
-import shutil
 import socket
 import subprocess
 import time
@@ -93,16 +92,11 @@ from src.platform.workspace.execution.shell import WorkspaceShell
 from src.platform.workspace.execution.workbench_host import WorkbenchChannel
 from src.platform.workspace.lifecycle import WorkbenchLifecycle
 
+from tests.support.docker_image import require_docker_image
+
 DOCKER_IMAGE = os.environ.get(
     "PUPPYONE_E2E_REVERSE_TUNNEL_IMAGE", "puppyone-cloud-agent:reverse-tunnel-e2e"
 )
-
-
-def _docker_available() -> bool:
-    if not shutil.which("docker"):
-        return False
-    res = subprocess.run(["docker", "info"], capture_output=True, text=True)
-    return res.returncode == 0
 
 
 def _free_port() -> int:
@@ -271,17 +265,7 @@ class ReverseTunnelDockerTestProvider(DockerRuntimeProvider):
 @pytest.mark.native
 @pytest.mark.asyncio
 async def test_docker_computer_end_to_end_over_reverse_tunnel(monkeypatch):
-    require = os.environ.get("PUPPYONE_E2E_REQUIRE_DOCKER") == "1"
-    if not _docker_available():
-        if require:
-            pytest.fail("PUPPYONE_E2E_REQUIRE_DOCKER=1 but Docker daemon is unavailable")
-        pytest.skip("Docker daemon unavailable on this host")
-
-    img_check = subprocess.run(["docker", "image", "inspect", DOCKER_IMAGE], capture_output=True)
-    if img_check.returncode != 0:
-        if require:
-            pytest.fail(f"Required E2E image not built: {DOCKER_IMAGE}")
-        pytest.skip(f"E2E image {DOCKER_IMAGE} not built locally")
+    require_docker_image(DOCKER_IMAGE)
 
     clear_revoked_credentials()
     wid = str(uuid4())
