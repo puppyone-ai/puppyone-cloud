@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,7 +29,15 @@ class Docker:
             raise ValueError("Release rehearsal requires its owned Compose project")
         self.root, self.compose, self.project = root, compose, project
         self.directory, self.acceptance, self.decisions = directory, accept, decisions
-        self.applications = ["api", "web"]
+        self.ingress = ["web", "api"]
+        self.dependencies = ["device-gateway", "mcp"]
+        # Owned Compose uses the default ARQ queues in Redis database zero.
+        self.consumers = {
+            "upload-worker": "etl",
+            "import-worker": "imports",
+            "synchronize-worker": "synchronize",
+        }
+        self.applications = [*self.ingress, *self.dependencies, *self.consumers]
 
     def command(self, *args, timeout=1800):
         result = subprocess.run(
@@ -43,7 +52,7 @@ class Docker:
 
     def preflight(self, source):
         services = self.command("config", "--services").splitlines()
-        if not {"api", "web", "db", "minio"} <= set(services):
+        if not {"db", "minio", "redis", *self.applications} <= set(services):
             raise ValueError("Incomplete rehearsal service inventory")
 
     def prepare_build(self, source):
@@ -55,12 +64,20 @@ class Docker:
         return None
 
     def quiesce(self):
-        self.command("stop", "--timeout", "120", *self.applications)
+        self.command("stop", "--timeout", "120", *self.ingress, *self.dependencies)
+        # The rehearsal can upgrade a stack that predates the workers. Stop
+        # ingress first and fail closed if any owned queue still has jobs.
+        deadline = time.monotonic() + 120
+        while not self.queues_empty():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Rehearsal queues did not drain")
+            time.sleep(2)
+        self.command("stop", "--timeout", "120", *self.consumers)
         running = self.command("ps", "--status", "running", "--services").splitlines()
         if set(self.applications) & set(running):
             raise RuntimeError("A rehearsal writer is still running")
-        # This Compose fixture has no separate queue consumers. They have their
-        # own real runtime integration suite; do not claim hosted queue drain.
+        if not self.queues_empty():
+            raise RuntimeError("Rehearsal work arrived during shutdown")
         return {
             "environment": self.project,
             "producer_stop_verified": True,
@@ -71,10 +88,17 @@ class Docker:
                 {
                     "compose_project": self.project,
                     "stopped": self.applications,
-                    "queue_consumers": [],
+                    "queue_consumers": list(self.consumers),
                 }
             ],
         }
+
+    def queues_empty(self):
+        for name in self.consumers.values():
+            count = self.command("exec", "-T", "redis", "redis-cli", "--raw", "ZCARD", name)
+            if count.strip() != "0":
+                return False
+        return True
 
     def backup(self, db):
         return create_backup(db, self.directory / "backups")
@@ -87,11 +111,12 @@ class Docker:
         return self.decisions(inventory)
 
     def deploy(self, source):
-        # Dependencies stay live on their existing volumes. Only the already
-        # migrated candidate application starts; no second migration entrypoint.
-        self.command(
-            "up", "--detach", "--no-deps", "--wait", "--wait-timeout", "420", *self.applications
-        )
+        # --no-deps prevents a second migration/storage bootstrap. Start the
+        # new API dependencies explicitly even when the old stack lacked them.
+        up = ("up", "--detach", "--no-deps", "--wait", "--wait-timeout", "420")
+        self.command(*up, *self.dependencies)
+        self.command(*up, *self.consumers, "api")
+        self.command(*up, "web")
 
     def accept(self):
         return self.acceptance()
