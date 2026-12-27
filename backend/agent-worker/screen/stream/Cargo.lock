@@ -1464,6 +1464,7 @@ dependencies = [
  "bytes",
  "cc",
  "openh264",
+ "openh264-sys2",
  "serde",
  "serde_json",
  "tokio",

@@ -7,6 +7,8 @@ license = "Apache-2.0"
 [features]
 # Linux CI runs monitor, capture and input tests inside its own Xvfb.
 x11-probes = []
+# Exercise both production codecs on the same synthetic scene in Desktop tests.
+codec-probes = ["dep:openh264", "dep:openh264-sys2"]
 
 [dependencies]
 anyhow = "1"
@@ -20,8 +22,13 @@ yuv = "0.8.23"
 [build-dependencies]
 cc = "1"
 
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+openh264 = { version = "0.9", optional = true }
+openh264-sys2 = { version = "0.9", optional = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 openh264 = "0.9"
+openh264-sys2 = "0.9"
 
 [profile.release]
 opt-level = "z"

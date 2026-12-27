@@ -1,5 +1,7 @@
 """One environment reader, with settings and validators owned by their modules."""
 
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.configuration.access import AccessSettings
@@ -38,7 +40,9 @@ class Settings(
     """Read flat environment variables exactly once, preserving existing launchers."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", case_sensitive=True, extra="ignore", env_file_encoding="utf-8"
+        # Pydantic reads dotenv values separately from load_dotenv in main.
+        env_file=None if os.environ.get("PYTHON_DOTENV_DISABLED") == "1" else ".env",
+        case_sensitive=True, extra="ignore", env_file_encoding="utf-8",
     )
 
     @classmethod

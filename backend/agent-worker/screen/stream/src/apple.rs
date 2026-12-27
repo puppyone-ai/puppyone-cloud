@@ -21,11 +21,12 @@ extern "C" {
         fps: i32,
         index: i64,
         force: i32,
-        out: *mut u8,
+        out: *mut c_void,
         cap: usize,
+        emit: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool,
     ) -> i32;
     fn po_encoder_end(ptr: *mut c_void);
-    pub fn po_pointer(display: u32, old: u8, mask: u8, x: i32, y: i32);
+    pub fn po_pointer(display: u32, old: u8, mask: u8, x: i32, y: i32, w: u32, h: u32);
     pub fn po_key(key: u32, down: bool);
 }
 
@@ -55,14 +56,9 @@ pub struct Capture {
     height: u32,
 }
 impl Capture {
-    pub fn open(id: &str, preview: bool) -> Result<Self> {
+    pub fn open(id: &str, limit: u32, fps: u32) -> Result<Self> {
         let mut width = 0;
         let mut height = 0;
-        let (limit, fps) = if preview {
-            (crate::capture::PREVIEW_EDGE, crate::capture::PREVIEW_FPS)
-        } else {
-            (1920, 30)
-        };
         let handle = unsafe { po_capture(id.parse()?, limit, fps, &mut width, &mut height) };
         ensure!(!handle.is_null(), "screen capture unavailable");
         Ok(Self {
@@ -102,6 +98,21 @@ impl Drop for Capture {
         unsafe { po_capture_end(self.handle) }
     }
 }
+// po_encode calls this synchronously at most once after VideoToolbox has
+// drained the frame. Its NSData owns the source only until this call returns.
+// Allocate for the encoded payload, never for a whole uncompressed surface.
+unsafe extern "C" fn copy_access_unit(context: *mut c_void, bytes: *const u8, len: usize) -> bool {
+    if context.is_null() || bytes.is_null() || len == 0 || len > isize::MAX as usize {
+        return false;
+    }
+    let output = unsafe { &mut *context.cast::<Vec<u8>>() };
+    if !output.is_empty() || output.try_reserve_exact(len).is_err() {
+        return false;
+    }
+    output.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
+    true
+}
+
 pub struct Encoder {
     handle: *mut c_void,
     w: u32,
@@ -137,7 +148,12 @@ impl Encoder {
     }
 
     fn encode_pixel(&mut self, pixel: *mut c_void, bytes: *const u8, key: bool) -> Result<Vec<u8>> {
-        let mut encoded = Vec::<u8>::with_capacity(self.w as usize * self.h as usize * 4 + 65536);
+        let mut encoded = Vec::<u8>::new();
+        let bound = (self.w as usize)
+            .checked_mul(self.h as usize)
+            .and_then(|area| area.checked_mul(4))
+            .and_then(|size| size.checked_add(65536))
+            .ok_or_else(|| anyhow::anyhow!("invalid screen dimensions"))?;
         let size = unsafe {
             po_encode(
                 self.handle,
@@ -148,16 +164,16 @@ impl Encoder {
                 self.fps as _,
                 self.index,
                 key as _,
-                encoded.as_mut_ptr(),
-                encoded.capacity(),
+                (&mut encoded as *mut Vec<u8>).cast(),
+                bound,
+                copy_access_unit,
             )
         };
         ensure!(
-            size >= 0 && size as usize <= encoded.capacity(),
+            size >= 0 && size as usize == encoded.len(),
             "VideoToolbox encode failed"
         );
         self.index += 1;
-        unsafe { encoded.set_len(size as usize) };
         Ok(encoded)
     }
 }

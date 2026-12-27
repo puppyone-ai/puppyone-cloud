@@ -109,7 +109,12 @@ fn selected_monitor_bounds_capture_and_input_on_a_split_root() {
     if fixture == "fallback" {
         assert!(!crate::desktop::control_available());
         assert_eq!(displays(), ["x11-0-0", "x11-1-0"]);
-        let mut sender = FrameSource::open_for("x11-1-0", false, Access::View).unwrap();
+        let mut sender = FrameSource::open_for(
+            "x11-1-0",
+            false,
+            crate::quality::StreamPlan::new(Access::View, 30, 4000),
+        )
+        .unwrap();
         let frame = sender.grab(&mut Vec::new()).unwrap();
         assert_eq!((frame.width, frame.height), (800, 600));
         println!("private display verified");
@@ -135,7 +140,14 @@ fn selected_monitor_bounds_capture_and_input_on_a_split_root() {
     );
     assert_ne!(keys[0], keys[1]);
 
-    let open = |id: &str| FrameSource::open_for(id, false, Access::Control).unwrap();
+    let open = |id: &str| {
+        FrameSource::open_for(
+            id,
+            false,
+            crate::quality::StreamPlan::new(Access::Control, 30, 4000),
+        )
+        .unwrap()
+    };
     let mut root = FrameSource::open(&std::env::var("DISPLAY").unwrap(), false).unwrap();
     let mut scratch = Vec::new();
     assert_eq!(root.grab(&mut scratch).unwrap().width, 1344);
@@ -171,7 +183,12 @@ fn selected_monitor_bounds_capture_and_input_on_a_split_root() {
     run("xrandr", &["--delmonitor", "RIGHT"]);
     assert!(!displays().contains(key));
     assert!(sender.grab(&mut scratch).is_err());
-    assert!(FrameSource::open_for(key, false, Access::Control).is_err());
+    assert!(FrameSource::open_for(
+        key,
+        false,
+        crate::quality::StreamPlan::new(Access::Control, 30, 4000)
+    )
+    .is_err());
     input.apply(InputMessage::Pointer { m: 1, x: 0, y: 0 });
     pointer_at(1343, 639);
     println!("private display verified");
