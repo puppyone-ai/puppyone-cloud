@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import threading
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -8,6 +10,35 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 method_var: ContextVar[str | None] = ContextVar("method", default=None)
 path_var: ContextVar[str | None] = ContextVar("path", default=None)
 client_ip_var: ContextVar[str | None] = ContextVar("client_ip", default=None)
+
+@dataclass
+class DatabaseAttempts:
+    """Request totals shared by worker threads, independent of nested traces."""
+
+    attempts: int = 0
+    failures: int = 0
+    seconds: float = 0.0
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def record(self, elapsed: float, failed: bool) -> None:
+        with self.lock:
+            self.attempts += 1
+            self.failures += int(failed)
+            self.seconds += elapsed
+
+    def fields(self) -> dict[str, int | float]:
+        with self.lock:
+            return {
+                "db_attempts": self.attempts,
+                "db_failures": self.failures,
+                "db_http_ms": round(self.seconds * 1000, 2),
+            }
+
+
+database_attempts_var: ContextVar[DatabaseAttempts | None] = ContextVar(
+    "database_attempts", default=None
+)
+
 
 # Per-request cache for immutable authorization decisions. Values are
 # ProjectGrant or None; Any keeps this utility module independent from the
