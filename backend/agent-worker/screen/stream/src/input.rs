@@ -58,7 +58,7 @@ pub fn xrandr_modeline_args(w: u16, h: u16) -> Vec<String> {
 
 pub struct InputInjector {
     /// Exact H.264 dimensions for this stream, never a global display limit.
-    pub(crate) frame: Option<(u32, u32)>,
+    pub(crate) frame: Option<crate::geometry::Geometry>,
     #[cfg(target_os = "macos")]
     mac: Option<(u32, u8)>,
     #[allow(dead_code)]
@@ -211,7 +211,9 @@ impl InputInjector {
         if let Some((display, old)) = &mut self.mac {
             match msg {
                 InputMessage::Pointer { m, x, y } => {
-                    let Some((w, h)) = self.frame else { return };
+                    let Some((w, h)) = self.frame.map(|frame| frame.source) else {
+                        return;
+                    };
                     unsafe {
                         crate::apple::po_pointer(*display, *old, m, x as i32, y as i32, w, h)
                     };

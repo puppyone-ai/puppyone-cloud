@@ -2,6 +2,7 @@
 //! stay on this thread. Only complete encoded pictures cross to the writer.
 use crate::capture::{CapturedFrame, FrameSource, SentFrame};
 use crate::encoder::{H264Encoder, Picture};
+use crate::geometry::Geometry;
 use crate::peer::{send_telemetry, StreamOptions};
 use crate::quality::{next_fps, BitrateController, StreamPlan};
 use crate::refresh::Refresh;
@@ -17,19 +18,33 @@ use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannel;
 
 const IDLE: Duration = Duration::from_millis(500);
+const DESKTOP_IDLE: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_millis(250);
 const STOP_CHECK: Duration = Duration::from_millis(40);
 
 /// Idle timers depend on delivered pictures. A skipped encode must
 /// neither consume the refinement nor reset a recovery request.
 struct Cadence {
+    idle: Duration,
     last_sent: Instant,
     refine_after: Option<Instant>,
 }
 
 impl Cadence {
+    fn new(access: crate::Access, now: Instant) -> Self {
+        Self {
+            idle: if access.is_primary() {
+                DESKTOP_IDLE
+            } else {
+                IDLE
+            },
+            last_sent: now,
+            refine_after: None,
+        }
+    }
+
     fn wait(&self, now: Instant) -> Duration {
-        let next = self.last_sent + IDLE;
+        let next = self.last_sent + self.idle;
         self.refine_after
             .map_or(next, |t| next.min(t))
             .saturating_duration_since(now)
@@ -42,7 +57,7 @@ impl Cadence {
             Some(Picture::Motion)
         } else if self.refine_after.is_some_and(|at| now >= at) {
             Some(Picture::Refine)
-        } else if now.saturating_duration_since(self.last_sent) >= IDLE {
+        } else if now.saturating_duration_since(self.last_sent) >= self.idle {
             Some(Picture::Keepalive)
         } else {
             None
@@ -79,15 +94,16 @@ impl Pipeline {
         let mut open = |plan: StreamPlan| -> Result<_> {
             let mut source = FrameSource::open_for(&opts.display, opts.test_pattern, plan)?;
             let first = source.grab_for(scratch, plan.access)?;
+            let (width, height) = Geometry::new((first.width, first.height)).video;
             let init_br = abr
                 .lock()
                 .map_err(|_| anyhow::anyhow!("feedback unavailable"))?
-                .update_dims(first.width, first.height);
+                .update_dims(width, height);
             let encoder = H264Encoder::open(
                 first.width,
                 first.height,
                 plan.fps,
-                plan.opening_kbps(init_br, first.width, first.height),
+                plan.opening_kbps(init_br, width, height),
             )?;
             Ok((source, first, encoder))
         };
@@ -130,11 +146,9 @@ impl Pipeline {
                 .bind_frame(dims);
             Ok(())
         };
-        bind_frame(encoder.dims())?;
-        let _ = signal_tx.send(OutgoingSignal::Ready {
-            width: first.width,
-            height: first.height,
-        });
+        bind_frame(encoder.geometry)?;
+        let (width, height) = encoder.dims();
+        let _ = signal_tx.send(OutgoingSignal::Ready { width, height });
 
         // A pull from a pipe (Wayland) may block until the desktop changes.
         // Keep its first frame, but never pin a macOS surface during negotiation.
@@ -162,10 +176,7 @@ impl Pipeline {
         let use_damage = source.has_damage_ext();
         let mut fps = plan.fps;
         let mut fps_limit = abr.lock().unwrap().capture_limit(fps);
-        let mut cadence = Cadence {
-            last_sent: Instant::now(),
-            refine_after: None,
-        };
+        let mut cadence = Cadence::new(plan.access, Instant::now());
         let mut suspended = false;
         let mut previous = SentFrame::default();
         let mut stats_window_start = Instant::now();
@@ -234,10 +245,10 @@ impl Pipeline {
             if refresh_latest && video.busy() {
                 continue;
             }
-            // A PipeWire read consumes its sample. Leave the portal's
-            // latest frame available until the encoder can actually use it.
-            #[cfg(target_os = "linux")]
-            if video.busy() && matches!(source, FrameSource::Wayland(_)) {
+            // Polling sources provide their latest image on demand. Don't
+            // copy a full DXGI/GDI surface just to discard it, or consume a
+            // PipeWire sample before the writer can accept another picture.
+            if video.busy() && !use_damage {
                 refresh_latest = true;
                 continue;
             }
@@ -267,13 +278,13 @@ impl Pipeline {
                 };
 
                 let capture_time = capture_start.elapsed();
-                let resized = encoder.dims() != (frame.width, frame.height);
+                let resized = encoder.geometry.source != (frame.width, frame.height);
                 if video.busy() {
                     // Coalesce damage, not encoded frames. Native capture owns
                     // the latest surface. Release this one and pull it again
                     // even if there is no further damage before the write ends.
                     if resized {
-                        bind_frame((frame.width, frame.height))?;
+                        bind_frame(Geometry::new((frame.width, frame.height)))?;
                     }
                     refresh_latest = true;
                     timings.coalesced();
@@ -281,9 +292,14 @@ impl Pipeline {
                     continue;
                 } else {
                     refresh_latest = false;
+                    let (width, height) = if resized {
+                        Geometry::new((frame.width, frame.height)).video
+                    } else {
+                        encoder.dims()
+                    };
                     let rate = abr.lock().ok().map(|mut control| {
                         if resized {
-                            control.update_dims(frame.width, frame.height)
+                            control.update_dims(width, height)
                         } else {
                             control.current_kbps()
                         }
@@ -291,7 +307,7 @@ impl Pipeline {
                     // Release the lock before invoking a platform encoder.
                     if let Some(target) = rate {
                         encoder.set_bitrate(if opening {
-                            plan.opening_kbps(target, frame.width, frame.height)
+                            plan.opening_kbps(target, width, height)
                         } else {
                             target
                         });
@@ -305,7 +321,7 @@ impl Pipeline {
                         let annex_b = encoder.encode_frame(&frame, picture)?;
                         let encode_time = encode_start.elapsed();
                         if resized {
-                            bind_frame(encoder.dims())?;
+                            bind_frame(encoder.geometry)?;
                         }
                         // Return the surface before handing off the access unit.
                         previous.recycle(frame.pixels, !annex_b.is_empty(), &mut scratch);

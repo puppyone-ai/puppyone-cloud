@@ -11,6 +11,12 @@ pub(super) const OVERHEAD: usize = 80;
 const TRAIN: u16 = 16;
 const HISTORY: usize = 512;
 
+// A timer tick can span several packet intervals. Preserve enough late
+// credit to finish a tick and a small delta picture without accumulating
+// an unbounded burst at high rates or across a screen idle period.
+const PACING_WINDOW: Duration = Duration::from_millis(24);
+const MAX_BURST: usize = 20 * 1024;
+
 // A low-rate source may only produce four packets per moving picture.
 fn minimum_train(first_sequence: u64) -> usize {
     if first_sequence == 0 {
@@ -29,9 +35,18 @@ impl Pacer {
     /// Schedule from a monotonic clock. A scheduler wakeup that was late
     /// can never release an idle second's worth of credit in one burst.
     pub fn schedule(&mut self, now: Instant, bytes: usize, kbps: u32) -> Instant {
-        let cost = Duration::from_secs_f64(bytes as f64 / (f64::from(kbps) * 125.0));
-        let credit = Duration::from_millis(5);
-        let due = self.next.unwrap_or(now).max(now - credit);
+        let wire_time = |n: usize| Duration::from_secs_f64(n as f64 / (f64::from(kbps) * 125.0));
+        let cost = wire_time(bytes);
+        let credit = PACING_WINDOW.min(wire_time(MAX_BURST.saturating_sub(bytes)));
+        let next = self.next.unwrap_or(now);
+        let late = now.saturating_duration_since(next);
+        let due = if late >= Duration::from_millis(250) {
+            now
+        } else if late > credit {
+            now - credit
+        } else {
+            next
+        };
         self.next = Some(due + cost);
         due
     }

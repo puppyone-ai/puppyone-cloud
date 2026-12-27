@@ -88,8 +88,9 @@ fn validate_bgra(bgra: &[u8], width: u32, height: u32) -> Result<()> {
 }
 
 pub struct H264Encoder {
-    width: u32,
-    height: u32,
+    pub(crate) geometry: crate::geometry::Geometry,
+    #[cfg(target_os = "windows")]
+    scaler: crate::geometry::Scaler,
     fps: u32,
     bitrate_kbps: u32,
     #[cfg(target_os = "macos")]
@@ -110,24 +111,35 @@ impl H264Encoder {
             return Err(anyhow!("invalid encoder dimensions {width}x{height}"));
         }
         let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
+        let geometry = crate::geometry::Geometry::new((width, height));
+        if geometry.video.0 < 16 || geometry.video.1 < 16 {
+            return Err(anyhow!("unsupported screen aspect ratio"));
+        }
         Ok(Self {
-            width,
-            height,
+            geometry,
+            #[cfg(target_os = "windows")]
+            scaler: crate::geometry::Scaler::default(),
             fps,
             bitrate_kbps,
             #[cfg(target_os = "macos")]
             native: crate::apple::Encoder::open(width, height, fps, bitrate_kbps)?,
             #[cfg(not(target_os = "macos"))]
-            planes: I420Planes::new(width, height),
+            planes: I420Planes::new(geometry.video.0, geometry.video.1),
             #[cfg(target_os = "linux")]
             native: LinuxX264::open(width, height, fps, bitrate_kbps)?,
             #[cfg(target_os = "windows")]
-            native: OpenH264Encoder::open(fps, bitrate_kbps)?,
+            native: OpenH264Encoder::open_for(
+                fps,
+                bitrate_kbps,
+                geometry.source != geometry.video,
+            )?,
         })
     }
 
+    /// Encoded pixels reported to the viewer. Native resize detection uses
+    /// the source dimensions, even if both displays fit the same video size.
     pub fn dims(&self) -> (u32, u32) {
-        (self.width, self.height)
+        self.geometry.video
     }
 
     pub fn bitrate_kbps(&self) -> u32 {
@@ -155,7 +167,7 @@ impl H264Encoder {
     pub fn ensure_size(&mut self, width: u32, height: u32) -> Result<bool> {
         let width = width & !1;
         let height = height & !1;
-        if (self.width, self.height) == (width, height) {
+        if self.geometry.source == (width, height) {
             return Ok(false);
         }
         *self = Self::open(width, height, self.fps, self.bitrate_kbps)?;
@@ -202,8 +214,11 @@ impl H264Encoder {
         {
             self.native.encode(bgra, force_idr || resized, high_clarity)
         }
+        #[cfg(target_os = "windows")]
+        let bgra = self.scaler.fit(bgra, self.geometry)?;
         #[cfg(not(target_os = "macos"))]
-        self.planes.fill_from_bgra(bgra, self.width, self.height)?;
+        self.planes
+            .fill_from_bgra(bgra, self.geometry.video.0, self.geometry.video.1)?;
         #[cfg(target_os = "linux")]
         {
             self.native
@@ -221,24 +236,51 @@ impl H264Encoder {
 #[cfg(any(target_os = "windows", feature = "codec-probes"))]
 pub struct OpenH264Encoder {
     encoder: openh264::encoder::Encoder,
-    started: Option<std::time::Instant>,
+    last_attempt: Option<std::time::Instant>,
+    codec_ms: u64,
     last_picture: Option<std::time::Instant>,
     target_kbps: u32,
     fps: u32,
+    resampled: bool,
 }
 
 #[cfg(any(target_os = "windows", feature = "codec-probes"))]
 impl OpenH264Encoder {
-    fn build_config(fps: u32, bitrate_kbps: u32) -> openh264::encoder::EncoderConfig {
+    fn build_config(
+        fps: u32,
+        bitrate_kbps: u32,
+        resampled: bool,
+    ) -> openh264::encoder::EncoderConfig {
         use openh264::encoder::{
-            BitRate, EncoderConfig, FrameRate, MatrixCoefficients, RateControlMode, UsageType,
-            VuiConfig,
+            BitRate, Complexity, EncoderConfig, FrameRate, MatrixCoefficients, RateControlMode,
+            UsageType, VuiConfig,
         };
-        EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
+        // Screen mode detects exact translated pixels exceptionally well
+        // on a native desktop. Filtering changes those pixels on every
+        // scroll and can trigger repeated full IDRs in that mode. Use the
+        // real-time motion estimator on filtered input. Explicit startup,
+        // resize, PLI and recovery keys remain under the pipeline's control.
+        let config = if resampled {
+            EncoderConfig::new()
+                .usage_type(UsageType::CameraVideoRealTime)
+                .scene_change_detect(false)
+                .qp(openh264::encoder::QpRange::new(26, 46))
+        } else {
+            // Permit a modest increase over the screen preset's QP 35
+            // ceiling for large motion on slow links. Keep a tighter
+            // bound on sharp text than on the already filtered surface.
+            EncoderConfig::new()
+                .usage_type(UsageType::ScreenContentRealTime)
+                .qp(openh264::encoder::QpRange::new(26, 40))
+        };
+        config
             .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(fps.clamp(5, 60) as f32))
-            .rate_control_mode(RateControlMode::Bitrate)
+            // Capture is demand-driven. At a nominal 20 Hz an encode may
+            // actually follow 100 ms of pacing, damage coalescing or idle.
+            // Charge that elapsed time once, even if no encode was attempted.
+            .rate_control_mode(RateControlMode::Timestamp)
+            .complexity(Complexity::Low)
             // Screen mode cannot honor a bitrate ceiling with skipping disabled.
             // OpenH264 does not support AQ or background detection in this mode.
             .skip_frames(true)
@@ -249,29 +291,35 @@ impl OpenH264Encoder {
     }
 
     pub fn open(fps: u32, bitrate_kbps: u32) -> Result<Self> {
+        Self::open_for(fps, bitrate_kbps, false)
+    }
+
+    fn open_for(fps: u32, bitrate_kbps: u32, resampled: bool) -> Result<Self> {
         let api = openh264::OpenH264API::from_source();
         let bitrate_kbps = bitrate_kbps.clamp(400, 8000);
-        let cfg = Self::build_config(fps, bitrate_kbps);
+        let cfg = Self::build_config(fps, bitrate_kbps, resampled);
         let encoder = openh264::encoder::Encoder::with_api_config(api, cfg)
             .map_err(|e| anyhow!("OpenH264 encoder init failed: {e:?}"))?;
         Ok(Self {
             encoder,
-            started: None,
+            last_attempt: None,
+            codec_ms: 0,
             last_picture: None,
             target_kbps: bitrate_kbps,
             fps,
+            resampled,
         })
     }
 
     pub fn set_bitrate(&mut self, kbps: u32) -> bool {
         let target = kbps.clamp(400, 8000);
-        if self.started.is_some() && self.update_live(target) {
+        if self.last_attempt.is_some() && self.update_live(target) {
             self.target_kbps = target;
             return true;
         }
         // No codec context exists until the first successful encode. A codec
         // that declines a live update must also start with a consistent pair.
-        if let Ok(fresh) = Self::open(self.fps, target) {
+        if let Ok(fresh) = Self::open_for(self.fps, target, self.resampled) {
             *self = fresh;
             return true;
         }
@@ -321,6 +369,15 @@ impl OpenH264Encoder {
     }
 
     pub fn encode(&mut self, planes: &I420Planes, force_idr: bool) -> Result<Vec<u8>> {
+        self.encode_at(planes, force_idr, std::time::Instant::now())
+    }
+
+    fn encode_at(
+        &mut self,
+        planes: &I420Planes,
+        force_idr: bool,
+        now: std::time::Instant,
+    ) -> Result<Vec<u8>> {
         if force_idr {
             self.encoder.force_intra_frame();
         }
@@ -331,17 +388,22 @@ impl OpenH264Encoder {
             (w, h),
             (w, w / 2, w / 2),
         );
-        let started = self.started.unwrap_or_else(std::time::Instant::now);
-        let elapsed = openh264::Timestamp::from_millis(started.elapsed().as_millis() as u64);
+        // The OpenH264 timestamp controller treats zero as unset. It also
+        // replaces gaps over one second with a single nominal frame interval.
+        // Keep the codec's clock monotonic and inside its supported range.
+        // The RTP clock is separate and always uses actual capture time.
+        let step = self.last_attempt.map_or(1, |at| {
+            now.saturating_duration_since(at).as_millis().clamp(1, 1000) as u64
+        });
+        let elapsed = openh264::Timestamp::from_millis(self.codec_ms + step);
         // The RTP writer may already have spent seconds pacing a large
         // IDR. Do not also spend seconds skipping the following pictures.
         // Permit the next picture after a quarter second. An already queued
         // skip may consume one tick, so only advance the clock on output.
         // Every byte still passes through the pacer, including in a preview.
-        let resume = self
-            .last_picture
-            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(250))
-            && self.allow_skip(false);
+        let resume = self.last_picture.is_some_and(|t| {
+            now.saturating_duration_since(t) >= std::time::Duration::from_millis(250)
+        }) && self.allow_skip(false);
         let result = self
             .encoder
             .encode_at(&yuv, elapsed)
@@ -350,9 +412,10 @@ impl OpenH264Encoder {
             anyhow::ensure!(self.allow_skip(true), "OpenH264 frame skipping unavailable");
         }
         let bitstream = result.map_err(|e| anyhow!("OpenH264 encode failed: {e:?}"))?;
-        self.started = Some(started);
+        self.last_attempt = Some(now);
+        self.codec_ms += step;
         if !bitstream.is_empty() {
-            self.last_picture = Some(std::time::Instant::now());
+            self.last_picture = Some(now);
         }
         Ok(bitstream)
     }
