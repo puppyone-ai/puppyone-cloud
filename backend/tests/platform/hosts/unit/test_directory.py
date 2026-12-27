@@ -32,13 +32,14 @@ class Grant:
 class Workbench:
     def __init__(self):
         self.calls = []
-        self.opening = SimpleNamespace(status=self.status)
+        self.batches = []
 
-    async def status(self, user, project, wait_seconds=0):
-        assert user == OWNER and wait_seconds == 0  # Listing only observes.
-        if project == NEVER:
-            return None, None
-        return {"state": "running" if project == OPENED else "paused", "generation": GENERATION}, None
+    async def directory_states(self, accessible):
+        self.batches.append([p.id for p, _ in accessible])
+        return {
+            OPENED: {"state": "running", "generation": GENERATION},
+            READONLY: {"state": "paused", "generation": GENERATION},
+        }
 
     async def file_operation(self, user, project, generation, operation):
         self.calls.append((user, project, generation, operation))
@@ -80,8 +81,9 @@ def make_client(monkeypatch):
 
 
 def test_directory_lists_computers_and_opened_hosted_workspaces(monkeypatch):
-    client, _, _ = make_client(monkeypatch)
+    client, workbench, _ = make_client(monkeypatch)
     body = client.get("/api/v1/host-directory").json()
+    assert workbench.batches == [[OPENED, NEVER, READONLY]]
     assert body["gateway_url"] is None
     hosts = {host["id"]: host for host in body["hosts"]}
     assert set(hosts) == {f"device:{DEVICE}", f"workspace:{OPENED}", f"workspace:{READONLY}"}

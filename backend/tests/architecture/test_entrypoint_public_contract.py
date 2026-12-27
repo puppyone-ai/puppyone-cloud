@@ -1032,6 +1032,17 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     }
     assert "expected_revision" in operation["properties"]
     assert set(operation["required"]) == {"action", "path"}
+    # File browsers opt out of the sandbox projection. Prove the original
+    # contract is unchanged when removing only this optional query parameter.
+    workbench = "/api/v1/projects/{project_id}/workbench"
+    path = normalize(app.openapi()["paths"][workbench])
+    parameters = path["get"]["parameters"]
+    selector, = [param for param in parameters if param["name"] == "status_only"]
+    assert selector["in"] == "query" and not selector["required"]
+    assert selector["schema"]["type"] == "boolean" and selector["schema"]["default"] is False
+    parameters.remove(selector)
+    assert fingerprint(path) == expected["contract"]["paths"][workbench]
+    expected["contract"]["paths"][workbench] = fingerprint(normalize(app.openapi()["paths"][workbench]))
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()

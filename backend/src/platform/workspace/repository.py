@@ -21,6 +21,19 @@ class WorkbenchRepository:
     def context(self, user, project):
         return self.command("context", user=user, project=project)
 
+    def directory_states(self, project_ids):
+        # Match cloud_workbench_context's shared default workspace predicate.
+        return (
+            self.client.table("cloud_workbenches")
+            .select("project_id,state,generation")
+            .in_("project_id", project_ids)
+            .eq("is_default", True)
+            .is_("owner_deleted_at", "null")
+            .is_("agent_registration_id", "null")
+            .execute()
+            .data
+        )
+
     def default(self, user, project, revision):
         return self.command("default", user=user, project=project, revision=revision)
 
