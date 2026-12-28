@@ -82,9 +82,9 @@ class AliyunEcsProvider:
     def __init__(self, call=None):
         self._injected = call
 
-    @property
-    def call(self):
-        return self._injected or ecs_call()
+    def call(self, resource=None):
+        """ECS answers per region, and a computer stays in the one it was bought in."""
+        return self._injected or ecs_call((resource or {}).get("region"))
 
     @classmethod
     def capabilities_for(cls, *, binding=None, resource=None):
@@ -104,15 +104,15 @@ class AliyunEcsProvider:
             and settings.CLOUD_AGENT_ALIYUN_ECS_SECURITY_GROUP
         ):
             raise ValueError("The ECS network is not configured")
-        _ = self.call
+        self.call()
 
     async def preflight(self, artifact):
         self.validate(artifact)
-        images = await run_blocking(self.call, "DescribeImages", ImageId=artifact)
+        images = await run_blocking(self.call(), "DescribeImages", ImageId=artifact)
         if not images["Images"]["Image"]:
             raise ValueError("The baked ECS image does not exist in this region")
         rules = await run_blocking(
-            self.call,
+            self.call(),
             "DescribeSecurityGroupAttribute",
             SecurityGroupId=settings.CLOUD_AGENT_ALIYUN_ECS_SECURITY_GROUP,
             Direction="ingress",
@@ -120,7 +120,8 @@ class AliyunEcsProvider:
         require_isolated_group(rules)
 
     def initialize(self, host):
-        return None
+        # Saved with the intent to buy, so a later change of region never loses it.
+        host.resource["region"] = settings.CLOUD_AGENT_ALIYUN_ECS_REGION
 
     def bind_recovery(self, host):
         return None
@@ -134,14 +135,16 @@ class AliyunEcsProvider:
 
     async def _find(self, resource) -> str | None:
         """The instance name is the durable identity, so a lost create reply is adopted."""
-        found = await run_blocking(EcsClient(self.call).find, resource["resource_id"])
+        found = await run_blocking(EcsClient(self.call(resource)).find, resource["resource_id"])
         if len(found) > 1:
             raise WorkerDisconnected("More than one ECS instance has this identity")
         return found[0] if found else None
 
     async def _state(self, resource) -> tuple[str, str]:
         instance = resource.get("instance_id") or await self._find(resource)
-        state = await run_blocking(EcsClient(self.call).state, instance) if instance else None
+        state = (
+            await run_blocking(EcsClient(self.call(resource)).state, instance) if instance else None
+        )
         if state is None:
             raise WorkerLost("The ECS instance no longer exists")
         return instance, state
@@ -165,14 +168,14 @@ class AliyunEcsProvider:
             if minutes := settings.CLOUD_AGENT_ALIYUN_ECS_MAX_MINUTES:
                 end = datetime.now(UTC) + timedelta(minutes=max(minutes, 35))
                 fields["AutoReleaseTime"] = end.strftime("%Y-%m-%dT%H:%M:00Z")
-            created = await run_blocking(self.call, "RunInstances", **fields)
+            created = await run_blocking(self.call(host.resource), "RunInstances", **fields)
             [instance] = created["InstanceIdSets"]["InstanceIdSet"]
         host.resource.update(instance_id=instance, image_id=host.artifact)
         await self._connect_guest(host)
 
     async def resume(self, host):
         instance, state = await self._state(host.resource)
-        client = EcsClient(self.call)
+        client = EcsClient(self.call(host.resource))
         if state == "Stopping":
             await run_blocking(wait_for_state, client, instance, "Stopped")
             state = "Stopped"
@@ -197,9 +200,10 @@ class AliyunEcsProvider:
         )
 
         def prepare():
-            wait_for_state(EcsClient(self.call), instance, "Running")
-            wait_for_agent(self.call, instance)
-            remote = Remote(self.call, instance)
+            call = self.call(host.resource)
+            wait_for_state(EcsClient(call), instance, "Running")
+            wait_for_agent(call, instance)
+            remote = Remote(call, instance)
             sid = remote.run(ROTATE_AND_WAIT, timeout=180).strip().splitlines()[-1]
             remote.run(configure, timeout=60)
             return sid
@@ -219,7 +223,7 @@ class AliyunEcsProvider:
 
     async def pause_resource(self, host):
         instance, state = await self._state(host.resource)
-        client = EcsClient(self.call)
+        client = EcsClient(self.call(host.resource))
         if state not in {"Stopping", "Stopped"}:
             await run_blocking(client.stop, instance)
         await run_blocking(wait_for_state, client, instance, "Stopped")
@@ -254,18 +258,18 @@ class AliyunEcsProvider:
         raise WorkspaceDiskLost("The ECS instance held the only copy")
 
     async def cleanup(self, resource):
-        await self.destroy_resource(resource["resource_id"])
+        await self.destroy_workspace(resource)
 
     async def destroy_workspace(self, resource):
-        await self.destroy_resource(resource["resource_id"])
+        instance = await self._find(resource)
+        if instance:
+            await run_blocking(EcsClient(self.call(resource)).delete, instance)
+            async with asyncio.timeout(120):
+                while await self._find(resource):  # noqa: ASYNC110
+                    await asyncio.sleep(3)
 
     async def destroy_resource(self, resource_id, *, pool="runtime"):
-        instance = await self._find({"resource_id": resource_id})
-        if instance:
-            await run_blocking(EcsClient(self.call).delete, instance)
-            async with asyncio.timeout(120):
-                while not await self.resource_absent(resource_id):  # noqa: ASYNC110
-                    await asyncio.sleep(3)
+        await self.destroy_workspace({"resource_id": resource_id})
 
     async def resource_absent(self, resource_id, *, pool="runtime"):
         return await self._find({"resource_id": resource_id}) is None
@@ -292,7 +296,7 @@ class AliyunEcsProvider:
         if list(argv) == ["host-enrollment"]:
             # The Host's logon task ended while it had nothing to enroll with.
             script += "Start-ScheduledTask -TaskName PuppyOneCloudHost\n"
-        remote = Remote(self.call, host.resource["instance_id"])
+        remote = Remote(self.call(host.resource), host.resource["instance_id"])
         try:
             return await run_blocking(remote.run, script, timeout=max(30, int(timeout)))
         except StageFailed as exc:

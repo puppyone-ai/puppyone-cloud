@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from urllib.parse import quote
 
 import httpx
@@ -45,8 +46,7 @@ class Unanswered(RuntimeError):
     """Alibaba gave no answer, so the call may or may not have happened."""
 
 
-def _https(action: str, **fields) -> dict:
-    region = settings.CLOUD_AGENT_ALIYUN_ECS_REGION
+def _https(region: str, action: str, **fields) -> dict:
     params = signed_params(
         action,
         fields,
@@ -65,9 +65,9 @@ def _https(action: str, **fields) -> dict:
     return body
 
 
-def _cli(action: str, **fields) -> dict:
+def _cli(region: str, action: str, **fields) -> dict:
     args = ["aliyun", "ecs", action, "--profile", settings.CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE]
-    args += ["--RegionId", settings.CLOUD_AGENT_ALIYUN_ECS_REGION]
+    args += ["--RegionId", region]
     for key, value in fields.items():
         args += [f"--{key}", str(value)]
     done = subprocess.run(args, text=True, capture_output=True, timeout=60, check=False)
@@ -94,14 +94,16 @@ def _retry_reads(call: Callable[..., dict]) -> Callable[..., dict]:
     return run
 
 
-def ecs_call() -> Callable[..., dict]:
+def ecs_call(region: str | None = None) -> Callable[..., dict]:
+    """Calls in ``region``: a computer's own, or the one new computers start in."""
+    region = region or settings.CLOUD_AGENT_ALIYUN_ECS_REGION
     if settings.CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE:
         if settings.APP_ENV in {"staging", "production"}:
             raise ValueError("The Alibaba CLI profile is for local development only")
-        return _retry_reads(_cli)
+        return _retry_reads(partial(_cli, region))
     if not (
         settings.CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_ID
         and settings.CLOUD_AGENT_ALIYUN_ECS_ACCESS_KEY_SECRET
     ):
         raise ValueError("Alibaba ECS credentials are not configured")
-    return _retry_reads(_https)
+    return _retry_reads(partial(_https, region))

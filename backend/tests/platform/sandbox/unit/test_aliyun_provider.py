@@ -142,6 +142,32 @@ async def test_destroy_is_idempotent_and_a_missing_computer_is_lost():
         await provider.running_connection(one)
 
 
+async def test_a_computer_stays_in_its_region_after_the_deployment_moves(monkeypatch):
+    regions = {"cn-hongkong": Ecs(), "ap-southeast-1": Ecs()}
+    monkeypatch.setattr(
+        "src.platform.sandbox.providers.aliyun_ecs.provider.ecs_call",
+        lambda region=None: regions[region or settings.CLOUD_AGENT_ALIYUN_ECS_REGION],
+    )
+    monkeypatch.setattr(settings, "CLOUD_AGENT_ALIYUN_ECS_REGION", "cn-hongkong")
+    provider, one = AliyunEcsProvider(), host()
+    provider.initialize(one)
+    await provider.allocate(one)
+    await provider.pause_resource(one)
+
+    monkeypatch.setattr(settings, "CLOUD_AGENT_ALIYUN_ECS_REGION", "ap-southeast-1")
+    await provider.resume(one)
+    await provider.run_layers(one, ["host-enrollment"], stdin="{}")
+    assert len(await provider.resolve({**one.resource, "allocation_pending": True})) == 1
+    await provider.destroy_workspace(one.resource)
+    assert regions["cn-hongkong"].count("DeleteInstance") == 1
+    assert not regions["ap-southeast-1"].calls
+
+    new = host()
+    provider.initialize(new)
+    await provider.allocate(new)
+    assert regions["ap-southeast-1"].count("RunInstances") == 1
+
+
 @pytest.mark.parametrize("ecs", [Ecs(inner="Accept"), Ecs(rules=[{"PortRange": "3389/3389"}])])
 async def test_a_network_that_lets_computers_reach_each_other_is_refused(ecs):
     with pytest.raises(ValueError, match="isolate"):
@@ -195,6 +221,7 @@ def test_only_reads_are_repeated_after_a_dropped_connection(monkeypatch):
 
     def dropped(args, **_):
         asked.append(args[2])
+        assert args[args.index("--RegionId") + 1] == "ap-southeast-1"
         return SimpleNamespace(returncode=1, stdout="", stderr="connection reset")
 
     monkeypatch.setattr(settings, "APP_ENV", "development")
@@ -203,7 +230,7 @@ def test_only_reads_are_repeated_after_a_dropped_connection(monkeypatch):
     monkeypatch.setattr(api.time, "sleep", lambda _: None)
     for action in ("DescribeInstances", "RunInstances"):
         with pytest.raises(RuntimeError, match=action):
-            ecs_call()(action)
+            ecs_call("ap-southeast-1")(action)
     assert asked == ["DescribeInstances"] * 3 + ["RunInstances"]
 
 
