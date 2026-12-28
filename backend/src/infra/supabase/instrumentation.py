@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 import httpx
 from loguru import logger
 
+from src.utils.request_context import database_attempts_var
+
 _trace = ContextVar("database_trace", default=None)
 _stage = ContextVar("database_stage", default="control")
 
@@ -132,8 +134,11 @@ class DatabaseTransport(httpx.BaseTransport):
             ).error("database_http_request_failed")
             raise
         finally:
+            elapsed = time.monotonic() - start
+            if attempts := database_attempts_var.get():
+                attempts.record(elapsed, failed)
             for trace in traces:
-                trace.end(time.monotonic() - start, failed)
+                trace.end(elapsed, failed)
 
     def close(self):
         self.transport.close()

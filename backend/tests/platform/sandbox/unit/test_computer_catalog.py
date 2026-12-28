@@ -52,12 +52,13 @@ def test_real_catalog_loads_validates_and_matches_registered_providers():
         "sprites_v1/ubuntu-26.04/x86_64",
         "sprites_v2/debian-12/x86_64",
         "docker/debian-12/x86_64",
+        "microvm/debian-12/x86_64",
         "e2b/debian-12/x86_64",
     }
     assert cat.offerings["sprites_v1/ubuntu-26.04/x86_64"].regions == ("auto",)
     assert cat.os_versions["ubuntu-26.04"].family == "linux"
     assert cat.os_versions["debian-12"].family == "linux"
-    assert cat.placement["linux"].providers == ("sprites_v2", "sprites_v1", "docker", "e2b")
+    assert cat.placement["linux"].providers == ("sprites_v2", "sprites_v1", "docker", "e2b", "microvm")
     assert cat.placement["linux"].prefer == "listed_order"
 
 

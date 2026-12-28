@@ -5,8 +5,6 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from loguru import logger
-from starlette.exceptions import HTTPException as StarletteHTTPException
-
 from src.config import settings
 from src.exception_handler import http_exception_handler
 from src.platform.auth.dependencies import get_current_user
@@ -15,6 +13,7 @@ from src.platform.managed_ai.contracts import InferenceDone, InferenceRun
 from src.platform.managed_ai.router import internal_router, router
 from src.platform.managed_ai.service import ManagedAIService
 from src.utils.middleware import RequestContextMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 @pytest.fixture
@@ -330,3 +329,32 @@ async def test_trial_uses_authenticated_identity_while_hosting_is_disabled(app):
         )
         assert (await client.post("/api/v1/ai/trial", json={})).status_code == 403
         assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_operator_model_requires_sign_in_and_never_calls_pay(app, monkeypatch):
+    from src.platform.managed_ai.dependencies import get_provider_registry
+    from src.platform.managed_ai.providers.registry import ProviderRegistry
+    from tests.platform.managed_ai.test_provider_boundary import OtherProvider
+
+    monkeypatch.setattr(settings, "MANAGED_AI_ENABLED", False)
+    monkeypatch.setattr(settings, "OPERATOR_AI_MODEL", "fixed")
+    monkeypatch.setattr(settings, "OPERATOR_AI_URL", "https://model.example/v1")
+    provider = OtherProvider()
+    app.dependency_overrides[get_provider_registry] = lambda: ProviderRegistry({
+        settings.operator_profile().route: provider,
+    })
+    app.dependency_overrides[get_billing_gateway] = lambda: object()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/api/v1/ai/balance")).status_code == 404
+        assert (await client.get("/api/v1/ai/catalog")).json()["models"][0]["id"] == "fixed"
+        url = "/api/v1/ai/chat/completions"
+        headers = {"Idempotency-Key": "self-hosted-test-request"}
+        body = {"model": "fixed", "messages": [{"role": "user", "content": "hello"}]}
+        assert (await client.post(url, headers=headers, json=body)).status_code in (401, 403)
+        app.dependency_overrides[get_current_user] = user
+        denied = await client.post(url, headers=headers, json={**body, "model": "another"})
+        assert denied.status_code == 400
+        response = await client.post(url, headers=headers, json=body)
+        assert response.status_code == 200 and "[DONE]" in response.text
+        assert len(provider.calls) == 1 and provider.closed

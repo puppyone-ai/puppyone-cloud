@@ -645,8 +645,6 @@ def create_app() -> FastAPI:
 
     app.include_router(ap_fs_router, prefix="/api/v1", tags=["access-point-fs"])
     from src.platform.access.adapters.ssh.hosted_router import router as hosted_ssh_router
-
-    app.include_router(hosted_ssh_router)
     from src.platform.access.agent_link_router import (
         instructions_router as agent_instructions_router,
     )
@@ -655,31 +653,30 @@ def create_app() -> FastAPI:
     app.include_router(agent_link_router)
     app.include_router(agent_instructions_router)
     from src.platform.access.adapters.api.workbench_router import router as workbench_router
-
-    app.include_router(workbench_router)
-    from src.platform.agent_compute.router import (
-        legacy_router as agent_compute_legacy_router,
-        router as agent_compute_router,
-    )
-
-    app.include_router(agent_compute_router)
-    app.include_router(agent_compute_legacy_router)
-    from src.platform.agent.web_host_router import (
-        get_slack_session_check,
-        router as web_host_router,
-    )
+    from src.platform.agent.web_host_router import get_slack_session_check
+    from src.platform.agent.web_host_router import router as web_host_router
+    from src.platform.agent_compute.router import legacy_router as agent_compute_legacy_router
+    from src.platform.agent_compute.router import router as agent_compute_router
     from src.platform.chat_apps.dependencies import get_chat_app_service
 
     def is_slack_session(owner: str, project_id: str, session_id: str) -> bool:
         return get_chat_app_service().is_slack_session(owner, project_id, session_id)
 
-    app.dependency_overrides[get_slack_session_check] = lambda: is_slack_session
-    app.include_router(web_host_router)
-    from src.platform.hosts.router import get_host_service, router as hosts_router
+    if settings.CLOUD_COMPUTE_ENABLED:
+        app.dependency_overrides[get_slack_session_check] = lambda: is_slack_session
+        for compute_router in (
+            hosted_ssh_router, workbench_router, agent_compute_router,
+            agent_compute_legacy_router, web_host_router,
+        ):
+            app.include_router(compute_router)
+    from src.platform.hosts.router import get_host_service
+    from src.platform.hosts.router import router as hosts_router
     from src.platform.hosts.service import HostService
     from src.platform.workspace.repository import WorkbenchRepository
 
     def host_inventory() -> HostService:
+        if not settings.CLOUD_COMPUTE_ENABLED:
+            return HostService()
         return HostService(
             cloud_devices=lambda owner, ids: WorkbenchRepository().linked_host_devices(owner, ids)
         )
@@ -853,6 +850,14 @@ async def live_check():
         "service": "ContextBase API",
         "version": settings.VERSION,
     }
+
+
+@app.get("/.well-known/puppyone", include_in_schema=False)
+def deployment_capabilities():
+    # Public, deliberately allowlisted. Never build origins from request headers.
+    from src.composition.deployment import describe_deployment
+
+    return describe_deployment(settings)
 
 
 @app.get("/ready")

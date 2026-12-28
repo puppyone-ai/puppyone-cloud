@@ -36,6 +36,13 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Build, initialize, authenticate, write files and restart
         run: python3 scripts/test_self_hosted_install.py --variant '${{ matrix.variant }}' --artifacts "$RUNNER_TEMP/install-results"
+      # Nested Docker requires a privileged outer container. Run on trusted builds only.
+      - name: Verify private compute engine and both TURN transports
+        if: matrix.variant == 'custom' && github.event_name == 'push'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/profile-check"
+          "$RUNNER_TEMP/profile-check/bin/pip" install aioice==0.15.1 httpx==0.28.1
+          "$RUNNER_TEMP/profile-check/bin/python" scripts/test_self_hosted_profiles.py
       - name: Upload installation evidence (no environment or session files)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

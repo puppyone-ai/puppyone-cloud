@@ -343,3 +343,21 @@ async def test_apply_now_refuses_busy_workbench_with_409(monkeypatch):
     assert exc_info.value.detail["code"] == "workbench_busy"
     assert hosts == []
     repo.update_binding_and_resource.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_membership_screen_admission_is_explicit_scoped_and_fail_closed(seat, monkeypatch):
+    monkeypatch.setattr(settings, "SCREEN_ADMISSION", "membership")
+    with pytest.raises(WorkspaceError):
+        personal_screen_entitled("user")  # Cannot override a managed subscription.
+    monkeypatch.setattr(settings, "ENTITLEMENTS_MODE", "disabled")
+    assert personal_screen_entitled("user")
+    assert await check_desktop_entitled(user_id="user", org_id="paid") == (True, "membership")
+    assert await check_desktop_entitled(user_id="user", org_id="other") == (False, "membership_required")
+    seat.orgs.membership_ids.return_value = []
+    assert not personal_screen_entitled("user")
+    seat.orgs.membership_ids.side_effect = RuntimeError("directory down")
+    with pytest.raises(WorkspaceError) as error:
+        personal_screen_entitled("user")
+    assert error.value.status_code == 503
+    seat.entitlements.fresh_snapshot.assert_not_called()

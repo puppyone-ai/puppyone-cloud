@@ -14,10 +14,16 @@ from src.platform.billing.gateway import BillingGatewayError, PuppyPayGateway, g
 from src.platform.managed_ai import model_tokens
 from src.platform.managed_ai.contracts import InferenceError
 from src.platform.managed_ai.dependencies import get_inference_service
+from src.platform.managed_ai.operator import OperatorInference, operator_catalog
 from src.platform.managed_ai.protocol import InferenceRoute, log_validation_failure
 from src.platform.managed_ai.response import completion_response
 from src.platform.managed_ai.schemas import CheckoutRequest, CompletionRequest, TrialClaimRequest
 from src.platform.managed_ai.service import ManagedAIService
+
+
+def require_inference():
+    if not settings.OPERATOR_AI_MODEL:
+        require_enabled()
 
 
 def require_enabled():
@@ -65,7 +71,8 @@ async def call(gateway, method, path, **kwargs):
         return JSONResponse(error.payload, status_code=error.status_code)
 
 
-router = APIRouter(prefix="/ai", tags=["desktop-ai"], dependencies=[Depends(require_enabled)])
+router = APIRouter(prefix="/ai", tags=["desktop-ai"], dependencies=[Depends(require_inference)])
+credits_router = APIRouter(dependencies=[Depends(require_enabled)])
 inference_router = APIRouter(route_class=InferenceRoute)
 internal_router = APIRouter(
     prefix="/internal/ai", tags=["desktop-ai-internal"], dependencies=[Depends(require_enabled)]
@@ -74,17 +81,19 @@ internal_router = APIRouter(
 
 @router.get("/catalog")
 async def catalog(gateway: PuppyPayGateway = Depends(get_billing_gateway)):
+    if settings.OPERATOR_AI_MODEL:
+        return operator_catalog(settings.OPERATOR_AI_MODEL)
     return await call(gateway, "GET", "/api/v1/ai/catalog")
 
 
-@router.get("/balance")
+@credits_router.get("/balance")
 async def balance(
     user=Depends(require_person), gateway: PuppyPayGateway = Depends(get_billing_gateway)
 ):
     return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=user.user_id)
 
 
-@router.get("/host/balance", dependencies=[Depends(require_model_tokens)])
+@credits_router.get("/host/balance", dependencies=[Depends(require_model_tokens)])
 async def host_balance(
     owner: str = Depends(require_model_token),
     gateway: PuppyPayGateway = Depends(get_billing_gateway),
@@ -93,7 +102,7 @@ async def host_balance(
     return await call(gateway, "GET", "/api/v1/ai/balance", actor_user_id=owner)
 
 
-@router.post("/trial")
+@credits_router.post("/trial")
 async def claim_trial(
     body: TrialClaimRequest,
     user=Depends(require_person),
@@ -111,7 +120,7 @@ async def claim_trial(
     )
 
 
-@router.post("/checkouts")
+@credits_router.post("/checkouts")
 async def checkout(
     body: CheckoutRequest,
     idempotency_key: str | None = Header(default=None),
@@ -129,7 +138,7 @@ async def checkout(
     )
 
 
-@router.get("/purchases/{purchase_id}")
+@credits_router.get("/purchases/{purchase_id}")
 async def purchase(
     purchase_id: UUID,
     user=Depends(require_person),
@@ -140,7 +149,7 @@ async def purchase(
     )
 
 
-@router.get("/usage/{reservation_id}")
+@credits_router.get("/usage/{reservation_id}")
 async def usage_receipt(
     reservation_id: UUID,
     user=Depends(require_person),
@@ -163,7 +172,7 @@ async def completion(
     request: Request,
     idempotency_key: str | None = Header(default=None),
     user=Depends(require_person),
-    service: ManagedAIService = Depends(get_inference_service),
+    service: ManagedAIService | OperatorInference = Depends(get_inference_service),
 ):
     return await _complete(request, idempotency_key, user.user_id, service)
 
@@ -173,13 +182,13 @@ async def host_completion(
     request: Request,
     idempotency_key: str | None = Header(default=None),
     owner: str = Depends(require_model_token),
-    service: ManagedAIService = Depends(get_inference_service),
+    service: ManagedAIService | OperatorInference = Depends(get_inference_service),
 ):
     """A PuppyOne Host's completion, billed to the account its model token names."""
     return await _complete(request, idempotency_key, owner, service)
 
 
-async def _complete(request: Request, idempotency_key: str | None, owner: str, service: ManagedAIService):
+async def _complete(request: Request, idempotency_key: str | None, owner: str, service: ManagedAIService | OperatorInference):
     request_id = key(idempotency_key)
     raw = bytearray()
     async for chunk in request.stream():
@@ -198,6 +207,7 @@ async def _complete(request: Request, idempotency_key: str | None, owner: str, s
         return JSONResponse(error.payload, status_code=error.status_code)
 
 
+router.include_router(credits_router)
 router.include_router(inference_router)
 
 

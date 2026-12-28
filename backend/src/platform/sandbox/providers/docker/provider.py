@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
 
+from src.config import settings
 from src.platform.sandbox.errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost
 from src.platform.sandbox.port import (
     STREAM_COMMANDS,
@@ -17,17 +18,23 @@ from src.platform.sandbox.port import (
     read_process,
     resource_identity,
 )
+from src.shared_types.compute_target import TARGETS
 
 
 class DockerRuntimeProvider:
     name = "docker"
+    cold_stop = False
+
+    def create_options(self, host):
+        return []
+
     capabilities = RuntimeCapabilities(
         recovery_backend="docker-volume",
         file_retention="volume",
         streams=frozenset(STREAM_COMMANDS),
         platforms=frozenset({"linux"}),
-        topology="host_and_agents",
-        host_export_transport="none",
+        topology=TARGETS[name].topology,
+        host_export_transport=TARGETS[name].export,
         billing_unit="second",
         pause_keeps_memory=False,
         auto_sleep=False,
@@ -62,7 +69,14 @@ class DockerRuntimeProvider:
         if not artifact:
             raise ValueError("A Docker worker image is required")
 
+    async def _require_rootless(self):
+        security = json.loads(await self._docker("info", "--format", "{{json .SecurityOptions}}"))
+        if not any(option.split(",")[0] == "name=rootless" for option in security):
+            raise RuntimeError("The dedicated rootless Docker engine is required")
+
     async def preflight(self, artifact):
+        if settings.DOCKER_ROOTLESS_WORKBENCH:
+            await self._require_rootless()
         self.validate(artifact)
         await self._docker("image", "inspect", artifact)
 
@@ -71,12 +85,14 @@ class DockerRuntimeProvider:
         if host.restore_point and host.restore_point.get("artifact") != inspected["Id"]:
             raise ValueError("Recovery worker artifact mismatch")
         host.resource["image_id"] = inspected["Id"]
-        mounts = [
-            "--tmpfs=/workspace:rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
-            "--mount",
-            "type=volume,source=" + host.resource["recovery_volume"] + ",target=/recovery",
-        ]
+        control_caps = []
         if host.resource.get("workbench_id"):
+            if settings.DOCKER_ROOTLESS_WORKBENCH:
+                # HEAD must be a read-only bind mount where chattr is unavailable.
+                # Only the trusted controller in the nested user namespace can
+                # mount it. Tasks run as uid 1000 without these capabilities.
+                await self._require_rootless()
+                control_caps = ["--cap-add=SYS_ADMIN"]
             generation = host.resource["workbench_generation"]
             mounts = [
                 "--mount",
@@ -85,6 +101,12 @@ class DockerRuntimeProvider:
                 "type=volume,source=puppyone-workbench-control-"
                 + generation
                 + ",target=/run/puppyone-workbench",
+            ]
+        else:
+            mounts = [
+                "--tmpfs=/workspace:rw,nosuid,nodev,size=256m,uid=1000,gid=1000",
+                "--mount",
+                "type=volume,source=" + host.resource["recovery_volume"] + ",target=/recovery",
             ]
         features = getattr(host, "sandbox_features", ()) if host.resource.get("workbench_id") else ()
         # A desktop or Personal BYO Agent VM keeps /home/node on a persistent
@@ -117,6 +139,7 @@ class DockerRuntimeProvider:
             ]
         await self._docker(
             "create",
+            *self.create_options(host),
             "--name",
             host.resource["resource_id"],
             "--network=none",
@@ -129,6 +152,7 @@ class DockerRuntimeProvider:
             "--cap-add=DAC_OVERRIDE",
             "--cap-add=FOWNER",
             "--cap-add=LINUX_IMMUTABLE",
+            *control_caps,
             "--security-opt=no-new-privileges",
             "--user=0:0",
             *mounts,
@@ -190,7 +214,12 @@ class DockerRuntimeProvider:
         state = json.loads(
             await self._docker("container", "inspect", host.resource["resource_id"])
         )[0]["State"]
-        if not state.get("Paused"):
+        if (self.cold_stop or settings.DOCKER_ROOTLESS_WORKBENCH) and host.resource.get("workbench_id"):
+            # Rootless engines without a delegated cgroup freezer can only cold
+            # stop workbenches. Their files and control state live on volumes.
+            if state["Running"]:
+                await self._docker("stop", "--time=10", host.resource["resource_id"])
+        elif not state.get("Paused"):
             await self._docker("pause", host.resource["resource_id"])
 
     async def open_channel(self, host):
@@ -251,7 +280,7 @@ class DockerRuntimeProvider:
     async def snapshot(self, host):
         value = await host.control("snapshot")
         result = {
-            "provider": "docker",
+            "provider": self.name,
             "id": value["id"],
             "volume": host.resource["recovery_volume"],
             "project_id": host.project_id,

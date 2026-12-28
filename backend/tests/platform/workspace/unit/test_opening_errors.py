@@ -86,7 +86,7 @@ def application(status=None, request_open=None):
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(user_id="user")
     service = SimpleNamespace(
-        opening=SimpleNamespace(status=status or AsyncMock()),
+        opening=SimpleNamespace(status_with_grant=status or AsyncMock()),
         request_open=request_open or AsyncMock(),
     )
     app.dependency_overrides[get_workbench_service] = lambda: service
@@ -152,7 +152,7 @@ def test_a_successful_opening_keeps_its_response():
         "target_ref": "r",
     }
     client = application(
-        status=AsyncMock(return_value=(row, {"entries": []})),
+        status=AsyncMock(return_value=(row, {"entries": []}, None)),
         request_open=AsyncMock(return_value=row),
     )
     status = client.get("/api/v1/projects/project/workbench")

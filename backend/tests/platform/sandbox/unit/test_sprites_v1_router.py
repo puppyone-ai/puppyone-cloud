@@ -16,8 +16,8 @@ import pytest
 
 from src.config import Settings, settings
 from src.platform.sandbox import (
-    is_sprites_v1_binding,
-    uses_sprites_v1_single_host,
+    binding_capabilities,
+    row_capabilities,
 )
 from src.platform.sandbox.errors import WorkerDisconnected
 from src.platform.sandbox.integrations.sprites.capacity import CreateRateLimiter
@@ -152,7 +152,7 @@ def test_hosted_config_validates_sprites_v1_bundle_and_rejects_v1_host_export():
         CLOUD_AGENT_SPRITES_SHA256="b" * 64,
         CLOUD_AGENT_COLLAB_MODE="fly_host_export",
     )
-    with pytest.raises(ValueError, match="requires Sprites v2"):
+    with pytest.raises(ValueError, match="does not support workspace export"):
         invalid_collab.enforce_agent_collaboration_safety()
 
 
@@ -378,16 +378,16 @@ def test_sprites_generation_coexistence_bindings_and_single_host_predicates(v1_b
         "resource": {"provider": "sprites", "api_version": "v2"},
     }
 
-    assert is_sprites_v1_binding(v1_host_binding) is True
-    assert uses_sprites_v1_single_host(v1_host_row) is True
-    assert uses_sprites_v1_single_host(explicit_v2_host_row) is False
-    assert uses_sprites_v1_single_host(v2_host_row) is False
+    assert binding_capabilities(v1_host_binding).topology == "single_host"
+    assert row_capabilities(v1_host_row).topology == "single_host"
+    assert row_capabilities(explicit_v2_host_row).topology == "host_and_agents"
+    assert row_capabilities(v2_host_row).topology == "host_and_agents"
 
     # After upgrading deployment to Sprites 2, existing v1 Projects stay pinned on v1 single-host,
     # while brand-new unbound Projects switch immediately to v2 dual-VM!
     monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_API_MODE", "v2")
-    assert uses_sprites_v1_single_host(v1_host_row) is True
-    assert uses_sprites_v1_single_host({"state": "retired", "binding": None}) is False
+    assert row_capabilities(v1_host_row).topology == "single_host"
+    assert row_capabilities({"state": "retired", "binding": None}).topology == "host_and_agents"
 
 
 @pytest.mark.asyncio
@@ -463,7 +463,7 @@ async def test_workspace_service_exec_and_screen_route_sprites_v1_onto_single_ho
     with pytest.raises(WorkspaceError) as iso_err:
         await service.set_sandbox_settings("owner-1", project_id, {"isolated_agent_sandboxes": True})
     assert iso_err.value.status_code == 409
-    assert iso_err.value.detail["code"] == "agent_collaboration_mode_requires_sprites_v2"
+    assert iso_err.value.detail["code"] == "agent_collaboration_mode_requires_host_export"
 
     # 3. WorkspaceScreen admits the v1 Host Sprite and waits boundedly for on-demand Desktop install.
     install_gate = asyncio.Event()

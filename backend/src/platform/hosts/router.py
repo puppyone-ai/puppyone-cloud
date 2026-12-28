@@ -31,6 +31,7 @@ from .connection_auth import (
 )
 from .gateway import HostGateway
 from .mobile_push import MobilePushRegistration, register_push
+from .rollout import disabled_for, project_catalog
 from .routing import ForwardingRoute, LocalRoute, forward_websocket
 from .service import HostService
 from .socket_auth import is_person
@@ -324,6 +325,15 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         if getattr(exc, "code", "") == "42501":
             raise HTTPException(404, {"code": "device_unavailable"}) from exc
         raise HTTPException(503, {"code": "device_unavailable"}) from exc
+    # Scoped CLI tickets can be checked here. Multiplexed desktop certificates
+    # never encode a module; their channel permissions remain with the Host.
+    disabled = disabled_for(user.user_id)
+    if (
+        ((body.exec_grant or body.exec_folder_id) and "exec" in disabled)
+        or ((body.exec_folder_id or body.read_folder_id) and "files" in disabled)
+        or (body.exec_folder_id and "terminal" in disabled)
+    ):
+        raise HTTPException(403, {"code": "not_allowed"})
     if body.exec_grant and _exec_grants(user.user_id, [str(device_id)]).get(str(device_id)) != str(body.exec_grant):
         raise HTTPException(403, {"code": "not_allowed"})
     issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key,
@@ -365,14 +375,14 @@ def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person
             service: HostService = Depends(get_host_service)):
     response.headers["Cache-Control"] = "no-store"
     # Where clients attach terminals: the device gateway when one is deployed.
-    devices = service.catalog(user.user_id)
+    devices = [dict(row) for row in service.catalog(user.user_id)]
     personal = {str(d.get("registration_id") or d["id"]): d for d in devices
                 if d.get("online") and d.get("state") == "active" and not d.get("managed_by")
                 and not d.get("inbound_paused")}
     for key, grant in _exec_grants(user.user_id, list(personal)).items():
         if key in personal:
             personal[key]["exec_grant"] = grant
-    return {"devices": devices,
+    return {"devices": project_catalog(devices, disabled_for(user.user_id)),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL.rstrip("/") or None}
 
 

@@ -1,0 +1,37 @@
+# Optional local relay. TURN_PUBLIC_IP must be reachable by both peers.
+x-turn: &turn
+  CLOUD_SCREEN_TURN_SECRET: ${CLOUD_SCREEN_TURN_SECRET:?Initialize a private TURN secret}
+  CLOUD_SCREEN_TURN_URLS: "turn:${TURN_PUBLIC_IP:?Set the advertised IPv4 address}:3478?transport=udp,turn:${TURN_PUBLIC_IP}:3478?transport=tcp"
+
+services:
+  api:
+    environment: *turn
+  device-gateway:
+    environment: *turn
+  coturn:
+    image: coturn/coturn:4.6.3
+    restart: unless-stopped
+    environment:
+      TURN_SECRET: ${CLOUD_SCREEN_TURN_SECRET}
+      TURN_PUBLIC_IP: ${TURN_PUBLIC_IP}
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49160-49179:49160-49179/udp"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        test "$${#TURN_SECRET}" -ge 32
+        case "$$TURN_SECRET" in *[!a-zA-Z0-9_-]*) exit 1 ;; esac
+        case "$$TURN_PUBLIC_IP" in *[!0-9.]*) exit 1 ;; esac
+        printf 'static-auth-secret=%s\nexternal-ip=%s\n' "$$TURN_SECRET" "$$TURN_PUBLIC_IP" > /tmp/turn.conf
+        exec turnserver -c /tmp/turn.conf --realm=puppyone --use-auth-secret --fingerprint \
+          --min-port=49160 --max-port=49179 --no-cli --no-tls --no-dtls --no-multicast-peers \
+          --denied-peer-ip=10.0.0.0-10.255.255.255 --denied-peer-ip=172.16.0.0-172.31.255.255 \
+          --denied-peer-ip=192.168.0.0-192.168.255.255 --denied-peer-ip=169.254.0.0-169.254.255.255 \
+          --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
+          --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
+          --total-quota=20 --user-quota=8 --log-file=stdout --pidfile=/tmp/turn.pid
+    tmpfs:
+      - /tmp

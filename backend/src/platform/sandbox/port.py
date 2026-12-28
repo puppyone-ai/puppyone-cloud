@@ -13,6 +13,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from src.shared_types.compute_target import TARGETS
+
 from .platforms import LINUX
 
 SEND_TIMEOUT = 15
@@ -23,17 +25,14 @@ RESOURCE_POOLS = frozenset({"runtime", "legacy_scope"})
 
 # Registered compute provider adapters (single source of truth shared by catalog & registry).
 REGISTERED_PROVIDERS: dict[str, tuple[str, str]] = {
-    "docker": (".providers.docker", "DockerRuntimeProvider"),
-    "e2b": (".providers.e2b", "E2BRuntimeProvider"),
-    "sprites_v1": (".providers.sprites_v1", "SpritesV1Provider"),
-    "sprites_v2": (".providers.sprites_v2", "SpritesV2Provider"),
+    name: (f".providers.{name}", spec.factory) for name, spec in TARGETS.items()
 }
 
 # Persisted database & wire constants owned exclusively inside sandbox/.
 # Existing rows store collaboration_mode = 'fly_host_export' and mount receipts
 # carry provider wire transport names; business modules never spell these literals.
 HOST_EXPORT_COLLABORATION_MODE = "fly_host_export"
-SINGLE_HOST_COLLAB_ERROR_CODE = "agent_collaboration_mode_requires_sprites_v2"
+SINGLE_HOST_COLLAB_ERROR_CODE = "agent_collaboration_mode_requires_host_export"
 
 HostExportTransportKind = Literal["none", "provider_service"]
 

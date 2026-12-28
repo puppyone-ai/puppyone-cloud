@@ -210,7 +210,12 @@ async def start_gateway(
 def load_host_key(config):
     """Host identity from a secret variable, or a private persistent key file."""
     if config.host_key.get_secret_value():
-        return asyncssh.import_private_key(config.host_key.get_secret_value())
+        key = config.host_key.get_secret_value()
+        if key.startswith("base64:"):
+            import base64
+
+            key = base64.b64decode(key[7:], validate=True).decode("ascii")
+        return asyncssh.import_private_key(key)
     path = Path(config.host_key_file)
     if not path.is_file() or path.stat().st_mode & 0o077:
         raise RuntimeError(
