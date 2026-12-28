@@ -205,7 +205,19 @@ try {
   if ($resolvedGit.ToLowerInvariant() -ne $expectedGit.ToLowerInvariant()) {
     throw "Expected git.exe at $expectedGit, got $resolvedGit"
   }
+  $installedCli = Join-Path $DataRoot 'bin\puppyone.exe'
+  $cliLines = & $installedCli skill
+  if ($LASTEXITCODE -ne 0 -or $cliLines[-1] -notmatch '^\[puppyone:skill\] end of guide v') {
+    throw 'Bundled PuppyOne CLI guide unavailable'
+  }
+  foreach ($agent in @('.agents', '.claude')) {
+    $entry = Join-Path $DataRoot "homes\agent\$agent\skills\puppyone\SKILL.md"
+    if (!(Test-Path -LiteralPath $entry) -or !(Select-String -Path $entry -Pattern '^name: puppyone$' -Quiet)) {
+      throw "Missing PuppyOne Skill in $agent"
+    }
+  }
   $receipt.post_bootstrap_path = [ordered]@{
+    cli_guide = $cliLines[0]
     path         = $postPath
     node_exe     = $resolvedNode
     node_version = $nodeVer

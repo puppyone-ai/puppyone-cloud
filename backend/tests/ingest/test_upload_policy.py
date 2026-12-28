@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import pytest
 
+from tests.support.cli_binary import companion_cli
+from tests.support.web_client import FRONTEND_ROOT
+
 from src.file_operations.upload_policy import (
     DEFAULT_BLOCKLIST_SEGMENTS,
     PER_BATCH_MAX_BYTES,
@@ -151,8 +154,8 @@ class TestEvaluateFile:
 class TestThresholds:
     def test_constants_match_product_doc(self) -> None:
         # If you change these, also update:
-        #   - frontend/lib/uploadPolicy.ts
-        #   - puppyone-cli: src/commands/fs/lib/upload-policy.js
+        #   - web/lib/uploadPolicy.ts
+        #   - puppyone: cli/src/commands/fs/lib/upload-policy.js
         #   - docs/proposals/PUP-3-folder-upload-policy.md (§2.5)
         assert PER_FILE_MAX_BYTES == 100 * 1024 * 1024
         assert PER_BATCH_MAX_FILES == 5000
@@ -198,19 +201,19 @@ class TestCrossLanguageParity:
 
     The upload policy is duplicated by hand in three implementations:
       - backend/src/file_operations/upload_policy.py   (source of truth)
-      - frontend/lib/uploadPolicy.ts            (same repository)
+      - web/lib/uploadPolicy.ts                 (Web checkout)
       - the ``puppyone`` CLI mirror             (separate repository)
 
     This test parses each available implementation and asserts the
     blocklist segments and the five thresholds are byte-for-byte
     identical — change one without the others and this fails.
 
-    The CLI lives in ``puppyone-ai/puppyone-cli`` and is not vendored
+    The CLI lives in ``puppyone-ai/puppyone/cli`` and is not vendored
     here, so its mirror is resolved at run time from, in order:
 
       1. ``$PUPPYONE_CLI_UPLOAD_POLICY_JS``  (explicit path)
       2. ``node_modules/puppyone/src/...``   (installed npm package)
-      3. ``../puppyone-cli/src/...``         (sibling checkout)
+      3. ``../puppyone[-qubits]/cli/src/...``         (sibling checkout)
 
     When none resolve, the CLI leg is skipped so a backend-only checkout
     stays green. CI must make the CLI available and set
@@ -224,7 +227,7 @@ class TestCrossLanguageParity:
 
     _REPO_ROOT = _Path(__file__).resolve().parents[3]
     _PY = _REPO_ROOT / "backend/src/file_operations/upload_policy.py"
-    _TS = _REPO_ROOT / "frontend/lib/uploadPolicy.ts"
+    _TS = FRONTEND_ROOT / "lib/uploadPolicy.ts"
 
     _CLI_MIRROR_RELATIVE = "src/commands/fs/lib/upload-policy.js"
     _CLI_ENV_VAR = "PUPPYONE_CLI_UPLOAD_POLICY_JS"
@@ -245,7 +248,7 @@ class TestCrossLanguageParity:
             cls._REPO_ROOT / "node_modules/puppyone" / cls._CLI_MIRROR_RELATIVE
         )
         candidates.append(
-            cls._REPO_ROOT.parent / "puppyone-cli" / cls._CLI_MIRROR_RELATIVE
+            companion_cli() / cls._CLI_MIRROR_RELATIVE
         )
         return candidates
 
@@ -264,7 +267,7 @@ class TestCrossLanguageParity:
         searched = "\n".join(f"  - {path}" for path in candidates)
         detail = (
             "puppyone CLI upload-policy mirror not found. Install the CLI "
-            f"(`npm install puppyone`), check out puppyone-cli beside this "
+            f"(`npm install puppyone`), check out puppyone (cli/) beside this "
             f"repository, or set {cls._CLI_ENV_VAR}. Searched:\n{searched}"
         )
         if cls._os.environ.get("PUPPYONE_REQUIRE_CLI_PARITY") == "1":
@@ -326,7 +329,7 @@ class TestCrossLanguageParity:
         ]
         return set(cls._re.findall(r"""['"]([^'"]+)['"]""", "\n".join(lines)))
 
-    # Backend/frontend legs live in this repository and must never skip.
+    # Backend and Web parity must never skip.
 
     def test_thresholds_identical_backend_frontend(self) -> None:
         py = self._extract_thresholds(self._PY.read_text(encoding="utf-8"))
