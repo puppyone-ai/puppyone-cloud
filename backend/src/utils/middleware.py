@@ -11,6 +11,8 @@ from starlette.responses import Response
 from loguru import logger
 
 from src.utils.request_context import (
+    DatabaseAttempts,
+    database_attempts_var,
     client_ip_var,
     method_var,
     path_var,
@@ -59,22 +61,27 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         token_pac = project_access_cache_var.set({})
         token_ec = entitlement_snapshot_cache_var.set({})
 
-        response = await call_next(request)
-
-        elapsed_ms = (time.perf_counter() - start) * 1000
-        response.headers["X-Request-Id"] = request_id
-
-        logger.bind(
-            status_code=response.status_code,
-            latency_ms=round(elapsed_ms, 2),
-        ).info("access")
-
-        # Always reset contextvars to avoid leaking between requests
-        request_id_var.reset(token_rid)
-        method_var.reset(token_m)
-        path_var.reset(token_p)
-        client_ip_var.reset(token_ip)
-        project_access_cache_var.reset(token_pac)
-        entitlement_snapshot_cache_var.reset(token_ec)
-
-        return response
+        # Count only work up to response headers. Streaming bodies (e.g. SSE)
+        # outlive dispatch and have their own lifecycle.
+        attempts = DatabaseAttempts()
+        token_db = database_attempts_var.set(attempts)
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-Id"] = request_id
+            return response
+        finally:
+            database_attempts_var.reset(token_db)
+            logger.bind(
+                route_template=getattr(request.scope.get("route"), "path", None),
+                status_code=status,
+                latency_ms=round((time.perf_counter() - start) * 1000, 2),
+                **attempts.fields(),
+            ).info("access")
+            request_id_var.reset(token_rid)
+            method_var.reset(token_m)
+            path_var.reset(token_p)
+            client_ip_var.reset(token_ip)
+            project_access_cache_var.reset(token_pac)
+            entitlement_snapshot_cache_var.reset(token_ec)

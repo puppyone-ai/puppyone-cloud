@@ -1,0 +1,60 @@
+# Alternative to compose.compute.yml. Use a dedicated Linux x86_64 engine
+# with KVM, Kata v2 and the digest-pinned workbench image preloaded.
+x-compute: &compute
+  CLOUD_COMPUTE_ENABLED: "true"
+  COMPUTE_ISOLATION: isolated
+  CLOUD_AGENT_SANDBOX_PROVIDER: microvm
+  CLOUD_AGENT_MICROVM_IMAGE: ${MICROVM_IMAGE:?Set the worker image with an immutable digest}
+  CLOUD_AGENT_MICROVM_TARGET_ID: ${MICROVM_TARGET_ID:?Set a permanent identifier for the engine}
+  CLOUD_AGENT_MICROVM_RUNTIME: ${MICROVM_RUNTIME:-kata}
+  CLOUD_AGENT_COLLAB_MODE: shared_machine
+  SANDBOX_REAPER_ENABLED: "true"
+  DOCKER_HOST: tcp://${MICROVM_ENGINE_HOST:?Set the dedicated engine hostname}:2376
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: /run/kata-tls
+
+x-compute-worker: &compute-worker
+  extends:
+    file: docker-compose.yml
+    service: storage-init
+  command: ["sh", "scripts/start-service.sh"]
+  restart: unless-stopped
+  depends_on:
+    storage-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  volumes: &tls
+    - type: bind
+      source: ${MICROVM_TLS_DIR:?Provide a directory containing ca.pem cert.pem key.pem}
+      target: /run/kata-tls
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  api:
+    environment:
+      <<: *compute
+      WORKSPACE_SSH_PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      WORKSPACE_SSH_PUBLIC_PORT: ${WORKSPACE_SSH_PORT:-2222}
+      WORKSPACE_SSH_PUBLIC_HOST_KEY: ${WORKSPACE_SSH_PUBLIC_HOST_KEY:?Run init_self_hosted.py}
+    volumes: *tls
+
+  agent-worker:
+    <<: *compute-worker
+    environment:
+      <<: *compute
+      SERVICE_ROLE: agent_worker
+
+  ssh-gateway:
+    <<: *compute-worker
+    environment:
+      <<: *compute
+      SERVICE_ROLE: ssh_gateway
+      WORKSPACE_SSH_PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      WORKSPACE_SSH_PUBLIC_PORT: ${WORKSPACE_SSH_PORT:-2222}
+      WORKSPACE_SSH_PUBLIC_HOST_KEY: ${WORKSPACE_SSH_PUBLIC_HOST_KEY}
+      WORKSPACE_SSH_HOST_KEY: ${WORKSPACE_SSH_HOST_KEY:?Run init_self_hosted.py}
+    ports:
+      - "127.0.0.1:${WORKSPACE_SSH_PORT:-2222}:2222"

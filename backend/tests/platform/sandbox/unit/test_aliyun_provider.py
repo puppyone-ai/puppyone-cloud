@@ -173,8 +173,6 @@ async def test_a_network_that_lets_computers_reach_each_other_is_refused(ecs):
     with pytest.raises(ValueError, match="isolate"):
         await AliyunEcsProvider(ecs).preflight(IMAGE)
     await AliyunEcsProvider(Ecs()).preflight(IMAGE)
-    screen = {"IpProtocol": "UDP", "PortRange": "40000/40100", "Direction": "ingress"}
-    await AliyunEcsProvider(Ecs(rules=[screen])).preflight(IMAGE)
 
 
 async def test_enrollment_code_is_never_in_the_command_line():
@@ -200,15 +198,6 @@ def test_signature_matches_an_independent_calculation(monkeypatch):
     text = "POST&%2F&" + quote(query, safe="~")
     expected = hmac.new(b"s&", text.encode(), hashlib.sha1).digest()
     assert base64.b64decode(signature) == expected
-
-
-def test_the_streamer_and_the_firewall_use_the_same_ports():
-    from pathlib import Path
-
-    from src.platform.sandbox.platforms.windows_bootstrap import SCREEN_UDP_PORTS
-
-    source = Path("agent-worker/screen/stream/src/peer.rs").read_text()
-    assert "SCREEN_UDP_PORTS: (u16, u16) = ({}, {});".format(*SCREEN_UDP_PORTS) in source
 
 
 def test_credentials_fail_closed(monkeypatch):

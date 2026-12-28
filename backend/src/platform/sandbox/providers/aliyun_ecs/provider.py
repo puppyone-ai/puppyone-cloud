@@ -23,6 +23,7 @@ from src.platform.sandbox.port import (
     RuntimeTransition,
     resource_identity,
 )
+from src.shared_types.compute_target import TARGETS
 
 from .api import ecs_call
 from .client import (
@@ -72,7 +73,7 @@ class AliyunEcsProvider:
         preserves_processes=False,
         streams=frozenset({"screen_signal"}),
         platforms=frozenset({"windows"}),
-        topology="single_host",
+        topology=TARGETS[name].topology,
         billing_unit="second",
         custom_images=True,
         provisioning_hooks=True,

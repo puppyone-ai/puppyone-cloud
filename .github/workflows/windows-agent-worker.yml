@@ -5,12 +5,18 @@ on:
     branches: [qubits, main]
     paths:
       - 'backend/agent-worker/**'
+      - 'scripts/sync_screen_engine.py'
+      - 'scripts/test_sync_screen_engine.py'
+      - 'tests/regression/*/*/puppyone_stream/**'
       - 'backend/src/platform/sandbox/platforms/**'
       - '.github/workflows/windows-agent-worker.yml'
   push:
     branches: [qubits, main, qubits-dev]
     paths:
       - 'backend/agent-worker/**'
+      - 'scripts/sync_screen_engine.py'
+      - 'scripts/test_sync_screen_engine.py'
+      - 'tests/regression/*/*/puppyone_stream/**'
       - 'backend/src/platform/sandbox/platforms/**'
       - '.github/workflows/windows-agent-worker.yml'
   workflow_dispatch:
@@ -52,6 +58,8 @@ jobs:
       - name: Verify private Windows Host enrollment and reject account changes
         shell: pwsh
         run: ./backend/agent-worker/tests/windows-host.acceptance.ps1
+      - name: Verify Screen Server source and test imports
+        run: python scripts/test_sync_screen_engine.py
       - name: Run agent-worker cross-platform unit tests
         working-directory: backend
         shell: pwsh
@@ -118,6 +126,8 @@ jobs:
             }
           }
           nasm -v
+      - name: Verify the pinned Screen Server engine
+        run: python scripts/sync_screen_engine.py --check
       - name: Build and unit-test puppyone-stream.exe (DXGI/GDI + OpenH264 + SendInput)
         working-directory: backend/agent-worker/screen/stream
         shell: pwsh
@@ -183,6 +193,9 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p puppyone-host --bin puppyone-host --target x86_64-pc-windows-msvc
+      - name: Verify the pinned Screen Server engine
+        run: python scripts/sync_screen_engine.py --check
+
       - name: Build puppyone-stream.exe, PuppyOneTaskHelper.exe, and Windows worker bundle (.zip + .sha256)
         shell: pwsh
         run: |

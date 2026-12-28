@@ -34,6 +34,18 @@ def test_required_installation_summary_cannot_skip_a_failed_variant():
     assert jobs["result"]["steps"][0]["run"] == 'test "$RESULT" = success'
 
 
+def test_rootless_compute_check_keeps_a_compatible_runner_and_trusted_trigger():
+    install = workflow("self-hosted-install.yml")["jobs"]["install"]
+    assert install["runs-on"] == "${{ matrix.variant == 'custom' && 'ubuntu-22.04' || 'ubuntu-24.04' }}"
+    steps = install["steps"]
+    [python] = [step for step in steps if step.get("uses", "").startswith("actions/setup-python@")]
+    [profile] = [step for step in steps if "test_self_hosted_profiles.py" in step.get("run", "")]
+    assert steps.index(python) < steps.index(profile)
+    assert python["with"]["python-version"] == "3.12"
+    assert profile["if"] == "matrix.variant == 'custom' && github.event_name == 'push'"
+    assert "continue-on-error" not in profile
+
+
 def test_native_migrations_and_storage_completion_gate_application_startup():
     services = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())["services"]
     assert services["api"]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"

@@ -50,6 +50,23 @@ async def test_paid_seat_checked_before_probe(pair, down):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during_check", [False, True])
+async def test_full_group_reports_busy_without_forwarding_a_probe(pair, during_check):
+    def fill(*_):
+        pair.conn.screens.update({str(i): screen.Screen(pair.caller) for i in range(screen.MAX_DISPLAYS)})
+        return True
+
+    if during_check:
+        pair.paid.side_effect = fill
+    else:
+        fill()
+    await screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person)
+    pair.viewer.send_json.assert_awaited_once_with({"type": "error", "code": "busy"})
+    assert pair.requests.empty()
+    ice.resolve_ice_servers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_seat_lost_during_selection(pair):
     pair.paid.side_effect = [True, False]
     task, _ = await negotiate(pair)
@@ -170,3 +187,112 @@ def test_only_relay_candidates_survive():
     for kind in ("offer", "answer"):
         data = {"type": kind, "sdp": f"v=0\r\na={direct}\r\na={relay}\r\n"}
         assert relay_signal(data)["sdp"] == f"v=0\r\na={relay}\r\n"
+
+
+@pytest.mark.asyncio
+async def test_cohort_disabled_never_probes(pair, monkeypatch):
+    monkeypatch.setattr(screen, "disabled_for", lambda owner: {"screen"})
+    await screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person)
+    assert (await get(pair.outbound))["code"] == "disabled"
+    assert pair.requests.empty() and not pair.conn.screens
+
+
+@pytest.mark.asyncio
+async def test_control_rollout_restricts_even_a_control_capable_host(pair, monkeypatch):
+    monkeypatch.setattr(screen, "disabled_for", lambda owner: {"screen.control"})
+    task = asyncio.create_task(screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person))
+    probe = await get(pair.requests)
+    assert screen.receive_screen(pair.conn, {**probe, "data": {
+        "type": "displays", "displays": [{"id": "1"}], "control": True}})
+    offer = await get(pair.outbound)
+    assert offer["control"] is False
+    pair.inbound.put_nowait(json.dumps({
+        "type": "select", "ticket": offer["ticket"], "display": "1", "control": True}))
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids", [["same", "same"], ["  "]])
+async def test_ambiguous_display_does_not_get_a_ticket(pair, ids):
+    task = asyncio.create_task(screen.serve_screen(pair.gateway, pair.viewer, pair.target, pair.person))
+    probe = await get(pair.requests)
+    assert screen.receive_screen(pair.conn, {**probe, "data": {
+        "type": "displays", "displays": [{"id": i} for i in ids], "control": False}})
+    await asyncio.wait_for(task, 2)
+    assert (await get(pair.requests))["data"]["type"] == "close"
+    while not pair.outbound.empty():
+        assert "ticket" not in pair.outbound.get_nowait()
+
+
+@pytest.mark.asyncio
+async def test_second_display_has_own_ticket_and_stops_with_primary(pair):
+    p = pair
+
+    async def open_display(display, parent=None):
+        inbound = asyncio.Queue()
+        viewer = AsyncMock()
+        viewer.headers = p.viewer.headers
+        viewer.send_json.side_effect = p.outbound.put
+        viewer.receive_text.side_effect = inbound.get
+        task = asyncio.create_task(screen.serve_screen(p.gateway, viewer, p.target, p.person))
+        probe = await get(p.requests)
+        assert probe["data"]["type"] == "probe"
+
+        def host(data):
+            assert screen.receive_screen(p.conn, {**probe, "data": data})
+
+        host({"type": "displays", "displays": [{"id": "a"}, {"id": "b"}],
+              "control": True, "max_displays": 4})
+        caps = await get(p.outbound)
+        assert caps["max_displays"] == 2
+        choice = {"type": "select", "ticket": caps["ticket"], "display": display,
+                  "control": not parent}
+        if parent:
+            choice["parent"] = parent
+        inbound.put_nowait(json.dumps(choice))
+        opened = (await get(p.requests))["data"]
+        assert opened["type"] == "open" and opened.get("parent") == parent
+        assert opened["control"] == (parent is None)
+        host({"type": "opened"})
+        return task, await get(p.outbound)
+
+    main, offer = await open_display("a")
+    child, preview = await open_display("b", offer["subscription"])
+    assert preview["control"] is False and "subscription" not in preview
+    assert ice.resolve_ice_servers.await_count == 2
+    p.conn.screens[offer["subscription"]].ended.set()
+    await asyncio.wait_for(asyncio.gather(main, child), 2)
+    assert not p.conn.screens
+
+
+@pytest.mark.parametrize("reason", ["login", "caller", "closed", "control", "duplicate",
+                                    "missing", "legacy", "limit", "not_open", "nested"])
+def test_preview_never_widens_the_primary_grant(pair, reason):
+    root = screen.Screen(pair.caller, login="login", display="a", opened=True, limit=2)
+    child = screen.Screen(pair.caller, login="login", limit=2)
+    pair.conn.screens.update(main=root, preview=child)
+    choice = {"display": "b", "control": False, "parent": "main"}
+    if reason == "login":
+        child.login = "other"
+    if reason == "caller":
+        child.caller = uuid4()
+    if reason == "closed":
+        root.ended.set()
+    if reason == "control":
+        choice["control"] = True
+    if reason == "duplicate":
+        choice["display"] = "a"
+    if reason == "missing":
+        choice["parent"] = "stale"
+    if reason == "legacy":
+        child.limit = 1
+    if reason == "limit":
+        root.limit = 1
+    if reason == "not_open":
+        root.opened = False
+    if reason == "nested":
+        root.parent = "stale"
+    with pytest.raises(ValueError):
+        screen._subscribe(pair.conn, "preview", child, choice)
+    assert child.parent is None

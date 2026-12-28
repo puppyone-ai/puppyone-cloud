@@ -1,5 +1,5 @@
 /* Minimal X11 XShm + XDamage event-driven capture & XTest input injection shim
- * for PuppyOne Cloud Computer sandboxes.
+ * for virtual desktops and personal Linux computers.
  *
  * - Subscribes to XDamage (XDamageReportNonEmpty) + root StructureNotify so
  *   `po_x11_wait_damage` wakes within <1ms on any X11 paint/resize and drops
@@ -19,12 +19,64 @@
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/Xdamage.h>
+#include "x11_monitor.h"
+
+/* Prefer the requested screen and its primary monitor. X screens are
+ * independent roots, unlike multiple monitors arranged on a single root. */
+int po_x11_displays(const char *display_name, PoX11Target *out, int capacity) {
+    if (!display_name || display_name[0] != ':' || !out || capacity <= 0) return 0;
+    Display *dpy = XOpenDisplay(display_name);
+    if (!dpy) return 0;
+    int randr = po_x11_has_monitors(dpy);
+    int n = 0;
+    for (int k = 0; k < ScreenCount(dpy) && n < capacity; ++k) {
+        int screen = (DefaultScreen(dpy) + k) % ScreenCount(dpy);
+        Window window = RootWindow(dpy, screen);
+        XWindowAttributes root;
+        if (!XGetWindowAttributes(dpy, window, &root)) continue;
+        if (!randr) {
+            if (root.width >= 16 && root.height >= 16)
+                out[n++] = (PoX11Target){screen, 0};
+            continue;
+        }
+        int count = 0;
+        XRRMonitorInfo *monitors = XRRGetMonitors(dpy, window, True, &count);
+        if (!monitors) continue;
+        for (int primary = 1; primary >= 0; --primary) {
+            for (int i = 0; i < count && n < capacity; ++i) {
+                XRRMonitorInfo *m = &monitors[i];
+                PoX11Rect rect;
+                if (!!m->primary != primary || !po_x11_monitor_rect(&root, m, &rect))
+                    continue;
+                out[n++] = (PoX11Target){screen, (uint32_t)m->name};
+            }
+        }
+        XRRFreeMonitors(monitors);
+    }
+    XCloseDisplay(dpy);
+    return n;
+}
+
+static int po_x11_has_input(Display *dpy) {
+    int event, error, major, minor;
+    return XTestQueryExtension(dpy, &event, &error, &major, &minor);
+}
+
+int po_x11_control_available(const char *display_name) {
+    if (!display_name || display_name[0] != ':') return 0;
+    Display *dpy = XOpenDisplay(display_name);
+    if (!dpy) return 0;
+    int available = po_x11_has_input(dpy);
+    XCloseDisplay(dpy);
+    return available;
+}
 
 typedef struct {
     Display *dpy;
     Window root;
-    int screen;
+    PoX11Target target;
     int use_shm;
+    int shm_permissions;
     XImage *shm_img;
     XShmSegmentInfo shm_info;
     int width;
@@ -67,8 +119,8 @@ static int po_x11_ensure_shm(PoX11Capture *cap, int w, int h) {
     cap->shm_info.shmaddr = NULL;
     cap->shm_img = XShmCreateImage(
         cap->dpy,
-        DefaultVisual(cap->dpy, cap->screen),
-        DefaultDepth(cap->dpy, cap->screen),
+        DefaultVisual(cap->dpy, cap->target.screen),
+        DefaultDepth(cap->dpy, cap->target.screen),
         ZPixmap,
         NULL,
         &cap->shm_info,
@@ -81,9 +133,7 @@ static int po_x11_ensure_shm(PoX11Capture *cap, int w, int h) {
     }
 
     size_t bytes = (size_t)cap->shm_img->bytes_per_line * (size_t)cap->shm_img->height;
-    /* 0666 lets Xvnc (uid 1000) attach when puppyone-stream runs in the system transport plane (root);
-     * immediately marked IPC_RMID after XShmAttach so the segment is auto-reclaimed. */
-    cap->shm_info.shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | 0666);
+    cap->shm_info.shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | cap->shm_permissions);
     if (cap->shm_info.shmid < 0) {
         po_x11_detach_shm(cap);
         cap->use_shm = 0;
@@ -129,9 +179,14 @@ static int po_x11_drain_damage(PoX11Capture *cap) {
     return saw;
 }
 
-PoX11Capture *po_x11_open(const char *display_name) {
+PoX11Capture *po_x11_open(const char *display_name, PoX11Target target) {
     Display *dpy = XOpenDisplay(display_name && display_name[0] ? display_name : NULL);
     if (!dpy) {
+        return NULL;
+    }
+    int vm_root = target.screen == -1;
+    if (!po_x11_select(dpy, &target)) {
+        XCloseDisplay(dpy);
         return NULL;
     }
     PoX11Capture *cap = (PoX11Capture *)calloc(1, sizeof(PoX11Capture));
@@ -140,9 +195,12 @@ PoX11Capture *po_x11_open(const char *display_name) {
         return NULL;
     }
     cap->dpy = dpy;
-    cap->screen = DefaultScreen(dpy);
-    cap->root = RootWindow(dpy, cap->screen);
+    cap->target = target;
+    cap->root = RootWindow(dpy, cap->target.screen);
     cap->use_shm = XShmQueryExtension(dpy) ? 1 : 0;
+    /* Only the isolated virtual desktop runs Xvnc under a different uid
+     * than the transport. Personal monitors stay private to the OS user. */
+    cap->shm_permissions = vm_root ? 0666 : 0600;
     cap->shm_info.shmid = -1;
     cap->dirty = 1;
 
@@ -213,13 +271,10 @@ int po_x11_grab_bgra(
         po_x11_drain_damage(cap);
     }
 
-    XWindowAttributes attrs;
-    if (!XGetWindowAttributes(cap->dpy, cap->root, &attrs)) {
-        return -1;
-    }
-    int w = attrs.width & ~1;
-    int h = attrs.height & ~1;
-    if (w < 16 || h < 16) return -1;
+    PoX11Rect rect;
+    if (!po_x11_resolve(cap->dpy, cap->target, &rect)) return -1;
+    int w = rect.width;
+    int h = rect.height;
 
     *out_width = w;
     *out_height = h;
@@ -231,10 +286,10 @@ int po_x11_grab_bgra(
 
     XImage *img = NULL;
     int owned = 0;
-    if (po_x11_ensure_shm(cap, w, h) && XShmGetImage(cap->dpy, cap->root, cap->shm_img, 0, 0, AllPlanes)) {
+    if (po_x11_ensure_shm(cap, w, h) && XShmGetImage(cap->dpy, cap->root, cap->shm_img, rect.x, rect.y, AllPlanes)) {
         img = cap->shm_img;
     } else {
-        img = XGetImage(cap->dpy, cap->root, 0, 0, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
+        img = XGetImage(cap->dpy, cap->root, rect.x, rect.y, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
         owned = 1;
     }
     if (!img) return -1;
@@ -280,26 +335,41 @@ void po_x11_close(PoX11Capture *cap) {
 /* Dedicated Display handle for XTest input injection (separate from capture thread). */
 typedef struct {
     Display *dpy;
-    int screen;
+    PoX11Target target;
     uint8_t prev_mask;
 } PoX11Input;
 
-PoX11Input *po_x11_input_open(const char *display_name) {
+PoX11Input *po_x11_input_open(const char *display_name, PoX11Target target) {
     Display *dpy = XOpenDisplay(display_name && display_name[0] ? display_name : NULL);
     if (!dpy) return NULL;
+    if (!po_x11_has_input(dpy) || !po_x11_select(dpy, &target)) {
+        XCloseDisplay(dpy);
+        return NULL;
+    }
     PoX11Input *inp = (PoX11Input *)calloc(1, sizeof(PoX11Input));
     if (!inp) {
         XCloseDisplay(dpy);
         return NULL;
     }
     inp->dpy = dpy;
-    inp->screen = DefaultScreen(dpy);
+    inp->target = target;
     return inp;
 }
 
 void po_x11_pointer(PoX11Input *inp, uint8_t mask, int x, int y) {
     if (!inp || !inp->dpy) return;
-    XTestFakeMotionEvent(inp->dpy, inp->screen, x, y, CurrentTime);
+    PoX11Rect rect;
+    if (!inp->target.monitor) {
+        /* The VM owns its entire root. Keep motion free of X11 round trips. */
+        XTestFakeMotionEvent(inp->dpy, inp->target.screen, x, y, CurrentTime);
+    } else if (po_x11_resolve(inp->dpy, inp->target, &rect)) {
+        int local_x = x < 0 ? 0 : (x >= rect.width ? rect.width - 1 : x);
+        int local_y = y < 0 ? 0 : (y >= rect.height ? rect.height - 1 : y);
+        XTestFakeMotionEvent(inp->dpy, inp->target.screen, rect.x + local_x, rect.y + local_y, CurrentTime);
+    } else {
+        /* Permit button release on hot unplug, with no motion or new clicks. */
+        mask = 0;
+    }
     uint8_t diff = inp->prev_mask ^ mask;
     /* RFB bits 0..6 map directly to X11 buttons 1..7 (left, mid, right, wheel up/down/left/right). */
     for (int bit = 0; bit < 7; bit++) {
@@ -314,6 +384,8 @@ void po_x11_pointer(PoX11Input *inp, uint8_t mask, int x, int y) {
 
 void po_x11_key(PoX11Input *inp, uint32_t keysym, int down) {
     if (!inp || !inp->dpy) return;
+    PoX11Rect rect;
+    if (down && inp->target.monitor && !po_x11_resolve(inp->dpy, inp->target, &rect)) return;
     KeyCode kc = XKeysymToKeycode(inp->dpy, (KeySym)keysym);
     if (kc == 0) return;
     XTestFakeKeyEvent(inp->dpy, kc, down ? True : False, CurrentTime);

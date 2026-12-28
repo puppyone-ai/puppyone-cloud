@@ -26,8 +26,7 @@ from src.shared_types.grants import ProjectAction
 
 from ..errors import BILLING_REFUSALS, WorkspaceError
 from ..execution.worker_port import WorkerLost
-from .ice import resolve_ice_servers, resolve_region
-from .relay import turn_servers
+from .ice import resolve_region, resolve_screen_relays
 from .tickets import SIGNAL_SUBPROTOCOL, SUBPROTOCOL, TICKET_PREFIX, ScreenTickets
 from .vnc_bridge import bridge_vnc
 from .webrtc_signaling import bridge_signal
@@ -311,6 +310,8 @@ class WorkspaceScreen:
             raise WorkspaceError(503, {"code": "desktop_entitlement_unavailable", "retryable": True})
         entitled, reason = await checker(user, getattr(grant, "org_id", None))
         if not entitled:
+            if reason == "membership_required":
+                raise WorkspaceError(403, {"code": "membership_required"})
             raise WorkspaceError(
                 402,
                 {
@@ -408,7 +409,7 @@ class WorkspaceScreen:
             "expires_at": expires,
         }
         if "webrtc" in transports:
-            servers = turn_servers(await resolve_ice_servers(user_id=user, region=region))
+            servers = await resolve_screen_relays(user_id=user, region=region)
             if servers:
                 payload["signal_protocol"] = SIGNAL_SUBPROTOCOL
                 payload["ice_servers"] = servers
@@ -484,7 +485,7 @@ class WorkspaceScreen:
             client_country=client_country,
             client_region=client_region,
         )
-        servers = turn_servers(await resolve_ice_servers(user_id=viewer, region=region))
+        servers = await resolve_screen_relays(user_id=viewer, region=region)
         if not servers:
             raise WorkspaceError(503, {"code": "relay_unavailable"})
         initial_config = {

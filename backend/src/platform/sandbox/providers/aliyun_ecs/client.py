@@ -8,8 +8,6 @@ import re
 import time
 from collections.abc import Callable
 
-from src.platform.sandbox.platforms.windows_bootstrap import SCREEN_UDP_PORTS
-
 DATA = r"C:\ProgramData\PuppyOne"
 POLL_SECONDS = 3
 MAX_POLL_FAILURES = 5
@@ -25,16 +23,10 @@ class StageFailed(RuntimeError):
 
 
 def require_isolated_group(rules: dict) -> None:
-    """Members never reach each other, and the only way in is the screen's UDP ports."""
-    screen = "{}/{}".format(*SCREEN_UDP_PORTS)
+    """Members never reach each other, and nothing reaches them: a computer dials out."""
     inbound = [r for r in rules["Permissions"]["Permission"] if r.get("Direction") != "egress"]
-    if rules.get("InnerAccessPolicy") != "Drop" or any(
-        (rule.get("IpProtocol", "").lower(), rule.get("PortRange")) != ("udp", screen)
-        for rule in inbound
-    ):
-        raise ValueError(
-            f"The ECS security group must isolate its members and allow only UDP {screen} in"
-        )
+    if rules.get("InnerAccessPolicy") != "Drop" or inbound:
+        raise ValueError("The ECS security group must isolate its members and allow nothing in")
 
 
 def _instance(value: str) -> str:

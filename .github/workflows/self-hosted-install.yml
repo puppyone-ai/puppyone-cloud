@@ -14,7 +14,9 @@ permissions:
 jobs:
   install:
     name: Empty-stack installation (${{ matrix.variant }})
-    runs-on: ubuntu-24.04
+    # RootlessKit cannot create its user namespace on the hosted 24.04 image.
+    # Keep the nested engine rootless and leave the host's security settings intact.
+    runs-on: ${{ matrix.variant == 'custom' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -24,6 +26,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -36,6 +41,13 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Build, initialize, authenticate, write files and restart
         run: python3 scripts/test_self_hosted_install.py --variant '${{ matrix.variant }}' --artifacts "$RUNNER_TEMP/install-results"
+      # Nested Docker requires a privileged outer container. Run on trusted builds only.
+      - name: Verify private compute engine and both TURN transports
+        if: matrix.variant == 'custom' && github.event_name == 'push'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/profile-check"
+          "$RUNNER_TEMP/profile-check/bin/pip" install aioice==0.15.1 httpx==0.28.1
+          "$RUNNER_TEMP/profile-check/bin/python" scripts/test_self_hosted_profiles.py
       - name: Upload installation evidence (no environment or session files)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

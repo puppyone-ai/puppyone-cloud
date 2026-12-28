@@ -83,6 +83,9 @@ def _console_formatter(record: dict[str, Any]) -> str:
         ctx_parts.append(f"status={status}")
     if latency is not None:
         ctx_parts.append(f"latency_ms={latency}")
+    for field in ("db_attempts", "db_failures", "db_http_ms"):
+        if field in extra:
+            ctx_parts.append(f"{field}={extra[field]}")
 
     ctx = " | " + " ".join(ctx_parts) if ctx_parts else ""
     return (

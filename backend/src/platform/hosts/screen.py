@@ -14,10 +14,11 @@ from uuid import UUID, uuid4
 
 from fastapi import WebSocketDisconnect
 
+from src.config import settings
 from src.infra.execution.runner import run_blocking
 from src.platform.workspace.desktop_access import personal_screen_entitled
 from src.platform.workspace.errors import WorkspaceError
-from src.platform.workspace.screen.relay import relay_signal, turn_servers
+from src.platform.workspace.screen.relay import relay_signal
 
 from .connection_auth import (
     CALLER_DEVICE_HEADER,
@@ -26,17 +27,51 @@ from .connection_auth import (
     caller_key,
     sign_in_session,
 )
-from .socket_auth import is_person, token_from, personal_pair as _personal
+from .rollout import disabled_for
+from .socket_auth import is_person, token_from
+from .socket_auth import personal_pair as _personal
 
 MAX_SIGNAL = 65536
 LEASE = 8
+MAX_DISPLAYS = 4
 
 
 @dataclass
 class Screen:
     caller: UUID
+    login: str | None = None
+    parent: str | None = None
+    display: str | None = None
+    limit: int = 1
+    opened: bool = False
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(64))
     ended: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def _subscribe(conn, stream, session, choice):
+    """Reserve a distinct display before the next await. Never inherit control."""
+    parent = choice.get("parent")
+    if parent is not None:
+        root = conn.screens.get(parent) if isinstance(parent, str) else None
+        if (
+            root is None
+            or parent == stream
+            or not root.opened
+            or root.ended.is_set()
+            or root.parent is not None
+            or root.caller != session.caller
+            or not session.login
+            or root.login != session.login
+            or choice["control"]
+            or session.limit <= 1
+        ):
+            raise ValueError("Invalid screen subscription")
+        active = [s for s in conn.screens.values() if s.parent == parent]
+        displays = {root.display, *(s.display for s in active)}
+        if choice["display"] in displays or len(active) + 1 >= root.limit:
+            raise ValueError("Duplicate or excess display")
+        session.parent = parent
+    session.display = choice["display"]
 
 
 def receive_screen(connection, frame):
@@ -69,7 +104,7 @@ async def _read(ws):
 
 
 async def _relay(ws, conn, stream, session, owner, current, authorized):
-    from src.platform.workspace.screen.ice import resolve_ice_servers
+    from src.platform.workspace.screen.ice import resolve_screen_relays
 
     async def send(data):
         if not current():
@@ -89,27 +124,38 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
             or any(
                 not isinstance(d, dict)
                 or not isinstance(d.get("id"), str)
-                or not 0 < len(d["id"]) <= 256
+                or not d["id"].strip() or len(d["id"]) > 256
                 for d in caps["displays"]
             )
+            or len({d["id"] for d in caps["displays"]}) != len(caps["displays"])
         ):
             raise ValueError()
+        if "screen.control" in disabled_for(owner):
+            caps = {**caps, "control": False}
+        # The old Host and clients can always negotiate a single screen.
+        limit = caps.get("max_displays")
+        if session.login and type(limit) is int and limit > 1:
+            session.limit = min(MAX_DISPLAYS, limit, len(caps["displays"]))
+        caps = {**caps, "max_displays": session.limit}
         ticket = secrets.token_urlsafe(32)
         await ws.send_json({**caps, "ticket": ticket})
         # Exactly one redemption, on this connection only.
         choice = await _read(ws)
+        disabled = disabled_for(owner)
         if (
             choice.get("type") != "select"
             or choice.get("ticket") != ticket
             or choice.get("display") not in [d["id"] for d in caps["displays"]]
             or not isinstance(choice.get("control"), bool)
-            or (choice["control"] and caps.get("control") is not True)
+            or "screen" in disabled
+            or (choice["control"] and (caps.get("control") is not True or "screen.control" in disabled))
         ):
             raise ValueError()
+        _subscribe(conn, stream, session, choice)
         # A ticket is not a lease. Membership may change while choosing a display.
         if not await run_blocking(authorized):
             return
-        ice = turn_servers(await resolve_ice_servers(user_id=owner))
+        ice = await resolve_screen_relays(user_id=owner)
         if not ice:
             await ws.send_json({"type": "error", "code": "relay_unavailable"})
             return
@@ -119,13 +165,21 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
                 "display": choice["display"],
                 "control": choice["control"],
                 "ice_servers": ice,
+                **({"parent": session.parent} if session.parent else {}),
             }
         )
         accepted = await session.queue.get()
         if accepted.get("type") != "opened":
             await ws.send_json({"type": "error", "code": accepted.get("code", "unavailable")})
             return
-        await ws.send_json({"type": "session", "ice_servers": ice})
+        if not current():
+            return
+        session.opened = True
+        await ws.send_json({
+            "type": "session", "ice_servers": ice,
+            "display": session.display, "control": choice["control"],
+            **({"subscription": stream} if not session.parent and session.limit > 1 else {}),
+        })
 
     async def upstream():
         offered = False
@@ -151,6 +205,9 @@ async def _relay(ws, conn, stream, session, owner, current, authorized):
     async def renew():
         while current():
             await asyncio.sleep(LEASE)
+            disabled = disabled_for(owner)
+            if "screen" in disabled or (choice["control"] and "screen.control" in disabled):
+                return
             if not await asyncio.wait_for(run_blocking(authorized), LEASE):
                 return
             await send({"type": "renew"})
@@ -188,32 +245,46 @@ async def serve_screen(gateway, ws, device, authenticate):
         await ws.close(code=1008)
         return
     await ws.accept(subprotocol=protocol)
+    if "screen" in disabled_for(owner):
+        await ws.send_json({"type": "error", "code": "disabled"})
+        await ws.close(code=1008)
+        return
     conn = gateway.connections.get(device)
-    if not conn or conn.closed or conn.owner != owner or len(conn.screens) >= 4:
+    if not conn or conn.closed or conn.owner != owner:
         await ws.close(code=4003)
+        return
+    if len(conn.screens) >= MAX_DISPLAYS:
+        await ws.send_json({"type": "error", "code": "busy"})
+        await ws.close(code=1013)
         return
     # Before forwarding even a display probe, and before issuing TURN credentials.
     try:
-        paid = await asyncio.wait_for(run_blocking(personal_screen_entitled, owner), LEASE)
+        entitled = await asyncio.wait_for(run_blocking(personal_screen_entitled, owner), LEASE)
     except (WorkspaceError, TimeoutError):
         await ws.send_json({"type": "error", "code": "desktop_entitlement_unavailable"})
         await ws.close(code=1013)
         return
-    if not paid:
-        await ws.send_json({"type": "error", "code": "desktop_plan_required"})
-        await ws.close(code=4402)
+    if not entitled:
+        member = settings.SCREEN_ADMISSION == "membership"
+        await ws.send_json({"type": "error", "code": "disabled" if member else "desktop_plan_required"})
+        await ws.close(code=1008 if member else 4402)
         return
-    if gateway.connections.get(device) is not conn or conn.closed or len(conn.screens) >= 4:
+    if gateway.connections.get(device) is not conn or conn.closed:
         await ws.close(code=4003)
         return
+    if len(conn.screens) >= MAX_DISPLAYS:
+        await ws.send_json({"type": "error", "code": "busy"})
+        await ws.close(code=1013)
+        return
     stream = str(uuid4())
-    session = conn.screens[stream] = Screen(caller)
+    session = conn.screens[stream] = Screen(caller, login=sign_in_session(getattr(user, "session_id", None)))
 
     def current():
         return (
             gateway.connections.get(device) is conn
             and not conn.closed
             and not session.ended.is_set()
+            and (session.parent is None or session.parent in conn.screens)
         )
 
     def authorized():
@@ -244,6 +315,9 @@ async def serve_screen(gateway, ws, device, authenticate):
         pass
     finally:
         conn.screens.pop(stream, None)
+        for other in conn.screens.values():
+            if other.parent == stream:
+                other.ended.set()
         stop.cancel()
         relay.cancel()
         await asyncio.gather(stop, relay, return_exceptions=True)

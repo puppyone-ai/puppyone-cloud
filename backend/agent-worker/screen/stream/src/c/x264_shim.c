@@ -62,8 +62,9 @@ PoX264Encoder *po_x264_open(int width, int height, int fps, int bitrate_kbps) {
     param.i_height = height;
     param.i_fps_num = (uint32_t)fps;
     param.i_fps_den = 1;
-    param.i_keyint_max = fps * 4;
-    param.i_keyint_min = fps / 2;
+    /* Refresh on explicit decoder feedback, not a periodic bandwidth spike. */
+    param.i_keyint_max = X264_KEYINT_MAX_INFINITE;
+    param.i_keyint_min = 1;
     param.i_bframe = 0;
     param.b_cabac = 1;
     param.b_repeat_headers = 1;
@@ -72,11 +73,12 @@ PoX264Encoder *po_x264_open(int width, int height, int fps, int bitrate_kbps) {
     param.i_threads = 2;
     param.b_sliced_threads = 1;
 
-    /* Match GPUI Metal surface_fragment BT.601 Full-Range NV12 shader matrix. */
+    /* The desktop RGB values are sRGB. Only the full-range YCbCr
+     * conversion in I420Planes uses BT.601 coefficients. */
     param.vui.b_fullrange = 1;
-    param.vui.i_colmatrix = 5; /* bt470bg / BT.601 */
-    param.vui.i_colorprim = 5;
-    param.vui.i_transfer = 6;
+    param.vui.i_colmatrix = 6; /* SMPTE 170M / BT.601 */
+    param.vui.i_colorprim = 1; /* sRGB / BT.709 */
+    param.vui.i_transfer = 13; /* IEC 61966-2-1 */
 
     apply_bitrate_params(&param, br);
 

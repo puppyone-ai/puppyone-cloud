@@ -206,6 +206,17 @@ class WorkbenchService(WorkbenchAdmission):
         self.audits: set[asyncio.Task] = set()
         self._failed_image_refreshes: dict[tuple[str, str], float] = {}
 
+    async def directory_states(self, accessible):
+        """Only enumerate approved project hosts. Never wake or prepare compute."""
+        ids = [
+            str(project.id) for project, grant in accessible
+            if grant.allows(ProjectAction.CONTENT_READ)
+        ]
+        if not ids:
+            return {}
+        rows = await run_blocking(self.repository.directory_states, ids)
+        return {row["project_id"]: row for row in rows if row["project_id"] in ids}
+
     async def current(self, user, project):
         context, _ = await run_blocking(
             self.context, user, project, ProjectAction.CONTENT_READ
@@ -248,11 +259,12 @@ class WorkbenchService(WorkbenchAdmission):
     async def desktop_entitled(self, user: str, org_id: str | None) -> tuple[bool, str]:
         return await check_desktop_entitled(user_id=user, org_id=org_id)
 
-    async def desktop_entitled_for_project(self, user: str, project: str) -> bool | None:
+    async def desktop_entitled_for_project(self, user: str, project: str, *, grant=None) -> bool | None:
         try:
-            _, grant = await run_blocking(
-                self.context, user, project, ProjectAction.CONTENT_READ
-            )
+            if grant is None or grant.user_id != user or grant.project_id != project:
+                _, grant = await run_blocking(
+                    self.context, user, project, ProjectAction.CONTENT_READ
+                )
             entitled, _ = await self.desktop_entitled(user, getattr(grant, "org_id", None))
             return entitled
         except Exception:
@@ -336,6 +348,8 @@ class WorkbenchService(WorkbenchAdmission):
                 user, getattr(grant, "org_id", None)
             )
             if not entitled:
+                if reason == "membership_required":
+                    raise WorkspaceError(403, {"code": "membership_required"})
                 raise WorkspaceError(
                     402,
                     {
@@ -348,7 +362,8 @@ class WorkbenchService(WorkbenchAdmission):
         if platform is not None:
             host_row = await self._choose_platform(user, project, context, host_row, platform)
             workbench_choices.pop("platform")
-        single_host = row_capabilities(host_row).topology == "single_host"
+        capabilities = row_capabilities(host_row)
+        single_host = capabilities.topology == "single_host"
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -357,12 +372,12 @@ class WorkbenchService(WorkbenchAdmission):
                 user,
                 ProjectAction.PROJECT_MANAGE,
             )
-            if isolated and single_host:
+            if isolated and (single_host or capabilities.host_export_transport == "none"):
                 raise WorkspaceError(
                     409,
                     {
                         "code": SINGLE_HOST_COLLAB_ERROR_CODE,
-                        "message": "Isolated per-Agent sandboxes require multi-host topology",
+                        "message": "Isolated per-Agent sandboxes require a provider with workspace export",
                     },
                 )
             target_mode = HOST_EXPORT_COLLABORATION_MODE if isolated else "shared_machine"

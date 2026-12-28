@@ -6,6 +6,7 @@ from fastapi import Depends
 
 from src.config import settings
 from src.platform.billing.gateway import PuppyPayGateway, get_billing_gateway
+from src.platform.managed_ai.operator import OperatorInference
 from src.platform.managed_ai.providers.openai_compatible import OpenAICompatibleProvider
 from src.platform.managed_ai.providers.openrouter import OPENROUTER, OpenRouterProvider
 from src.platform.managed_ai.providers.registry import ProviderRegistry
@@ -13,6 +14,11 @@ from src.platform.managed_ai.service import ManagedAIService
 
 
 def get_provider_registry() -> ProviderRegistry:
+    if settings.OPERATOR_AI_MODEL:
+        profile = settings.operator_profile()
+        return ProviderRegistry(
+            {profile.route: OpenAICompatibleProvider(profile, key=settings.OPERATOR_AI_KEY)}
+        )
     # OpenRouter stays registered: held reservations recover against their locked route.
     providers = {
         OPENROUTER.route: OpenRouterProvider(
@@ -29,5 +35,9 @@ def get_provider_registry() -> ProviderRegistry:
 def get_inference_service(
     gateway: PuppyPayGateway = Depends(get_billing_gateway),
     providers: ProviderRegistry = Depends(get_provider_registry),
-) -> ManagedAIService:
+) -> ManagedAIService | OperatorInference:
+    if settings.OPERATOR_AI_MODEL:
+        return OperatorInference(
+            settings.OPERATOR_AI_MODEL, providers.resolve(*settings.operator_profile().route)
+        )
     return ManagedAIService(gateway, providers=providers)

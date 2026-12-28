@@ -3,7 +3,7 @@ name: Desktop email sign-in (end to end)
 # A person signs in and signs up to Rust Desktop with email through the Cloud
 # /login page, with nothing simulated between the two products:
 #   - the Web is the release Dockerfile image, served on 0.0.0.0 as deployed;
-#   - Desktop is the real Rust `po-workspace` authentication service built
+#   - Desktop is the real Rust client authentication service built
 #     behind `--features test-support` (`cloud-auth-e2e`);
 #   - Supabase is a local, auth-only instance with a fresh confirmed account.
 # It needs no secrets, so it runs for every PR, including forks, and Desktop
@@ -125,7 +125,12 @@ jobs:
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           rustup override set 1.97.1
-          cargo build --locked -p po-workspace --features test-support --bin cloud-auth-e2e
+          # Production may still be on the pre-split Desktop during promotion.
+          harness=po-client
+          if [[ ! -f client/Cargo.toml && -f core/workspace/Cargo.toml ]]; then
+            harness=po-workspace
+          fi
+          cargo build --locked -p "$harness" --features test-support --bin cloud-auth-e2e
 
       - uses: supabase/setup-cli@ab058987d8d6c725971f6cf9d0b5c98467e30bd1 # v1.7.1
         with:

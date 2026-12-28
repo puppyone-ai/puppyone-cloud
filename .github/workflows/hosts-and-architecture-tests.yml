@@ -189,7 +189,7 @@ jobs:
       - name: Build slim Reverse Tunnel E2E sandbox image
         run: >-
           docker build -t puppyone-cloud-agent:reverse-tunnel-e2e
-          -f backend/agent-worker/ReverseTunnelE2E.Dockerfile
+          -f backend/agent-worker/Dockerfile.workspace
           backend/agent-worker
       - name: Run real Docker E2E over ReverseTunnelTransport
         working-directory: backend
