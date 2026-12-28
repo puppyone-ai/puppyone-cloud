@@ -407,6 +407,32 @@ try {
   }
   Copy-Item -LiteralPath (Join-Path $bundleStage 'skills\computer-use\SKILL.windows.md') -Destination (Join-Path $SkillsDir 'SKILL.md') -Force
 
+  # New bundles pair the executable with its matching entry. Keep existing user
+  # skills and receipts intact. Never use the installer's own LocalSystem home.
+  if (Test-Path -LiteralPath (Join-Path $bundleStage 'bin\puppyone.exe') -PathType Leaf) {
+    $skillSource = Join-Path $bundleStage 'skills\puppyone'
+    foreach ($item in @('SKILL.md', 'references\setup.md')) {
+      if (!(Test-Path -LiteralPath (Join-Path $skillSource $item) -PathType Leaf)) {
+        throw "PuppyOne CLI bundle lacks $item"
+      }
+    }
+    foreach ($hostDir in @('.agents', '.claude')) {
+      $root = Join-Path $AgentHome $hostDir
+      $parent = Join-Path $root 'skills'
+      $target = Join-Path $parent 'puppyone'
+      $receipt = Join-Path $root '.puppyone-skill-v1'
+      foreach ($part in @($AgentHome, $root, $parent)) {
+        if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          throw "Refusing to install through a linked directory: $part"
+        }
+      }
+      if ((Test-Path -LiteralPath $receipt) -or (Test-Path -LiteralPath $target)) { continue }
+      New-Item -ItemType Directory -Path $parent -Force | Out-Null
+      Copy-Item -LiteralPath $skillSource -Destination $target -Recurse -ErrorAction Stop
+      New-Item -ItemType File -Path $receipt -ErrorAction Stop | Out-Null
+    }
+  }
+
   # 5. Prepend bootstrapped Node, Git, and PuppyOne bin to PATH (process + Machine).
   $pathAdditions = @(
     (Join-Path $ToolsDir 'node'),

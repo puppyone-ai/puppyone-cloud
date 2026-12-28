@@ -404,7 +404,7 @@ NEXT_PUBLIC_DEV_MODE            # Dev mode flag
 
 ## CLI
 
-The CLI lives in [`puppyone-ai/puppyone-cli`](https://github.com/puppyone-ai/puppyone-cli)
+The CLI lives in [`puppyone-ai/puppyone/cli`](https://github.com/puppyone-ai/puppyone/tree/main/cli)
 and is published to npm as `puppyone` (`npm install -g puppyone`). Do not add its
 sources here: `backend/tests/platform/test_cli_not_vendored.py` fails if they
 reappear. Contract tests resolve the real binary through
@@ -419,18 +419,12 @@ Never send an external source to Access creation, or substitute an Access ID for
 a Synchronize binding ID. Do not silently turn snapshots into persistent jobs.
 
 ```bash
-puppyone auth login                    # Sign in
-puppyone project use "My Project"      # Set active project
-puppyone import create <url> --provider notion --folder /notes  # One-time snapshot
-puppyone synchronize add gmail <url> --folder /mail --mode manual  # Durable binding
-puppyone synchronize providers        # Server-admitted persistent sources
-puppyone access add agent "Bot"        # Create an AI agent
-puppyone access add mcp "Data API"      # Create MCP endpoint
-puppyone access ls --kind mcp          # List Access surfaces (kind, not source provider)
-puppyone status                        # Project dashboard
-puppyone chat                          # Chat with an agent
-puppyone fs semantics                  # Unix compatibility notes + resource limits for agents
-puppyone fs rmdir empty-dir            # Remove an empty scoped directory through AP-FS
+puppyone account whoami --json         # Personal computer account
+puppyone cloud auth login              # Cloud account
+puppyone cloud project use "My Project"
+puppyone cloud status                  # Project dashboard
+puppyone cloud fs semantics            # Unix compatibility notes and resource limits
+puppyone cloud fs rmdir empty-dir      # Remove an empty scoped directory through AP-FS
 ```
 
 See `puppy-docs:puppyone/architecture-new/cloud/access.md` and `puppy-docs:puppyone/puppyone-cli/` for full reference.
