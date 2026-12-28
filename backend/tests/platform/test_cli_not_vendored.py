@@ -26,7 +26,7 @@ def test_cli_sources_are_not_vendored():
     unexpected = sorted(tracked - ALLOWED)
     assert not unexpected, (
         "CLI sources reappeared under cli/. The CLI lives in "
-        "puppyone-ai/puppyone-cli and is resolved through "
+        "puppyone-ai/puppyone/cli and is resolved through "
         "backend/tests/support/cli_binary.py. Unexpected files:\n"
         + "\n".join(f"  - {name}" for name in unexpected)
     )

@@ -769,7 +769,7 @@ async def test_semantics_publishes_server_authoritative_upload_policy(monkeypatc
     """Clients must be able to read the upload limits instead of mirroring them.
 
     The CLI consumes this block in
-    ``puppyone-cli: src/commands/fs/lib/upload-policy-source.js`` and only
+    ``puppyone: cli/src/commands/fs/lib/upload-policy-source.js`` and only
     falls back to its bundled constants when the block is absent or
     carries an unknown ``version``. Dropping or renaming a field here
     silently sends every client back to a stale local mirror, so the shape

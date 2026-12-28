@@ -176,7 +176,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: puppyone-ai/puppyone
-          ref: b9394b70d1ceaa12406650c88f21094f473b6eb4
+          ref: d9b06d65edb5a28ae9bcf230a6e125a2cf338b1c
           path: native-source
           persist-credentials: false
       - name: Build and verify the native Windows CLI without GPUI
@@ -184,14 +184,18 @@ jobs:
         working-directory: native-source
         run: |
           $ErrorActionPreference = 'Stop'
-          $packages = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages
-          $version = ($packages | Where-Object { $_.name -eq 'po-client' }).version
-          if (!$version) { throw 'Missing po-client version' }
-          $env:PUPPYONE_BUILD_VERSION = $version + '+g' + (git rev-parse --short=12 HEAD)
+          $cliVersion = (Get-Content -Raw cli/package.json | ConvertFrom-Json).version
+          if (!$cliVersion) { throw 'Missing CLI manifest version' }
+          $env:PUPPYONE_BUILD_VERSION = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release -p po-client --features headless-cli --bin puppyone-headless-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $info = & .\target\release\puppyone-headless-cli.exe version --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $info.build -ne $env:PUPPYONE_BUILD_VERSION -or $info.cli -ne $cliVersion) {
+            throw 'Mismatched native CLI version or build'
+          }
           $guide = & .\target\release\puppyone-headless-cli.exe skill
-          if ($LASTEXITCODE -ne 0 -or $guide[-1] -ne "[puppyone:skill] end of guide v$env:PUPPYONE_BUILD_VERSION") {
+          if ($LASTEXITCODE -ne 0 -or $guide[-1] -ne "[puppyone:skill] end of guide v$cliVersion") {
             throw 'Invalid native CLI guide'
           }
       - name: Build puppyone-stream.exe, PuppyOneTaskHelper.exe, and Windows worker bundle (.zip + .sha256)
@@ -226,7 +230,7 @@ jobs:
             --helper-exe $helperExe `
             --stream-exe backend\agent-worker\screen\stream\target\release\puppyone-stream.exe `
             --cli-exe native-source\target\release\puppyone-headless-cli.exe `
-            --cli-skill native-source\desktop\app\computer-cli\skill\puppyone `
+            --cli-skill native-source\cli\skills\puppyone `
             --runtime-manifest $manifestPath `
             --output $bundleZip `
             --sha256-output $bundleSha `
