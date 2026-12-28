@@ -19,7 +19,7 @@ Usage:
         --helper-exe path/to/PuppyOneTaskHelper.exe \
         --stream-exe path/to/puppyone-stream.exe \
         --cli-exe path/to/puppyone-headless-cli.exe \
-        --cli-skill path/to/desktop/app/computer-cli/skill/puppyone \
+        --cli-skill path/to/puppyone/cli/skills/puppyone \
         --output dist/puppyone-windows-worker-x86_64.zip \
         --sha256-output dist/puppyone-windows-worker-x86_64.zip.sha256
 
