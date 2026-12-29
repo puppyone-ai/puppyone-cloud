@@ -131,6 +131,17 @@ class HostSshCertificateRequest(BaseModel):
         return str(device)
 
 
+class AttachmentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    kind: Literal["phone", "tablet"]
+    adapter: Literal["apple_mirroring", "adb"]
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
+    action: Literal["add", "remove"]
+    timestamp: int
+    signature: str = Field(max_length=128)
+
+
 class FolderRegistration(BaseModel):
     model_config = ConfigDict(extra="forbid")
     folder_id: UUID  # client-chosen: a lost response retries the same identity
@@ -429,6 +440,15 @@ def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_pe
         identity = service.register_device(user.user_id, body.public_key, body.name, body.platform,
                                            session_id=session_of(user))
     return {"device_id": identity}
+
+
+@router.post("/devices/{device_id}/attachments")
+def change_attachment(device_id: UUID, body: AttachmentChange,
+                      user: CurrentUser = Depends(get_signed_in_person),
+                      service: HostService = Depends(get_host_service)):
+    if body.id.int == 0 or not body.name.strip():
+        raise HTTPException(400, "Invalid attachment")
+    return service.change_attachment(user.user_id, device_id, **body.model_dump())
 
 
 @router.post("/devices/{device_id}/folders", status_code=201)

@@ -200,3 +200,76 @@ def test_device_id_upgrade_keeps_the_registration_and_existing_resources():
         """) == f"{registration}\n{registration}\n{stable}|{registration}|Home"
         assert psql(url, f"SELECT title FROM host_chat_record_sessions WHERE device_id='{registration}'") == "hello"
         assert psql(url, f"SELECT session_id FROM host_device_sessions WHERE device_id='{registration}'") == login
+
+
+def test_attachment_inventory_upgrade_and_per_registration_lifecycle():
+    import json
+
+    import pytest
+
+    module = native()
+    previous = "20261221010000_expand_host_chat_title.sql"
+    migration = ROOT / "supabase/migrations/20261230010000_expand_host_attachments.sql"
+    with module.native_postgres(through=previous) as cluster:
+        url = cluster["url"]
+        assert cluster["migrations"] == sorted(p.name for p in migration.parent.glob("*.sql") if p < migration)
+        mac = "11111111-1111-4111-8111-111111111111"
+        win = "22222222-2222-4222-8222-222222222222"
+        psql(url, f"""
+          INSERT INTO auth.users(id) VALUES ('{OWNER}'), ('{STRANGER}');
+          INSERT INTO public.host_devices(id,owner_user_id,display_name,platform,public_key) VALUES
+          ('{mac}','{OWNER}','Mac','darwin',decode(repeat('ab',32),'hex')),
+          ('{win}','{OWNER}','PC','win32',decode(repeat('cd',32),'hex'));
+          INSERT INTO public.host_folders(device_id,display_name) VALUES ('{mac}','Notes');
+        """)
+
+        def catalog():
+            result = psql(url, f"SET ROLE service_role; SELECT public.host_device_catalog('{OWNER}')")
+            return {row["id"]: row for row in json.loads(result)}
+
+        before = catalog()
+        psql(url, module.product_migration_sql(migration))
+        after = catalog()
+        for device in (mac, win):
+            assert after[device].pop("attachments") == []
+        assert after == before
+
+        def change(host, n, adapter="adb", action="add", user=OWNER, proof=None):
+            key = proof or ("ab" if host == mac else "cd")
+            return json.loads(psql(url, f"""SET ROLE service_role;
+              SELECT public.host_attachment_apply('{user}','{host}',decode(repeat('{key}',32),'hex'),
+                '33333333-3333-4333-8333-{n:012d}','phone','{adapter}','Phone','{action}');"""))
+
+        apple = "apple_mirroring"
+        assert change(mac, 1, apple) == change(mac, 1, apple)
+        for device in (mac, win):
+            change(device, 2)
+            change(device, 3)
+        with pytest.raises(RuntimeError, match="unique"):
+            change(mac, 4, apple)
+        with pytest.raises(RuntimeError, match="invalid_attachment"):
+            change(win, 4, apple)
+        with pytest.raises(RuntimeError, match="access_denied"):
+            change(mac, 5, user=STRANGER)
+        with pytest.raises(RuntimeError, match="access_denied"):
+            change(mac, 5, proof="cd")
+        rows = catalog()
+        assert not rows[mac]["online"] and len(rows[mac]["attachments"]) == 3
+        assert len(rows[win]["attachments"]) == 2
+        assert change(mac, 1, apple, "remove")["removed"]
+        assert change(mac, 1, apple)["removed"]
+        change(mac, 4, apple)
+        change(mac, 5, action="remove")
+        assert change(mac, 5)["removed"]
+        change(mac, 2, action="remove")
+        assert len(catalog()[mac]["attachments"]) == 2
+        assert catalog()[win] == rows[win]
+        for role in ("anon", "authenticated"):
+            with pytest.raises(RuntimeError, match="permission denied"):
+                psql(url, f"SET ROLE {role}; SELECT * FROM public.host_attachments")
+            with pytest.raises(RuntimeError, match="permission denied"):
+                psql(url, f"SET ROLE {role}; SELECT public.host_attachment_apply(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)")
+        psql(url, f"UPDATE public.host_devices SET state='revoked' WHERE id='{mac}'")
+        assert mac not in catalog()
+        with pytest.raises(RuntimeError, match="access_denied"):
+            change(mac, 6)
