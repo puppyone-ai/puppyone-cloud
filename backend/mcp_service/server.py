@@ -11,12 +11,13 @@ import contextlib
 import hmac
 import json
 import logging
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
+import httpx
+import mcp.types as mcp_types
 from mcp.server.lowlevel import Server as MCP_Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-import mcp.types as mcp_types
-
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -95,7 +96,7 @@ def build_starlette_app(*, json_response: bool = True) -> Starlette:
     @mcp_server.call_tool()
     async def call_tool(
         name: str, arguments: dict[str, Any]
-    ) -> dict[str, Any] | list[mcp_types.TextContent] | mcp_types.CallToolResult:
+    ) -> dict[str, Any] | mcp_types.CallToolResult:
         """Execute a tool call for the resolved MCP runtime."""
         try:
             ctx = mcp_server.request_context
@@ -106,30 +107,37 @@ def build_starlette_app(*, json_response: bool = True) -> Starlette:
             api_key = extract_api_key(request)
             await sessions.bind(api_key, ctx.session)
 
-            result = await rpc_client.call_mcp_runtime_tool(
-                api_key, name, arguments or {}
-            )
+            result = await rpc_client.call_mcp_runtime_tool(api_key, name, arguments or {})
             if result.get("isError"):
                 err = result.get("error") or {
                     "message": "tool call failed",
                     "status_code": result.get("status_code"),
                 }
                 return mcp_types.CallToolResult(
-                    content=[mcp_types.TextContent(
-                        type="text",
-                        text=json.dumps(err, ensure_ascii=False, indent=2),
-                    )],
+                    content=[
+                        mcp_types.TextContent(
+                            type="text",
+                            text=json.dumps(err, ensure_ascii=False, indent=2),
+                        )
+                    ],
                     isError=True,
                 )
             structured = result.get("structuredContent", result)
             if isinstance(structured, dict):
                 return structured
             return {"result": structured}
-        except Exception as e:
-            # Log the full traceback server-side; return a concise message to the
-            # external client (don't leak internal stack traces over the wire).
+        except Exception as exc:
             logger.exception("MCP call_tool failed: tool=%s", name)
-            return [mcp_types.TextContent(type="text", text=f"Error: {e!s}")]
+            # An ordinary content list is treated as a successful tool result
+            # and validated against the tool's output schema by the MCP SDK.
+            if isinstance(exc, httpx.TimeoutException):
+                message = "Tool request timed out. The outcome is unknown."
+            else:
+                message = "Tool execution failed before a result was available."
+            return mcp_types.CallToolResult(
+                content=[mcp_types.TextContent(type="text", text=message)],
+                isError=True,
+            )
 
     async def handle_mcp(scope: Scope, receive: Receive, send: Send) -> None:
         await session_manager.handle_request(scope=scope, receive=receive, send=send)
