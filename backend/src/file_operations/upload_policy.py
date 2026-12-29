@@ -2,9 +2,9 @@
 
 See ``docs/proposals/PUP-3-folder-upload-policy.md`` for the product
 contract this implements. The frontend mirror lives at
-``frontend/lib/uploadPolicy.ts``. A third mirror lives in the separate
-``puppyone-ai/puppyone-cli`` repository at
-``src/commands/fs/lib/upload-policy.js``; any constant change here MUST
+``puppyone/web/lib/uploadPolicy.ts``. A third mirror lives in the separate
+``puppyone-ai/puppyone`` repository at
+``cli/src/commands/fs/lib/upload-policy.js``; any constant change here MUST
 be applied to both.
 
 The policy has three independent filtering stages applied in order:

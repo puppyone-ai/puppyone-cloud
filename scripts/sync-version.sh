@@ -11,8 +11,8 @@ VERSION=$(node -e "console.log(require('$ROOT_DIR/version.json').version)")
 echo "Syncing version: $VERSION"
 
 # Web is versioned and built from puppyone-ai/puppyone/web.
-# The puppyone CLI is released from its own repository
-# (puppyone-ai/puppyone-cli) on an independent npm version line. It is
+# The puppyone CLI is released from puppyone-ai/puppyone/cli
+# on an independent npm version line. It is
 # intentionally not synced here.
 
 # 3) backend/pyproject.toml

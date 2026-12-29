@@ -26,12 +26,15 @@ async function visit(directory) {
 await visit(root);
 // Include compiled native binaries (if installed in the image) in build_id so
 // streamer or Cua Driver updates publish a fresh content-addressed image tag.
+const cliPath = join(root, 'host/bin/puppyone');
+let carriesCli = false;
 const nativeBins = process.platform === 'win32'
   ? ['C:\\ProgramData\\PuppyOne\\bin\\puppyone-stream.exe', 'C:\\ProgramData\\PuppyOne\\bin\\cua-driver.exe']
-  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver', join(root, 'host/bin/puppyone-host')];
+  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver', join(root, 'host/bin/puppyone-host'), cliPath];
 for (const binPath of nativeBins) {
   try {
     const bin = await readFile(binPath);
+    if (binPath === cliPath) carriesCli = bin.length > 0;
     hash.update(`${binPath}\0`);
     hash.update(bin);
     hash.update('\0');
@@ -49,6 +52,7 @@ if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile:
 const carriesHost = await readFile(join(root, 'host/bin/puppyone-host')).then(() => true, () => false);
 const shippedCapabilities = [...new Set([
   ...profiles[profile].capabilities,
+  ...(carriesCli ? ['puppyone_cli'] : []),
   ...(profile === 'base' ? (profiles.personal_agent?.capabilities || []) : []),
 ])].filter(capability => capability !== 'puppyone_host' || carriesHost);
 hash.update(profile);

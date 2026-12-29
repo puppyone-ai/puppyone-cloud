@@ -6,6 +6,7 @@ produces a Windows-native ZIP containing:
   ``platform/win32/bootstrap.ps1``, and ``layers/windows-*``)
 - ``bin/PuppyOneTaskHelper.exe``: precompiled LocalSystem task-isolation Windows Service
 - ``bin/puppyone-stream.exe``: prebuilt DXGI/GDI + OpenH264 + SendInput streamer
+- ``bin/puppyone.exe`` and ``skills/puppyone/``: matching native client and Agent entry
 - ``bin/{cua-driver.ps1,cua-driver.cmd,cua-driver-win.mjs,puppyone-desktop.cmd,puppyone-chromium.cmd}``:
   Windows computer-use and desktop wrappers
 - ``skills/computer-use/SKILL.windows.md``: Windows computer-use skill asset
@@ -17,6 +18,8 @@ Usage:
         --agent-dir backend/agent-worker \
         --helper-exe path/to/PuppyOneTaskHelper.exe \
         --stream-exe path/to/puppyone-stream.exe \
+        --cli-exe path/to/puppyone-headless-cli.exe \
+        --cli-skill path/to/puppyone/cli/skills/puppyone \
         --output dist/puppyone-windows-worker-x86_64.zip \
         --sha256-output dist/puppyone-windows-worker-x86_64.zip.sha256
 
@@ -153,6 +156,8 @@ def build(
     host_exe: Path | None = None,
     host_sha256: str | None = None,
     runtime_manifest_path: Path | None = None,
+    cli_exe: Path | None = None,
+    cli_skill: Path | None = None,
 ) -> dict[str, object]:
     """Assemble the deterministic Windows guest bundle ZIP and return metadata + SHA-256."""
     agent_dir = agent_dir.resolve()
@@ -236,6 +241,29 @@ def build(
     entries["bin/PuppyOneTaskHelper.exe"] = helper_bytes
     entries["bin/puppyone-stream.exe"] = stream_bytes
 
+    if (cli_exe is None) != (cli_skill is None):
+        raise ValueError("Supply both the native PuppyOne CLI and its matching Skill")
+    if cli_exe is not None and cli_skill is not None:
+        for key, source in {
+            "bin/puppyone.exe": cli_exe,
+            "skills/puppyone/SKILL.md": cli_skill / "SKILL.md",
+            "skills/puppyone/references/setup.md": cli_skill / "references/setup.md",
+        }.items():
+            if not source.is_file() or not source.stat().st_size:
+                raise ValueError(f"Missing native CLI asset: {source}")
+            entries[key] = source.read_bytes()
+        _assert_static_runtime("puppyone.exe", entries["bin/puppyone.exe"])
+        # The runtime manifest is generated before staging the Windows binaries.
+        # Include this payload so a different CLI produces a distinct build ID.
+        version = hashlib.sha256(runtime_manifest.get("build_id", "").encode())
+        for name in ("bin/puppyone.exe", "skills/puppyone/SKILL.md", "skills/puppyone/references/setup.md"):
+            version.update(bytes.fromhex(_sha256_bytes(entries[name])))
+        runtime_manifest["build_id"] = version.hexdigest()
+        capabilities = runtime_manifest.setdefault("capabilities", [])
+        if "puppyone_cli" not in capabilities:
+            capabilities.append("puppyone_cli")
+        entries["agent/runtime-manifest.json"] = (json.dumps(runtime_manifest, sort_keys=True) + "\n").encode()
+
     cua_manifest: dict[str, dict[str, object]] = {}
     for arcname, src in sorted(cua_entries.items()):
         raw = src.read_bytes()
@@ -268,6 +296,12 @@ def build(
             "size_bytes": len(host_bytes),
         }
         bundle_manifest["file_count"] = len(entries) + 1
+    if cli_exe is not None:
+        raw = entries["bin/puppyone.exe"]
+        bundle_manifest["binaries"]["bin/puppyone.exe"] = {
+            "sha256": _sha256_bytes(raw),
+            "size_bytes": len(raw),
+        }
     entries["bundle-manifest.json"] = (
         json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
@@ -304,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stream-exe", type=Path, required=True)
     parser.add_argument("--host-exe", type=Path)
     parser.add_argument("--host-sha256")
+    parser.add_argument("--cli-exe", type=Path)
+    parser.add_argument("--cli-skill", type=Path)
     parser.add_argument("--runtime-manifest", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sha256-output", type=Path, default=None)
@@ -316,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
         stream_exe=args.stream_exe,
         host_exe=args.host_exe,
         host_sha256=args.host_sha256,
+        cli_exe=args.cli_exe,
+        cli_skill=args.cli_skill,
         output=args.output,
         runtime_manifest_path=args.runtime_manifest,
     )

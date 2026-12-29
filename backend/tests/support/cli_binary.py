@@ -1,6 +1,6 @@
 """Locate the puppyone CLI for contract tests.
 
-The CLI lives in ``puppyone-ai/puppyone-cli`` and is not vendored here. These
+The CLI lives in ``puppyone-ai/puppyone/cli`` and is not vendored here. These
 tests drive the real CLI process against this repository's routers to prove the
 server keeps its side of the contract, so the binary is a test fixture rather
 than product code.
@@ -9,7 +9,7 @@ Resolution order, first match wins:
 
   1. ``$PUPPYONE_CLI_BIN``            explicit path to ``bin/puppyone.js``
   2. ``node_modules/puppyone/...``    installed npm package
-  3. ``../puppyone-cli/...``          sibling checkout
+  3. ``../puppyone[-qubits]/cli/...``          sibling checkout
 
 When none resolve the tests skip, so a backend-only checkout stays green. CI
 must make the CLI available and set ``PUPPYONE_REQUIRE_CLI=1``, which turns that
@@ -34,10 +34,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BIN_RELATIVE = Path("bin/puppyone.js")
 
 
+def companion_cli() -> Path:
+    name = "puppyone-qubits" if _REPO_ROOT.name.endswith("-qubits") else "puppyone"
+    return _REPO_ROOT.parent / name / "cli"
+
+
 def _candidates() -> list[Path]:
     return [
         _REPO_ROOT / "node_modules/puppyone" / _BIN_RELATIVE,
-        _REPO_ROOT.parent / "puppyone-cli" / _BIN_RELATIVE,
+        companion_cli() / _BIN_RELATIVE,
     ]
 
 
@@ -47,7 +52,11 @@ def _usable(candidate: Path) -> str:
         return f"{candidate} does not exist"
     # A checkout without installed dependencies fails at import time with a
     # message that looks like a product bug. Report it as a missing fixture.
-    if not (candidate.parents[1] / "node_modules/commander").is_dir():
+    package = candidate.resolve().parents[1]
+    modules = [package / "node_modules"]
+    if package.parent.name == "node_modules":
+        modules.append(package.parent)  # npm can hoist the dependencies.
+    if not any((directory / "commander").is_dir() for directory in modules):
         return (
             f"found {candidate} but its dependencies are not installed; "
             f"run `npm ci` in {candidate.parents[1]}"
@@ -75,7 +84,7 @@ def _resolve() -> tuple[Path | None, str]:
     searched = "\n".join(f"  - {path}" for path in candidates)
     return None, (
         "puppyone CLI not found. Install it (`npm install puppyone`), check out "
-        f"puppyone-cli beside this repository, or set {ENV_BIN}. Searched:\n{searched}"
+        f"puppyone (cli/) beside this repository, or set {ENV_BIN}. Searched:\n{searched}"
     )
 
 

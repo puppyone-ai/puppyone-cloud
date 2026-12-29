@@ -43,6 +43,7 @@ RUN set -eu; \
 # draft, so this stage can download it). An image built without a version
 # carries no Host, and the release gate (scripts/sandbox_image_release.py)
 # refuses to pin it for any profile that declares `puppyone_host`.
+# v0.1.3 predates the companion. Later Host releases must contain both programs.
 FROM debian:bookworm-slim AS host-fetcher
 ARG TARGETARCH
 ARG PUPPYONE_HOST_VERSION=0.1.3
@@ -66,6 +67,10 @@ RUN set -eu; \
     echo "${host_sha256}  /tmp/${asset}" | sha256sum -c -; \
     tar -xzf "/tmp/${asset}" -C /out puppyone-host; \
     chmod 755 /out/puppyone-host; \
+    if [ "$PUPPYONE_HOST_VERSION" != "0.1.3" ] || tar -tzf "/tmp/${asset}" | grep -qx puppyone; then \
+      tar -xzf "/tmp/${asset}" -C /out puppyone; \
+      chmod 755 /out/puppyone; \
+    fi; \
     rm -f "/tmp/${asset}"
 
 # Unified Cloud Computer sandbox image (backend/src/platform/sandbox/catalog.py).
@@ -127,6 +132,15 @@ RUN chmod 755 /usr/local/bin/git
 # Sprites 2 images use the same pinned launcher as the v1 layer.
 RUN if [ -x /opt/puppyone-agent/host/bin/puppyone-host ]; then \
       /opt/puppyone-agent/layers/host/install.sh; \
+    fi
+# Install before the first persistent HOME is seeded, even for headless profiles.
+# Run the new client as the Agent user, never as the image builder's root.
+RUN set -eu; if [ -x /opt/puppyone-agent/host/bin/puppyone ]; then \
+      install -m 755 /opt/puppyone-agent/host/bin/puppyone /usr/local/bin/puppyone; \
+      runuser -u node -- env HOME=/home/node /usr/local/bin/puppyone skill install --all && \
+      test -s /home/node/.agents/skills/puppyone/SKILL.md && \
+      test -s /home/node/.claude/skills/puppyone/SKILL.md && \
+      runuser -u node -- /usr/local/bin/puppyone skill | grep -q '^\[puppyone:skill\] end of guide v'; \
     fi
 RUN node write-runtime-manifest.mjs
 RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
