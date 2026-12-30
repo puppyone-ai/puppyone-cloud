@@ -1,0 +1,11 @@
+{
+  "paths": {
+    "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}": "b862150cfcf8570e3ea4ede7a0da4cd551d570dd03f0633ab961b85ee4f03c7e",
+    "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}/fork": "8336091ff3984f9f071ccbf286ca25f9d9469022f52ff7754a4f796ea334ff5b",
+    "/api/v1/projects/{project_id}/host/sessions/{session_id}/handoffs": "2a783c017699ebd25321f67267f1cde4fdcd3e4f5dae652c6aebf1e324d6c5cc"
+  },
+  "schemas": {
+    "HostHandoffFork": "706cb4c5218152b52a12e36d55370c53e8b9f515f66ad47d267a04cdfae4e637",
+    "HostHandoffPublish": "18d8a1ba3231abc70412b0875b7569c08aa02125c4838edff3456963bc11c13f"
+  }
+}
