@@ -140,8 +140,15 @@ RUN set -eu; if [ -x /opt/puppyone-agent/host/bin/puppyone ]; then \
       test -s /home/node/.claude/skills/puppyone/SKILL.md && \
       runuser -u node -- /usr/local/bin/puppyone skill | grep -q '^\[puppyone:skill\] end of guide v'; \
     fi
+# Publication reuses tags by build_id. Include recipe-only changes (such as
+# cache ownership) and the Git wrapper installed outside the agent directory.
+RUN --mount=type=bind,source=Dockerfile,target=/tmp/puppyone.Dockerfile \
+    sha256sum /tmp/puppyone.Dockerfile /usr/local/bin/git > image-recipe.sha256
 RUN node write-runtime-manifest.mjs
-RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
+# A root build step using HOME=/home/node (including Rosetta under
+# linux/amd64 emulation) must not create the user's XDG cache as root.
+RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node \
+    && install -d -o node -g node -m 0700 /home/node/.cache
 USER root
 WORKDIR /workspace
 ENV HOME=/home/node NODE_ENV=production \

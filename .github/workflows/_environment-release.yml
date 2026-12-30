@@ -153,7 +153,7 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         working-directory: backend
         run: |
-          node --test agent-worker/sprites-egress.test.mjs agent-worker/sprites-init.test.mjs agent-worker/sprites-mount.test.mjs \
+          node --test agent-worker/write-runtime-manifest.test.mjs agent-worker/sprites-egress.test.mjs agent-worker/sprites-init.test.mjs agent-worker/sprites-mount.test.mjs \
             agent-worker/workbench-host-export.test.mjs agent-worker/git.test.mjs \
             agent-worker/controller.test.mjs agent-worker/providers/*.test.mjs \
             agent-worker/workbench-publication.test.mjs agent-worker/workbench-relay.test.mjs agent-worker/workspace-merge.test.mjs \

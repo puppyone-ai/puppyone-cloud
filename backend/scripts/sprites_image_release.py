@@ -56,6 +56,7 @@ def verify_image(image: str, deployment: str) -> tuple[str, str]:
         cd /opt/puppyone-agent
         test -x /usr/local/bin/puppyone-host-start
         test -x host/bin/puppyone-host
+        runuser -u node -- test -w /home/node/.cache
         test ! -e workbench-host-export.mjs
         test ! -e sprites-mount.mjs
         if getent passwd puppyone-export >/dev/null; then exit 1; fi

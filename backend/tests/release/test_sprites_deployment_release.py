@@ -63,6 +63,7 @@ def test_refresh_only_selected_pin(release, monkeypatch, deployment, profile, va
     if deployment == "sprites_v2_single":
         assert "--network=none" in commands[0]
         assert "sprites-mount.mjs" in commands[0][-1]
+        assert "runuser -u node -- test -w /home/node/.cache" in commands[0][-1]
         assert "workbench-host-export.mjs" in commands[0][-1]
 
 
