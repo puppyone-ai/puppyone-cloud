@@ -79,3 +79,32 @@ async def test_reject_foreign_or_ephemeral_resource_before_mutation(machine, key
     with pytest.raises(ValueError):
         await machine.destroy()
     vm.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_optional_v2_sdk_signatures_without_network():
+    """Run with the Daytona extra. The preflight must not allocate billable VMs."""
+    from unittest.mock import create_autospec
+
+    pytest.importorskip("daytona")
+    from daytona.v2.daytona import AsyncDaytona
+    from daytona.v2.sandbox import AsyncSandbox
+
+    api = create_autospec(AsyncDaytona, instance=True)
+    allocation = Allocation(uuid4(), uuid4(), "img_fixture")
+    vm = create_autospec(AsyncSandbox, instance=True)
+    vm.labels = allocation.labels
+    vm.persistent = True
+    vm.state = "started"
+    vm.image = SimpleNamespace(id=allocation.image)
+    vm.id = "sandbox-id"
+    api.create.return_value = api.get.return_value = vm
+    compute = DaytonaCompute.from_client(SimpleNamespace(v2=api))
+    assert await compute.create(allocation) == vm.id
+    await compute.set_running(allocation, vm.id, running=False)
+    vm.state = "stopped"
+    await compute.set_running(allocation, vm.id, running=True)
+    assert not await compute.delete(allocation, vm.id)
+    vm.start.assert_awaited_once()
+    vm.stop.assert_awaited_once()
+    vm.delete.assert_awaited_once()
