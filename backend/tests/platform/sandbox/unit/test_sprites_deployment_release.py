@@ -7,7 +7,7 @@ import pytest
 def release(monkeypatch):
     from pathlib import Path
 
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "scripts"))
     import sprites_image_release as script
 
     return script
