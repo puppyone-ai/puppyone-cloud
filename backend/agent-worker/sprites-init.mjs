@@ -165,6 +165,9 @@ export function installTaskFirewall(env) {
 export async function bootSpritesInit(env = process.env) {
   if (process.getuid() !== 0) throw new Error('Sprites service requires root');
 
+  if (env.PUPPYONE_SINGLE_IMAGE === '1' && env.PUPPYONE_COMPUTER_ROLE !== 'combined') {
+    throw new Error('Single image requires the combined computer role');
+  }
   await sealManagementSocketIfPresent();
 
   installTaskFirewall(env);
@@ -188,15 +191,19 @@ export async function bootSpritesInit(env = process.env) {
   await mkdir('/home/node', { recursive: true });
   execFileSync('chown', ['1000:1000', '/home/node']);
 
+  const legacy = env.PUPPYONE_SPRITES_API_VERSION === 'v1';
+  const hostReady = legacy || await prepareImageHost(env, '/var/lib/puppyone/host');
+  if (!hostReady && env.PUPPYONE_COMPUTER_ROLE === 'combined') {
+    throw new Error('Single requires a working Server launcher and private identity directory');
+  }
   await superviseFiles();
   if (shouldStartLayersHelper(env)) await startLayersHelper();
-  if (env.PUPPYONE_SPRITES_API_VERSION === 'v1' ||
-      await prepareImageHost(env, '/var/lib/puppyone/host')) superviseComputerHost(env);
+  if (hostReady) superviseComputerHost(env);
   await writeFile(SPRITES_READY_FILE, await readFile('/proc/sys/kernel/random/boot_id'), {
     mode: 0o600,
   });
 
-  // Project Host Sprites never start GUI; Personal Agent Sprites lazy-start Screen on demand.
+  // Interactive desktops start on demand, independently of file readiness.
   if (screenAutostart()) await superviseScreen();
 }
 

@@ -29,5 +29,12 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   assert.notEqual(first.build_id, legacy.build_id);
   assert.deepEqual(first, await manifest());
   await writeFile(join(bin, 'puppyone'), 'client-2');
-  assert.notEqual(first.build_id, (await manifest()).build_id);
+  const second = await manifest();
+  assert.notEqual(first.build_id, second.build_id);
+  await writeFile(join(dir, 'image-recipe.sha256'), 'recipe-1');
+  const recipe = await manifest();
+  assert.notEqual(second.build_id, recipe.build_id);
+  assert.deepEqual(recipe, await manifest());
+  await writeFile(join(dir, 'image-recipe.sha256'), 'recipe-2');
+  assert.notEqual(recipe.build_id, (await manifest()).build_id);
 });

@@ -63,7 +63,8 @@ def _extra_standard_domains() -> list[str]:
 def select_policy_profile(host: Any, *, api_version: str = "v2") -> str:
     """Choose ``host``, ``standard``, or ``open`` for one workbench host."""
     kind = str(getattr(host, "workbench_kind", "project_host") or "project_host").lower()
-    if kind == "project_host" and api_version != "v1":
+    combined = (getattr(host, "workspace_mount_env", None) or {}).get("PUPPYONE_COMPUTER_ROLE") == "combined"
+    if kind == "project_host" and api_version != "v1" and not combined:
         return POLICY_HOST
     if getattr(host, "internet_access", False) is True:
         return POLICY_OPEN

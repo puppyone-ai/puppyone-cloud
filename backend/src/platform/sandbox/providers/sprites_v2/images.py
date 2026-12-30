@@ -28,6 +28,8 @@ def validate_image_auth(raw_auth: str | None) -> str | None:
 def guest_sizing(
     workbench_kind: str | None,
     machine_guest: dict[str, Any] | None = None,
+    *,
+    combined: bool = False,
 ) -> tuple[int, float]:
     """Select ``(max_cpus, max_ram_gb)`` per workspace role.
 
@@ -36,7 +38,11 @@ def guest_sizing(
     OOM kills while Project Host Sprites stay slim at 1 vCPU / 1 GB RAM.
     """
     kind = (workbench_kind or "project_host").strip().lower()
-    if kind == "project_host":
+    if combined and (kind != "project_host" or not machine_guest):
+        raise ValueError("Combined machine requires a project host and a desktop profile")
+    # File-only limits would starve a colocated desktop and Server. Keep the
+    # project identity in labels but size combined machines from their profile.
+    if kind == "project_host" and not combined:
         return 1, 1.0
     if kind == "personal_agent":
         return 2, 4.0
@@ -54,11 +60,12 @@ def build_sprite_config(
     *,
     workbench_kind: str | None = None,
     machine_guest: dict[str, Any] | None = None,
+    combined: bool = False,
     disk_gb: int = DEFAULT_DISK_GB,
     idle_timeout_ms: int = DEFAULT_IDLE_TIMEOUT_MS,
 ) -> dict[str, Any]:
     """Build ``CreateSpriteRequest.config`` (``image_auth`` never persisted)."""
-    cpus, ram_gb = guest_sizing(workbench_kind, machine_guest)
+    cpus, ram_gb = guest_sizing(workbench_kind, machine_guest, combined=combined)
     config: dict[str, Any] = {
         "image_url": artifact,
         "max_cpus": cpus,

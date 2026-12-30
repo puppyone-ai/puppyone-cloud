@@ -1043,6 +1043,28 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     parameters.remove(selector)
     assert fingerprint(path) == expected["contract"]["paths"][workbench]
     expected["contract"]["paths"][workbench] = fingerprint(normalize(app.openapi()["paths"][workbench]))
+    # The device-signed attachment registration already exists on the base
+    # branch. Pin that one route and input separately from the text handoff.
+    attachments = json.loads(Path(__file__).with_name("host_attachment_contract_delta.json").read_text())
+    assert set(attachments["paths"]) == {"/api/v1/hosts/devices/{device_id}/attachments"}
+    assert set(attachments["schemas"]) == {"AttachmentChange"}
+    for category in ("paths", "schemas"):
+        assert not attachments[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(attachments[category])
+    guest = json.loads(Path(__file__).with_name("host_guest_contract_delta.json").read_text())
+    assert set(guest) == {"/api/v1/hosts/guests/{guest_id}/enrollment"}
+    assert not guest.keys() & expected["contract"]["paths"].keys()
+    expected["contract"]["paths"].update(guest)
+    handoffs = json.loads(Path(__file__).with_name("host_handoff_contract_delta.json").read_text())
+    assert set(handoffs["paths"]) == {
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/handoffs",
+        "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}",
+        "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}/fork",
+    }
+    assert set(handoffs["schemas"]) == {"HostHandoffPublish", "HostHandoffFork"}
+    for category in ("paths", "schemas"):
+        assert not handoffs[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(handoffs[category])
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()

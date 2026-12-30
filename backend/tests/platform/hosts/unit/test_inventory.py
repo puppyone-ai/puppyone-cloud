@@ -242,3 +242,38 @@ def test_device_exec_catalog_joins_only_online_registrations_and_fails_closed(mo
         active, offline = client.get("/api/v1/hosts").json()["devices"]
         assert active["exec_grant"] == OWNER and "exec_grant" not in offline
         assert "exec_grant" not in client.get("/api/v1/hosts").json()["devices"][0]
+
+
+def test_attachment_changes_require_proof_of_the_exact_host_and_content():
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    client, repo = make_client()
+    key = Ed25519PrivateKey.generate()
+    now = int(time.time())
+    route = f"/api/v1/hosts/devices/{DEVICE}/attachments"
+    message = f"puppyone-attachment-v1\n{OWNER}\n{DEVICE}\n{FOLDER}\nadd\nphone\nadb\n{now}\nPixel".encode()
+    body = dict(id=FOLDER, action="add", kind="phone", adapter="adb", name="Pixel", timestamp=now,
+                signature=base64.b64encode(key.sign(message)).decode())
+
+    def command(name, **params):
+        assert params["p_owner"] == OWNER
+        if name == "host_device_key":
+            return {"public_key": key.public_key().public_bytes_raw().hex()}
+        assert name == "host_attachment_apply" and params["p_device"] == DEVICE and params["p_id"] == FOLDER
+        return {"id": FOLDER, "removed": False}
+
+    repo.command = command
+    assert client.post(route, json=body).json() == {"id": FOLDER, "removed": False}
+    for changes in ({"name": "Renamed"}, {"action": "remove"}, {"adapter": "apple_mirroring"}, {"id": OWNER}):
+        assert client.post(route, json={**body, **changes}).status_code == 403
+    assert client.post(route, json={**body, "source": "serial"}).status_code == 422
+    assert client.post(route, json={**body, "timestamp": 0}).status_code == 401
+
+
+def test_catalog_exposes_only_attachment_metadata_even_offline():
+    client, repo = make_client()
+    item = dict(id=FOLDER, kind="phone", adapter="adb", name="Phone")
+    repo.devices = [dict(id=DEVICE, online=False, attachments=[{**item, "source": "serial", "control": True}])]
+    assert client.get("/api/v1/hosts").json()["devices"][0]["attachments"] == [item]

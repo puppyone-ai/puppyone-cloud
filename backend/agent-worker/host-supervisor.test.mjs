@@ -169,3 +169,25 @@ test('explicit roles override legacy hints and reject incompatible machine kinds
   assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'files_only', PUPPYONE_WORKBENCH_KIND: 'personal_agent'}), null);
   assert.equal(run({PUPPYONE_COMPUTER_ROLE: 'combined', PUPPYONE_WORKBENCH_KIND: 'external_agent'}), null);
 });
+
+test('V2 combined mounts private Server identity without waiting for an export', async () => {
+  const {prepareImageHost, superviseComputerHost, combinedHostReady, imageHostReady} = await import('./host-supervisor.mjs');
+  const {mkdtemp, rm} = await import('node:fs/promises');
+  const root = await mkdtemp('/tmp/po-combined-');
+  const env = {
+    PUPPYONE_WORKBENCH_KIND: 'project_host', PUPPYONE_COMPUTER_ROLE: 'combined',
+    PUPPYONE_PERSIST_HOME: '1', PUPPYONE_WORKSPACE_MOUNT_MODE: 'local',
+    PUPPYONE_TASK_INTERNET: 'open', PUPPYONE_SANDBOX_FEATURES: 'puppyone_host',
+  };
+  try {
+    const mounts = [];
+    const deps = {root, launcher: process.execPath, mount: async d => mounts.push(d)};
+    assert.equal(await prepareImageHost(env, '/private', deps), true);
+    assert.deepEqual(mounts, ['/private']);
+    assert.equal(await combinedHostReady(root), true);
+    assert.equal(await imageHostReady(root), true);
+    assert.deepEqual(superviseComputerHost(env, options => options), {});
+    assert.equal(await prepareImageHost({...env, PUPPYONE_WORKSPACE_MOUNT_MODE: 'remote'}, '/bad', deps), false);
+    assert.deepEqual(mounts, ['/private']);
+  } finally { await rm(root, {recursive:true,force:true}); }
+});

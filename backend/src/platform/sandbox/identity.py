@@ -9,6 +9,8 @@ from src.config import settings
 from src.shared_types.compute_target import SPRITES_TARGETS as SPRITES
 from src.shared_types.compute_target import TARGETS, canonical_target
 
+from .control.registry import bound_deployment
+
 BUNDLE = re.compile(r"sha256:[0-9a-f]{64}")
 OCI = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 
@@ -43,6 +45,7 @@ def bound_provider(binding: Mapping | None, resource: Mapping | None = None) -> 
             for row in (binding, resource):
                 if row and row.get("target_id") != expected:
                     raise ValueError("Sandbox target mismatch")
+        bound_deployment(name, binding, resource)
         return name
     for row in (binding, resource):
         version = row.get("api_version")
@@ -73,6 +76,7 @@ def bound_provider(binding: Mapping | None, resource: Mapping | None = None) -> 
             raise ValueError("Incomplete sandbox binding")
         if resource.get("resource_id") and resource.get("target_id") != expected:
             raise ValueError("Incomplete sandbox resource")
+    bound_deployment(name, binding, resource)
     return name
 
 
@@ -85,6 +89,8 @@ def provider_queues(names: tuple[str, ...]) -> tuple[str, ...]:
 
 def binding_for_write(binding: dict) -> dict:
     """While deploying readers, legacy-configured environments keep the old SQL key."""
+    if "deployment" in binding:
+        return binding
     if settings.CLOUD_AGENT_SANDBOX_PROVIDER != "sprites" or binding[
         "provider"
     ] != configured_provider("sprites"):

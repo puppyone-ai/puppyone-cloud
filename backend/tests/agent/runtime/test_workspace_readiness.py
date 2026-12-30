@@ -70,6 +70,12 @@ async def test_canceled_owner_leaves_durable_intent_for_successor():
         {},
         {"runtime_protocol": 1, "file_protocol": 1, "capabilities": [{}]},
         {
+            "runtime_protocol": True,
+            "file_protocol": 1,
+            "capabilities": ["workspace_lifecycle", "native_files", "file_watch"],
+            "build_id": "a" * 64,
+        },
+        {
             "runtime_protocol": 1,
             "file_protocol": 1,
             "capabilities": ["workspace_lifecycle", "native_files", "file_watch"],

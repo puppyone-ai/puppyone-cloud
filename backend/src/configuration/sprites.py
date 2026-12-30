@@ -24,6 +24,7 @@ class SpritesSettings(BaseModel):
     CLOUD_AGENT_SPRITES_API_VERSION: str = "2026-12-01"
     # Unified digest-pinned OCI image for all new Sprites 2 Cloud Computers (repo@sha256:...).
     CLOUD_AGENT_SPRITES_IMAGE: str = ""
+    CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE: str = ""
     # Optional base64-encoded USER:TOKEN read-only registry credential for private OCI pulls.
     CLOUD_AGENT_SPRITES_IMAGE_AUTH: str = ""
     # Default Sprites egress profile for Agent / v1 single-host Sprites ("open" or "standard").

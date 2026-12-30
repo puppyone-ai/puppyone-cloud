@@ -14,6 +14,7 @@ from uuid import UUID
 from src.config import settings
 from src.platform.sandbox import (
     binding_profile,
+    row_capabilities,
     bound_provider,
     enabled_features,
     platform_family,
@@ -46,6 +47,8 @@ class WorkbenchChannel(ControlChannel):
                 else None
             )
             self.shared_network_workspace = None
+        if binding.get("deployment") or row.get("sandbox_deployment"):
+            row_capabilities(row)  # Check the durable computer pin before constructing a channel.
         self.workspace_mount_env = workbench_mount_env(
             binding,
             resource,
@@ -82,6 +85,13 @@ class WorkbenchChannel(ControlChannel):
             workspace_id=self.workbench_id,
         )
         self.resource.update(resource)
+        if binding.get("deployment"):
+            # Reconciliation and cleanup sometimes receive just the resource.
+            # Keep their policy identical to the previously validated binding.
+            self.resource.update(
+                deployment=binding["deployment"],
+                deployment_version=binding["deployment_version"],
+            )
         self.resource["provider"] = binding["provider"]
         if resource and "target_id" not in resource:
             # Never change the connection identity of an existing legacy row.

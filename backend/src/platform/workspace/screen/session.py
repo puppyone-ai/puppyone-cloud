@@ -13,7 +13,6 @@ from src.infra.execution.runner import run_blocking
 from src.platform.sandbox import (
     PERSONAL_AGENT_PROFILE,
     PROFILES,
-    binding_capabilities,
     binding_profile,
     bound_provider,
     ensure_desktop_installed_for,
@@ -24,6 +23,7 @@ from src.platform.sandbox import (
 )
 from src.shared_types.grants import ProjectAction
 
+from ..admission import require_execution_owner
 from ..errors import BILLING_REFUSALS, WorkspaceError
 from ..execution.worker_port import WorkerLost
 from .ice import resolve_region, resolve_screen_relays
@@ -46,7 +46,7 @@ def _is_single_host_row(row: dict | None) -> bool:
         isinstance(row, dict)
         and row.get("is_default")
         and not row.get("agent_registration_id")
-        and binding_capabilities(row.get("binding"), row.get("resource")).topology == "single_host"
+        and row_capabilities(row).topology == "single_host"
     )
 
 
@@ -110,6 +110,7 @@ class WorkspaceScreen:
     @staticmethod
     def _validate_personal_agent_row(row: dict | None, user: str, project: str) -> dict:
         if _is_single_host_row(row):
+            require_execution_owner(row, user, project)
             if row.get("project_id") != project:
                 raise WorkspaceError(403, {"code": "personal_agent_ownership_mismatch"})
             return row
@@ -196,7 +197,7 @@ class WorkspaceScreen:
 
     async def _ensure_on_demand_desktop_ready(self, row: dict) -> None:
         """Non-blocking bounded wait for first-time Desktop/Browser installation on providers without custom images."""
-        caps = binding_capabilities(row.get("binding"), row.get("resource"))
+        caps = row_capabilities(row)
         if caps.custom_images or not caps.provisioning_hooks:
             return
         resource = row.get("resource") or {}

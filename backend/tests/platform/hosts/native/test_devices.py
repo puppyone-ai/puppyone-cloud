@@ -377,3 +377,37 @@ def test_home_requires_signing_desktop_and_never_overrides_a_path_choice(databas
     assert client.post(url, json=request(new, "selected")).json() == {"folder_id": new, "is_home": True}
     [machine] = client.get("/api/v1/hosts").json()["devices"]
     assert [f["id"] for f in machine["folders"] if f.get("is_home")] == [new]
+
+
+def test_signed_attachments_are_visible_offline_without_opening_the_host(database, api):
+    client, actor = api
+    owner, stranger = str(uuid4()), str(uuid4())
+    users(database, owner, stranger)
+    actor["id"] = owner
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
+    device = client.post("/api/v1/hosts/devices", json={
+        "public_key": public, "name": "Mac", "platform": "darwin"}).json()["device_id"]
+    url = f"/api/v1/hosts/devices/{device}/attachments"
+
+    def change(item, action):
+        timestamp = int(time.time())
+        message = (f"puppyone-attachment-v1\n{owner}\n{device}\n{item['id']}\n{action}\n"
+                   f"phone\n{item['adapter']}\n{timestamp}\n{item['name']}")
+        body = {**item, "action": action, "timestamp": timestamp,
+                "signature": base64.b64encode(key.sign(message.encode())).decode()}
+        return client.post(url, json=body)
+
+    items = [dict(id=str(uuid4()), name=name, adapter=adapter, kind="phone")
+             for name, adapter in [("iPhone", "apple_mirroring"), ("Pixel", "adb"), ("Pixel", "adb")]]
+    for item in items:
+        assert change(item, "add").json() == {"id": item["id"], "removed": False}
+    actor["id"] = stranger
+    assert client.get("/api/v1/hosts").json()["devices"] == []
+    assert change(items[0], "remove").status_code == 403
+    actor["id"] = owner
+    row, = client.get("/api/v1/hosts").json()["devices"]
+    assert not row["online"] and row["attachments"] == items
+    assert change(items[1], "remove").json()["removed"]
+    assert change(items[1], "add").json()["removed"]
+    assert client.get("/api/v1/hosts").json()["devices"][0]["attachments"] == [items[0], items[2]]

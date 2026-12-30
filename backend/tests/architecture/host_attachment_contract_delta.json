@@ -1,0 +1,8 @@
+{
+  "paths": {
+    "/api/v1/hosts/devices/{device_id}/attachments": "fb20e497cfd1f5f6e5c44d2b96270472eb905423c5716ad8f0de8baa6c902dd3"
+  },
+  "schemas": {
+    "AttachmentChange": "63aa94233d4a69c76baf636067dc4b5fd992d549f718258c8487430eb5ff0606"
+  }
+}
