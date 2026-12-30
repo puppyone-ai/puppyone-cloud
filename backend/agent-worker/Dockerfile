@@ -119,7 +119,7 @@ COPY --from=host-fetcher /out/ /opt/puppyone-agent/host/bin/
 RUN mkdir -p /opt/puppyone/agents/bin
 COPY sprites-init.mjs host-supervisor.mjs sprites-mount.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
-COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
+COPY runtime-contract.mjs write-runtime-manifest.mjs verify-headless-cli.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/install-runtime-v1.sh screen/verify.mjs /opt/puppyone-agent/screen/
 COPY screen/assets/ /opt/puppyone-agent/screen/assets/
 COPY layers/ /opt/puppyone-agent/layers/
@@ -140,7 +140,7 @@ RUN set -eu; if [ -x /opt/puppyone-agent/host/bin/puppyone ]; then \
       runuser -u node -- env HOME=/home/node /usr/local/bin/puppyone skill install --all && \
       test -s /home/node/.agents/skills/puppyone/SKILL.md && \
       test -s /home/node/.claude/skills/puppyone/SKILL.md && \
-      runuser -u node -- /usr/local/bin/puppyone skill | grep -q '^\[puppyone:skill\] end of guide v'; \
+      runuser -u node -- env HOME=/home/node node /opt/puppyone-agent/verify-headless-cli.mjs; \
     fi
 RUN node write-runtime-manifest.mjs --installed-root /
 RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
@@ -156,7 +156,7 @@ ENTRYPOINT ["sleep", "infinity"]
 
 # Backward-compatible `--target desktop` alias over the identical unified image.
 FROM base AS desktop
-RUN cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs
+RUN cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs --installed-root /
 
 # The last stage is the default build target.
 FROM base AS workspace

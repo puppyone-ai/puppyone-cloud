@@ -54,3 +54,19 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   await writeFile(join(bin, 'puppyone'), '');
   await assert.rejects(manifest, /Empty system package puppyone-cli/);
 });
+
+test('guest delivery requires the native App grammar and matching offline guide', async () => {
+  const { verifyHeadlessCli } = await import('./verify-headless-cli.mjs');
+  const probe = (protocol, end = '1.2.3') => verifyHeadlessCli('/bin/test', (_, args, options) => {
+    assert.equal(options.shell, false);
+    switch (args.join(' ')) {
+      case 'version --json': return JSON.stringify({cli: '1.2.3', distribution: 'native', apps_protocol: protocol});
+      case '--help': return '-c COMPUTER apps ls\n-c COMPUTER run';
+      case 'skill': return '[puppyone:skill] usage guide v1.2.3\napps ls --available\n[puppyone:skill] end of guide v' + end;
+      default: assert.fail('unexpected network or credential command');
+    }
+  });
+  assert.throws(() => probe(1));
+  assert.throws(() => probe(2, '1.2.2'));
+  assert.equal(probe(2).cli, '1.2.3');
+});
