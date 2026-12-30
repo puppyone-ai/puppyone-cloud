@@ -142,7 +142,7 @@ RUN set -eu; if [ -x /opt/puppyone-agent/host/bin/puppyone ]; then \
       test -s /home/node/.claude/skills/puppyone/SKILL.md && \
       runuser -u node -- /usr/local/bin/puppyone skill | grep -q '^\[puppyone:skill\] end of guide v'; \
     fi
-RUN node write-runtime-manifest.mjs
+RUN node write-runtime-manifest.mjs --installed-root /
 RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node
 USER root
 WORKDIR /workspace

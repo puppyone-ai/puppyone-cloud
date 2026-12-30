@@ -50,6 +50,22 @@ for (const [id, binPath] of Object.entries(nativeBins)) {
   }
 }
 const carriesCli = Boolean(systemPackages['puppyone-cli']);
+// Validate the installed copies during image construction. Source-only probes
+// (including legacy Host-only images) do not inspect the developer's home.
+if (process.argv[2] === '--installed-root' && carriesCli) {
+  const image = process.argv[3];
+  const installed = await readFile(join(image, 'usr/local/bin/puppyone'));
+  if (createHash('sha256').update(installed).digest('hex') !== systemPackages['puppyone-cli']) {
+    throw new Error('Installed PuppyOne CLI differs from the pinned artifact');
+  }
+  const readSkill = agent => readFile(join(image, 'home/node', agent, 'skills/puppyone/SKILL.md'));
+  const [general, claude] = await Promise.all([readSkill('.agents'), readSkill('.claude')]);
+  if (!general.length || !general.equals(claude)) {
+    throw new Error('Installed PuppyOne Skill entries must agree');
+  }
+  systemPackages['puppyone-skill'] = createHash('sha256').update(general).digest('hex');
+  hash.update('puppyone-skill\0').update(general).update('\0');
+}
 // Profile Features come from sandbox-profiles.json, kept equal to the backend
 // catalog (platform/sandbox/catalog.py) by a backend test. Because the unified
 // image serves both headless Project Host VMs (`base`) and screen-enabled
@@ -64,7 +80,8 @@ const shippedCapabilities = [...new Set([
   ...profiles[profile].capabilities,
   ...(carriesCli ? ['puppyone_cli'] : []),
   ...(profile === 'base' ? (profiles.personal_agent?.capabilities || []) : []),
-])].filter(capability => capability !== 'puppyone_host' || carriesHost);
+])].filter(capability => (capability !== 'puppyone_host' || carriesHost)
+  && (capability !== 'puppyone_cli' || carriesCli));
 hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,

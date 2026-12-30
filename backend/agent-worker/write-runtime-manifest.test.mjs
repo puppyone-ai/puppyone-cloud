@@ -16,8 +16,8 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   const bin = join(dir, 'host/bin');
   await mkdir(bin, { recursive: true });
   await writeFile(join(bin, 'puppyone-host'), 'server');
-  async function manifest() {
-    execFileSync(process.execPath, ['write-runtime-manifest.mjs'], { cwd: dir });
+  async function manifest(...args) {
+    execFileSync(process.execPath, ['write-runtime-manifest.mjs', ...args], { cwd: dir, stdio: 'pipe' });
     return JSON.parse(await readFile(join(dir, 'runtime-manifest.json'), 'utf8'));
   }
   const legacy = await manifest();
@@ -34,6 +34,23 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   const second = await manifest();
   assert.notEqual(first.build_id, second.build_id);
   assert.notEqual(first.system_packages['puppyone-cli'], second.system_packages['puppyone-cli']);
+  const image = join(dir, 'image');
+  const installed = join(image, 'usr/local/bin');
+  await mkdir(installed, { recursive: true });
+  const build = () => manifest('--installed-root', image);
+  await writeFile(join(installed, 'puppyone'), 'client-1');
+  await assert.rejects(build, /differs from the pinned artifact/);
+  await writeFile(join(installed, 'puppyone'), 'client-2');
+  for (const agent of ['.agents', '.claude']) {
+    const skills = join(image, 'home/node', agent, 'skills/puppyone');
+    await mkdir(skills, { recursive: true });
+    await writeFile(join(skills, 'SKILL.md'), agent);
+  }
+  await assert.rejects(build, /Skill entries must agree/);
+  await writeFile(join(image, 'home/node/.claude/skills/puppyone/SKILL.md'), '.agents');
+  const verified = await build();
+  assert.match(verified.system_packages['puppyone-skill'], /^[0-9a-f]{64}$/);
+  assert.notEqual(second.build_id, verified.build_id);
   await writeFile(join(bin, 'puppyone'), '');
   await assert.rejects(manifest, /Empty system package puppyone-cli/);
 });
