@@ -273,9 +273,25 @@ async def deliver_host_enrollment(host: Any, runtime: Any, enrollment: Mapping[s
     await runtime.run_layers(host, ["host-enrollment"], stdin=payload, timeout=30.0)
 
 
+def verify_host_bootstrap(row: Mapping[str, Any], capabilities: Mapping, resource: dict) -> None:
+    """New combined images must prove local identity setup before enrollment."""
+    from ..control.registry import SINGLE, selected_deployment
+
+    if selected_deployment(row) == SINGLE:
+        if type(capabilities.get("combined_host")) is not int or capabilities["combined_host"] != 1 or capabilities.get("host_export") != 0:
+            raise RuntimeError("Single image does not support combined_host v1")
+        resource["combined_host"] = 1
+    elif "combined_host" in capabilities:
+        raise RuntimeError("Unexpected combined image on split deployment")
+
+
 def image_host_ready(row: Mapping[str, Any]) -> bool:
-    """Only a personal machine whose current image confirmed the private mount."""
+    """Only an execution machine whose image confirmed its private mount."""
+    from ..control.registry import SINGLE, selected_deployment
+
     resource = row.get("resource") or {}
+    if isinstance(resource, Mapping) and resource.get("combined_host") == 1:
+        return selected_deployment(row) == SINGLE
     receipt = resource.get("host_export") if isinstance(resource, Mapping) else None
     return (
         row.get("workbench_kind") == "personal_agent"

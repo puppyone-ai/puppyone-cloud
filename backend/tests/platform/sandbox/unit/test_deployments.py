@@ -1,0 +1,167 @@
+"""Exercise the same placement, runtime channel, service plans and public status path as production."""
+
+from uuid import uuid4
+
+import pytest
+
+from src.config import settings
+from src.platform import sandbox
+from src.platform.sandbox.integrations.sprites.policy import (
+    select_policy_profile,
+    task_internet_mode,
+)
+from src.platform.sandbox.providers.sprites_v2.services import build_services_for_host
+from src.platform.workspace.execution.workbench_host import WorkbenchChannel
+from src.platform.workspace.lifecycle import new_binding
+
+IMAGE = "example.invalid/worker@sha256:" + "c" * 64
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    for name, value in {
+        "SANDBOX_PROVIDER": "sprites_v2",
+        "SPRITES_IMAGE": IMAGE,
+        "SPRITES_V2_SINGLE_IMAGE": IMAGE.replace("worker", "single"),
+        "SPRITES_V2_TOKEN": "fixture",
+        "SPRITES_IMAGE_AUTH": "",
+    }.items():
+        monkeypatch.setattr(settings, "CLOUD_AGENT_" + name, value)
+    return dict(
+        project_id="project",
+        user_id="owner",
+        is_default=True,
+        id=str(uuid4()),
+        generation=str(uuid4()),
+        workbench_kind="project_host",
+        internet_access=True,
+        state="retired",
+        binding={},
+        resource=None,
+        sandbox_deployment="sprites_v2_single",
+    )
+
+
+@pytest.mark.parametrize("pin", ["sprites_v2_single", "sprites_v2_isolated", None])
+def test_end_to_end_placement_to_service_manifest(machine, pin):
+    machine["sandbox_deployment"] = pin
+    single = pin == "sprites_v2_single"
+    assert (sandbox.row_capabilities(machine).topology == "single_host") is single
+    binding = new_binding(sandbox.runtime_provider(), machine)
+    assert binding.get("deployment") == pin
+    assert binding["topology"] == ("single_host" if single else "host_and_agents")
+    assert binding["profile"] == ("desktop" if single else "base")
+    assert binding["artifact"] == (IMAGE.replace("worker", "single") if single else IMAGE)
+    assert binding["workspace_link"] == ("none" if single else "provider_service")
+    row = dict(machine, state="allocating", binding=binding)
+    assert sandbox.row_capabilities(row).topology == binding["topology"]
+    channel = WorkbenchChannel(row)
+    mode = task_internet_mode(select_policy_profile(channel))
+    services = build_services_for_host(channel, internet_mode=mode)
+    env = services["puppyone-files"]["process"]["env"]
+    if single:
+        assert set(services) == {"puppyone-files"}
+        assert env["PUPPYONE_COMPUTER_ROLE"] == "combined"
+        assert mode == "open"
+        assert "puppyone_host" in env["PUPPYONE_SANDBOX_FEATURES"]
+        assert env["PUPPYONE_PERSIST_HOME"] == "1"
+        assert env["PUPPYONE_WORKSPACE_MOUNT_MODE"] == "local"
+        assert not any("EXPORT" in key for key in env)
+    else:
+        assert "workspace" in services
+        assert env["PUPPYONE_COMPUTER_ROLE"] == "files_only"
+        assert mode == "restricted"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"deployment_version": 2},
+        {"deployment": "invalid"},
+        {"topology": "host_and_agents"},
+        {"workspace_link": "provider_service"},
+        {"deployment_version": True},
+    ],
+)
+def test_conflicting_binding_fails_before_allocation(machine, change):
+    binding = new_binding(sandbox.runtime_provider(), machine)
+    with pytest.raises(ValueError):
+        sandbox.bound_provider({**binding, **change})
+
+
+def test_children_and_implicit_downgrades_are_refused(machine):
+    binding = new_binding(sandbox.runtime_provider(), machine)
+    active = dict(machine, state="running", binding=binding)
+    with pytest.raises(ValueError):
+        new_binding(
+            sandbox.runtime_provider(), {"workbench_kind": "personal_agent"}, host_row=active
+        )
+    with pytest.raises(ValueError):
+        sandbox.row_capabilities(dict(active, sandbox_deployment="sprites_v2_isolated"))
+    with pytest.raises(ValueError):
+        sandbox.workbench_mount_env(binding, host_workbench_id=str(uuid4()))
+    with pytest.raises(ValueError):
+        sandbox.bound_provider(
+            binding,
+            {
+                "provider": "sprites_v2",
+                "deployment": "sprites_v2_isolated",
+                "deployment_version": 1,
+            },
+        )
+
+
+def test_deployment_is_never_downgraded_to_legacy_alias(machine, monkeypatch):
+    from src.platform.sandbox.identity import binding_for_write
+
+    binding = new_binding(sandbox.runtime_provider(), machine)
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SANDBOX_PROVIDER", "sprites")
+    assert binding_for_write(binding)["provider"] == "sprites_v2"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_single_never_inherits_another_members_shell(machine, explicit):
+    from types import SimpleNamespace
+
+    from src.platform.workspace.screen.session import WorkspaceScreen
+    from src.platform.workspace.service import WorkbenchAdmission, WorkspaceError
+
+    machine["owner_deleted_at"] = None
+    repo = SimpleNamespace(default=lambda *_: machine, get=lambda *_: machine)
+    ctx = SimpleNamespace(project_id="project", user_id="owner", policy={"revision": 1})
+    identity = machine["id"] if explicit else None
+
+    def admit():
+        return WorkbenchAdmission.admit(SimpleNamespace(repository=repo), ctx, identity)
+
+    def screen():
+        return WorkspaceScreen._validate_personal_agent_row(machine, ctx.user_id, ctx.project_id)
+
+    assert admit() == screen() == machine
+    ctx.user_id = "member"
+    for route in (admit, screen):
+        with pytest.raises(WorkspaceError, match="personal_agent_ownership_mismatch"):
+            route()
+
+
+def test_bootstrap_requires_current_guest_and_private_mount(machine):
+    from src.platform.sandbox import provisioning
+
+    resource = {}
+    for capabilities in ({}, {"combined_host": True}, {"combined_host": 1, "host_export": 1}):
+        with pytest.raises(RuntimeError, match="combined_host"):
+            provisioning.verify_host_bootstrap(machine, capabilities, resource)
+    assert not resource
+    provisioning.verify_host_bootstrap(machine, {"combined_host": 1, "host_export": 0}, resource)
+    assert provisioning.image_host_ready({**machine, "resource": resource})
+    assert not provisioning.image_host_ready(
+        {**machine, "resource": resource, "sandbox_deployment": None}
+    )
+
+
+def test_single_image_requires_explicit_digest_and_isolated_ignores_it(machine, monkeypatch):
+    monkeypatch.setattr(settings, "CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE", "latest")
+    with pytest.raises(ValueError, match="digest-pinned Single"):
+        new_binding(sandbox.runtime_provider(), machine)
+    machine["sandbox_deployment"] = None
+    assert new_binding(sandbox.runtime_provider(), machine)["artifact"] == IMAGE

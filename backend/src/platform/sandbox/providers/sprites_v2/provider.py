@@ -8,7 +8,6 @@ from typing import Any
 from src.config import settings
 from src.platform.sandbox.errors import WorkerDisconnected
 from src.platform.sandbox.port import (
-    HOST_EXPORT_COLLABORATION_MODE,
     RuntimeCapabilities,
     RuntimeTransition,
     resource_identity,
@@ -89,17 +88,6 @@ class SpritesV2Provider(SpriteRuntime):
         self.validate(artifact)
         await self.api.list_sprites(max_results=1)
 
-    @staticmethod
-    def workbench_mount_env(*, host_workbench_id=None, protocol=None, **kwargs):
-        if not host_workbench_id:
-            return {}
-        return {
-            "PUPPYONE_WORKSPACE_MOUNT_MODE": HOST_EXPORT_COLLABORATION_MODE,
-            "PUPPYONE_HOST_EXPORT_PROTOCOL": protocol
-            or settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL,
-            "PUPPYONE_HOST_EXPORT_TRANSPORT": "sprites_internal",
-        }
-
     async def renew(self, host: Any) -> None:
         await renew_keep_awake(self.api, self._name(host.resource))
 
@@ -167,7 +155,8 @@ class SpritesV2Provider(SpriteRuntime):
             await self.api.start_service(name, FILES_SERVICE)
         await renew_keep_awake(self.api, name)
         await self._wait_ready(host)
-        if host.resource.get("workbench_kind") == "project_host":
+        role = (getattr(host, "workspace_mount_env", None) or {}).get("PUPPYONE_COMPUTER_ROLE")
+        if host.resource.get("workbench_kind") == "project_host" and role != "combined":
             status = await self.api.get_service(name, "workspace")
             if status and status.get("internal_url"):
                 for address in _workspace_hosts(name):

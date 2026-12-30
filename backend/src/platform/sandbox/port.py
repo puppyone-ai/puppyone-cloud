@@ -97,6 +97,7 @@ class RuntimeCapabilities:
     # Multi-platform / multi-provider capabilities (platforms-and-providers.md §4.6).
     platforms: frozenset[str] = frozenset({"linux"})
     topology: Literal["single_host", "host_and_agents"] = "host_and_agents"
+    owner_only_execution: bool = False
     host_export_transport: HostExportTransportKind = "none"
     billing_unit: Literal["second", "day"] = "second"
     pause_keeps_memory: bool = False

@@ -11,39 +11,18 @@ import time
 from datetime import UTC, datetime
 
 from src.infra.execution.runner import run_blocking
-from src.platform.sandbox import workspace_event, workspace_stage
+from src.platform.sandbox import (
+    awaiting_files,
+    operation_trace,
+    same_opening,
+    same_runtime,
+    workspace_event,
+    workspace_stage,
+)
 
 from .errors import WorkspaceError
 from .execution.worker_port import WorkerDisconnected
 from .opening_wait import OpeningObservers
-
-
-def awaiting_files(row):
-    return bool(
-        row["state"] in {"allocating", "resuming"}
-        and row.get("open_requested")
-        and row.get("operation_phase") == "checking_files"
-        and not row.get("operation_error")
-        and all(
-            row.get(key) and datetime.fromisoformat(row[key]) > datetime.now(UTC)
-            for key in ("open_deadline", "operation_until")
-        )
-    )
-
-
-def same_runtime(left, right):
-    return bool(right) and all(
-        left.get(key) == right.get(key)
-        for key in (
-            "id",
-            "user_id",
-            "project_id",
-            "generation",
-            "compute_epoch",
-            "binding",
-            "resource",
-        )
-    )
 
 
 class WorkspaceOpening:
@@ -193,11 +172,11 @@ class WorkspaceOpening:
             async with service.channels.borrow(row, **options) as host:
                 with workspace_stage("opening.root"):
                     root = await service.filesystem.operation(host, {"action": "list", "path": ""})
-                with workspace_stage("opening.confirm"):
+                with workspace_stage("opening.confirm", **operation_trace(row)):
                     current, _ = await run_blocking(
                         service.context, user, project, ProjectAction.AGENT_RUN
                     )
-                    if not same_runtime(row, current["workbench"]):
+                    if not same_opening(row, current["workbench"]):
                         raise WorkerDisconnected("Workspace changed during opening")
                     row = await run_blocking(
                         service.repository.finish_open, row, current["revision"]

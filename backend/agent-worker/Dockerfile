@@ -80,11 +80,11 @@ RUN set -eu; \
 # stripped WebRTC H.264 streamer (~5.1 MB total: puppyone-stream 2.6MB + libx264-164).
 # Xvnc/XFCE4/cua-driver stay idle at boot (0 MB desktop RAM) and lazy-start on
 # demand on Personal Agent VMs when an entitled viewer opens Screen or an Agent
-# runs GUI/browser tasks. Project Host VMs never start desktop processes.
-FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS base
+# runs GUI/browser tasks. Files-only hosts never start desktop processes.
+FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS computer-core
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates fd-find ripgrep rsync util-linux e2fsprogs python3 nftables \
-      netbase kmod iproute2 nfs-common nfs-ganesha nfs-ganesha-vfs openssh-server openssh-client sshfs fuse3 \
+      netbase kmod iproute2 openssh-client \
       tigervnc-standalone-server dbus-x11 at-spi2-core libatspi2.0-0 libatk-adaptor \
       x11-xserver-utils xauth libxkbcommon0 libxi6 \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar \
@@ -93,8 +93,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fonts-inter fonts-jetbrains-mono fonts-wqy-microhei \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && usermod -p '*' node \
-    && useradd --system --no-create-home --home-dir /nonexistent --shell /bin/sh puppyone-export \
-    && usermod -p '*' puppyone-export \
     && rm -rf /usr/share/icons/Papirus-Light /usr/share/icons/ePapirus /usr/share/icons/ePapirus-Dark \
     && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
     && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + \
@@ -105,7 +103,7 @@ COPY controller.mjs protocol.mjs git.mjs git-relay.mjs ./
 COPY workbench-shell.mjs workbench-shell.py ./
 COPY workbench-controller.mjs workbench-task.mjs workbench-signals.mjs workbench-signals.py workbench-git.mjs ./
 COPY shared-git.mjs workbench-git-layout.mjs workbench-state.mjs workbench-initialize.mjs workbench-lifecycle.mjs workbench-head-lock.mjs ./
-COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs workbench-host-export.mjs sprites-egress.mjs ./
+COPY workbench-files.mjs workbench-files.py workbench-file-client.mjs workbench-files-supervisor.mjs workbench-machine.mjs sprites-egress.mjs ./
 COPY desktop-relay.mjs desktop-signal-relay.mjs reverse-tunnel-client.mjs ./
 COPY agent-compute/ /opt/puppyone-agent/agent-compute/
 COPY platform/ /opt/puppyone-agent/platform/
@@ -117,7 +115,7 @@ COPY --from=host-fetcher /out/ /opt/puppyone-agent/host/bin/
 # into persistent `/home/node/.local` instead of bloating the base image. Keep
 # the optional system bin directory so PATH resolution stays backward-compatible.
 RUN mkdir -p /opt/puppyone/agents/bin
-COPY sprites-init.mjs host-supervisor.mjs sprites-mount.mjs sprites-control.py ./
+COPY sprites-init.mjs host-supervisor.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
 COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/install-runtime-v1.sh screen/verify.mjs /opt/puppyone-agent/screen/
@@ -153,6 +151,23 @@ ENV HOME=/home/node NODE_ENV=production \
     UV_TOOL_BIN_DIR=/home/node/.local/bin \
     PATH=/home/node/.local/bin:/opt/puppyone/agents/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["sleep", "infinity"]
+
+# Opt-in Single has no export account, remote mount tools or grant handlers.
+FROM computer-core AS sprites_v2_single
+ENV PUPPYONE_SINGLE_IMAGE=1
+RUN test -x /usr/local/bin/puppyone-host-start \
+    && test ! -e /opt/puppyone-agent/workbench-host-export.mjs \
+    && cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs
+
+# Preserve the existing image targets for split workspaces and old bindings.
+FROM computer-core AS base
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      nfs-common nfs-ganesha nfs-ganesha-vfs openssh-server sshfs fuse3 \
+    && useradd --system --no-create-home --home-dir /nonexistent --shell /bin/sh puppyone-export \
+    && usermod -p '*' puppyone-export \
+    && rm -rf /var/lib/apt/lists/*
+COPY workbench-host-export.mjs sprites-mount.mjs /opt/puppyone-agent/
+RUN cd /opt/puppyone-agent && node write-runtime-manifest.mjs
 
 # Backward-compatible `--target desktop` alias over the identical unified image.
 FROM base AS desktop

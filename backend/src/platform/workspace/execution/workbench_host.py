@@ -14,6 +14,7 @@ from uuid import UUID
 from src.config import settings
 from src.platform.sandbox import (
     binding_profile,
+    row_capabilities,
     bound_provider,
     enabled_features,
     platform_family,
@@ -46,6 +47,8 @@ class WorkbenchChannel(ControlChannel):
                 else None
             )
             self.shared_network_workspace = None
+        if binding.get("deployment") or row.get("sandbox_deployment"):
+            row_capabilities(row)  # Check the durable computer pin before constructing a channel.
         self.workspace_mount_env = workbench_mount_env(
             binding,
             resource,

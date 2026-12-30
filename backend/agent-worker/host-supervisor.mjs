@@ -91,7 +91,7 @@ export function superviseHost({
   };
 }
 
-// Only a split personal machine carries these root-owned, per-boot receipts.
+// Only a split executor requires a separate workspace mount receipt.
 // Keep device keys on its private volume, outside the shared project mount.
 const BOOT_DIR = '/run/puppyone-host';
 async function mountHostData(source) {
@@ -115,15 +115,23 @@ async function hasReceipt(root, name) {
 export async function prepareImageHost(env, source, {
   root = BOOT_DIR, launcher = HOST_LAUNCHER, mount = mountHostData,
 } = {}) {
-  if (env.PUPPYONE_WORKBENCH_KIND !== 'personal_agent' ||
+  const combined = env.PUPPYONE_WORKBENCH_KIND === 'project_host' &&
+    env.PUPPYONE_COMPUTER_ROLE === 'combined' && env.PUPPYONE_WORKSPACE_MOUNT_MODE === 'local' &&
+    env.PUPPYONE_PERSIST_HOME === '1';
+  if ((!combined && env.PUPPYONE_WORKBENCH_KIND !== 'personal_agent') ||
       env.PUPPYONE_TASK_INTERNET !== 'open' || !hostEnabled(env)) return false;
   try {
     await access(launcher, constants.X_OK);
     await mkdir(root, {recursive: true, mode: 0o700});
     await rm(join(root, 'mounted'), {force: true});
     await rm(join(root, 'prepared'), {force: true});
+    await rm(join(root, 'combined'), {force: true});
     await mount(source);
     await writeFile(join(root, 'prepared'), '', {mode: 0o600});
+    if (combined) {
+      await markHostMounted(root);
+      await writeFile(join(root, 'combined'), '', {mode: 0o600});
+    }
     return true;
   } catch (error) {
     // Older images and missing optional Host assets must not block files.
@@ -140,6 +148,10 @@ export async function markHostMounted(root = BOOT_DIR) {
 
 export async function imageHostReady(root = BOOT_DIR) {
   return await hasReceipt(root, 'prepared') && await hasReceipt(root, 'mounted');
+}
+
+export async function combinedHostReady(root = BOOT_DIR) {
+  return await hasReceipt(root, 'combined') && await imageHostReady(root);
 }
 
 function hostEnabled(env) {

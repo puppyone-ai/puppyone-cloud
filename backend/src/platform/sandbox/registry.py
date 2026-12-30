@@ -7,6 +7,9 @@ from typing import Any
 from src.config import settings
 from src.shared_types.compute_target import TARGETS
 
+from .control.registry import ISOLATED, SINGLE, bound_deployment, selected_deployment
+from .deployments.sprites_v2_isolated.bootstrap import mount_env
+from .deployments.sprites_v2_single.bootstrap import bootstrap_env
 from .errors import WorkspaceUnavailable
 from .identity import bound_provider, configured_provider
 from .placement import (
@@ -89,21 +92,26 @@ def binding_capabilities(
         return RuntimeCapabilities(recovery_backend=None)
     cls = provider_class(name)
     resolver = getattr(cls, "capabilities_for", None)
-    if callable(resolver):
-        return resolver(binding=binding_map, resource=resource_map)
-    return cls.capabilities
+    base = resolver(binding=binding_map, resource=resource_map) if callable(resolver) else cls.capabilities
+    plan = bound_deployment(name, binding_map, resource_map)
+    return plan.capabilities(base) if plan else base
 
 
 def row_capabilities(row: Mapping[str, Any] | None) -> RuntimeCapabilities:
     """Resolve ``RuntimeCapabilities`` for a workspace row (or active default when retired/unbound)."""
     if isinstance(row, Mapping):
+        plan = selected_deployment(row)
         state = row.get("state")
         binding = row.get("binding") if state != "retired" else None
         resource = row.get("resource") if state != "retired" else None
         if (isinstance(binding, Mapping) and binding.get("provider")) or (
             isinstance(resource, Mapping) and resource.get("provider")
         ):
+            if plan and (binding or {}).get("deployment") != plan.name:
+                raise ValueError("Deployment does not match stored binding")
             return binding_capabilities(binding, resource)
+        if plan:
+            return plan.capabilities(provider_class(plan.provider).capabilities)
     return default_capabilities()
 
 
@@ -160,6 +168,11 @@ def workbench_mount_env(
     effective_protocol = protocol or settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
     if name:
         name = bound_provider(binding_map, resource_map)
+        plan = bound_deployment(name, binding_map, resource_map)
+        if plan == SINGLE:
+            return bootstrap_env(binding_map, host_workbench_id)
+        if plan == ISOLATED:
+            return mount_env(host_workbench_id, effective_protocol)
     if name in PROVIDERS:
         cls = provider_class(str(name))
         env_fn = getattr(cls, "workbench_mount_env", None)
