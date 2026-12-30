@@ -51,6 +51,26 @@ def test_mobile_notifications_belong_to_the_signed_in_installation_owner():
     assert contract.action == "host.installation_owner"
 
 
+def test_guest_and_handoffs_do_not_grant_machine_access():
+    root = "/api/v1/projects/{project_id}/host"
+    handoff = root + "/handoffs/{handoff_id}"
+    for key, expected in (
+        (("POST", root + "/sessions/{session_id}/handoffs"), ProjectAction.AGENT_RUN),
+        (("GET", handoff), ProjectAction.AGENT_READ),
+        (("POST", handoff + "/fork"), ProjectAction.AGENT_RUN),
+    ):
+        contract = PROJECT_ROUTE_AUTHORIZATION[key]
+        assert contract.plane is AuthorizationPlane.HUMAN_PROJECT
+        assert contract.action == expected
+    for key, expected in (
+        (("POST", "/api/v1/hosts/guests/{guest_id}/enrollment"), "host.guest_owner"),
+        (("DELETE", handoff), "host.handoff_author"),
+    ):
+        contract = PROJECT_ROUTE_AUTHORIZATION[key]
+        assert contract.plane is AuthorizationPlane.HUMAN_RESOURCE_OWNER
+        assert contract.action == expected
+
+
 def test_authorization_failure_logs_do_not_emit_raw_principal_or_project_ids():
     sensitive_fragments = {
         "authenticator.py": ("user={user_id}", "project={project_id}"),

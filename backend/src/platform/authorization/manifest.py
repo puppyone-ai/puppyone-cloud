@@ -101,8 +101,15 @@ PROJECT_ROUTE_AUTHORIZATION: dict[
     ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/approvals/{call_id:path}"): _human(ProjectAction.AGENT_RUN),
     ("POST", "/api/v1/projects/{project_id}/host/runs/{run_id}/questions/{question_id:path}"): _human(ProjectAction.AGENT_RUN),
 
+    # A reviewed handoff never delegates the underlying device credential.
+    ("POST", "/api/v1/projects/{project_id}/host/sessions/{session_id}/handoffs"): _human(ProjectAction.AGENT_RUN),
+    ("GET", "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}"): _human(ProjectAction.AGENT_READ),
+    ("DELETE", "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}"): _owner("host.handoff_author"),
+    ("POST", "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}/fork"): _human(ProjectAction.AGENT_RUN),
+
     # PuppyOne Host status reporting + read-only chat history (device owner) and cloud computer
     # chat-record persistence (device-signed Ed25519 requests scoped to chat-records; ADR-026).
+    ("POST", "/api/v1/hosts/guests/{guest_id}/enrollment"): _owner("host.guest_owner"),
     ("PUT", "/api/v1/hosts/mobile-push"): _owner("host.installation_owner"),
     ("POST", "/api/v1/hosts/devices/{device_id}/sessions/status"): _owner("host.device_owner"),
     ("PUT", "/api/v1/hosts/devices/{device_id}/sessions/snapshot"): _owner("host.device_owner"),
