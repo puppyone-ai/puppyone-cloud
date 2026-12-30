@@ -63,6 +63,9 @@ def test_dockerfile_writes_the_manifest_the_release_reads():
     ("change", "message"),
     [
         ({"runtime_protocol": 2}, "runtime protocol"),
+        ({"runtime_protocol": True}, "runtime protocol"),
+        ({"file_protocol": 1.0}, "file protocol"),
+        ({"capabilities": [{}]}, "Invalid image capability list"),
         ({"file_protocol": 0}, "file protocol"),
         ({"capabilities": ["workspace_lifecycle"]}, "lacks required capabilities"),
         ({"build_id": "not-a-hash"}, "build_id"),

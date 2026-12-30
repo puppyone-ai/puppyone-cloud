@@ -244,12 +244,35 @@ async function ensureMtab() {
   }
 }
 
-async function readPid(pidFile) {
+// A PID file can survive a VM reboot. Match the boot and Linux process start
+// ticks before trusting it, including a second check before escalation.
+export async function processStamp(pid, read = readFile) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
-    const raw = (await readFile(pidFile, 'utf8')).trim();
-    const pid = Number(raw);
-    if (!Number.isInteger(pid) || pid <= 1) return null;
-    process.kill(pid, 0);
+    const [boot, proc] = await Promise.all([
+      read('/proc/sys/kernel/random/boot_id', 'utf8'),
+      read('/proc/' + pid + '/stat', 'utf8'),
+    ]);
+    const fields = proc.slice(proc.lastIndexOf(')') + 2).trim().split(/\s+/);
+    const ticks = fields[19]; // field 22, split starting at state (3).
+    if (!boot.trim() || !/^\d+$/.test(ticks) || fields[0] === 'Z') return null;
+    return [boot.trim(), pid, ticks].join(':');
+  } catch {
+    return null;
+  }
+}
+
+async function rememberPid(file, pid) {
+  const stamp = await processStamp(pid);
+  if (!stamp) throw new Error('Export process exited before readiness');
+  await atomicWrite(file + '.identity', stamp, 0o600);
+}
+
+export async function readPid(pidFile, read = readFile) {
+  try {
+    const pid = Number((await read(pidFile, 'utf8')).trim());
+    const stamp = await processStamp(pid, read);
+    if (!stamp || (await read(pidFile + '.identity', 'utf8')).trim() !== stamp) return null;
     return pid;
   } catch {
     return null;
@@ -380,6 +403,7 @@ async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 
       );
       child.unref();
       await atomicWrite(ganeshaPidFile, `${child.pid}\n`, 0o600);
+      await rememberPid(ganeshaPidFile, child.pid);
     }
     try {
       await waitForTcp('127.0.0.1', NFS_PORT, 15000);
@@ -409,9 +433,11 @@ async function _startHostExportUnlocked({ protocol = 'nfs_ganesha', transport = 
       }),
       0o600,
     );
+    await rm(sshdPidFile, { force: true });
     await execFileAsync('/usr/sbin/sshd', ['-f', sshdConf]);
   }
   await waitForTcp('127.0.0.1', port, 10000);
+  if (!sshdRunning) await rememberPid(sshdPidFile, Number(await readFile(sshdPidFile, 'utf8')));
 
   return {
     protocol: proto,
@@ -503,22 +529,23 @@ async function stopTunnelSupervisor() {
       process.kill(-pid, 'SIGTERM');
     } catch {
       try {
-        process.kill(pid, 'SIGTERM');
+        if (await readPid(pidFile) === pid) process.kill(pid, 'SIGTERM');
       } catch {
         // Already exited.
       }
     }
     await new Promise(resolve => setTimeout(resolve, 250));
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
+    if (await readPid(pidFile) === pid) {
       try {
-        process.kill(pid, 'SIGKILL');
+        process.kill(-pid, 'SIGKILL');
       } catch {
-        // Already exited.
+        if (await readPid(pidFile) === pid) {
+          try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+        }
       }
     }
   }
+  await rm(pidFile + '.identity', { force: true }).catch(() => {});
   await rm(pidFile, { force: true }).catch(() => {});
 }
 
@@ -589,7 +616,8 @@ async function _mountHostExportUnlocked({
       // Missing state file -> remount cleanly.
     }
     const tunnelAlive = proto === 'sshfs' || Boolean(await readPid(`${EXPORT_ROOT}/tunnel.pid`));
-    if (savedSpec && JSON.stringify(savedSpec) === JSON.stringify(spec) && tunnelAlive) {
+    if (savedSpec && JSON.stringify(savedSpec) === JSON.stringify(spec) && tunnelAlive &&
+        existingMount.fstype === (proto === 'sshfs' ? 'fuse.sshfs' : 'nfs4')) {
       try {
         await stat(ROOT);
         await atomicWrite(`${STATE}/binding.json`, JSON.stringify({ workbench, generation }), 0o600);
@@ -636,6 +664,7 @@ async function _mountHostExportUnlocked({
     );
     supervisor.unref();
     await atomicWrite(`${EXPORT_ROOT}/tunnel.pid`, `${supervisor.pid}\n`, 0o600);
+    await rememberPid(`${EXPORT_ROOT}/tunnel.pid`, supervisor.pid);
     try {
       await waitForTcp('127.0.0.1', NFS_PORT, 15000);
     } catch (error) {
@@ -688,7 +717,7 @@ async function _mountHostExportUnlocked({
   }
 
   const verified = await currentRemoteMount();
-  if (!verified) {
+  if (!verified || verified.fstype !== (proto === 'sshfs' ? 'fuse.sshfs' : 'nfs4')) {
     await _unmountHostExportUnlocked();
     throw new Error(`Remote mount verification failed for ${ROOT}`);
   }

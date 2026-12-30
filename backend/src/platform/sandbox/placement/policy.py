@@ -30,7 +30,8 @@ from ..catalog import (
     resolve_offering_image,
     settings_profile,
 )
-from ..identity import bound_provider, configured_provider, target_id
+from ..control.registry import SINGLE, selected_deployment
+from ..identity import OCI, bound_provider, configured_provider, target_id
 from ..platforms import LEGACY_PLATFORM
 from ..port import REGISTERED_PROVIDERS, RuntimeCapabilities
 
@@ -307,6 +308,7 @@ def _decision_from_offering(
     catalog: ComputerCatalog,
     offering: Offering,
     profile: SandboxProfile,
+    plan=None,
 ) -> PlacementDecision:
     version = catalog.os_versions[offering.os_version]
     _validate_version_for_profile(catalog, offering.os_version, profile)
@@ -319,9 +321,19 @@ def _decision_from_offering(
         if target.generation != offering.api_version:
             raise ValueError("Inconsistent provider catalog generation")
         caps = _adapter_capabilities(offering.provider)
-        artifact = resolve_offering_image(offering, profile_id=profile.id)
+        if plan:
+            if plan.provider != offering.provider or version.family != "linux":
+                raise ValueError("Deployment is incompatible with this offering")
+            caps = plan.capabilities(caps)
+        if plan == SINGLE:
+            artifact = settings.CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE.strip()
+            if not OCI.fullmatch(artifact):
+                raise ValueError("Single requires a digest-pinned Single image")
+        else:
+            artifact = resolve_offering_image(offering, profile_id=profile.id)
         extras = {
             **({"api_version": target.generation} if target.generation else {}),
+            **(plan.metadata() if plan else {}),
             "binding_version": 2,
             "target_id": target_id(offering.provider),
             "topology": caps.topology,
@@ -365,6 +377,13 @@ def select_computer(
         and req.host_row.get("state") != "retired"
         and (req.host_row.get("binding") or req.host_row.get("resource"))
     )
+    plan = selected_deployment(req.row, req.host_row)
+    if plan:
+        if pinned and preferred != plan.provider:
+            raise ValueError("Cannot change a bound provider")
+        if plan.provider not in resolve_workspace_providers(effective_default):
+            raise ValueError("Deployment provider not configured")
+        preferred = plan.provider
     spec = TARGETS.get(preferred)
     if (
         pinned
@@ -384,11 +403,13 @@ def select_computer(
     )
     if explicit_catalog_query:
         return _select_by_catalog_rules(
-            req, cat, pinned=preferred if pinned else None, default=effective_default
+            req, cat, pinned=preferred if pinned or plan else None, default=effective_default
         )
 
     # Default Linux deployment path: exact parity with existing provider & profile selection.
     preferred_caps = _adapter_capabilities(preferred, host_row=req.host_row)
+    if plan:
+        preferred_caps = plan.capabilities(preferred_caps)
     single_host_desktop = _is_single_host_desktop(preferred_caps)
     selected_profile = _resolve_profile(
         req,
@@ -396,7 +417,7 @@ def select_computer(
         catalog=cat,
     )
 
-    if pinned:
+    if pinned or plan:
         chosen_provider = preferred
     else:
         chosen_provider = profile_provider(
@@ -414,7 +435,7 @@ def select_computer(
         raise ValueError(
             f"No enabled catalog offering for provider={chosen_provider!r} (arch={req.arch!r})"
         )
-    return _decision_from_offering(cat, chosen_offering, selected_profile)
+    return _decision_from_offering(cat, chosen_offering, selected_profile, plan)
 
 
 def _select_by_catalog_rules(
@@ -476,6 +497,9 @@ def _select_by_catalog_rules(
         host_row=req.host_row,
         api_version=chosen.api_version,
     )
+    plan = selected_deployment(req.row, req.host_row)
+    if plan:
+        chosen_caps = plan.capabilities(chosen_caps)
     if (
         req.profile is None
         and _is_single_host_desktop(chosen_caps)
@@ -484,4 +508,4 @@ def _select_by_catalog_rules(
         and not req.row.get("agent_registration_id")
     ):
         selected_profile = cat.profiles["desktop"]
-    return _decision_from_offering(cat, chosen, selected_profile)
+    return _decision_from_offering(cat, chosen, selected_profile, plan)

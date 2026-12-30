@@ -162,3 +162,21 @@ test('Sprites internal TCP transport validates *.sprite.internal hostnames and r
     /sprite\.internal/,
   );
 });
+
+test('stale PID, reboot, truncation and zombie cannot impersonate a live export process', async () => {
+  const {readPid} = await import('./workbench-host-export.mjs');
+  const values = {
+    file: '42', 'file.identity': 'boot:42:217',
+    '/proc/sys/kernel/random/boot_id': 'boot\n',
+    '/proc/42/stat': '42 (name with ) spaces) S ' + '0 '.repeat(18) + '217 22',
+  };
+  const read = async key => values[key];
+  assert.equal(await readPid('file', read), 42);
+  for (const value of ['old:42:217', 'boot:42:3', undefined]) {
+    values['file.identity'] = value;
+    assert.equal(await readPid('file', read), null);
+  }
+  values['file.identity'] = 'boot:42:217';
+  values['/proc/42/stat'] = values['/proc/42/stat'].replace(' S ', ' Z ');
+  assert.equal(await readPid('file', read), null);
+});

@@ -402,6 +402,20 @@ def _exec_grants(owner: str, registrations: list[str]) -> dict[str, str]:
     return get_route().exec_grants(str(owner), devices)
 
 
+@router.post("/guests/{guest_id}/enrollment")
+def issue_guest_enrollment(
+    guest_id: UUID,
+    response: Response,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+):
+    """Issue a short-lived personal device code for one explicitly selected Guest."""
+    from .enrollment import HostEnrollments
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"code": HostEnrollments(service.repository).issue_guest(user.user_id, guest_id)}
+
+
 @router.get("")
 def catalog(response: Response, user: CurrentUser = Depends(get_signed_in_person),
             service: HostService = Depends(get_host_service)):

@@ -43,6 +43,10 @@ def service_env_for_host(host: Any, *, internet_mode: str) -> dict[str, str]:
     for key, value in extra_mount_env.items():
         if key in ALLOWED_MOUNT_ENV_KEYS and isinstance(value, str) and value:
             env[key] = value
+    if extra_mount_env.get("PUPPYONE_COMPUTER_ROLE") == "combined":
+        if env["PUPPYONE_WORKBENCH_KIND"] != "project_host" or getattr(host, "host_workbench_id", None):
+            raise ValueError("Invalid combined role")
+        env["PUPPYONE_COMPUTER_ROLE"] = "combined"
     return env
 
 

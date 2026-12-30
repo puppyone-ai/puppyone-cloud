@@ -16,8 +16,10 @@ def validate_runtime(value):
 
     if (
         not isinstance(value, dict)
-        or value.get("runtime_protocol") != RUNTIME_PROTOCOL
-        or value.get("file_protocol") != FILE_PROTOCOL
+        or type(value.get("runtime_protocol")) is not int
+        or value["runtime_protocol"] != RUNTIME_PROTOCOL
+        or type(value.get("file_protocol")) is not int
+        or value["file_protocol"] != FILE_PROTOCOL
         or not isinstance(value.get("capabilities"), list)
         or not all(isinstance(item, str) for item in value["capabilities"])
         or not REQUIRED_CAPABILITIES.issubset(value["capabilities"])

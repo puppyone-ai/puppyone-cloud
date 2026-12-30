@@ -33,6 +33,12 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   await writeFile(join(bin, 'puppyone'), 'client-2');
   const second = await manifest();
   assert.notEqual(first.build_id, second.build_id);
+  await writeFile(join(dir, 'image-recipe.sha256'), 'recipe-1');
+  const recipe = await manifest();
+  assert.notEqual(second.build_id, recipe.build_id);
+  assert.deepEqual(recipe, await manifest());
+  await writeFile(join(dir, 'image-recipe.sha256'), 'recipe-2');
+  assert.notEqual(recipe.build_id, (await manifest()).build_id);
   assert.notEqual(first.system_packages['puppyone-cli'], second.system_packages['puppyone-cli']);
   const image = join(dir, 'image');
   const installed = join(image, 'usr/local/bin');

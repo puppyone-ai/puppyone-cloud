@@ -16,6 +16,7 @@ async function visit(directory) {
       await visit(file);
     } else if (
       (/\.(mjs|py|json|cs|cmd)$/.test(entry.name) && !entry.name.endsWith('.test.mjs')) ||
+      rel === 'image-recipe.sha256' ||
       rel.startsWith('screen/') ||
       (rel.startsWith('layers/') && !entry.name.endsWith('.test.mjs'))
     ) {

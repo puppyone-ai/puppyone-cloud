@@ -12,6 +12,9 @@
     <property name="Failsafe" type="empty">
       <property name="IsFailsafe" type="bool" value="true"/>
       <property name="Count" type="int" value="5"/>
+      <!-- XFCE waits for a whole priority group before starting the next.
+           Start the window manager and settings together, then the panel,
+           file manager and desktop as peers. -->
       <property name="Client0_Command" type="array">
         <value type="string" value="xfwm4"/>
       </property>
@@ -20,7 +23,7 @@
       <property name="Client1_Command" type="array">
         <value type="string" value="xfsettingsd"/>
       </property>
-      <property name="Client1_Priority" type="int" value="20"/>
+      <property name="Client1_Priority" type="int" value="15"/>
       <property name="Client1_PerScreen" type="bool" value="false"/>
       <property name="Client2_Command" type="array">
         <value type="string" value="xfce4-panel"/>
@@ -31,12 +34,12 @@
         <value type="string" value="Thunar"/>
         <value type="string" value="--daemon"/>
       </property>
-      <property name="Client3_Priority" type="int" value="30"/>
+      <property name="Client3_Priority" type="int" value="25"/>
       <property name="Client3_PerScreen" type="bool" value="false"/>
       <property name="Client4_Command" type="array">
         <value type="string" value="xfdesktop"/>
       </property>
-      <property name="Client4_Priority" type="int" value="35"/>
+      <property name="Client4_Priority" type="int" value="25"/>
       <property name="Client4_PerScreen" type="bool" value="false"/>
     </property>
   </property>

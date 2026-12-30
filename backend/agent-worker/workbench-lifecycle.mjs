@@ -5,20 +5,20 @@ import { requireWorkspace } from './workbench-state.mjs';
 import { initializeWorkbench } from './workbench-initialize.mjs';
 import { gitRelay } from './git-relay.mjs';
 import { withWorkbenchGitLock, sharedGitCommand } from './workbench-task.mjs';
-import {
-  ensureClientKey,
-  grantHostExport,
-  mountHostExport,
-  revokeHostExport,
-  startHostExport,
-  unmountHostExport,
-} from './workbench-host-export.mjs';
 import { applyUmask, isElevated } from './platform/index.mjs';
 
 const [workbench, generation] = process.argv.slice(2);
 if (process.argv.length !== 4 || !isElevated()) throw new Error('Invalid workspace lifecycle controller');
 applyUmask(0o002);
 const control = channel();
+// Lifecycle exec does not inherit the supervisor's service environment.
+const { combinedHostReady } = await import('./host-supervisor.mjs');
+const single = await combinedHostReady();
+const allowExport = !single && process.env.PUPPYONE_COMPUTER_ROLE !== 'combined';
+async function exportsForHost() {
+  if (!allowExport) throw new Error('Single computer does not support workspace exports');
+  return import('./workbench-host-export.mjs');
+}
 let pending = Promise.resolve();
 const WORKSPACE_GIT = new Set(['save', 'snapshot', 'push-snapshot', 'sync', 'sync-finish', 'sync-abort', 'publish']);
 
@@ -39,7 +39,10 @@ control.dispatch(frame => {
     try {
       let result;
       if (frame.action === 'capabilities') {
-        result = { workbench_lifecycle: 1, workspace_git: 2, host_export: 1, runtime: runtimeManifest };
+        result = {
+          workbench_lifecycle: 1, workspace_git: 2, host_export: allowExport ? 1 : 0,
+          ...(single ? {combined_host: 1} : {}), runtime: runtimeManifest,
+        };
       } else if (frame.action === 'ready') {
         await requireWorkspace({ workbench, generation });
         result = {};
@@ -49,17 +52,17 @@ control.dispatch(frame => {
         result = await workspaceGit(frame.value);
       } else if (frame.action === 'host-export-start') {
         await requireWorkspace({ workbench, generation });
-        result = await startHostExport(frame.value || {});
+        result = await (await exportsForHost()).startHostExport(frame.value || {});
       } else if (frame.action === 'host-export-grant') {
         await requireWorkspace({ workbench, generation });
-        result = await grantHostExport(frame.value || {});
+        result = await (await exportsForHost()).grantHostExport(frame.value || {});
       } else if (frame.action === 'host-export-revoke') {
         await requireWorkspace({ workbench, generation });
-        result = await revokeHostExport(frame.value || {});
+        result = await (await exportsForHost()).revokeHostExport(frame.value || {});
       } else if (frame.action === 'host-export-client-key') {
-        result = await ensureClientKey();
+        result = await (await exportsForHost()).ensureClientKey();
       } else if (frame.action === 'host-export-mount') {
-        result = await mountHostExport({ ...(frame.value || {}), workbench, generation });
+        result = await (await exportsForHost()).mountHostExport({ ...(frame.value || {}), workbench, generation });
         const { markHostMounted } = await import('./host-supervisor.mjs');
         if (await markHostMounted()) result = {...result, host_bootstrap: 1};
       } else if (frame.action === 'host-enrollment') {
@@ -70,7 +73,7 @@ control.dispatch(frame => {
         await writeHostEnrollment(frame.value);
         result = {};
       } else if (frame.action === 'host-export-unmount') {
-        result = await unmountHostExport();
+        result = await (await exportsForHost()).unmountHostExport();
       } else {
         throw new Error('Unsupported workspace lifecycle operation');
       }
