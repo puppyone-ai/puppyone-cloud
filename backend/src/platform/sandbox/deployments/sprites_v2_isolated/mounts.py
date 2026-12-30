@@ -20,7 +20,11 @@ async def mount_workspace(
     try:
         await project_host.connect()
         host_cap = await project_host.control("capabilities")
-        if host_cap.get("host_export") != 1:
+        if (
+            type(host_cap.get("host_export")) is not int
+            or host_cap["host_export"] != 1
+            or "combined_host" in host_cap
+        ):
             raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
 
         link = WorkspaceLink.for_host(project_host.runtime, host_row)
@@ -35,7 +39,11 @@ async def mount_workspace(
             await agent_channel.connect()
         agent_cap = await agent_channel.control("capabilities")
         validate_runtime(agent_cap.get("runtime"))
-        if agent_cap.get("host_export") != 1:
+        if (
+            type(agent_cap.get("host_export")) is not int
+            or agent_cap["host_export"] != 1
+            or "combined_host" in agent_cap
+        ):
             raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
 
         client_key = await agent_channel.control("host-export-client-key")

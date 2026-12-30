@@ -42,11 +42,20 @@ def check_manifest(manifest: dict, contract: dict, profile: str = "base") -> str
     build_id = manifest.get("build_id")
     if not isinstance(build_id, str) or not re.fullmatch(r"[a-f0-9]{64}", build_id):
         raise ReleaseError("Image runtime manifest has no valid build_id")
-    if manifest.get("runtime_protocol") != contract["RUNTIME_PROTOCOL"]:
+    if (
+        type(manifest.get("runtime_protocol")) is not int
+        or manifest["runtime_protocol"] != contract["RUNTIME_PROTOCOL"]
+    ):
         raise ReleaseError("Image runtime protocol differs from the backend")
-    if manifest.get("file_protocol") != contract["FILE_PROTOCOL"]:
+    if (
+        type(manifest.get("file_protocol")) is not int
+        or manifest["file_protocol"] != contract["FILE_PROTOCOL"]
+    ):
         raise ReleaseError("Image file protocol differs from the backend")
-    missing = set(contract["REQUIRED_CAPABILITIES"]) - set(manifest.get("capabilities") or [])
+    features = manifest.get("capabilities")
+    if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
+        raise ReleaseError("Invalid image capability list")
+    missing = set(contract["REQUIRED_CAPABILITIES"]) - set(features)
     if missing:
         raise ReleaseError("Image lacks required capabilities: " + ", ".join(sorted(missing)))
     if manifest.get("profile", "base") != profile:

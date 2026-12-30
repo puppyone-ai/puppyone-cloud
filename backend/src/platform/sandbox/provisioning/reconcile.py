@@ -278,7 +278,12 @@ def verify_host_bootstrap(row: Mapping[str, Any], capabilities: Mapping, resourc
     from ..control.registry import SINGLE, selected_deployment
 
     if selected_deployment(row) == SINGLE:
-        if type(capabilities.get("combined_host")) is not int or capabilities["combined_host"] != 1 or capabilities.get("host_export") != 0:
+        if (
+            type(capabilities.get("combined_host")) is not int
+            or capabilities["combined_host"] != 1
+            or type(capabilities.get("host_export")) is not int
+            or capabilities["host_export"] != 0
+        ):
             raise RuntimeError("Single image does not support combined_host v1")
         resource["combined_host"] = 1
     elif "combined_host" in capabilities:
@@ -290,13 +295,18 @@ def image_host_ready(row: Mapping[str, Any]) -> bool:
     from ..control.registry import SINGLE, selected_deployment
 
     resource = row.get("resource") or {}
-    if isinstance(resource, Mapping) and resource.get("combined_host") == 1:
-        return selected_deployment(row) == SINGLE
+    if isinstance(resource, Mapping) and "combined_host" in resource:
+        return (
+            type(resource["combined_host"]) is int
+            and resource["combined_host"] == 1
+            and selected_deployment(row) == SINGLE
+        )
     receipt = resource.get("host_export") if isinstance(resource, Mapping) else None
     return (
         row.get("workbench_kind") == "personal_agent"
         and isinstance(receipt, Mapping)
-        and receipt.get("host_bootstrap") == 1
+        and type(receipt.get("host_bootstrap")) is int
+        and receipt["host_bootstrap"] == 1
     )
 
 

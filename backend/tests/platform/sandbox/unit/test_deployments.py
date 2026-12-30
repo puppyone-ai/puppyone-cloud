@@ -148,10 +148,14 @@ def test_bootstrap_requires_current_guest_and_private_mount(machine):
     from src.platform.sandbox import provisioning
 
     resource = {}
-    for capabilities in ({}, {"combined_host": True}, {"combined_host": 1, "host_export": 1}):
+    for capabilities in (
+        {}, {"combined_host": True, "host_export": 0}, {"combined_host": 1, "host_export": 1},
+        {"combined_host": 1, "host_export": False}, {"combined_host": 1.0, "host_export": 0},
+    ):
         with pytest.raises(RuntimeError, match="combined_host"):
             provisioning.verify_host_bootstrap(machine, capabilities, resource)
     assert not resource
+    assert not provisioning.image_host_ready({**machine, "resource": {"combined_host": True}})
     provisioning.verify_host_bootstrap(machine, {"combined_host": 1, "host_export": 0}, resource)
     assert provisioning.image_host_ready({**machine, "resource": resource})
     assert not provisioning.image_host_ready(
