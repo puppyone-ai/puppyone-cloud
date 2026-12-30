@@ -22,6 +22,8 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   }
   const legacy = await manifest();
   assert.ok(legacy.capabilities.includes('puppyone_host'));
+  assert.match(legacy.system_packages['puppyone-server'], /^[0-9a-f]{64}$/);
+  assert.equal(legacy.system_packages['puppyone-cli'], undefined);
   assert.ok(!legacy.capabilities.includes('puppyone_cli'));
   await writeFile(join(bin, 'puppyone'), 'client-1');
   const first = await manifest();
@@ -29,5 +31,9 @@ test('Linux guest distinguishes a Host-only image from a CLI-enabled image', {
   assert.notEqual(first.build_id, legacy.build_id);
   assert.deepEqual(first, await manifest());
   await writeFile(join(bin, 'puppyone'), 'client-2');
-  assert.notEqual(first.build_id, (await manifest()).build_id);
+  const second = await manifest();
+  assert.notEqual(first.build_id, second.build_id);
+  assert.notEqual(first.system_packages['puppyone-cli'], second.system_packages['puppyone-cli']);
+  await writeFile(join(bin, 'puppyone'), '');
+  await assert.rejects(manifest, /Empty system package puppyone-cli/);
 });

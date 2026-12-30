@@ -229,5 +229,8 @@ def test_native_cli_and_skill_ship_as_one_windows_guest_payload(tmp_path):
         runtime = json.loads(archive.read("agent/runtime-manifest.json"))
         assert runtime == result["manifest"]["runtime_manifest"]
         assert "puppyone_cli" in runtime["capabilities"]
+        assert runtime["system_packages"]["puppyone-cli"] == hashlib.sha256(exe.read_bytes()).hexdigest()
+        assert runtime["system_packages"]["puppyone-skill"] == hashlib.sha256(b"name: puppyone").hexdigest()
+        assert "cua-driver" not in runtime["system_packages"]
         assert len(runtime["build_id"]) == 64
     assert result["manifest"]["binaries"]["bin/puppyone.exe"]["sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()

@@ -193,12 +193,18 @@ def build(
         entries[f"agent/{rel.as_posix()}"] = file_path.read_bytes()
 
     # Ensure runtime-manifest.json is always included from manifest_src.
-    entries["agent/runtime-manifest.json"] = manifest_src.read_bytes()
+    # Rebuild from the staged Windows payload. Never inherit native evidence
+    # from the computer that assembled the worker (including a Linux builder).
+    packages = runtime_manifest["system_packages"] = {}
+    capabilities = runtime_manifest.setdefault("capabilities", [])
+    capabilities[:] = [item for item in capabilities if item != "puppyone_cli"]
 
     helper_bytes = helper_exe.read_bytes()
     stream_bytes = stream_exe.read_bytes()
     entries["bin/PuppyOneTaskHelper.exe"] = helper_bytes
     entries["bin/puppyone-stream.exe"] = stream_bytes
+    packages["puppyone-stream"] = _sha256_bytes(stream_bytes)
+    packages["puppyone-task-helper"] = _sha256_bytes(helper_bytes)
 
     if (cli_exe is None) != (cli_skill is None):
         raise ValueError("Supply both the native PuppyOne CLI and its matching Skill")
@@ -217,10 +223,11 @@ def build(
         for name in ("bin/puppyone.exe", "skills/puppyone/SKILL.md", "skills/puppyone/references/setup.md"):
             version.update(bytes.fromhex(_sha256_bytes(entries[name])))
         runtime_manifest["build_id"] = version.hexdigest()
-        capabilities = runtime_manifest.setdefault("capabilities", [])
+        packages["puppyone-cli"] = _sha256_bytes(entries["bin/puppyone.exe"])
+        packages["puppyone-skill"] = _sha256_bytes(entries["skills/puppyone/SKILL.md"])
         if "puppyone_cli" not in capabilities:
             capabilities.append("puppyone_cli")
-        entries["agent/runtime-manifest.json"] = (json.dumps(runtime_manifest, sort_keys=True) + "\n").encode()
+    entries["agent/runtime-manifest.json"] = (json.dumps(runtime_manifest, sort_keys=True) + "\n").encode()
 
     cua_manifest: dict[str, dict[str, object]] = {}
     for arcname, src in sorted(cua_entries.items()):

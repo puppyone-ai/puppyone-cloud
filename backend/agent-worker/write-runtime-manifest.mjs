@@ -26,20 +26,30 @@ async function visit(directory) {
 await visit(root);
 // Include compiled native binaries (if installed in the image) in build_id so
 // streamer or Cua Driver updates publish a fresh content-addressed image tag.
-const cliPath = join(root, 'host/bin/puppyone');
-let carriesCli = false;
+// Record actual shipped bytes. A profile cannot manufacture installation evidence.
+const systemPackages = {};
 const nativeBins = process.platform === 'win32'
-  ? ['C:\\ProgramData\\PuppyOne\\bin\\puppyone-stream.exe', 'C:\\ProgramData\\PuppyOne\\bin\\cua-driver.exe']
-  : ['/usr/local/bin/puppyone-stream', '/usr/local/libexec/cua-driver', join(root, 'host/bin/puppyone-host'), cliPath];
-for (const binPath of nativeBins) {
+  ? {
+      'puppyone-stream': 'C:\\ProgramData\\PuppyOne\\bin\\puppyone-stream.exe',
+      'cua-driver': 'C:\\ProgramData\\PuppyOne\\bin\\cua-driver.exe',
+    }
+  : {
+      'puppyone-stream': '/usr/local/bin/puppyone-stream',
+      'cua-driver': '/usr/local/libexec/cua-driver',
+      'puppyone-server': join(root, 'host/bin/puppyone-host'),
+      'puppyone-cli': join(root, 'host/bin/puppyone'),
+    };
+for (const [id, binPath] of Object.entries(nativeBins)) {
   try {
     const bin = await readFile(binPath);
-    if (binPath === cliPath) carriesCli = bin.length > 0;
-    hash.update(`${binPath}\0`);
-    hash.update(bin);
-    hash.update('\0');
-  } catch {}
+    if (!bin.length) throw new Error(`Empty system package ${id}`);
+    systemPackages[id] = createHash('sha256').update(bin).digest('hex');
+    hash.update(`${id}\0`).update(bin).update('\0');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
 }
+const carriesCli = Boolean(systemPackages['puppyone-cli']);
 // Profile Features come from sandbox-profiles.json, kept equal to the backend
 // catalog (platform/sandbox/catalog.py) by a backend test. Because the unified
 // image serves both headless Project Host VMs (`base`) and screen-enabled
@@ -49,7 +59,7 @@ const profiles = JSON.parse(await readFile(new URL('./sandbox-profiles.json', im
 if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown sandbox profile: ${profile}`);
 // The PuppyOne Host is declared only by an image that carries it (the release
 // gate then refuses an image without the Host for a profile that needs one).
-const carriesHost = await readFile(join(root, 'host/bin/puppyone-host')).then(() => true, () => false);
+const carriesHost = Boolean(systemPackages['puppyone-server']);
 const shippedCapabilities = [...new Set([
   ...profiles[profile].capabilities,
   ...(carriesCli ? ['puppyone_cli'] : []),
@@ -59,5 +69,6 @@ hash.update(profile);
 await writeFile(new URL('./runtime-manifest.json', import.meta.url), JSON.stringify({
   runtime_protocol: 1, file_protocol: 1,
   capabilities: ['workspace_lifecycle', 'native_files', 'file_watch', 'workspace_shell', ...shippedCapabilities],
+  system_packages: systemPackages,
   profile, build_id: hash.digest('hex')
 }) + '\n');
