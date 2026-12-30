@@ -5,7 +5,7 @@ CREATE ROLE service_role;
 CREATE SCHEMA auth;
 CREATE TABLE auth.users(id uuid PRIMARY KEY);
 \ir ../migrations/20261105120000_expand_device_hosts.sql
-\ir ../migrations/20261231030000_expand_personal_guest_enrollment.sql
+\ir ../migrations/20261231030000_expand_host_personal_guest_enrollment.sql
 DO $$
 DECLARE
  person uuid := gen_random_uuid();
