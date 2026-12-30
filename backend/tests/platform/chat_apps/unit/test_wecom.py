@@ -38,6 +38,13 @@ class Sleeper:
         self._waiting.append(future)
         await future
 
+    async def advance_heartbeat(self) -> None:
+        # Being live precedes the first sleep task, and a ping is visible
+        # before its ack schedules the next one. Don't drop a fake tick
+        # between those steps on a busy event loop.
+        await until(lambda: any(not waiter.done() for waiter in self._waiting))
+        self.tick()
+
     def tick(self) -> None:
         waiting, self._waiting = self._waiting, []
         for future in waiting:
@@ -176,7 +183,7 @@ async def test_each_heartbeat_pings_and_calls_the_lease_callback():
     h.start()
     await h.live()
     for expected in (1, 2):
-        h.sleeper.tick()
+        await h.sleeper.advance_heartbeat()
         await until(lambda e=expected: h.beats == e and sock.cmds().count("ping") == e)
     assert h.net.connects == 1
     assert await h.finish() == "stopped"
@@ -188,7 +195,7 @@ async def test_losing_the_lease_stops_the_hold():
     h.beat_answer = False
     h.start()
     await h.live()
-    h.sleeper.tick()
+    await h.sleeper.advance_heartbeat()
     assert await asyncio.wait_for(h.task, 2) == "stopped"
     assert sock.closed and h.net.connects == 1
 
@@ -198,11 +205,11 @@ async def test_two_missing_acks_reconnect_with_backoff():
     h = Harness(first, second)
     h.start()
     await h.live()
-    h.sleeper.tick()
+    await h.sleeper.advance_heartbeat()
     await until(lambda: first.cmds().count("ping") == 1)
     await asyncio.sleep(0.05)  # first ack times out
     assert h.net.connects == 1  # one miss is not enough
-    h.sleeper.tick()
+    await h.sleeper.advance_heartbeat()
     await until(lambda: h.net.connects == 2)
     assert first.closed
     assert h.sleeper.backoffs()[0] == 2.0
