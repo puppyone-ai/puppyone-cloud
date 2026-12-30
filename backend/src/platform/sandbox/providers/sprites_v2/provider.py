@@ -109,6 +109,8 @@ class SpritesV2Provider(SpriteRuntime):
                 host.artifact,
                 workbench_kind=workbench_kind,
                 machine_guest=getattr(host, "machine_guest", None),
+                combined=services[FILES_SERVICE]["process"]["env"]["PUPPYONE_COMPUTER_ROLE"]
+                == "combined",
             )
             payload: dict[str, Any] = {
                 "name": name,

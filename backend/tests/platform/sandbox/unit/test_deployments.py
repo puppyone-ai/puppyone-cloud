@@ -205,6 +205,10 @@ async def test_single_allocation_cold_wake_and_enrollment_use_one_resource(machi
     resource = host.resource
     name = resource["resource_id"]
     assert set(instances[name]["services"]) == {"puppyone-files"}
+    config = instances[name]["config"]
+    assert config["max_cpus"] == host.machine_guest["cpus"]
+    assert config["max_ram_gb"] * 1024 == host.machine_guest["memory_mb"]
+    assert config["ephemeral_disk"] is False
     provisioning.verify_host_bootstrap(row, {"combined_host": 1, "host_export": 0}, resource)
     row.update(state="resuming", resource=resource)
     instances[name]["status"] = "warm"
@@ -231,3 +235,15 @@ async def test_single_allocation_cold_wake_and_enrollment_use_one_resource(machi
     service.host_enrollment.assert_awaited_once_with(row["user_id"], row["id"])
     assert secret["code"] not in str(row)
     assert secret["code"] not in str(instances)
+
+
+def test_files_only_sizing_does_not_override_combined_desktop():
+    from src.platform.sandbox.providers.sprites_v2.images import guest_sizing
+
+    profile = {"cpus": 3, "memory_mb": 4096}
+    assert guest_sizing("project_host", profile) == (1, 1.0)
+    assert guest_sizing("project_host", profile, combined=True) == (3, 4.0)
+    with pytest.raises(ValueError):
+        guest_sizing("personal_agent", profile, combined=True)
+    with pytest.raises(ValueError):
+        guest_sizing("project_host", None, combined=True)
