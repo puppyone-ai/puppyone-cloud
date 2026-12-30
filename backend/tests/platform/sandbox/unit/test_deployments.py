@@ -165,3 +165,69 @@ def test_single_image_requires_explicit_digest_and_isolated_ignores_it(machine, 
         new_binding(sandbox.runtime_provider(), machine)
     machine["sandbox_deployment"] = None
     assert new_binding(sandbox.runtime_provider(), machine)["artifact"] == IMAGE
+
+
+@pytest.mark.asyncio
+async def test_single_allocation_cold_wake_and_enrollment_use_one_resource(machine, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.platform.sandbox import provisioning
+    from src.platform.workspace.lifecycle import schedule_post_ready_provisioning
+
+    runtime = sandbox.runtime_provider()
+    binding = new_binding(runtime, machine)
+    row = dict(machine, binding=binding, state="allocating")
+    host = WorkbenchChannel(row)
+    runtime.initialize(host)
+    instances = {}
+
+    async def create(spec):
+        assert not instances
+        instances[spec["name"]] = {**spec, "id": "allocated", "status": "running"}
+
+    async def get(name, **_):
+        return instances.get(name)
+
+    api = SimpleNamespace(
+        create_sprite=AsyncMock(side_effect=create),
+        get_sprite=AsyncMock(side_effect=get),
+        get_service=AsyncMock(return_value={"runtime": {"running": True}}),
+        start_sprite=AsyncMock(),
+        set_network_policy=AsyncMock(),
+        keep_awake=AsyncMock(),
+    )
+    monkeypatch.setattr(runtime, "api", api)
+    monkeypatch.setattr(runtime, "exec_client", SimpleNamespace(execute=AsyncMock()))
+    monkeypatch.setattr(runtime, "rate_limiter", SimpleNamespace(acquire=AsyncMock()))
+    await runtime.allocate(host)
+    resource = host.resource
+    name = resource["resource_id"]
+    assert set(instances[name]["services"]) == {"puppyone-files"}
+    provisioning.verify_host_bootstrap(row, {"combined_host": 1, "host_export": 0}, resource)
+    row.update(state="resuming", resource=resource)
+    instances[name]["status"] = "warm"
+    await runtime.resume(WorkbenchChannel(row))
+    assert api.create_sprite.await_count == 1
+    api.start_sprite.assert_awaited_once_with(name, cold=True)
+    assert all(c.args[1] == "puppyone-files" for c in api.get_service.await_args_list)
+
+    delivered = asyncio.Event()
+    secret = {"code": "one-use-only", "deployment": "https://example.invalid/api/v1"}
+    channel = SimpleNamespace(
+        connect=AsyncMock(), close=AsyncMock(side_effect=delivered.set), control=AsyncMock()
+    )
+    service = SimpleNamespace(
+        channel_factory=lambda _: channel,
+        host_enrollment=AsyncMock(return_value=secret),
+    )
+    row["state"] = "running"
+    await schedule_post_ready_provisioning(service, row)
+    await asyncio.wait_for(delivered.wait(), 2)
+    channel.control.assert_awaited_once_with("host-enrollment", secret, timeout=30)
+    row["host_device_id"] = str(uuid4())
+    await schedule_post_ready_provisioning(service, row)
+    service.host_enrollment.assert_awaited_once_with(row["user_id"], row["id"])
+    assert secret["code"] not in str(row)
+    assert secret["code"] not in str(instances)
