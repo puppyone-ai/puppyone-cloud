@@ -85,6 +85,13 @@ class WorkbenchChannel(ControlChannel):
             workspace_id=self.workbench_id,
         )
         self.resource.update(resource)
+        if binding.get("deployment"):
+            # Reconciliation and cleanup sometimes receive just the resource.
+            # Keep their policy identical to the previously validated binding.
+            self.resource.update(
+                deployment=binding["deployment"],
+                deployment_version=binding["deployment_version"],
+            )
         self.resource["provider"] = binding["provider"]
         if resource and "target_id" not in resource:
             # Never change the connection identity of an existing legacy row.

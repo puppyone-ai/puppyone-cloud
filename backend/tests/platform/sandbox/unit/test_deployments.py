@@ -204,6 +204,12 @@ async def test_single_allocation_cold_wake_and_enrollment_use_one_resource(machi
     await runtime.allocate(host)
     resource = host.resource
     name = resource["resource_id"]
+    from src.platform.sandbox.registry import binding_capabilities
+
+    assert binding_capabilities(None, resource).owner_only_execution
+    assert binding_capabilities(None, resource).host_export_transport == "none"
+    with pytest.raises(ValueError, match="Conflicting sandbox deployments"):
+        WorkbenchChannel(dict(row, resource=dict(resource, deployment="sprites_v2_isolated")))
     assert set(instances[name]["services"]) == {"puppyone-files"}
     config = instances[name]["config"]
     assert config["max_cpus"] == host.machine_guest["cpus"]
