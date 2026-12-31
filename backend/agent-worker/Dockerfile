@@ -117,7 +117,7 @@ COPY --from=host-fetcher /out/ /opt/puppyone-agent/host/bin/
 RUN mkdir -p /opt/puppyone/agents/bin
 COPY sprites-init.mjs host-supervisor.mjs sprites-control.py ./
 COPY providers/docker-recovery.mjs ./providers/
-COPY runtime-contract.mjs write-runtime-manifest.mjs sandbox-profiles.json ./
+COPY runtime-contract.mjs write-runtime-manifest.mjs verify-headless-cli.mjs sandbox-profiles.json ./
 COPY screen/profile.json screen/profile.mjs screen/supervisor.mjs screen/relay.mjs screen/signal-relay.mjs screen/install.sh screen/install-runtime-v1.sh screen/verify.mjs /opt/puppyone-agent/screen/
 COPY screen/assets/ /opt/puppyone-agent/screen/assets/
 COPY layers/ /opt/puppyone-agent/layers/
@@ -138,13 +138,13 @@ RUN set -eu; if [ -x /opt/puppyone-agent/host/bin/puppyone ]; then \
       runuser -u node -- env HOME=/home/node /usr/local/bin/puppyone skill install --all && \
       test -s /home/node/.agents/skills/puppyone/SKILL.md && \
       test -s /home/node/.claude/skills/puppyone/SKILL.md && \
-      runuser -u node -- /usr/local/bin/puppyone skill | grep -q '^\[puppyone:skill\] end of guide v'; \
+      runuser -u node -- env HOME=/home/node node /opt/puppyone-agent/verify-headless-cli.mjs; \
     fi
 # Publication reuses tags by build_id. Include recipe-only changes (such as
 # cache ownership) and the Git wrapper installed outside the agent directory.
 RUN --mount=type=bind,source=Dockerfile,target=/tmp/puppyone.Dockerfile \
     sha256sum /tmp/puppyone.Dockerfile /usr/local/bin/git > image-recipe.sha256
-RUN node write-runtime-manifest.mjs
+RUN node write-runtime-manifest.mjs --installed-root /
 # A root build step using HOME=/home/node (including Rosetta under
 # linux/amd64 emulation) must not create the user's XDG cache as root.
 RUN mkdir -p /workspace /home/node && chown node:node /workspace /home/node \
@@ -164,7 +164,7 @@ FROM computer-core AS sprites_v2_single
 ENV PUPPYONE_SINGLE_IMAGE=1
 RUN test -x /usr/local/bin/puppyone-host-start \
     && test ! -e /opt/puppyone-agent/workbench-host-export.mjs \
-    && cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs
+    && cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs --installed-root /
 
 # Preserve the existing image targets for split workspaces and old bindings.
 FROM computer-core AS base
@@ -174,11 +174,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && usermod -p '*' puppyone-export \
     && rm -rf /var/lib/apt/lists/*
 COPY workbench-host-export.mjs sprites-mount.mjs /opt/puppyone-agent/
-RUN cd /opt/puppyone-agent && node write-runtime-manifest.mjs
+RUN cd /opt/puppyone-agent && node write-runtime-manifest.mjs --installed-root /
 
 # Backward-compatible `--target desktop` alias over the identical unified image.
 FROM base AS desktop
-RUN cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs
+RUN cd /opt/puppyone-agent && PUPPYONE_SANDBOX_PROFILE=desktop node write-runtime-manifest.mjs --installed-root /
 
 # The last stage is the default build target.
 FROM base AS workspace
