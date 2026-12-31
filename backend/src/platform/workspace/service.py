@@ -23,7 +23,7 @@ from src.platform.workspace.execution.worker_port import WorkerDisconnected, Wor
 from src.platform.workspace.filesystem.port import FilesystemError, FilesystemPort, GitTransport
 from src.shared_types.grants import ProjectAction
 
-from .admission import AdmissionSnapshots
+from .admission import AdmissionSnapshots, require_execution_owner
 from .collaboration import get_agent_collaboration_router
 from .desktop_access import check_desktop_entitled
 from .errors import WorkspaceError
@@ -119,16 +119,7 @@ class WorkbenchAdmission:
         return context, grant
 
     def admit(self, context, identity=None):
-        """Admit an interactive Agent run onto the caller's Personal Agent VM,
-        or onto the Project Host Sprite when this Project runs on Sprites 1.0
-        single-host mode.
-
-        On Sprites 2, the Project Host VM (``is_default=True``) is pure
-        thin storage / Live Files / NFSv4.1 export / Git backup and MUST NEVER
-        run any Agent harness. Legacy callers passing ``identity=None`` or the
-        Project Host VM ID are transparently routed to the caller's own Personal
-        Agent VM.
-        """
+        """Route by the pinned topology. Only split computers need a personal VM."""
         if identity is None:
             default_fn = getattr(self.repository, "default", None)
             policy = getattr(context, "policy", None)
@@ -140,6 +131,7 @@ class WorkbenchAdmission:
                     and host_row.get("owner_deleted_at") is None
                     and row_capabilities(host_row).topology == "single_host"
                 ):
+                    require_execution_owner(host_row, context.user_id, context.project_id)
                     return host_row
             row = self.repository.personal_agent(context.user_id, context.project_id)
         else:
@@ -152,6 +144,7 @@ class WorkbenchAdmission:
                 raise WorkspaceError(404, {"code": "workbench_not_found"})
             if _is_shared_default(row):
                 if row_capabilities(row).topology == "single_host":
+                    require_execution_owner(row, context.user_id, context.project_id)
                     return row
                 row = self.repository.personal_agent(context.user_id, context.project_id)
             else:
@@ -271,10 +264,11 @@ class WorkbenchService(WorkbenchAdmission):
             return None
 
     async def personal_agent_sandbox_row(self, user: str, project: str):
-        """Zero-allocation lookup of the caller's Personal Agent VM (or Sprites 1.0 single-host) for sandbox/screen status."""
+        """Zero-allocation lookup of the caller's Personal Agent VM (or single-host) for sandbox/screen status."""
         snapshot = self.snapshots.get(user, project)
         host_row = snapshot.get("workbench") if isinstance(snapshot, dict) else None
         if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            require_execution_owner(host_row, user, project)
             if host_row.get("state") != "retired" and host_row.get("binding"):
                 return host_row
             return {
@@ -364,6 +358,8 @@ class WorkbenchService(WorkbenchAdmission):
             workbench_choices.pop("platform")
         capabilities = row_capabilities(host_row)
         single_host = capabilities.topology == "single_host"
+        if single_host and host_row is not None:
+            require_execution_owner(host_row, user, project)
         if has_isolated:
             await run_blocking(
                 self.authorization.authorize_facts,
@@ -706,10 +702,11 @@ class WorkbenchService(WorkbenchAdmission):
 
 
     def personal_agent_status(self, user: str, project: str):
-        """Zero-allocation status read for the caller's Personal Agent VM (or Sprites 1.0 single-host)."""
+        """Zero-allocation status read for the caller's Personal Agent VM (or single-host)."""
         ctx, _ = self.context(user, project, ProjectAction.AGENT_RUN)
         host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
         if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            require_execution_owner(host_row, user, project)
             return host_row
         row = self.repository.personal_agent_get(user, project)
         if row is not None and row.get("user_id") != user:
@@ -719,13 +716,14 @@ class WorkbenchService(WorkbenchAdmission):
     REQUIRED_PERSONAL_AGENT_HOST_VERSION = 2
 
     async def open_personal_agent(self, user: str, project: str):
-        """Lazily create and wake the caller's Personal Agent VM (or Sprites 1.0 single-host).
+        """Lazily create and wake the caller's Personal Agent VM (or single-host).
 
         Never deletes or forcibly upgrades an existing running VM.
         """
         ctx, _ = await run_blocking(self.context, user, project, ProjectAction.AGENT_RUN)
         host_row = ctx.get("workbench") if isinstance(ctx, dict) else None
         if host_row is not None and row_capabilities(host_row).topology == "single_host":
+            require_execution_owner(host_row, user, project)
             if host_row.get("state") != "running":
                 host_row = await self.request_open(user, project, host_row)
             return host_row

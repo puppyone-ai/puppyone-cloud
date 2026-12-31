@@ -161,6 +161,10 @@ class HostService:
                 # ordinary folder. Only a signed registration can mark it.
                 "sharing_scope": "folders",
                 **({"managed_by": "cloud"} if str(device["id"]) in linked else {}),
+                **({"attachments": [
+                    {key: item[key] for key in ("id", "kind", "adapter", "name")}
+                    for item in device["attachments"]
+                ]} if "attachments" in device and str(device["id"]) not in linked else {}),
                 "folders": [
                     {
                         **{key: folder[key] for key in folder_fields if key in folder},
@@ -172,16 +176,29 @@ class HostService:
             for device in devices
         ]
 
-    def register_home(self, owner: str, device: UUID, folder: UUID, mode: str, timestamp: int, signature: str):
+    def _verify_machine(self, owner: str, device: UUID, timestamp: int, signature: str, message: bytes) -> bytes:
         if abs(int(time.time()) - timestamp) > DEVICE_REQUEST_SKEW_SECONDS:
             raise HTTPException(401, {"code": "device_clock_skew"})
         record = self._command(self.repository, "host_device_key", p_owner=owner, p_device=str(device))
-        message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{folder}\n{mode}\n{timestamp}".encode()
         try:
             key = bytes.fromhex(record["public_key"])
             Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(signature, validate=True), message)
         except (ValueError, KeyError, TypeError, InvalidSignature, binascii.Error) as exc:
             raise HTTPException(403, {"code": "invalid_machine_proof"}) from exc
+        return key
+
+    def change_attachment(self, owner: str, device: UUID, *, id: UUID, kind: str, adapter: str,
+                          name: str, action: str, timestamp: int, signature: str):
+        message = (f"puppyone-attachment-v1\n{owner}\n{device}\n{id}\n{action}\n"
+                   f"{kind}\n{adapter}\n{timestamp}\n{name}").encode()
+        key = self._verify_machine(owner, device, timestamp, signature, message)
+        return self._command(self.repository, "host_attachment_apply", p_owner=owner, p_device=str(device),
+                             p_key="\\x" + key.hex(), p_id=str(id), p_kind=kind, p_adapter=adapter,
+                             p_name=name, p_action=action)
+
+    def register_home(self, owner: str, device: UUID, folder: UUID, mode: str, timestamp: int, signature: str):
+        message = f"puppyone-personal-home-v1\n{owner}\n{device}\n{folder}\n{mode}\n{timestamp}".encode()
+        key = self._verify_machine(owner, device, timestamp, signature, message)
         return self._command(self.repository, "host_personal_home_register", p_owner=owner, p_device=str(device),
                              p_folder=str(folder), p_key="\\x" + key.hex(), p_initial=mode == "initial")
 

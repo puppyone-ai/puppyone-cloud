@@ -48,6 +48,16 @@ class HostEnrollments:
                                        p_ttl_seconds=ttl_seconds)
         return code if expires else None
 
+    def issue_guest(self, owner: str, guest: UUID) -> str:
+        code = "lima." + secrets.token_urlsafe(32)
+        deadline = HostService._command(
+            self.repository, "host_guest_issue", p_owner=owner,
+            p_guest=str(guest), p_code_hash=code_hash(code),
+        )
+        if not deadline:
+            raise HTTPException(409, {"code": "guest_already_enrolled"})
+        return code
+
     def enroll(self, code: str, public_key: str, name: str, folder: UUID, folder_name: str) -> dict:
         try:
             key = base64.b64decode(public_key, validate=True)
@@ -55,7 +65,8 @@ class HostEnrollments:
             raise HTTPException(400, "Invalid device public key") from exc
         if len(key) != 32:
             raise HTTPException(400, "Invalid device public key")
-        return HostService._command(self.repository, "host_device_enroll", p_code_hash=code_hash(code),
+        command = "host_guest_enroll" if code.strip().startswith("lima.") else "host_device_enroll"
+        return HostService._command(self.repository, command, p_code_hash=code_hash(code),
                                     p_key="\\x" + key.hex(), p_name=name, p_folder=str(folder),
                                     p_folder_name=folder_name)
 

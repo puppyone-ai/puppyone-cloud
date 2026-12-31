@@ -52,6 +52,11 @@ dependencies = [
 puppyone-ssh = "src.platform.access.adapters.ssh.gateway:main"
 puppyone-db = "src.infra.data_migrations.cli:main"
 
+[project.optional-dependencies]
+daytona = [
+    "daytona==2.24.0",
+]
+
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"

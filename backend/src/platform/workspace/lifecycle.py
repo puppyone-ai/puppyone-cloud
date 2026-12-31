@@ -20,11 +20,12 @@ from src.platform.repository_policy import get_repository_policy
 from src.platform.sandbox import (
     ComputerRequest,
     WorkspaceDiskLost,
-    WorkspaceLink,
     binding_for_write,
     binding_profile,
     bound_provider,
     is_host_export_row,
+    mount_workspace,
+    operation_trace,
     platform_family,
     prepare_reverse_tunnel_boot,
     profile_artifact,
@@ -566,7 +567,8 @@ class WorkbenchLifecycle:
             return row
 
     async def progress(self, row, phase):
-        await run_blocking(self.repository.progress, row, phase)
+        with workspace_stage("opening.progress", phase=phase, **operation_trace(row)):
+            await run_blocking(self.repository.progress, row, phase)
 
     async def execute(self, original):
         deadline = datetime.fromisoformat(original["open_deadline"])
@@ -576,7 +578,7 @@ class WorkbenchLifecycle:
             return
         if original["state"] == "pausing":
             return  # The same lifecycle's maintenance finishes pause before wake.
-        with workspace_stage("opening.claim"):
+        with workspace_stage("opening.claim", **operation_trace(original)):
             claimed = await run_blocking(self.repository.begin_open, original)
         if not claimed["acquired"]:
             return
@@ -586,7 +588,12 @@ class WorkbenchLifecycle:
             while True:
                 await asyncio.sleep(30)
                 current = await run_blocking(self.repository.get, row["id"])
-                if current["operation_id"] != row["operation_id"] or not current["open_requested"]:
+                if (
+                    not current
+                    or current["operation_id"] != row["operation_id"]
+                    or current.get("generation") != row.get("generation")
+                    or not current["open_requested"]
+                ):
                     raise WorkspaceUnavailable("workbench_operation_replaced")
                 await self.progress(current, current["operation_phase"])
 
@@ -717,81 +724,10 @@ class WorkbenchLifecycle:
     async def ensure_host_export_mounted(self, agent_row, *, agent_host=None, host_row=None):
         """Start the Host VM exporter, grant this Agent's key (+ Sprites ServiceGrant), and mount /workspace/repo."""
         host_row = host_row or await self.ensure_host_running(agent_row)
-        require_link_affinity(host_row, agent_row)
-        protocol = settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL
-        project_host = self.channel_factory(host_row)
-        owned_agent = agent_host is None
-        agent_channel = agent_host or self.channel_factory(agent_row)
-        grant_id = None
-        try:
-            await project_host.connect()
-            host_cap = await project_host.control("capabilities")
-            if host_cap.get("host_export") != 1:
-                raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
-
-            link = WorkspaceLink.for_host(project_host.runtime, host_row)
-            export_info = await project_host.control("host-export-start", link.start_params(protocol))
-
-            if owned_agent:
-                await agent_channel.connect()
-            agent_cap = await agent_channel.control("capabilities")
-            validate_runtime(agent_cap.get("runtime"))
-            if agent_cap.get("host_export") != 1:
-                raise WorkspaceUnavailable("workbench_host_export_unsupported", retryable=False)
-
-            client_key = await agent_channel.control("host-export-client-key")
-            grant_id = await link.grant(agent_row["id"], agent_channel.resource)
-            grant_payload = {
-                "agent_id": agent_row["id"],
-                "public_key": client_key["public_key"],
-                "protocol": export_info["protocol"],
-                "transport": link.transport,
-            }
-            await project_host.control("host-export-grant", grant_payload)
-
-            target_host, target_port = link.address()
-            mount_payload = {
-                "protocol": export_info["protocol"],
-                "host_ip": target_host,
-                "port": target_port,
-                "host_public_key": export_info["host_public_key"],
-                "export_path": export_info["export_path"],
-                "target_ref": "refs/heads/workspace",
-            }
-            mount_payload["transport"] = link.transport
-            mount_info = await agent_channel.control("host-export-mount", mount_payload)
-            receipt = {
-                "host_workbench_id": host_row["id"],
-                "host_generation": host_row["generation"],
-                "host_compute_epoch": host_row.get("compute_epoch"),
-                "protocol": export_info["protocol"],
-                "host_ip": target_host,
-                "transport": link.transport,
-                "port": target_port,
-                "grant_id": grant_id,
-                "fstype": mount_info.get("fstype"),
-                "reused": bool(mount_info.get("reused")),
-            }
-            if (
-                agent_row.get("workbench_kind") == "personal_agent"
-                and mount_info.get("host_bootstrap") == 1
-            ):
-                receipt["host_bootstrap"] = 1
-            return receipt
-        except (Exception, asyncio.CancelledError):
-            # A failed mount has no durable receipt for the normal revoke path.
-            if grant_id:
-                with suppress(Exception):
-                    async with asyncio.timeout(10):
-                        await link.revoke(grant_id)
-                with suppress(Exception):
-                    async with asyncio.timeout(10):
-                        await project_host.control("host-export-revoke", {"agent_id": agent_row["id"], "protocol": protocol})
-            raise
-        finally:
-            await project_host.close()
-            if owned_agent:
-                await agent_channel.close()
+        return await mount_workspace(
+            host_row, agent_row, agent_host=agent_host, channel_factory=self.channel_factory,
+            protocol=settings.CLOUD_AGENT_HOST_EXPORT_PROTOCOL, validate_runtime=validate_runtime,
+        )
 
     async def revoke_host_export_agent(self, agent_row):
         """Best-effort revoke one Tier 2 Agent's provider ServiceGrant + Host SSH key & tunnel."""
@@ -961,6 +897,7 @@ class WorkbenchLifecycle:
             await host._open_control()
             capability = await host.control("capabilities")
             validate_runtime(capability.get("runtime"))
+            provisioning.verify_host_bootstrap(row, capability, host.resource)
             if capability.get("workbench_lifecycle") != 1:
                 raise RuntimeError("Workspace artifact does not implement lifecycle initialization")
             await self.progress(row, "initializing")

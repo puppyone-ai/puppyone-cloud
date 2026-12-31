@@ -53,6 +53,8 @@ from .catalog import (
     settings_profile,
     validate_settings,
 )
+from .control.operations import awaiting_files, operation_trace, same_opening, same_runtime
+from .deployments.sprites_v2_isolated.mounts import mount_workspace
 from .errors import WorkerDisconnected, WorkerLost, WorkspaceDiskLost, WorkspaceUnavailable
 from .identity import binding_for_write, bound_provider, provider_queues
 from .placement import (
@@ -242,6 +244,11 @@ __all__ = [
     "resource_identity",
     "revoke_host_export_grant_for",
     "row_capabilities",
+    "mount_workspace",
+    "awaiting_files",
+    "operation_trace",
+    "same_opening",
+    "same_runtime",
     "run_execution_reaper_once",
     "runtime_provider",
     "select_computer",

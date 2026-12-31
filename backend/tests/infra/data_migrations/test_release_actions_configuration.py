@@ -153,6 +153,14 @@ def test_sandbox_image_job_uses_only_image_credentials_after_ci():
     assert "CLOUD_AGENT_SPRITES_V2_TOKEN" in publish["env"]
     assert "SPRITES_IMAGE_REPO" in publish["env"]
     assert "--prepull" in publish["run"]
+    build = steps[-2]
+    for step in (build, publish):
+        assert step["env"]["SINGLE_REPO"] == "${{ vars.CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE_REPO }}"
+        assert 'if [ -n "$SINGLE_REPO" ]; then' in step["run"]
+        assert "--deployment sprites_v2_single" in step["run"]
+    assert "--target sprites_v2_single" in build["run"]
+    assert "--verify-only" in build["run"]
+    assert '--registry-repo "$SINGLE_REPO"' in publish["run"]
 
 
 BACKEND = "ghcr.io/puppyone-ai/puppyone-cloud-backend@sha256:" + "1" * 64

@@ -39,6 +39,10 @@ def build_services_for_host(host: Any, *, internet_mode: str) -> dict[str, dict[
             },
         }
     }
+    if env["PUPPYONE_COMPUTER_ROLE"] == "combined":
+        if env.get("PUPPYONE_WORKSPACE_MOUNT_MODE") != "local" or env.get("PUPPYONE_PERSIST_HOME") != "1":
+            raise ValueError("Combined role requires a persistent local workspace")
+        return services
     is_tier2_agent = bool(getattr(host, "host_workbench_id", None))
     if not is_tier2_agent:
         services[WORKSPACE_SERVICE_NAME] = {

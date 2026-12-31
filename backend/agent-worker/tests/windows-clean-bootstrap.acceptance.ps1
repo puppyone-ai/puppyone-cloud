@@ -210,8 +210,13 @@ try {
   $probe = Start-Process -FilePath "$DataRoot\bin\puppyone-host.exe" -ArgumentList '--headless','--records','invalid' -PassThru -Wait
   if ($probe.ExitCode -ne 2) { throw 'Staged Windows Host startup check failed' }
   $installedCli = Join-Path $DataRoot 'bin\puppyone.exe'
+  $cliInfo = (& $installedCli version --json | Out-String) | ConvertFrom-Json
+  if ($LASTEXITCODE -ne 0 -or $cliInfo.distribution -ne 'native' -or $cliInfo.apps_protocol -ne 2) {
+    throw 'Expected native PuppyOne CLI with Headless Apps v2'
+  }
   $cliLines = & $installedCli skill
-  if ($LASTEXITCODE -ne 0 -or $cliLines[-1] -notmatch '^\[puppyone:skill\] end of guide v') {
+  if ($LASTEXITCODE -ne 0 -or $cliLines[-1] -ne "[puppyone:skill] end of guide v$($cliInfo.cli)" -or
+      !($cliLines -match 'apps ls --available')) {
     throw 'Bundled PuppyOne CLI guide unavailable'
   }
   foreach ($agent in @('.agents', '.claude')) {
@@ -222,6 +227,7 @@ try {
   }
   $receipt.post_bootstrap_path = [ordered]@{
     cli_guide = $cliLines[0]
+    cli_apps_protocol = $cliInfo.apps_protocol
     path         = $postPath
     node_exe     = $resolvedNode
     node_version = $nodeVer

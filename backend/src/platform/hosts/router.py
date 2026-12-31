@@ -114,14 +114,17 @@ class HostSshCertificateRequest(BaseModel):
     exec_folder_id: UUID | None = None
     read_folder_id: UUID | None = None
     exec_grant: UUID | None = None
+    apps: Literal["v1"] | None = None
 
     @model_validator(mode="after")
     def one_scope(self):
-        if sum(map(bool, (self.exec_folder_id, self.read_folder_id, self.exec_grant))) > 1:
+        if sum(map(bool, (self.exec_folder_id, self.read_folder_id, self.exec_grant, self.apps))) > 1:
             raise ValueError("At most one restricted scope is allowed")
         return self
 
     def proof_target(self, device: UUID) -> str:
+        if self.apps:
+            return f"apps-v1:{device}:{self.public_key}"
         if self.exec_grant:
             return f"device-exec-v1:{device}:{self.exec_grant}:{self.public_key}"
         if self.read_folder_id:
@@ -129,6 +132,17 @@ class HostSshCertificateRequest(BaseModel):
         if self.exec_folder_id:
             return f"exec-v1:{device}:{self.exec_folder_id}:{self.public_key}"
         return str(device)
+
+
+class AttachmentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    kind: Literal["phone", "tablet"]
+    adapter: Literal["apple_mirroring", "adb"]
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
+    action: Literal["add", "remove"]
+    timestamp: int
+    signature: str = Field(max_length=128)
 
 
 class FolderRegistration(BaseModel):
@@ -267,6 +281,18 @@ async def device_screen(websocket: WebSocket, device_id: UUID):
     await serve_screen(get_gateway(), websocket, device_id, get_auth_service().get_current_user)
 
 
+@router.websocket("/devices/{device_id}/apps")
+async def apps(websocket: WebSocket, device_id: UUID):
+    if not settings.HOST_DEVICES_ENABLED:
+        await websocket.close(code=4003)
+        return
+    if forwarding():
+        await forward_websocket(websocket, f"/api/v1/hosts/devices/{device_id}/apps")
+        return
+    from src.platform.auth.dependencies import get_auth_service
+    await serve_tunnel(get_gateway(), websocket, device_id, get_auth_service().get_current_user, apps=True)
+
+
 @router.websocket("/devices/{device_id}/tunnel")
 async def device_exec(websocket: WebSocket, device_id: UUID):
     if not settings.HOST_DEVICES_ENABLED:
@@ -308,7 +334,7 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
     Also requires proof that the requesting computer itself is an active,
     non-revoked device of ``user`` (revoking B blocks B from issuing new certs).
     """
-    connection.verify_caller(
+    caller = connection.verify_caller(
         user.user_id,
         request.headers.get(CALLER_DEVICE_HEADER),
         request.headers.get(CALLER_TIMESTAMP_HEADER),
@@ -334,11 +360,17 @@ def ssh_certificate(device_id: UUID, body: HostSshCertificateRequest, request: R
         or (body.exec_folder_id and "terminal" in disabled)
     ):
         raise HTTPException(403, {"code": "not_allowed"})
+    if body.apps:
+        from .socket_auth import personal_pair
+        if ("apps" in disabled or not isinstance(caller, UUID) or caller == device_id
+                or not personal_pair(user.user_id, caller, device_id)):
+            raise HTTPException(403, {"code": "not_allowed"})
     if body.exec_grant and _exec_grants(user.user_id, [str(device_id)]).get(str(device_id)) != str(body.exec_grant):
         raise HTTPException(403, {"code": "not_allowed"})
     issued = host_ssh_authority().issue(user.user_id, device_id, body.public_key,
                                         exec_folder_id=body.exec_folder_id,
-                                        read_folder_id=body.read_folder_id, exec_grant=body.exec_grant)
+                                        read_folder_id=body.read_folder_id, exec_grant=body.exec_grant,
+                                        **({"apps_caller": caller} if body.apps else {}))
     return {**issued, "host_key": device_host_key(record["public_key"]),
             "gateway_url": settings.HOST_GATEWAY_PUBLIC_URL or None}
 
@@ -368,6 +400,20 @@ def _exec_grants(owner: str, registrations: list[str]) -> dict[str, str]:
     except ValueError:
         return {}
     return get_route().exec_grants(str(owner), devices)
+
+
+@router.post("/guests/{guest_id}/enrollment")
+def issue_guest_enrollment(
+    guest_id: UUID,
+    response: Response,
+    user: CurrentUser = Depends(get_signed_in_person),
+    service: HostService = Depends(get_host_service),
+):
+    """Issue a short-lived personal device code for one explicitly selected Guest."""
+    from .enrollment import HostEnrollments
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"code": HostEnrollments(service.repository).issue_guest(user.user_id, guest_id)}
 
 
 @router.get("")
@@ -429,6 +475,15 @@ def register_device(body: DeviceRegistration, user: CurrentUser = Depends(get_pe
         identity = service.register_device(user.user_id, body.public_key, body.name, body.platform,
                                            session_id=session_of(user))
     return {"device_id": identity}
+
+
+@router.post("/devices/{device_id}/attachments")
+def change_attachment(device_id: UUID, body: AttachmentChange,
+                      user: CurrentUser = Depends(get_signed_in_person),
+                      service: HostService = Depends(get_host_service)):
+    if body.id.int == 0 or not body.name.strip():
+        raise HTTPException(400, "Invalid attachment")
+    return service.change_attachment(user.user_id, device_id, **body.model_dump())
 
 
 @router.post("/devices/{device_id}/folders", status_code=201)

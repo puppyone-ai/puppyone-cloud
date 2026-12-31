@@ -474,3 +474,22 @@ def test_public_workbench_exposes_operation_id_for_status_polling_correlation():
         "error": "workbench_connection_unavailable",
         "retryable": True,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [
+    {"operation_id": "new-lease"},
+    {"operation_until": "2020-01-01T00:00:00+00:00"},
+    {"operation_until": "invalid"},
+    {"open_requested": False},
+    {"sandbox_deployment": "different"},
+])
+async def test_root_read_cannot_commit_a_replaced_opening(replacement):
+    service = handoff_service()
+    original = service.context.return_value[0]
+    original["workbench"]["operation_id"] = "original"
+    newer = {**original, "workbench": {**original["workbench"], **replacement}}
+    service.context.return_value = (newer, object())
+    with pytest.raises(WorkerDisconnected, match="changed during opening"):
+        await service.opening.prepare("owner", "project", "one", context=original)
+    service.repository.finish_open.assert_not_called()
