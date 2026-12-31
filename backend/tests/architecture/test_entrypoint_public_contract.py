@@ -519,6 +519,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     # Computer CLI adds mutually exclusive optional folder UUIDs. Desktop requests keep
     # the original public-key-only contract.
     cert = normalize(app.openapi()["components"]["schemas"]["HostSshCertificateRequest"])
+    # Apps has its own opt-in certificate purpose. Removing it must yield
+    # the exact released schema, including the existing machine grant.
+    assert "apps" not in cert["required"]
+    assert cert["properties"].pop("apps") == {
+        "anyOf": [{"type": "string", "const": "v1"}, {"type": "null"}],
+        "title": "Apps",
+    }
+    assert fingerprint(cert) == "f7ebbcbb37e3a8b90b98f7ca1293327d21b0965e298bdbba2431855ec32ddaca"
     # The device SSH tunnel accepts a separate, optional grant version. Removing
     # that field must reproduce the entire previous certificate request.
     assert "exec_grant" not in cert["required"]
@@ -537,7 +545,7 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         {"type": "string", "format": "uuid"}, {"type": "null"}
     ]
     assert fingerprint(cert) == schemas["HostSshCertificateRequest"]
-    schemas["HostSshCertificateRequest"] = "f7ebbcbb37e3a8b90b98f7ca1293327d21b0965e298bdbba2431855ec32ddaca"
+    schemas["HostSshCertificateRequest"] = "83f701d870ff6d5ac445f70785a3778cb3e76ae4b242a1ecf31514b79889a96d"
     assert schemas["FolderRegistration"] == "8613dd10c9ba5809e3678642d6aa2ca2144059197fa43332f6fc4780dff99317"
     schemas["FolderRegistration"] = "b06574c0ca813565aa02a4d04b4443097d1e69dd9f25c6708b3e79bfb7059a5c"
     assert schemas["DeviceRegistration"] == "269b5c3bf9fb882f6e29c3946b0c24194b3036b40c88e217a2e14d10cadfd41d"
