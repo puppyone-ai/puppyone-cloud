@@ -257,8 +257,26 @@ jobs:
       - name: Build the backend image
         if: steps.config.outputs.enabled == 'true'
         run: |
+          set -euo pipefail
+          image="$BACKEND_REPOSITORY:$GITHUB_SHA"
           docker build --platform linux/amd64 --build-arg SOURCE_SHA="$GITHUB_SHA" \
-            -t "$BACKEND_REPOSITORY:$GITHUB_SHA" backend
+            -t "$image-base" backend
+          if [ "$GITHUB_REPOSITORY" = puppyone-ai/puppyone-cloud ]; then
+            docker build --platform linux/amd64 --build-arg BACKEND_IMAGE="$image-base" \
+              -t "$image" .github/hosted-secrets
+            docker run --rm --network none --read-only \
+              -v "$PWD/.github/hosted-secrets/test_inject.py:/opt/hosted-secrets/test_inject.py:ro" \
+              --entrypoint /opt/hosted-secrets/venv/bin/python \
+              "$image" -I -B /opt/hosted-secrets/test_inject.py
+            # Exercise the image CMD too. A partial configuration must
+            # fail before the original dispatcher can start a service.
+            status=0
+            docker run --rm --network none --read-only -e SERVICE_ROLE=unsupported \
+              -e OP_SERVICE_ACCOUNT_TOKEN=placeholder "$image" || status=$?
+            test "$status" = 78
+          else
+            docker tag "$image-base" "$image"
+          fi
       - name: Smoke-test the backend image
         if: steps.config.outputs.enabled == 'true'
         run: |
