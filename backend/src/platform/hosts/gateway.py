@@ -70,6 +70,7 @@ class DeviceConnection:
     protocol: int = 1
     boot_id: UUID | None = None
     exec_grant: UUID | None = None
+    apps: bool = False
 
     async def send(self, frame: dict):
         async with self.send_lock:
@@ -125,7 +126,7 @@ class HostGateway:
             if previous:
                 end_screens(previous)
                 await _close(previous.websocket, CLOSE_REPLACED)
-            await connection.send({"type": "ready", "epoch": str(epoch), "device_exec": 1})
+            await connection.send({"type": "ready", "epoch": str(epoch), "device_exec": 1, "apps": 1})
             with suppress(Exception):
                 await get_status_broadcaster().publish_device(hello["owner"], str(device), online=True)
             logger.info("host_device_connected", extra={
@@ -146,6 +147,8 @@ class HostGateway:
                             p_gateway=GATEWAY_INSTANCE, p_lease_seconds=LEASE_SECONDS):
                         raise ValueError("Device lease expired")
                     await connection.send({"type": "heartbeat_ack"})
+                elif message == {"type": "apps_ready"}:
+                    connection.apps = True
                 elif kind == "exec_grant" and set(message) == {"type", "grant"}:
                     # Scoped to this authenticated connection. Never a bearer credential.
                     connection.exec_grant = UUID(message["grant"]) if message["grant"] else None

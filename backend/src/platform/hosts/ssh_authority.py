@@ -44,8 +44,8 @@ class HostSshAuthority:
 
     def issue(self, owner: str, device: UUID, client_public_key: str, now: float | None = None,
               *, exec_folder_id: UUID | None = None, read_folder_id: UUID | None = None,
-              exec_grant: UUID | None = None) -> dict:
-        if sum(map(bool, (exec_folder_id, read_folder_id, exec_grant))) > 1:
+              exec_grant: UUID | None = None, apps_caller: UUID | None = None) -> dict:
+        if sum(map(bool, (exec_folder_id, read_folder_id, exec_grant, apps_caller))) > 1:
             raise HTTPException(422, {"code": "invalid_scope"})
         try:
             user_key = asyncssh.import_public_key(client_public_key)
@@ -57,7 +57,9 @@ class HostSshAuthority:
         valid_before = current + CERTIFICATE_SECONDS
         # Older Hosts require an exact user:<owner> match and reject this ID.
         key_id = f"user:{owner}"
-        if exec_grant:
+        if apps_caller:
+            key_id = f"apps-v1:{owner}:{apps_caller}"
+        elif exec_grant:
             key_id = f"device-exec-v1:{owner}:{exec_grant}"
         elif exec_folder_id:
             key_id = f"exec-v1:{owner}:{exec_folder_id}"

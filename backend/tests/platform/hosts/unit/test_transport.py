@@ -74,7 +74,7 @@ def test_device_socket_carries_tunnel_bytes_and_owner_revocation_ends_access(mon
         socket.send_json({"owner": OWNER, "challenge_id": str(FOLDER), "epoch": str(EPOCH),
                           "nonce": "proof", "signature": "signature",
                           "protocol": 1, "boot_id": BOOT, "app_version": "1.4.0"})
-        assert socket.receive_json() == {"type": "ready", "epoch": str(EPOCH), "device_exec": 1}
+        assert socket.receive_json() == {"type": "ready", "epoch": str(EPOCH), "device_exec": 1, "apps": 1}
         monkeypatch.setattr("src.platform.hosts.tunnel.personal_pair", lambda *args: True)
         route = f"/api/v1/hosts/devices/{DEVICE}/tunnel"
         protocols = ["version.bearer.owner-token"]

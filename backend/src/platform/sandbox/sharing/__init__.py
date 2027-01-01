@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ..control.registry import selected_deployment
 from ..identity import bound_provider
 from ..port import (
     HOST_EXPORT_TRANSPORT_PROVIDER_SERVICE,
@@ -17,8 +18,10 @@ from ..port import (
 
 def require_link_affinity(host: dict, member: dict) -> None:
     """Check both ends before allocating, granting access or issuing SSH keys."""
+    plan = selected_deployment(host)
     if (
-        member.get("host_workbench_id") != host["id"]
+        (plan and plan.topology == "single_host")
+        or member.get("host_workbench_id") != host["id"]
         or host.get("project_id") != member.get("project_id")
         or bound_provider(host.get("binding"), host.get("resource"))
         != bound_provider(member.get("binding"), member.get("resource"))

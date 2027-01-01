@@ -6,6 +6,7 @@ produces a Windows-native ZIP containing:
   ``platform/win32/bootstrap.ps1``, and ``layers/windows-*``)
 - ``bin/PuppyOneTaskHelper.exe``: precompiled LocalSystem task-isolation Windows Service
 - ``bin/puppyone-stream.exe``: prebuilt DXGI/GDI + OpenH264 + SendInput streamer
+- ``bin/puppyone.exe`` and ``skills/puppyone/``: matching native client and Agent entry
 - ``bin/{cua-driver.cmd,cua-driver-win.mjs,puppyone-desktop.cmd,puppyone-chromium.cmd}``:
   Windows computer-use and desktop wrappers
 - ``skills/computer-use/SKILL.windows.md``: Windows computer-use skill asset
@@ -17,6 +18,8 @@ Usage:
         --agent-dir backend/agent-worker \
         --helper-exe path/to/PuppyOneTaskHelper.exe \
         --stream-exe path/to/puppyone-stream.exe \
+        --cli-exe path/to/puppyone-headless-cli.exe \
+        --cli-skill path/to/puppyone/cli/skills/puppyone \
         --output dist/puppyone-windows-worker-x86_64.zip \
         --sha256-output dist/puppyone-windows-worker-x86_64.zip.sha256
 
@@ -133,6 +136,8 @@ def build(
     stream_exe: Path,
     output: Path,
     runtime_manifest_path: Path | None = None,
+    cli_exe: Path | None = None,
+    cli_skill: Path | None = None,
 ) -> dict[str, object]:
     """Assemble the deterministic Windows guest bundle ZIP and return metadata + SHA-256."""
     agent_dir = agent_dir.resolve()
@@ -188,12 +193,41 @@ def build(
         entries[f"agent/{rel.as_posix()}"] = file_path.read_bytes()
 
     # Ensure runtime-manifest.json is always included from manifest_src.
-    entries["agent/runtime-manifest.json"] = manifest_src.read_bytes()
+    # Rebuild from the staged Windows payload. Never inherit native evidence
+    # from the computer that assembled the worker (including a Linux builder).
+    packages = runtime_manifest["system_packages"] = {}
+    capabilities = runtime_manifest.setdefault("capabilities", [])
+    capabilities[:] = [item for item in capabilities if item != "puppyone_cli"]
 
     helper_bytes = helper_exe.read_bytes()
     stream_bytes = stream_exe.read_bytes()
     entries["bin/PuppyOneTaskHelper.exe"] = helper_bytes
     entries["bin/puppyone-stream.exe"] = stream_bytes
+    packages["puppyone-stream"] = _sha256_bytes(stream_bytes)
+    packages["puppyone-task-helper"] = _sha256_bytes(helper_bytes)
+
+    if (cli_exe is None) != (cli_skill is None):
+        raise ValueError("Supply both the native PuppyOne CLI and its matching Skill")
+    if cli_exe is not None and cli_skill is not None:
+        for key, source in {
+            "bin/puppyone.exe": cli_exe,
+            "skills/puppyone/SKILL.md": cli_skill / "SKILL.md",
+            "skills/puppyone/references/setup.md": cli_skill / "references/setup.md",
+        }.items():
+            if not source.is_file() or not source.stat().st_size:
+                raise ValueError(f"Missing native CLI asset: {source}")
+            entries[key] = source.read_bytes()
+        # The runtime manifest is generated before staging the Windows binaries.
+        # Include this payload so a different CLI produces a distinct build ID.
+        version = hashlib.sha256(runtime_manifest.get("build_id", "").encode())
+        for name in ("bin/puppyone.exe", "skills/puppyone/SKILL.md", "skills/puppyone/references/setup.md"):
+            version.update(bytes.fromhex(_sha256_bytes(entries[name])))
+        runtime_manifest["build_id"] = version.hexdigest()
+        packages["puppyone-cli"] = _sha256_bytes(entries["bin/puppyone.exe"])
+        packages["puppyone-skill"] = _sha256_bytes(entries["skills/puppyone/SKILL.md"])
+        if "puppyone_cli" not in capabilities:
+            capabilities.append("puppyone_cli")
+    entries["agent/runtime-manifest.json"] = (json.dumps(runtime_manifest, sort_keys=True) + "\n").encode()
 
     cua_manifest: dict[str, dict[str, object]] = {}
     for arcname, src in sorted(cua_entries.items()):
@@ -220,6 +254,12 @@ def build(
         "runtime_manifest": runtime_manifest,
         "file_count": len(entries) + 1,
     }
+    if cli_exe is not None:
+        raw = entries["bin/puppyone.exe"]
+        bundle_manifest["binaries"]["bin/puppyone.exe"] = {
+            "sha256": _sha256_bytes(raw),
+            "size_bytes": len(raw),
+        }
     entries["bundle-manifest.json"] = (
         json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
@@ -254,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--helper-exe", type=Path, required=True)
     parser.add_argument("--stream-exe", type=Path, required=True)
+    parser.add_argument("--cli-exe", type=Path)
+    parser.add_argument("--cli-skill", type=Path)
     parser.add_argument("--runtime-manifest", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sha256-output", type=Path, default=None)
@@ -264,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         agent_dir=args.agent_dir,
         helper_exe=args.helper_exe,
         stream_exe=args.stream_exe,
+        cli_exe=args.cli_exe,
+        cli_skill=args.cli_skill,
         output=args.output,
         runtime_manifest_path=args.runtime_manifest,
     )

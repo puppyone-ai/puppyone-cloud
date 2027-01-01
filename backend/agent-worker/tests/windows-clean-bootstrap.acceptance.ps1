@@ -205,7 +205,25 @@ try {
   if ($resolvedGit.ToLowerInvariant() -ne $expectedGit.ToLowerInvariant()) {
     throw "Expected git.exe at $expectedGit, got $resolvedGit"
   }
+  $installedCli = Join-Path $DataRoot 'bin\puppyone.exe'
+  $cliInfo = (& $installedCli version --json | Out-String) | ConvertFrom-Json
+  if ($LASTEXITCODE -ne 0 -or $cliInfo.distribution -ne 'native' -or $cliInfo.apps_protocol -ne 2) {
+    throw 'Expected native PuppyOne CLI with Headless Apps v2'
+  }
+  $cliLines = & $installedCli skill
+  if ($LASTEXITCODE -ne 0 -or $cliLines[-1] -ne "[puppyone:skill] end of guide v$($cliInfo.cli)" -or
+      !($cliLines -match 'apps ls --available')) {
+    throw 'Bundled PuppyOne CLI guide unavailable'
+  }
+  foreach ($agent in @('.agents', '.claude')) {
+    $entry = Join-Path $DataRoot "homes\agent\$agent\skills\puppyone\SKILL.md"
+    if (!(Test-Path -LiteralPath $entry) -or !(Select-String -Path $entry -Pattern '^name: puppyone$' -Quiet)) {
+      throw "Missing PuppyOne Skill in $agent"
+    }
+  }
   $receipt.post_bootstrap_path = [ordered]@{
+    cli_guide = $cliLines[0]
+    cli_apps_protocol = $cliInfo.apps_protocol
     path         = $postPath
     node_exe     = $resolvedNode
     node_version = $nodeVer

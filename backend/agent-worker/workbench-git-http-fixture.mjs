@@ -42,8 +42,13 @@ export async function gitHttpFixture(format) {
         const output = []; let stderr = '';
         child.stdout.on('data', data => output.push(data)); child.stderr.on('data', data => {stderr += data;});
         child.once('error', reject);
-        child.once('exit', code => {
-          if (code) return reject(new Error(`Stock Git CGI ${code}: ${stderr}`));
+        // Git can close its input as soon as it has decoded a complete request.
+        // Drain stdout before parsing headers, even if stdin closed first.
+        child.stdin.on('error', error => {
+          if (error.code !== 'EPIPE') reject(error);
+        });
+        child.once('close', (code, signal) => {
+          if (code !== 0) return reject(new Error(`Stock Git CGI ${signal || code}: ${stderr}`));
           const response = Buffer.concat(output), split = response.indexOf('\r\n\r\n');
           if (split < 0) return reject(new Error('Missing Git CGI headers'));
           const headers = response.subarray(0, split).toString();

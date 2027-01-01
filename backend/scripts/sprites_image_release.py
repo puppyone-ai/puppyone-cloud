@@ -1,4 +1,4 @@
-"""Publish the unified Sprites 2 sandbox OCI image, pre-pull it, and pin on Railway.
+"""Verify or publish a Sprites 2 sandbox OCI image for one deployment.
 
 Steps, each idempotent:
 1. Validate ``/opt/puppyone-agent/runtime-manifest.json`` inside ``--image`` against
@@ -8,8 +8,9 @@ Steps, each idempotent:
 3. When ``--prepull`` is enabled and ``CLOUD_AGENT_SPRITES_V2_TOKEN`` is set, create
    one disposable smoke Sprite in the Sprites 2 org so the platform pre-caches
    the OCI image before user allocations hit it, then delete the smoke Sprite.
-4. Pin ``CLOUD_AGENT_SPRITES_IMAGE`` on configured Railway services with
-   ``skipDeploys: true``.
+4. Refresh only the selected deployment's existing pins with skipDeploys.
+   Single uses CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE. The default remains
+   CLOUD_AGENT_SPRITES_IMAGE for split machines.
 
 Standard library only; no secrets are printed.
 """
@@ -33,10 +34,36 @@ from sandbox_image_release import (
     pin_all,
     publish,
     read_manifest,
+    run,
 )
 
 SPRITES_API = "https://api.sprites.dev"
 SPRITES_IMAGE_VARIABLE = "CLOUD_AGENT_SPRITES_IMAGE"
+SINGLE_IMAGE_VARIABLE = "CLOUD_AGENT_SPRITES_V2_SINGLE_IMAGE"
+
+
+def verify_image(image: str, deployment: str) -> tuple[str, str]:
+    """The legacy desktop target shares the Single profile but has mount services."""
+    if deployment == "sprites_v2_isolated":
+        return check_manifest(read_manifest(image), expected_contract(), "base"), SPRITES_IMAGE_VARIABLE
+    if deployment != "sprites_v2_single":
+        raise ReleaseError("Unknown Sprites deployment")
+    build_id = check_manifest(read_manifest(image), expected_contract(), "desktop")
+    run(
+        "docker", "run", "--rm", "--network=none", "--entrypoint", "sh", image, "-ec",
+        """
+        test "$PUPPYONE_SINGLE_IMAGE" = 1
+        cd /opt/puppyone-agent
+        test -x /usr/local/bin/puppyone-host-start
+        test -x host/bin/puppyone-host
+        runuser -u node -- test -w /home/node/.cache
+        test ! -e workbench-host-export.mjs
+        test ! -e sprites-mount.mjs
+        if getent passwd puppyone-export >/dev/null; then exit 1; fi
+        node -e "Promise.all(['sprites-init','host-supervisor'].map(n => import('./'+n+'.mjs')))"
+        """,
+    )
+    return build_id, SINGLE_IMAGE_VARIABLE
 
 
 def _sprites_request(
@@ -139,10 +166,13 @@ def prepull_image(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--image", required=True, help="locally built unified sandbox image")
+    parser.add_argument("--image", required=True, help="locally built sandbox image")
+    parser.add_argument("--deployment", choices=("sprites_v2_isolated", "sprites_v2_single"),
+                        default="sprites_v2_isolated")
+    parser.add_argument("--verify-only", action="store_true",
+                        help="verify the local image without publishing, allocating or pinning")
     parser.add_argument(
         "--registry-repo",
-        required=True,
         help="OCI repository (for example ghcr.io/puppyone-ai/puppyone-sandbox)",
     )
     parser.add_argument(
@@ -153,8 +183,14 @@ def main(argv=None) -> int:
     parser.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     args = parser.parse_args(argv)
 
-    contract = expected_contract()
-    build_id = check_manifest(read_manifest(args.image), contract, "base")
+    if args.verify_only and args.prepull:
+        parser.error("--verify-only does not allocate a smoke Sprite")
+    if not args.verify_only and not args.registry_repo:
+        parser.error("--registry-repo is required when publishing")
+    build_id, variable = verify_image(args.image, args.deployment)
+    if args.verify_only:
+        print(json.dumps({"deployment": args.deployment, "build_id": build_id, "verified": True}))
+        return 0
     reference, pushed = publish(args.image, args.registry_repo.rstrip("/"), build_id)
 
     prepull = {"state": "skipped"}
@@ -188,13 +224,14 @@ def main(argv=None) -> int:
             railway_token,
             os.environ["RAILWAY_PROJECT_ID"],
             os.environ["RAILWAY_ENVIRONMENT_ID"],
-            variable=SPRITES_IMAGE_VARIABLE,
+            variable=variable,
         )
     pins = pin_all(railway, services, reference, same_repository=True)
     if railway and set(pins["services"]) != set(services):
         raise ReleaseError("A workspace service does not use the configured Sprites repository")
     report = {
         "provider": "sprites",
+        "deployment": args.deployment,
         "build_id": build_id,
         "image": reference,
         "pushed": pushed,
@@ -204,7 +241,7 @@ def main(argv=None) -> int:
     print(json.dumps(report, indent=2))
     if args.summary:
         lines = [
-            "### Sprites 2 unified sandbox image",
+            f"### Sprites 2 sandbox image ({args.deployment})",
             f"- build `{build_id[:16]}`",
             f"- `{reference}` ({'pushed' if pushed else 'already published'})",
             f"- pre-pull: `{prepull['state']}`",

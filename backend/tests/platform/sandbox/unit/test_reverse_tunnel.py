@@ -600,8 +600,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
         )
         for r in hosts_router_mod.router.routes
     )
-    assert len(mounted_routes) == 39, (
-        f"Expected 39 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
+    assert len(mounted_routes) == 42, (
+        f"Expected 42 /api/v1/hosts routes, found {len(mounted_routes)}: {mounted_routes}"
     )
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -702,6 +702,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ),
             # A cloud computer's Host publishes to Git with its device key only.
             ("POST", f"/api/v1/hosts/devices/{device_id}/publish", {}),
+            ("POST", f"/api/v1/hosts/devices/{device_id}/attachments", {}),
+            ("POST", f"/api/v1/hosts/guests/{device_id}/enrollment", None),
             # Owner-only read-only chat history routes (step 17g) require a human sign-in.
             ("GET", f"/api/v1/hosts/devices/{device_id}/chat-history/sessions", None),
             ("GET", f"/api/v1/hosts/devices/{device_id}/chat-history/sessions/s1/events", None),
@@ -744,8 +746,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
             ws_tun.send_json({"type": "hello", "token": computer_token})
             ws_tun.receive_text()
 
-        # A live VM's tunnel credential cannot authorize either personal device socket.
-        for endpoint in ("screen", "tunnel"):
+        # A live VM's tunnel credential cannot authorize any personal device socket.
+        for endpoint in ("screen", "tunnel", "apps"):
             with (
                 pytest.raises(StarletteWsDisconnect) as denied,
                 client.websocket_connect(f"/api/v1/hosts/devices/{device_id}/{endpoint}", headers=headers),
@@ -753,8 +755,8 @@ def test_computer_tunnel_credential_rejected_by_every_hosts_route_and_hidden_fro
                 pytest.fail(f"A computer tunnel credential opened a personal device {endpoint}")
             assert denied.value.code == 1008
 
-        # 34 protected HTTP routes, one public CA endpoint and four WebSockets.
-        assert len(http_cases) + 1 + 4 == len(mounted_routes) == 39
+        # 36 protected HTTP routes, one public CA endpoint and five WebSockets.
+        assert len(http_cases) + 1 + 5 == len(mounted_routes) == 42
 
         # 4. Authenticated human user calling `GET /api/v1/hosts` sees ZERO Cloud Computers
         #    even while the Cloud Computer is actively connected to ComputerTunnelGateway!

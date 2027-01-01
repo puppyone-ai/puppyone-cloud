@@ -113,3 +113,25 @@ test('the persistent home is seeded once with files installed before the first b
     console.error = originalError;
   }
 });
+
+test('Single boot graph loads without the Isolated workspace modules', async t => {
+  const {cp, mkdtemp, rm} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {basename, join} = await import('node:path');
+  const {pathToFileURL} = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(), 'po-single-worker-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  await cp(new URL('.', import.meta.url), root, {
+    recursive: true,
+    filter: path => !['workbench-host-export.mjs', 'sprites-mount.mjs', 'node_modules',
+      'target', 'bin'].includes(basename(path)),
+  });
+  const worker = await import(pathToFileURL(join(root, 'sprites-init.mjs')).href);
+  const layout = worker.resolveSpritesLayout({
+    PUPPYONE_WORKBENCH_KIND: 'project_host', PUPPYONE_COMPUTER_ROLE: 'combined',
+    PUPPYONE_WORKSPACE_MOUNT_MODE: 'local', PUPPYONE_PERSIST_HOME: '1',
+  });
+  assert.equal(layout.prepareEmptyRepoMountpoint, false);
+  assert.ok(layout.mounts.some(item => item.target === '/home/node'));
+  assert.ok(layout.mounts.some(item => item.target === '/workspace'));
+});

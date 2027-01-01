@@ -21,7 +21,7 @@ def test_project_provider_follows_project_host_and_defaults_for_new_projects(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fail_mount", [False, True])
+@pytest.mark.parametrize("fail_mount", [False, True, "wrong_filesystem", "not_mounted"])
 async def test_workspace_link_revokes_sprites_grant_on_mount_failure_or_host_pause(fail_mount):
     host_id = str(uuid4())
     agent_id = str(uuid4())
@@ -123,6 +123,10 @@ async def test_workspace_link_revokes_sprites_grant_on_mount_failure_or_host_pau
             if action == "host-export-client-key":
                 return {"public_key": "ssh-ed25519 AAAA" + "C" * 40, "agent_ip": None}
             if action == "host-export-mount":
+                if fail_mount == "wrong_filesystem":
+                    return {"mounted": True, "fstype": "ext4"}
+                if fail_mount == "not_mounted":
+                    return {"mounted": False, "fstype": "nfs4"}
                 if fail_mount:
                     raise RuntimeError("mount failed")
                 return {"mounted": True, "reused": False, "fstype": "nfs4"}
@@ -145,9 +149,13 @@ async def test_workspace_link_revokes_sprites_grant_on_mount_failure_or_host_pau
         await lc.ensure_host_export_mounted({**agent_row, "project_id": "other"}, host_row=host_row)
     assert not host_controls and not agent_controls
     if fail_mount:
-        with pytest.raises(RuntimeError, match="mount failed"):
+        from src.platform.sandbox import WorkspaceUnavailable
+
+        error = RuntimeError if fail_mount is True else WorkspaceUnavailable
+        with pytest.raises(error):
             await lc.ensure_host_export_mounted(agent_row, host_row=host_row)
         sprites_runtime.revoke_host_export_grant.assert_awaited_once_with("ws-grant-123")
+        assert agent_controls[-1][0] == "host-export-unmount"
         assert host_controls[-1][0] == "host-export-revoke"
         assert host_controls[-1][1]["agent_id"] == agent_id
         return

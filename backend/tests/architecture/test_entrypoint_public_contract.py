@@ -519,6 +519,14 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     # Computer CLI adds mutually exclusive optional folder UUIDs. Desktop requests keep
     # the original public-key-only contract.
     cert = normalize(app.openapi()["components"]["schemas"]["HostSshCertificateRequest"])
+    # Apps has its own opt-in certificate purpose. Removing it must yield
+    # the exact released schema, including the existing machine grant.
+    assert "apps" not in cert["required"]
+    assert cert["properties"].pop("apps") == {
+        "anyOf": [{"type": "string", "const": "v1"}, {"type": "null"}],
+        "title": "Apps",
+    }
+    assert fingerprint(cert) == "f7ebbcbb37e3a8b90b98f7ca1293327d21b0965e298bdbba2431855ec32ddaca"
     # The device SSH tunnel accepts a separate, optional grant version. Removing
     # that field must reproduce the entire previous certificate request.
     assert "exec_grant" not in cert["required"]
@@ -537,7 +545,7 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
         {"type": "string", "format": "uuid"}, {"type": "null"}
     ]
     assert fingerprint(cert) == schemas["HostSshCertificateRequest"]
-    schemas["HostSshCertificateRequest"] = "f7ebbcbb37e3a8b90b98f7ca1293327d21b0965e298bdbba2431855ec32ddaca"
+    schemas["HostSshCertificateRequest"] = "83f701d870ff6d5ac445f70785a3778cb3e76ae4b242a1ecf31514b79889a96d"
     assert schemas["FolderRegistration"] == "8613dd10c9ba5809e3678642d6aa2ca2144059197fa43332f6fc4780dff99317"
     schemas["FolderRegistration"] = "b06574c0ca813565aa02a4d04b4443097d1e69dd9f25c6708b3e79bfb7059a5c"
     assert schemas["DeviceRegistration"] == "269b5c3bf9fb882f6e29c3946b0c24194b3036b40c88e217a2e14d10cadfd41d"
@@ -1043,6 +1051,28 @@ def test_exact_resource_retirement_preserves_every_unrelated_contract():
     parameters.remove(selector)
     assert fingerprint(path) == expected["contract"]["paths"][workbench]
     expected["contract"]["paths"][workbench] = fingerprint(normalize(app.openapi()["paths"][workbench]))
+    # The device-signed attachment registration already exists on the base
+    # branch. Pin that one route and input separately from the text handoff.
+    attachments = json.loads(Path(__file__).with_name("host_attachment_contract_delta.json").read_text())
+    assert set(attachments["paths"]) == {"/api/v1/hosts/devices/{device_id}/attachments"}
+    assert set(attachments["schemas"]) == {"AttachmentChange"}
+    for category in ("paths", "schemas"):
+        assert not attachments[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(attachments[category])
+    guest = json.loads(Path(__file__).with_name("host_guest_contract_delta.json").read_text())
+    assert set(guest) == {"/api/v1/hosts/guests/{guest_id}/enrollment"}
+    assert not guest.keys() & expected["contract"]["paths"].keys()
+    expected["contract"]["paths"].update(guest)
+    handoffs = json.loads(Path(__file__).with_name("host_handoff_contract_delta.json").read_text())
+    assert set(handoffs["paths"]) == {
+        "/api/v1/projects/{project_id}/host/sessions/{session_id}/handoffs",
+        "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}",
+        "/api/v1/projects/{project_id}/host/handoffs/{handoff_id}/fork",
+    }
+    assert set(handoffs["schemas"]) == {"HostHandoffPublish", "HostHandoffFork"}
+    for category in ("paths", "schemas"):
+        assert not handoffs[category].keys() & expected["contract"][category].keys()
+        expected["contract"][category].update(handoffs[category])
     actual = contract(app.openapi())
     differences = {category: {name: [expected["contract"][category].get(name), actual[category].get(name)]
         for name in expected["contract"][category].keys() | actual[category].keys()

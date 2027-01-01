@@ -140,16 +140,15 @@ wheels = [
 
 [[package]]
 name = "anyio"
-version = "4.11.0"
+version = "4.14.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "sniffio" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/78/7d432127c41b50bccba979505f272c16cbcadcc33645d5fa3a738110ae75/anyio-4.11.0.tar.gz", hash = "sha256:82a8d0b81e318cc5ce71a5f1f8b5c4e63619620b63141ef8c995fa0db95a57c4", size = 219094, upload-time = "2025-09-23T09:19:12.58Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz", hash = "sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f", size = 260176, upload-time = "2026-07-12T20:29:07.082Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/b3/9b1a8074496371342ec1e796a96f99c82c945a339cd81a8e73de28b4cf9e/anyio-4.11.0-py3-none-any.whl", hash = "sha256:0287e96f4d26d4149305414d4e3bc32f0dcd0862365a4bddea19d7a1ec38c4fc", size = 109097, upload-time = "2025-09-23T09:19:10.601Z" },
+    { url = "https://files.pythonhosted.org/packages/da/35/f2287558c17e29fafc8ef3daf819bb9834061cfa43bff8014f7df7f63bdc/anyio-4.14.2-py3-none-any.whl", hash = "sha256:9f505dda5ac9f0c8309b5e8bd445a8c2bf7246f3ce950121e45ea15bc41d1494", size = 125813, upload-time = "2026-07-12T20:29:05.763Z" },
 ]
 
 [[package]]
@@ -493,6 +492,11 @@ dependencies = [
     { name = "zipstream-ng" },
 ]
 
+[package.optional-dependencies]
+daytona = [
+    { name = "daytona" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "import-linter" },
@@ -510,6 +514,7 @@ requires-dist = [
     { name = "cachetools", specifier = ">=5.0.0" },
     { name = "cashews", specifier = ">=7.4.4" },
     { name = "cryptography", specifier = ">=46.0.3" },
+    { name = "daytona", marker = "extra == 'daytona'", specifier = "==2.24.0" },
     { name = "dulwich", specifier = "==1.2.1" },
     { name = "e2b", specifier = "==2.53.1" },
     { name = "e2b-code-interpreter", specifier = ">=2.4.1" },
@@ -542,6 +547,7 @@ requires-dist = [
     { name = "websockets", specifier = ">=15,<16" },
     { name = "zipstream-ng", specifier = ">=1.9.0" },
 ]
+provides-extras = ["daytona"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "import-linter", specifier = ">=2.15" }]
@@ -622,6 +628,22 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8a/51/a67b17fac2530d22216a335bd10f48631412dd824013ea559ec236668f76/cyclopts-4.2.1.tar.gz", hash = "sha256:49bb4c35644e7a9658f706ade4cf1a9958834b2dca4425e2fafecf8a0537fac7", size = 148693, upload-time = "2025-10-31T14:30:58.681Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4d/1d/2b313e157c9c7bba319e42f464d15073d32a81ac4827bdc5b7de38832b3e/cyclopts-4.2.1-py3-none-any.whl", hash = "sha256:17a801faa814988b0307385ef8aaeb6b14b4d64473015a2d66bde9ea13f14d9c", size = 184333, upload-time = "2025-10-31T14:30:57.581Z" },
+]
+
+[[package]]
+name = "daytona"
+version = "2.24.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+    { name = "websockets" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/59/98/a5b9fa88f5a622b95d31b0b05bf618a3363def7ab7e1faa9833c83071dea/daytona-2.24.0.tar.gz", hash = "sha256:2dfd8cadc706d1f65e966ef45b1d03527da42b71e11ccec5068b28b59b50ad65", size = 1766657, upload-time = "2026-12-30T16:51:34.824Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/43/84/25143cab12e8bdbc60a0ef508d74ff86abeba8c98b9d26283bc893a9af00/daytona-2.24.0-py3-none-any.whl", hash = "sha256:822977c907230c1bd9d3158d8f620dfee6096a5bfdaf7c27b8eff8b7120fc43a", size = 2165160, upload-time = "2026-12-30T16:51:33.006Z" },
 ]
 
 [[package]]

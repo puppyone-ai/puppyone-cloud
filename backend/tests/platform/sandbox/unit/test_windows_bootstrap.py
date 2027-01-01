@@ -201,3 +201,36 @@ def test_build_windows_bundle_rejects_missing_binaries(tmp_path: Path):
             runtime_manifest_path=manifest,
             output=tmp_path / "bad.zip",
         )
+
+
+def test_native_cli_and_skill_ship_as_one_windows_guest_payload(tmp_path):
+    builder = _load_bundle_builder()
+    exe = tmp_path / "puppyone.exe"
+    exe.write_bytes(b"MZ-test-cli")
+    manifest = tmp_path / "runtime-manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    skill = tmp_path / "puppyone"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("name: puppyone", encoding="utf-8")
+    (skill / "references/setup.md").write_text("Setup", encoding="utf-8")
+    out = tmp_path / "worker.zip"
+    args = dict(
+        agent_dir=AGENT_WORKER_DIR, helper_exe=exe, stream_exe=exe,
+        cli_exe=exe, runtime_manifest_path=manifest, output=out,
+    )
+    with pytest.raises(ValueError, match="Supply both"):
+        builder.build(**args)
+    result = builder.build(**args, cli_skill=skill)
+    with zipfile.ZipFile(out) as archive:
+        assert archive.read("bin/puppyone.exe") == exe.read_bytes()
+        assert archive.read("skills/puppyone/SKILL.md") == b"name: puppyone"
+        assert archive.read("skills/puppyone/references/setup.md") == b"Setup"
+        assert "skills/computer-use/SKILL.windows.md" in archive.namelist()
+        runtime = json.loads(archive.read("agent/runtime-manifest.json"))
+        assert runtime == result["manifest"]["runtime_manifest"]
+        assert "puppyone_cli" in runtime["capabilities"]
+        assert runtime["system_packages"]["puppyone-cli"] == hashlib.sha256(exe.read_bytes()).hexdigest()
+        assert runtime["system_packages"]["puppyone-skill"] == hashlib.sha256(b"name: puppyone").hexdigest()
+        assert "cua-driver" not in runtime["system_packages"]
+        assert len(runtime["build_id"]) == 64
+    assert result["manifest"]["binaries"]["bin/puppyone.exe"]["sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()
