@@ -174,5 +174,6 @@ e2e/test-results/
 !.claude/commands/
 !**/.claude/commands/
 
-# Temporary integration fixture exported from puppyone-ai/puppyone web
+# Paired Web test inputs exported by scripts/checkout-web.sh
 /frontend/
+/fixtures/workspace/
