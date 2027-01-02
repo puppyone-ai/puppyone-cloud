@@ -532,6 +532,43 @@ def test_web_source_checks_belong_to_the_upstream_web_client():
     assert commands.index("bash scripts/checkout-web.sh") < commands.index("npm run build")
 
 
+def test_web_checkout_exports_shared_workspace_inputs_without_overwriting_local_files(tmp_path):
+    upstream = tmp_path / "upstream"
+    fixture = Path("fixtures/workspace/organization-light.json")
+    (upstream / fixture.parent).mkdir(parents=True)
+    (upstream / fixture).write_text('{"moments":[]}')
+    (upstream / "web").mkdir()
+    (upstream / "web/Dockerfile").write_text("FROM scratch")
+    subprocess.run(["git", "init", "-b", "main"], cwd=upstream, check=True)
+    subprocess.run(["git", "add", "fixtures", "web"], cwd=upstream, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+         "commit", "--no-gpg-sign", "-m", "Paired Web inputs"],
+        cwd=upstream, check=True,
+    )
+
+    script = tmp_path / "scripts/checkout-web.sh"
+    script.parent.mkdir()
+    script.write_bytes((REPOSITORY / "scripts/checkout-web.sh").read_bytes())
+    env = {
+        **os.environ,
+        "GITHUB_BASE_REF": "main",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/puppyone-ai/puppyone.git",
+    }
+    subprocess.run(["bash", str(script)], cwd=tmp_path, env=env, check=True)
+    assert (tmp_path / "frontend/Dockerfile").read_text() == "FROM scratch"
+    assert (tmp_path / fixture).read_bytes() == (upstream / fixture).read_bytes()
+
+    (tmp_path / "frontend").rename(tmp_path / "previous")
+    (tmp_path / fixture).write_text("local work")
+    assert subprocess.run(["bash", str(script)], cwd=tmp_path, env=env).returncode != 0
+    assert (tmp_path / fixture).read_text() == "local work"
+    assert not (tmp_path / "frontend").exists()
+
+
 def test_database_workflow_third_party_actions_are_sha_pinned() -> None:
     for name in (
         "_schema-deploy.yml",
