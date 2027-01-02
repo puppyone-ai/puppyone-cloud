@@ -1,6 +1,6 @@
 {
   "id": "host",
-  "version": 1,
+  "version": 2,
   "needs": [
     "system-base"
   ],

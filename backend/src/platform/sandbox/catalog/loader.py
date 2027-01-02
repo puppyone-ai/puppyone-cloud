@@ -41,7 +41,7 @@ OSFamily = Literal["linux", "windows", "macos"]
 Arch = Literal["x86_64", "arm64"]
 OSVersionStatus = Literal["available", "deprecated", "retired"]
 OfferingStatus = Literal["enabled", "disabled"]
-ImageKind = Literal["oci", "template", "snapshot", "bundle"]
+ImageKind = Literal["oci", "template", "snapshot", "bundle", "machine_image"]
 BillingUnit = Literal["second", "day", "month"]
 PreferRule = Literal["listed_order", "nearest_region_then_cheapest", "cheapest"]
 
@@ -50,7 +50,9 @@ VALID_FAMILIES: frozenset[str] = frozenset(ALL_FAMILIES)
 VALID_ARCHES: frozenset[str] = frozenset({"x86_64", "arm64"})
 VALID_OS_STATUSES: frozenset[str] = frozenset({"available", "deprecated", "retired"})
 VALID_OFFERING_STATUSES: frozenset[str] = frozenset({"enabled", "disabled"})
-VALID_IMAGE_KINDS: frozenset[str] = frozenset({"oci", "template", "snapshot", "bundle"})
+VALID_IMAGE_KINDS: frozenset[str] = frozenset(
+    {"oci", "template", "snapshot", "bundle", "machine_image"}
+)
 VALID_BILLING_UNITS: frozenset[str] = frozenset({"second", "day", "month"})
 VALID_PREFER_RULES: frozenset[str] = frozenset(
     {"listed_order", "nearest_region_then_cheapest", "cheapest"}

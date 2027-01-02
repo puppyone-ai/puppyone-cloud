@@ -8,6 +8,7 @@ description: Observe and operate this Cloud Computer's live X11 desktop (DISPLAY
 This sandbox runs its own live X11 XFCE desktop on `DISPLAY=:1` (default `1024x768`) that the user can watch in real time, with `cua-driver serve` managed alongside the virtual display.
 
 > Always call `cua-driver` directly via shell (`cua-driver call ...`). Do **not** register or launch `cua-driver mcp`.
+> Pass the same `"session":"agent"` in every call. An `element_token` or browser `ref` works only in the session that read it, so without it the next call always fails.
 
 ## On-Demand Desktop Preparation
 
@@ -20,34 +21,34 @@ On a freshly created or newly woken Cloud Computer, the first `cua-driver` or `p
 
 1. **Discover windows & inspect tools on demand**:
    ```sh
-   cua-driver call list_windows '{}'
-   cua-driver call list_apps '{}'
+   cua-driver call list_windows '{"session":"agent"}'
+   cua-driver call list_apps '{"session":"agent"}'
    cua-driver describe <tool_name>
-   cua-driver call --text get_guide '{"topic":"overview"}'
+   cua-driver call --text get_guide '{"session":"agent","topic":"overview"}'
    ```
 2. **Observe via accessibility tree or browser DOM (prefer over blind pixel clicks)**:
    - Native / XFCE / desktop apps (compact Markdown AT-SPI tree + `element_token`):
      ```sh
-     cua-driver call get_window_state '{"pid":<pid>,"window_id":<window_id>}' --screenshot-out-file /tmp/puppyone-window.png
+     cua-driver call get_window_state '{"session":"agent","pid":<pid>,"window_id":<window_id>}' --screenshot-out-file /tmp/puppyone-window.png
      ```
    - Chromium web pages (Chromium listens on loopback CDP `127.0.0.1:9222`):
      ```sh
-     cua-driver call start_session '{"session":"web-1"}'
-     cua-driver call browser_prepare '{"pid":<pid>,"window_id":<window_id>,"session":"web-1","strategy":{"kind":"existing_profile"}}'
-     cua-driver call get_browser_state '{"pid":<pid>,"window_id":<window_id>,"session":"web-1"}'
-     cua-driver call get_browser_state '{"target_id":"<target_id>","tab_id":"<tab_id>","snapshot_format":"semantic_v2","session":"web-1"}'
+     cua-driver call start_session '{"session":"agent"}'
+     cua-driver call browser_prepare '{"pid":<pid>,"window_id":<window_id>,"session":"agent","strategy":{"kind":"existing_profile"}}'
+     cua-driver call get_browser_state '{"pid":<pid>,"window_id":<window_id>,"session":"agent"}'
+     cua-driver call get_browser_state '{"target_id":"<target_id>","tab_id":"<tab_id>","snapshot_format":"semantic_v2","session":"agent"}'
      ```
    - Full desktop visual snapshot when needed:
      ```sh
-     cua-driver call get_desktop_state '{}' --screenshot-out-file /tmp/puppyone-screen.png
+     cua-driver call get_desktop_state '{"session":"agent"}' --screenshot-out-file /tmp/puppyone-screen.png
      ```
 3. **Act semantically (use `element_token` / browser `ref` before coordinates; batch with `run_steps`)**:
    ```sh
-   cua-driver call click '{"pid":<pid>,"element_token":"<token>"}'
-   cua-driver call type_text '{"pid":<pid>,"text":"hello"}'
-   cua-driver call browser_navigate '{"target_id":"<id>","tab_id":"<tab>","url":"https://example.com","session":"web-1"}'
-   cua-driver call browser_click '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","delivery_mode":"foreground","session":"web-1"}'
-   cua-driver call browser_type '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","text":"hello","session":"web-1"}'
+   cua-driver call click '{"session":"agent","pid":<pid>,"element_token":"<token>"}'
+   cua-driver call type_text '{"session":"agent","pid":<pid>,"text":"hello"}'
+   cua-driver call browser_navigate '{"target_id":"<id>","tab_id":"<tab>","url":"https://example.com","session":"agent"}'
+   cua-driver call browser_click '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","delivery_mode":"foreground","session":"agent"}'
+   cua-driver call browser_type '{"target_id":"<id>","tab_id":"<tab>","ref":"<ref>","text":"hello","session":"agent"}'
    ```
 4. **Verify after acting**: re-run `get_window_state` / `get_browser_state` / `verify_state` (never reuse stale `element_token` or `p<snap>:<idx>` refs after navigation or modal changes).
 

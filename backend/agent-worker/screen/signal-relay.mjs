@@ -11,7 +11,7 @@
  */
 import { spawn } from 'node:child_process';
 import { access } from 'node:fs/promises';
-import { isWindows, terminateChild } from '../platform/index.mjs';
+import { isWindows, terminateChild, windows } from '../platform/index.mjs';
 import {
   DESKTOP_DISPLAY,
   SCREEN_RUN,
@@ -52,31 +52,27 @@ try {
   process.exit(3);
 }
 
-const childEnv = isWindows
-  ? { ...process.env }
-  : {
-      PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-      HOME: '/home/node',
-      DISPLAY: DESKTOP_DISPLAY,
-      XDG_RUNTIME_DIR: `${SCREEN_RUN}/xdg`,
-    };
+const streamerArgs = [
+  '--display',
+  DESKTOP_DISPLAY,
+  '--fps',
+  process.env.PUPPYONE_STREAM_FPS || '30',
+  '--bitrate-kbps',
+  process.env.PUPPYONE_STREAM_BITRATE_KBPS || '2500',
+];
 
-const child = spawn(
-  STREAMER_BIN,
-  [
-    '--display',
-    DESKTOP_DISPLAY,
-    '--fps',
-    process.env.PUPPYONE_STREAM_FPS || '30',
-    '--bitrate-kbps',
-    process.env.PUPPYONE_STREAM_BITRATE_KBPS || '2500',
-  ],
-  {
-    env: childEnv,
-    stdio: ['pipe', 'pipe', 'inherit'],
-    windowsHide: true,
-  },
-);
+const child = isWindows
+  ? await windows.spawnScreenStreamer(STREAMER_BIN, streamerArgs)
+  : spawn(STREAMER_BIN, streamerArgs, {
+      env: {
+        PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        HOME: '/home/node',
+        DISPLAY: DESKTOP_DISPLAY,
+        XDG_RUNTIME_DIR: `${SCREEN_RUN}/xdg`,
+      },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+if (isWindows) child.stderr.pipe(process.stderr);
 
 process.stdin.pipe(child.stdin);
 child.stdout.pipe(process.stdout);

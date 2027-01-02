@@ -46,7 +46,7 @@ def test_real_catalog_loads_validates_and_matches_registered_providers():
     assert load_catalog().catalog_version == cat.catalog_version
 
     assert set(cat.profiles) == {"base", "desktop", "personal_agent"}
-    assert set(cat.os_versions) == {"ubuntu-26.04", "debian-12"}
+    assert set(cat.os_versions) == {"ubuntu-26.04", "debian-12", "windows-server-2022"}
     assert set(cat.offerings_by_provider) == set(PROVIDERS)
     assert set(cat.offerings) == {
         "sprites_v1/ubuntu-26.04/x86_64",
@@ -54,7 +54,9 @@ def test_real_catalog_loads_validates_and_matches_registered_providers():
         "docker/debian-12/x86_64",
         "microvm/debian-12/x86_64",
         "e2b/debian-12/x86_64",
+        "aliyun_ecs/windows-server-2022/x86_64",
     }
+    assert cat.placement["windows"].providers == ("aliyun_ecs",)
     assert cat.offerings["sprites_v1/ubuntu-26.04/x86_64"].regions == ("auto",)
     assert cat.os_versions["ubuntu-26.04"].family == "linux"
     assert cat.os_versions["debian-12"].family == "linux"

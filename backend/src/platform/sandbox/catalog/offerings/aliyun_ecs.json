@@ -1,0 +1,24 @@
+[
+  {
+    "os_version": "windows-server-2022",
+    "arch": "x86_64",
+    "image": {
+      "kind": "machine_image",
+      "ref": "setting:CLOUD_AGENT_ALIYUN_ECS_IMAGE",
+      "profile_refs": {
+        "desktop": "setting:CLOUD_AGENT_ALIYUN_ECS_IMAGE"
+      }
+    },
+    "regions": [
+      "cn-hongkong"
+    ],
+    "billing": {
+      "unit": "second",
+      "price": {
+        "usd_per_hour": null
+      },
+      "minimum": null
+    },
+    "status": "enabled"
+  }
+]

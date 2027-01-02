@@ -52,6 +52,12 @@ TARGETS = MappingProxyType(
             retained_only=True,
             engine="vm",
         ),
+        "aliyun_ecs": Target(
+            "AliyunEcsProvider",
+            topology="single_host",
+            screen=True,
+            retained_only=True,
+        ),
     }
 )
 

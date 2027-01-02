@@ -5,12 +5,13 @@ from pydantic import AliasChoices, Field, model_validator
 
 from src.shared_types.compute_target import SPRITES_TARGETS, TARGETS, canonical_target
 
+from .aliyun_ecs import AliyunEcsSettings
 from .sprites import SpritesSettings
 
 WORKSPACE_ROLES = frozenset({"api", "agent_worker", "ssh_gateway"})
 
 
-class ComputeSettings(SpritesSettings):
+class ComputeSettings(SpritesSettings, AliyunEcsSettings):
     # Sandbox configuration
     # - "e2b": Use E2B cloud sandbox (requires E2B_API_KEY)
     # - "docker": Use local Docker container sandbox
@@ -148,8 +149,10 @@ class ComputeSettings(SpritesSettings):
                 ):
                     raise ValueError("Docker requires lifecycle cleanup and no preview features")
                 return self
-            if not existing <= SPRITES_TARGETS | {"microvm"}:
+            if not existing <= SPRITES_TARGETS | {"microvm", "aliyun_ecs"}:
                 raise ValueError("Unsupported retained provider for isolated compute")
+            if self.CLOUD_AGENT_ALIYUN_ECS_CLI_PROFILE:
+                raise ValueError("The Alibaba CLI profile is for local development only")
             if self.CLOUD_AGENT_SANDBOX_PROVIDER == "docker":
                 raise ValueError("Hosted Cloud Agent requires Sprites (no Docker fallback)")
             # The legacy SANDBOX_TYPE only resolves "auto". Explicit targets

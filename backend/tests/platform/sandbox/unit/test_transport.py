@@ -139,6 +139,8 @@ def test_transport_kinds_and_implemented_reverse_tunnel():
 
 def test_every_registered_provider_resolves_to_an_implemented_transport():
     from src.platform.sandbox import PROVIDERS, provider_class
+    from src.platform.sandbox.transport import ReverseTunnelTransport
 
     for name in PROVIDERS:
-        assert isinstance(computer_transport(provider_class(name)()), ProviderExecTransport)
+        expected = ReverseTunnelTransport if name == "aliyun_ecs" else ProviderExecTransport
+        assert isinstance(computer_transport(provider_class(name)()), expected)

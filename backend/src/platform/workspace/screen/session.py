@@ -323,7 +323,7 @@ class WorkspaceScreen:
             )
 
     @staticmethod
-    def _require_stream(row: dict, *, service_name: str = "screen") -> None:
+    def _require_stream(row: dict, *, service_name: str | None = "screen") -> None:
         if row["state"] != "running":
             if row.get("operation_error") in BILLING_REFUSALS:
                 raise WorkspaceError(402, {"code": row["operation_error"], "retryable": False})
@@ -333,6 +333,8 @@ class WorkspaceScreen:
             raise WorkspaceError(
                 409, {"code": "screen_unavailable", "reason": feature["reason"] or "preview"}
             )
+        if service_name is None:
+            return
         provider = _runtime_provider(bound_provider(row.get("binding"), row.get("resource")))
         if service_name not in provider.capabilities.streams:
             raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "unsupported"})
@@ -347,7 +349,12 @@ class WorkspaceScreen:
         ):
             transports.append("webrtc")
         base_transport = _screen_feature(row)["transport"]
-        if base_transport and base_transport not in transports:
+        # A Windows computer streams over WebRTC only: it has no VNC server.
+        if (
+            base_transport
+            and "screen" in provider.capabilities.streams
+            and base_transport not in transports
+        ):
             transports.append(base_transport)
         return transports
 
@@ -367,7 +374,10 @@ class WorkspaceScreen:
         row = await self._lookup_personal_agent(user, project, host_row=host_row)
         row = await self._ensure_personal_agent_ready(user, project, row, host_row=host_row)
         row = self._validate_personal_agent_row(row, user, project)
-        self._require_stream(row)
+        self._require_stream(row, service_name=None)
+        transports = self._available_transports(row)
+        if not transports:
+            raise WorkspaceError(409, {"code": "screen_unavailable", "reason": "unsupported"})
         await self._ensure_on_demand_desktop_ready(row)
         # Opening Cloud Screen is strictly non-destructive: never delete or
         # forcibly upgrade an existing working VM in place. If compute vanished
@@ -385,7 +395,6 @@ class WorkspaceScreen:
                 409, {"code": "workbench_not_running", "state": "stopped", "retryable": True}
             ) from exc
         ticket, expires = self.tickets.issue(row, user=user)
-        transports = self._available_transports(row)
         region = resolve_region(
             row,
             client_country=client_country,
@@ -395,7 +404,7 @@ class WorkspaceScreen:
             "ticket": ticket,
             "protocol": SUBPROTOCOL,
             "ticket_protocol_prefix": TICKET_PREFIX,
-            "transport": _screen_feature(row)["transport"],
+            "transport": transports[-1],
             "transports": transports,
             "region": region,
             "expires_at": expires,

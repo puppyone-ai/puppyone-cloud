@@ -45,6 +45,9 @@ test('only an https Cloud (or one on this computer) and a well-formed code are w
   try {
     const dataDir = join(root, 'puppyone-host');
     const write = payload => writeHostEnrollment(payload, { dataDir, chown: async () => {} });
+    for (const deployment of ['https://name:password@example.test','https://example.test/?secret=1','https://example.test/#fragment']) {
+      await assert.rejects(write({deployment, code: CODE}), /Invalid host enrollment/);
+    }
     await assert.rejects(write({ deployment: 'http://api.puppyone.ai/api/v1', code: CODE }));
     await assert.rejects(write({ deployment: 'https://api.puppyone.ai/api/v1\nx', code: CODE }));
     await assert.rejects(write({ deployment: 'https://api.puppyone.ai/api/v1', code: 'short' }));

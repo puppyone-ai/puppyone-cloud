@@ -74,10 +74,12 @@ def default_profile() -> SandboxProfile:
 
 
 def validate_settings(value: Mapping) -> dict:
-    """Workspace settings are a closed set of booleans."""
-    if not isinstance(value, Mapping) or set(value) - SETTING_KEYS:
+    """A closed set of booleans, plus the operating system chosen at creation."""
+    if not isinstance(value, Mapping) or set(value) - SETTING_KEYS - {"platform"}:
         raise ValueError("Unknown sandbox setting")
-    if not all(isinstance(item, bool) for item in value.values()):
+    if "platform" in value and value["platform"] not in get_catalog().placement:
+        raise ValueError("This operating system is not offered")
+    if not all(isinstance(item, bool) for key, item in value.items() if key != "platform"):
         raise ValueError("Sandbox settings are booleans")
     return dict(value)
 

@@ -634,6 +634,7 @@ function hostDeployment(value) {
   } catch {
     return null;
   }
+  if (url.username || url.password || url.search || url.hash) return null;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return null;
   return value.replace(/\/+$/, '');
@@ -650,6 +651,21 @@ export async function writeHostEnrollment(payload, { dataDir = DEFAULT_HOST_DATA
   const deployment = hostDeployment(payload.deployment);
   if (!deployment || typeof payload.code !== 'string' || !ENROLL_CODE.test(payload.code)) {
     throw new Error('Invalid host enrollment');
+  }
+  if (isWindows) {
+    const sid = process.env.PUPPYONE_HOST_USER_SID;
+    if (!/^S-1-5-21-(?:\d+-){3}\d+$/.test(sid || '')) throw new Error('Host account SID required');
+    const script = fileURLToPath(new URL('../platform/win32/enroll-host.ps1', import.meta.url));
+    return new Promise((resolve, reject) => {
+      const child = spawn(resolveWindowsPowerShell(),
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
+        { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, timeout: 20000 });
+      const fail = () => reject(new Error('Windows Host enrollment failed'));
+      child.once('error', fail);
+      child.stdin.once('error', fail);
+      child.once('close', code => code === 0 ? resolve() : fail());
+      child.stdin.end(JSON.stringify({ deployment, code: payload.code }));
+    });
   }
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   await chmod(dataDir, 0o700);

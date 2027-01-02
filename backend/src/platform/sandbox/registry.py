@@ -7,6 +7,7 @@ from typing import Any
 from src.config import settings
 from src.shared_types.compute_target import TARGETS
 
+from .catalog import get_catalog, resolve_offering_image
 from .control.registry import ISOLATED, SINGLE, bound_deployment, selected_deployment
 from .deployments.sprites_v2_isolated.bootstrap import mount_env
 from .deployments.sprites_v2_single.bootstrap import bootstrap_env
@@ -112,7 +113,26 @@ def row_capabilities(row: Mapping[str, Any] | None) -> RuntimeCapabilities:
             return binding_capabilities(binding, resource)
         if plan:
             return plan.capabilities(provider_class(plan.provider).capabilities)
+        # Not started yet: the operating system chosen at creation decides.
+        platform = (row.get("sandbox_settings") or {}).get("platform")
+        if platform not in (None, "linux"):
+            return provider_class(get_catalog().placement[platform].providers[0]).capabilities
     return default_capabilities()
+
+
+def offered_platforms() -> list[str]:
+    """Operating systems this deployment can start a new Cloud Computer with."""
+    catalog, configured = get_catalog(), workspace_providers()
+    offered = ["linux"]
+    for platform, rule in catalog.placement.items():
+        if platform != "linux" and any(
+            name in configured and resolve_offering_image(offering)
+            for name in rule.providers
+            for offering in catalog.offerings_by_provider.get(name, ())
+            if offering.status == "enabled"
+        ):
+            offered.append(platform)
+    return offered
 
 
 def provider_capabilities_for_name(

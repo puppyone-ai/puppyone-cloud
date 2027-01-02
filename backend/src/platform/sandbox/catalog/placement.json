@@ -8,5 +8,11 @@
       "microvm"
     ],
     "prefer": "listed_order"
+  },
+  "windows": {
+    "providers": [
+      "aliyun_ecs"
+    ],
+    "prefer": "listed_order"
   }
 }

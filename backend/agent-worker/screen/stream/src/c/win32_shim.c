@@ -422,6 +422,22 @@ int po_win32_grab_bgra(
             &desktop_res
         );
         if (SUCCEEDED(hr) && desktop_res) {
+            if (frame_info.LastPresentTime.QuadPart == 0) {
+                /* Pointer-only update: the desktop texture carries no image (it reads as
+                 * black on an idle virtual display). Keep the last real frame instead. */
+                IDXGIResource_Release(desktop_res);
+                desktop_res = NULL;
+                IDXGIOutputDuplication_ReleaseFrame(cap->dupl);
+                if (cap->has_last && cap->last_w == w && cap->last_h == h && cap->last_bgra) {
+                    memcpy(dst_bgra, cap->last_bgra, needed);
+                    return 1;
+                }
+                if (po_win32_grab_gdi(cap, dst_bgra, dst_cap, out_width, out_height) == 1) {
+                    po_win32_store_last(cap, dst_bgra, *out_width, *out_height);
+                    return 1;
+                }
+                return 0;
+            }
             ID3D11Texture2D *tex = NULL;
             hr = IDXGIResource_QueryInterface(desktop_res, &PO_IID_ID3D11Texture2D, (void **)&tex);
             IDXGIResource_Release(desktop_res);

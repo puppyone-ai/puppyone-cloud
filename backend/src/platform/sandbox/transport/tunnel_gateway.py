@@ -13,13 +13,14 @@ import binascii
 import logging
 import time
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from src.infra.execution.runner import run_blocking
 
+from .boot_claim import reserve_boot
 from .tunnel_auth import (
     DEFAULT_TOKEN_TTL_SECONDS,
     RECONNECT_TOKEN_TTL_SECONDS,
@@ -29,7 +30,6 @@ from .tunnel_auth import (
     ComputerTunnelClaims,
     ComputerValidator,
     TunnelCredentialError,
-    consume_boot_token,
     default_workbench_validator,
     is_credential_revoked,
     issue_computer_tunnel_token,
@@ -309,6 +309,7 @@ class ComputerTunnelGateway:
     async def connected(self, websocket: TunnelWebSocket) -> None:
         await websocket.accept()
         connection: ComputerConnection | None = None
+        reservations = AsyncExitStack()
         try:
             raw_hello = await asyncio.wait_for(websocket.receive_json(), HELLO_TIMEOUT)
             hello = _parse_hello(raw_hello)
@@ -339,6 +340,7 @@ class ComputerTunnelGateway:
             if claims.purpose == TOKEN_PURPOSE_BOOT:
                 # Defer single-use boot consumption until the client sends its first
                 # heartbeat (confirming `ready` + reconnect credential receipt, S6).
+                commit_boot = await reservations.enter_async_context(reserve_boot(claims))
                 pending_boot_claims = claims
                 exchanged_token, active_claims = issue_computer_tunnel_token(
                     claims.workbench_id,
@@ -448,7 +450,8 @@ class ComputerTunnelGateway:
                     if set(message) != {"type"}:
                         raise ValueError("Invalid heartbeat frame")
                     if connection.pending_boot_claims is not None:
-                        consume_boot_token(connection.pending_boot_claims)
+                        if not commit_boot():
+                            raise ValueError("Boot already redeemed")
                         connection.pending_boot_claims = None
                     if is_credential_revoked(connection.workbench_id, connection.generation):
                         await _close_ws(websocket, CLOSE_REVOKED)
@@ -473,7 +476,8 @@ class ComputerTunnelGateway:
                     await connection.send({"type": "heartbeat_ack"})
                 elif kind == "renew_token":
                     if connection.pending_boot_claims is not None:
-                        consume_boot_token(connection.pending_boot_claims)
+                        if not commit_boot():
+                            raise ValueError("Boot already redeemed")
                         connection.pending_boot_claims = None
                     state = await self._validate_live(connection.claims)
                     if state == LIVE_REVOKED:
@@ -514,6 +518,8 @@ class ComputerTunnelGateway:
             if not _is_ws_disconnect(exc):
                 await _close_ws(websocket, CLOSE_INVALID)
         finally:
+            with suppress(Exception):
+                await reservations.aclose()
             if connection is not None:
                 connection.closed = True
                 if self.connections.get(connection.key) is connection:

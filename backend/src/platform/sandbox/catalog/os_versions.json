@@ -24,5 +24,17 @@
     "agent_runtime": true,
     "computer_use": true,
     "known_issues": []
+  },
+  "windows-server-2022": {
+    "family": "windows",
+    "display_name": "Windows Server 2022",
+    "arch": [
+      "x86_64"
+    ],
+    "status": "available",
+    "supported_until": "2031-10-14",
+    "agent_runtime": true,
+    "computer_use": true,
+    "known_issues": []
   }
 }

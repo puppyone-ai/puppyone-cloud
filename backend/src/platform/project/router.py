@@ -27,6 +27,7 @@ from src.platform.organization.dependencies import resolve_org_ids
 from src.platform.project.control_plane import ProjectControlPlaneService
 from src.platform.project.control_plane_dependencies import get_project_control_plane_service
 from src.platform.project.dependencies import get_project_service
+from src.platform.project.computers import computer_platforms
 from src.platform.project.entry_points import count_entry_points
 from src.platform.project.orchestration import create_project_with_tree
 from src.platform.project.presenters import project_to_out
@@ -121,6 +122,7 @@ def list_projects(
     # integrations; CLI / Agent / Filesystem / Git Remote are built-in methods.
     project_ids = [str(project.id) for project, _grant in accessible]
     conn_counts = count_entry_points(project_ids) if include_access_counts else {}
+    platforms = computer_platforms(project_ids)
 
     result = []
     for p, grant in accessible:
@@ -129,6 +131,7 @@ def list_projects(
                 p,
                 grant,
                 access_point_count=conn_counts.get(str(p.id), 0) if include_access_counts else None,
+                computer_platform=platforms.get(str(p.id), "linux"),
             )
         )
     return ApiResponse.success(data=result, message="Project list retrieved successfully")

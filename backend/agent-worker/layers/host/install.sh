@@ -45,6 +45,8 @@ if [ -z "\$DEPLOYMENT" ]; then
   echo "puppyone-host-start: no Cloud deployment yet" >&2
   exit 75
 fi
+# What the Built-in Agent operates this computer's desktop with, where it has one.
+export PUPPYONE_COMPUTER_DRIVER="${BIN_DIR}/cua-driver"
 exec "${BIN_DIR}/puppyone-host" --headless --records cloud \\
   --data-dir "\$DATA" \\
   --deployment "\$DEPLOYMENT" \\

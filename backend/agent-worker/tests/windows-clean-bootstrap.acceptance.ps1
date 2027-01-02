@@ -205,6 +205,10 @@ try {
   if ($resolvedGit.ToLowerInvariant() -ne $expectedGit.ToLowerInvariant()) {
     throw "Expected git.exe at $expectedGit, got $resolvedGit"
   }
+  # Verify staged files, not a running Agent or successful registration.
+  & "$DataRoot\agent\layers\windows-host\check.ps1" -AssetsOnly
+  $probe = Start-Process -FilePath "$DataRoot\bin\puppyone-host.exe" -ArgumentList '--headless','--records','invalid' -PassThru -Wait
+  if ($probe.ExitCode -ne 2) { throw 'Staged Windows Host startup check failed' }
   $installedCli = Join-Path $DataRoot 'bin\puppyone.exe'
   $cliInfo = (& $installedCli version --json | Out-String) | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0 -or $cliInfo.distribution -ne 'native' -or $cliInfo.apps_protocol -ne 2) {

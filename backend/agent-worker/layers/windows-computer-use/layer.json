@@ -1,6 +1,6 @@
 {
   "id": "windows-computer-use",
-  "version": 1,
+  "version": 2,
   "needs": [
     "windows-system-base"
   ],
