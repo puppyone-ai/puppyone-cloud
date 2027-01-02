@@ -5,11 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
 import mcp_service.server as server_module
-from mcp_service.settings import Settings, settings as mcp_settings
+from mcp_service.settings import Settings
+from mcp_service.settings import settings as mcp_settings
 
 
 class _FakeMcpServer:
@@ -124,6 +126,23 @@ async def test_runtime_error_is_returned_as_mcp_error(server_env):
     result = await fake_server._call_tool_fn("fs_write", {})
     assert result.isError is True
     assert "PERMISSION_DENIED" in result.content[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (httpx.ReadTimeout("internal timeout detail"), "timed out"),
+        (ValueError("invalid upstream payload"), "execution failed"),
+    ],
+)
+async def test_tool_exception_returns_explicit_mcp_error(server_env, failure, expected):
+    _app, server, rpc = server_env
+    rpc.call_mcp_runtime_tool.side_effect = failure
+    result = await server._call_tool_fn("fs_ls", {})
+    assert result.isError is True
+    assert expected in result.content[0].text
+    assert str(failure) not in result.content[0].text
 
 
 def test_cache_invalidation_requires_internal_secret(server_env, monkeypatch):
